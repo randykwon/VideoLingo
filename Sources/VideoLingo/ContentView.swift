@@ -25,7 +25,9 @@ struct ContentView: View {
         Group {
         if model.isTheaterMode || model.isMiniViewer {
             Group {
-                if model.playerMode == .viewing && model.isViewingMultiView {
+                if model.playerMode == .editing {
+                    VideoEditorWorkspaceView()
+                } else if model.playerMode == .viewing && model.isViewingMultiView {
                     ViewingMultiViewWorkspace()
                 } else {
                     PlayerPane()
@@ -41,7 +43,9 @@ struct ContentView: View {
         } else {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             Group {
-            if model.playerMode == .viewing {
+            if model.playerMode == .editing {
+                EditorSidebarView()
+            } else if model.playerMode == .viewing {
                 ViewingSidebarView()
             } else if simpleSidebar {
                 SimpleSidebarView(simpleSidebar: $simpleSidebar)
@@ -414,7 +418,9 @@ struct ContentView: View {
                 }
             }
         } detail: {
-            if model.playerMode == .viewing && model.isViewingMultiView {
+            if model.playerMode == .editing {
+                VideoEditorWorkspaceView()
+            } else if model.playerMode == .viewing && model.isViewingMultiView {
                 ViewingMultiViewWorkspace()
             } else {
                 // 플레이어·자막·화면글자 번역은 별도 뷰로 분리해, 실시간 갱신이 툴바를 다시 계산하지 않도록 합니다.

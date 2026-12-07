@@ -214,6 +214,12 @@ private struct VideoLingoCommands: Commands {
             Button("전체화면 전환") { model?.toggleFullScreen() }
                 .keyboardShortcut("f", modifiers: [.command, .control])
                 .disabled(model == nil)
+            Button(model?.playerMode == .editing ? "감상 모드로 돌아가기" : "편집 모드") {
+                guard let model else { return }
+                model.playerMode = (model.playerMode == .editing) ? .viewing : .editing
+            }
+            .keyboardShortcut("e", modifiers: [.command, .shift])
+            .disabled(model == nil)
             Divider()
             Button(model?.isSimpleMode == true ? "전체 보기" : "심플 보기") { model?.isSimpleMode.toggle() }
                 .keyboardShortcut(shortcuts[.toggleSimpleMode].keyEquivalent, modifiers: shortcuts[.toggleSimpleMode].modifiers)

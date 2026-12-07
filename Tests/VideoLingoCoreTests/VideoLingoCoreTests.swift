@@ -1396,3 +1396,158 @@ import Testing
     #expect(Set(contentGroups[0].urls.map(\.lastPathComponent)) == Set(["Clip.mp4", "renamed_copy.mp4"]))
     #expect(contentGroups[0].reclaimableBytes == Int64(samePayload.count))
 }
+
+@Test func editTimelineEngineSplitsTrimsDeletesClipsAndRipplesSubtitles() throws {
+    let clip = VideoClipSegment(
+        sourcePath: "/tmp/sample.mp4",
+        sourceDuration: 60,
+        sourceStart: 0,
+        sourceEnd: 60
+    )
+    let track = EditableSubtitleTrack(
+        name: "한국어",
+        language: "ko",
+        cues: [
+            EditableSubtitleCue(startTime: 2, endTime: 6, text: "첫 문장"),
+            EditableSubtitleCue(startTime: 12, endTime: 18, text: "중간 문장"),
+            EditableSubtitleCue(startTime: 25, endTime: 30, text: "뒷 문장")
+        ]
+    )
+    let initial = VideoEditProject(title: "테스트", clips: [clip], subtitleTracks: [track])
+
+    // 10초와 20초에서 2번 분할 -> [0..10], [10..20], [20..60]
+    let split1 = EditTimelineEngine.splitClip(in: initial, at: 10)
+    #expect(split1.project.clips.count == 2)
+    let split2 = EditTimelineEngine.splitClip(in: split1.project, at: 20)
+    #expect(split2.project.clips.count == 3)
+    #expect(abs(split2.project.totalDuration - 60) < 0.001)
+
+    // 가운데 클립(10..20) 리플 삭제 -> 총 길이 50초, 중간 자막 제거, 뒷 자막 15..20으로 당겨짐
+    let middleID = split2.project.clips[1].id
+    let afterDelete = EditTimelineEngine.deleteClip(in: split2.project, clipID: middleID, rippleSubtitles: true)
+    #expect(afterDelete.clips.count == 2)
+    #expect(abs(afterDelete.totalDuration - 50) < 0.001)
+    let remainingCues = afterDelete.subtitleTracks[0].cues
+    #expect(remainingCues.count == 2)
+    #expect(remainingCues[0].text == "첫 문장")
+    #expect(abs(remainingCues[1].startTime - 15) < 0.001)
+    #expect(abs(remainingCues[1].endTime - 20) < 0.001)
+
+    // 첫 클립 앞 2초 트림 -> 총 길이 48초, 첫 자막 0..4, 뒷 자막 13..18
+    let trimmed = EditTimelineEngine.trimClip(
+        in: afterDelete,
+        clipID: afterDelete.clips[0].id,
+        newSourceStart: 2,
+        newSourceEnd: 10,
+        rippleSubtitles: true
+    )
+    #expect(abs(trimmed.totalDuration - 48) < 0.001)
+    #expect(abs(trimmed.subtitleTracks[0].cues[0].startTime - 0) < 0.001)
+    #expect(abs(trimmed.subtitleTracks[0].cues[0].endTime - 4) < 0.001)
+    #expect(abs(trimmed.subtitleTracks[0].cues[1].startTime - 13) < 0.001)
+
+    // JSON 직렬화 라운드트립 검증
+    let encoded = try JSONEncoder().encode(trimmed)
+    let decoded = try JSONDecoder().decode(VideoEditProject.self, from: encoded)
+    #expect(decoded == trimmed)
+}
+
+@Test func editTimelineEngineManagesSubtitlesAndASSSubtitleExporterFormatsOutput() {
+    let track = EditableSubtitleTrack(
+        name: "한국어",
+        language: "ko",
+        style: SubtitleRenderStyle(
+            fontName: "Apple SD Gothic Neo",
+            fontSize: 24,
+            textColorHex: "#FFCC00",
+            backgroundColorHex: "#000000",
+            backgroundOpacity: 0.5,
+            positionY: 0.88
+        ),
+        cues: []
+    )
+    let project = VideoEditProject(
+        clips: [VideoClipSegment(sourcePath: "/tmp/a.mp4", sourceDuration: 30)],
+        subtitleTracks: [track]
+    )
+
+    let added = EditTimelineEngine.addCue(in: project, trackID: track.id, startTime: 5, duration: 4, text: "안녕 {세계}\n둘째 줄")
+    #expect(added.cueID != nil)
+    let cueID = added.cueID!
+
+    let split = EditTimelineEngine.splitCue(in: added.project, trackID: track.id, cueID: cueID, at: 7)
+    #expect(split.project.subtitleTracks[0].cues.count == 2)
+    #expect(split.project.subtitleTracks[0].cues[0].text == "안녕 {세계}")
+    #expect(split.project.subtitleTracks[0].cues[1].text == "둘째 줄")
+
+    let shifted = EditTimelineEngine.shiftTrackCues(in: split.project, trackID: track.id, by: 0.5)
+    #expect(abs(shifted.subtitleTracks[0].cues[0].startTime - 5.5) < 0.001)
+    let active = EditTimelineEngine.activeCues(in: shifted.subtitleTracks, at: 6.0)
+    #expect(active.count == 1)
+    #expect(active[0].cue.text == "안녕 {세계}")
+
+    let merged = EditTimelineEngine.mergeCueWithNext(in: shifted, trackID: track.id, cueID: cueID)
+    #expect(merged.subtitleTracks[0].cues.count == 1)
+    #expect(abs(merged.subtitleTracks[0].cues[0].endTime - 9.5) < 0.001)
+
+    let ass = ASSSubtitleExporter.ass(tracks: merged.subtitleTracks, playResX: 1920, playResY: 1080)
+    #expect(ass.contains("[V4+ Styles]"))
+    #expect(ass.contains("&H0000CCFF")) // #FFCC00 -> BGR 00CCFF, alpha 00
+    #expect(ass.contains("안녕 \\{세계\\}"))
+    #expect(ass.contains("0:00:05.50,0:00:09.50"))
+
+    let srt = ASSSubtitleExporter.srt(tracks: merged.subtitleTracks)
+    #expect(srt.contains("00:00:05,500 --> 00:00:09,500"))
+    let vtt = ASSSubtitleExporter.webVTT(tracks: merged.subtitleTracks)
+    #expect(vtt.hasPrefix("WEBVTT"))
+}
+
+@Test func editTimelineEngineComputesShortFormCropAndBGMDuckingIntervals() throws {
+    // 1920x1080 -> 9:16 숏폼 크롭 (focusX = 0.5 중앙)
+    let centerCrop = EditTimelineEngine.cropGeometry(
+        sourceWidth: 1920,
+        sourceHeight: 1080,
+        aspectPreset: .shortForm9x16,
+        focusX: 0.5,
+        resolutionPreset: .p720
+    )
+    #expect(abs(centerCrop.cropWidth - 607.5) < 0.01)
+    #expect(abs(centerCrop.cropHeight - 1080) < 0.01)
+    #expect(abs(centerCrop.cropX - (1920 - 607.5) / 2) < 0.01)
+    #expect(centerCrop.outputWidth % 2 == 0)
+    #expect(centerCrop.outputHeight % 2 == 0)
+    #expect(centerCrop.outputHeight <= 1280)
+
+    // 왼쪽 정렬(focusX = 0) vs 오른쪽 정렬(focusX = 1)
+    let leftCrop = EditTimelineEngine.cropGeometry(sourceWidth: 1920, sourceHeight: 1080, aspectPreset: .shortForm9x16, focusX: 0.0)
+    let rightCrop = EditTimelineEngine.cropGeometry(sourceWidth: 1920, sourceHeight: 1080, aspectPreset: .shortForm9x16, focusX: 1.0)
+    #expect(abs(leftCrop.cropX) < 0.01)
+    #expect(abs(rightCrop.cropX - (1920 - 607.5)) < 0.01)
+
+    // 인접 자막 구간 병합을 통한 BGM 덕킹 구간 계산
+    let track = EditableSubtitleTrack(cues: [
+        EditableSubtitleCue(startTime: 2.0, endTime: 4.0, text: "첫 대사"),
+        EditableSubtitleCue(startTime: 4.2, endTime: 6.0, text: "이어지는 대사"),
+        EditableSubtitleCue(startTime: 12.0, endTime: 14.0, text: "뒤 대사")
+    ])
+    let intervals = EditTimelineEngine.bgmDuckingIntervals(tracks: [track], totalDuration: 20.0)
+    #expect(intervals.count == 2)
+    #expect(intervals[0].lowerBound < 2.0 && intervals[0].upperBound > 6.0)
+    #expect(intervals[1].lowerBound < 12.0 && intervals[1].upperBound > 14.0)
+
+    // BGM + 색감 + 숏폼 크롭 포함 프로젝트 JSON 라운드트립
+    let project = VideoEditProject(
+        title: "숏폼",
+        clips: [VideoClipSegment(sourcePath: "/tmp/a.mp4", sourceDuration: 20)],
+        subtitleTracks: [track],
+        bgmTrack: AudioBGMTrack(sourcePath: "/tmp/bgm.mp3", sourceDuration: 8, volume: 0.25, isLooping: true),
+        colorEffect: .vivid,
+        aspectPreset: .shortForm9x16,
+        cropFocusX: 0.35,
+        resolutionPreset: .p1080
+    )
+    #expect(project.hasActiveVideoFilters)
+    let data = try JSONEncoder().encode(project)
+    let restored = try JSONDecoder().decode(VideoEditProject.self, from: data)
+    #expect(restored == project)
+}

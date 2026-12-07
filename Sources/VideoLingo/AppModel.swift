@@ -53,10 +53,23 @@ enum VideoAppearancePreset: String, CaseIterable, Identifiable {
 enum PlayerWorkspaceMode: String, CaseIterable, Identifiable {
     case translation
     case viewing
+    case editing
 
     var id: Self { self }
-    var title: String { self == .translation ? "번역 모드" : "영상 감상 모드" }
-    var symbol: String { self == .translation ? "character.book.closed" : "play.rectangle.fill" }
+    var title: String {
+        switch self {
+        case .translation: "번역"
+        case .viewing: "감상"
+        case .editing: "편집"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .translation: "character.book.closed"
+        case .viewing: "play.rectangle.fill"
+        case .editing: "scissors"
+        }
+    }
 }
 
 /// AVPlayer transfers a retained, read-only frame to the OCR worker; no code mutates its bytes.
@@ -408,11 +421,20 @@ final class AppModel {
             if playerMode != .viewing && isViewingMultiView {
                 multiView.pauseAll()
             }
+            if playerMode == .editing {
+                player.pause()
+                isPlaying = false
+                editor.syncFromAppModel(self)
+            } else if oldValue == .editing {
+                editor.pause()
+            }
         }
     }
     /// 영상 감상 모드에서 1~8개 동시 재생 멀티 뷰를 활성화할지 여부입니다.
     var isViewingMultiView = false
     let multiView = ViewingMultiViewController()
+    /// 편집 모드(.editing)의 비파괴 타임라인·자막·내보내기 모델입니다.
+    let editor = VideoEditorModel()
     /// 단일 플레이어에서 FFmpeg 코덱/떨림 보정 호환 스트림이 활성화되었는지 여부입니다.
     private(set) var isUsingCompatibilityStream = false
     private(set) var compatibilityAssessment: VideoCompatibilityAssessment?
@@ -839,6 +861,7 @@ final class AppModel {
         appearanceTask?.cancel()
         videoOutput = nil
         player.replaceCurrentItem(with: nil)
+        editor.teardown()
         if snapshot.map({ activeStatuses.contains($0.status) }) != true {
             stopServiceMonitoring()
         }

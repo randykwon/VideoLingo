@@ -1,0 +1,518 @@
+import Foundation
+
+/// 영상 편집 프로젝트의 최상위 비파괴(Non-destructive) 데이터 모델입니다.
+/// 원본 영상은 변경하지 않고 클립 구간·자막 트랙·스타일·내보내기 설정을 JSON으로 저장합니다.
+public struct VideoEditProject: Codable, Sendable, Equatable, Identifiable {
+    public var id: UUID
+    public var title: String
+    public var clips: [VideoClipSegment]
+    public var subtitleTracks: [EditableSubtitleTrack]
+    public var bgmTrack: AudioBGMTrack?
+    public var colorEffect: VideoEditColorEffect
+    public var aspectPreset: VideoEditAspectPreset
+    /// 9:16 또는 1:1 크롭 시 가로 기준점 (0.0 왼쪽 ~ 0.5 중앙 ~ 1.0 오른쪽).
+    public var cropFocusX: Double
+    public var resolutionPreset: VideoEditResolutionPreset
+    public var exportOptions: VideoEditExportOptions
+    public var updatedAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        title: String = "새 편집 프로젝트",
+        clips: [VideoClipSegment] = [],
+        subtitleTracks: [EditableSubtitleTrack] = [],
+        bgmTrack: AudioBGMTrack? = nil,
+        colorEffect: VideoEditColorEffect = VideoEditColorEffect(),
+        aspectPreset: VideoEditAspectPreset = .original,
+        cropFocusX: Double = 0.5,
+        resolutionPreset: VideoEditResolutionPreset = .original,
+        exportOptions: VideoEditExportOptions = VideoEditExportOptions(),
+        updatedAt: Date = .now
+    ) {
+        self.id = id
+        self.title = title
+        self.clips = clips
+        self.subtitleTracks = subtitleTracks
+        self.bgmTrack = bgmTrack
+        self.colorEffect = colorEffect
+        self.aspectPreset = aspectPreset
+        self.cropFocusX = min(1, max(0, cropFocusX.isFinite ? cropFocusX : 0.5))
+        self.resolutionPreset = resolutionPreset
+        self.exportOptions = exportOptions
+        self.updatedAt = updatedAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, title, clips, subtitleTracks, bgmTrack, colorEffect, aspectPreset, cropFocusX, resolutionPreset, exportOptions, updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? "새 편집 프로젝트"
+        clips = try c.decodeIfPresent([VideoClipSegment].self, forKey: .clips) ?? []
+        subtitleTracks = try c.decodeIfPresent([EditableSubtitleTrack].self, forKey: .subtitleTracks) ?? []
+        bgmTrack = try c.decodeIfPresent(AudioBGMTrack.self, forKey: .bgmTrack)
+        colorEffect = try c.decodeIfPresent(VideoEditColorEffect.self, forKey: .colorEffect) ?? VideoEditColorEffect()
+        aspectPreset = try c.decodeIfPresent(VideoEditAspectPreset.self, forKey: .aspectPreset) ?? .original
+        let rawFocus = try c.decodeIfPresent(Double.self, forKey: .cropFocusX) ?? 0.5
+        cropFocusX = min(1, max(0, rawFocus.isFinite ? rawFocus : 0.5))
+        resolutionPreset = try c.decodeIfPresent(VideoEditResolutionPreset.self, forKey: .resolutionPreset) ?? .original
+        exportOptions = try c.decodeIfPresent(VideoEditExportOptions.self, forKey: .exportOptions) ?? VideoEditExportOptions()
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? .now
+    }
+
+    public var totalDuration: TimeInterval {
+        clips.reduce(0) { $0 + $1.effectiveDuration }
+    }
+
+    /// 현재 편집 프로젝트의 총 표시 자막 수입니다.
+    public var totalCueCount: Int {
+        subtitleTracks.reduce(0) { $0 + $1.cues.count }
+    }
+
+    /// 프레임 재인코딩이 필요한 영상 효과(크롭·해상도·색감)가 활성화되어 있는지 여부입니다.
+    public var hasActiveVideoFilters: Bool {
+        aspectPreset != .original
+            || resolutionPreset != .original
+            || (colorEffect.isEnabled && !colorEffect.isIdentity)
+    }
+}
+
+/// 편집 타임라인에 얹는 배경 음악(BGM) 또는 보조 오디오 트랙입니다.
+public struct AudioBGMTrack: Codable, Sendable, Equatable, Identifiable {
+    public var id: UUID
+    public var sourcePath: String
+    public var displayName: String
+    public var sourceDuration: TimeInterval
+    /// 타임라인 시작 시각(초).
+    public var timelineStart: TimeInterval
+    /// BGM 기본 음량 (0.0 ~ 1.5, 기본 0.30).
+    public var volume: Double
+    public var isMuted: Bool
+    /// 영상 끝까지 BGM을 자동 반복할지 여부.
+    public var isLooping: Bool
+    public var fadeInDuration: TimeInterval
+    public var fadeOutDuration: TimeInterval
+    /// 자막(대사) 구간에서 BGM 음량을 자동으로 낮추는 오디오 덕킹 여부.
+    public var duckDuringSubtitles: Bool
+    /// 덕킹 시 BGM 음량 배율 (0.15 ~ 0.85, 기본 0.35).
+    public var duckingFactor: Double
+
+    public init(
+        id: UUID = UUID(),
+        sourcePath: String,
+        displayName: String? = nil,
+        sourceDuration: TimeInterval,
+        timelineStart: TimeInterval = 0,
+        volume: Double = 0.30,
+        isMuted: Bool = false,
+        isLooping: Bool = true,
+        fadeInDuration: TimeInterval = 1.0,
+        fadeOutDuration: TimeInterval = 1.5,
+        duckDuringSubtitles: Bool = true,
+        duckingFactor: Double = 0.35
+    ) {
+        self.id = id
+        self.sourcePath = sourcePath
+        self.displayName = displayName ?? URL(fileURLWithPath: sourcePath).lastPathComponent
+        self.sourceDuration = max(0.2, sourceDuration.isFinite ? sourceDuration : 0.2)
+        self.timelineStart = max(0, timelineStart.isFinite ? timelineStart : 0)
+        self.volume = min(1.5, max(0, volume.isFinite ? volume : 0.30))
+        self.isMuted = isMuted
+        self.isLooping = isLooping
+        self.fadeInDuration = max(0, fadeInDuration.isFinite ? fadeInDuration : 1.0)
+        self.fadeOutDuration = max(0, fadeOutDuration.isFinite ? fadeOutDuration : 1.5)
+        self.duckDuringSubtitles = duckDuringSubtitles
+        self.duckingFactor = min(0.85, max(0.15, duckingFactor.isFinite ? duckingFactor : 0.35))
+    }
+
+    public var sourceURL: URL {
+        URL(fileURLWithPath: sourcePath)
+    }
+}
+
+/// 편집 프리뷰와 내보내기에 동일하게 적용되는 화면 색감·선명도 효과입니다.
+public struct VideoEditColorEffect: Codable, Sendable, Equatable {
+    public var isEnabled: Bool
+    public var brightness: Double
+    public var contrast: Double
+    public var saturation: Double
+    public var warmth: Double
+    public var sharpness: Double
+
+    public init(
+        isEnabled: Bool = true,
+        brightness: Double = 0,
+        contrast: Double = 1,
+        saturation: Double = 1,
+        warmth: Double = 0,
+        sharpness: Double = 0
+    ) {
+        self.isEnabled = isEnabled
+        self.brightness = min(0.3, max(-0.3, brightness.isFinite ? brightness : 0))
+        self.contrast = min(1.8, max(0.5, contrast.isFinite ? contrast : 1))
+        self.saturation = min(2.0, max(0.0, saturation.isFinite ? saturation : 1))
+        self.warmth = min(1.0, max(-1.0, warmth.isFinite ? warmth : 0))
+        self.sharpness = min(1.5, max(0.0, sharpness.isFinite ? sharpness : 0))
+    }
+
+    public var isIdentity: Bool {
+        abs(brightness) < 0.001
+            && abs(contrast - 1.0) < 0.001
+            && abs(saturation - 1.0) < 0.001
+            && abs(warmth) < 0.001
+            && abs(sharpness) < 0.001
+    }
+
+    public static let vivid = VideoEditColorEffect(contrast: 1.08, saturation: 1.18, sharpness: 0.25)
+    public static let warm = VideoEditColorEffect(contrast: 1.03, saturation: 1.06, warmth: 0.35)
+    public static let cinema = VideoEditColorEffect(brightness: -0.03, contrast: 1.16, saturation: 0.92, warmth: -0.15)
+    public static let monochrome = VideoEditColorEffect(contrast: 1.12, saturation: 0)
+}
+
+/// 출력 화면 비율 및 숏폼 크롭 프리셋입니다.
+public enum VideoEditAspectPreset: String, Codable, Sendable, CaseIterable, Identifiable {
+    case original
+    case landscape16x9
+    case shortForm9x16
+    case square1x1
+
+    public var id: Self { self }
+
+    public var title: String {
+        switch self {
+        case .original: "원본 비율"
+        case .landscape16x9: "16:9 가로"
+        case .shortForm9x16: "9:16 숏폼"
+        case .square1x1: "1:1 정사각형"
+        }
+    }
+
+    public var targetAspectRatio: Double? {
+        switch self {
+        case .original: nil
+        case .landscape16x9: 16.0 / 9.0
+        case .shortForm9x16: 9.0 / 16.0
+        case .square1x1: 1.0
+        }
+    }
+}
+
+/// 출력 해상도 상한 프리셋입니다.
+public enum VideoEditResolutionPreset: String, Codable, Sendable, CaseIterable, Identifiable {
+    case original
+    case p1080
+    case p720
+
+    public var id: Self { self }
+
+    public var title: String {
+        switch self {
+        case .original: "원본 해상도"
+        case .p1080: "1080p (웹 공유)"
+        case .p720: "720p (경량)"
+        }
+    }
+
+    /// 긴 변 기준 최대 픽셀 수(16:9 → 1920/1280, 9:16 → 1920/1280).
+    public var maxLongEdge: Int? {
+        switch self {
+        case .original: nil
+        case .p1080: 1920
+        case .p720: 1280
+        }
+    }
+}
+
+/// 화면 비율 크롭 및 리사이즈 결과 기하 정보입니다.
+public struct VideoCropGeometry: Sendable, Equatable {
+    public let cropX: Double
+    public let cropY: Double
+    public let cropWidth: Double
+    public let cropHeight: Double
+    public let outputWidth: Int
+    public let outputHeight: Int
+
+    public init(cropX: Double, cropY: Double, cropWidth: Double, cropHeight: Double, outputWidth: Int, outputHeight: Int) {
+        self.cropX = cropX
+        self.cropY = cropY
+        self.cropWidth = cropWidth
+        self.cropHeight = cropHeight
+        self.outputWidth = outputWidth
+        self.outputHeight = outputHeight
+    }
+}
+
+/// 타임라인에 배치된 개별 영상 클립 구간입니다.
+public struct VideoClipSegment: Codable, Sendable, Equatable, Identifiable, Hashable {
+    public var id: UUID
+    public var sourcePath: String
+    public var displayName: String
+    /// 원본 영상의 전체 길이(초). 트림 상한 검증에 사용합니다.
+    public var sourceDuration: TimeInterval
+    /// 원본 영상 기준 시작 시각(초).
+    public var sourceStart: TimeInterval
+    /// 원본 영상 기준 종료 시각(초).
+    public var sourceEnd: TimeInterval
+    /// 재생 배속 (0.25 ~ 4.0, 기본 1.0).
+    public var playbackRate: Double
+    /// 클립 오디오 볼륨 (0.0 ~ 2.0, 기본 1.0).
+    public var volume: Double
+    public var isMuted: Bool
+    /// 오디오 페이드 인/아웃 길이(초).
+    public var fadeInDuration: TimeInterval
+    public var fadeOutDuration: TimeInterval
+
+    public init(
+        id: UUID = UUID(),
+        sourcePath: String,
+        displayName: String? = nil,
+        sourceDuration: TimeInterval,
+        sourceStart: TimeInterval = 0,
+        sourceEnd: TimeInterval? = nil,
+        playbackRate: Double = 1.0,
+        volume: Double = 1.0,
+        isMuted: Bool = false,
+        fadeInDuration: TimeInterval = 0,
+        fadeOutDuration: TimeInterval = 0
+    ) {
+        let safeSourceDuration = max(0.1, sourceDuration.isFinite ? sourceDuration : 0.1)
+        let clampedStart = min(max(0, sourceStart.isFinite ? sourceStart : 0), max(0, safeSourceDuration - 0.1))
+        let rawEnd = sourceEnd ?? safeSourceDuration
+        let clampedEnd = min(safeSourceDuration, max(clampedStart + 0.1, rawEnd.isFinite ? rawEnd : safeSourceDuration))
+        self.id = id
+        self.sourcePath = sourcePath
+        self.displayName = displayName ?? URL(fileURLWithPath: sourcePath).lastPathComponent
+        self.sourceDuration = safeSourceDuration
+        self.sourceStart = clampedStart
+        self.sourceEnd = clampedEnd
+        self.playbackRate = min(4.0, max(0.25, playbackRate.isFinite ? playbackRate : 1.0))
+        self.volume = min(2.0, max(0.0, volume.isFinite ? volume : 1.0))
+        self.isMuted = isMuted
+        self.fadeInDuration = max(0, fadeInDuration.isFinite ? fadeInDuration : 0)
+        self.fadeOutDuration = max(0, fadeOutDuration.isFinite ? fadeOutDuration : 0)
+    }
+
+    public var sourceURL: URL {
+        URL(fileURLWithPath: sourcePath)
+    }
+
+    /// 원본 기준 구간 길이(초).
+    public var trimmedSourceDuration: TimeInterval {
+        max(0.05, sourceEnd - sourceStart)
+    }
+
+    /// 배속이 반영된 타임라인 상의 실제 재생 길이(초).
+    public var effectiveDuration: TimeInterval {
+        trimmedSourceDuration / max(0.25, playbackRate)
+    }
+}
+
+/// 편집 가능한 자막 트랙(번역 자막, 원문 자막, 사용자 추가 캡션 등)입니다.
+public struct EditableSubtitleTrack: Codable, Sendable, Equatable, Identifiable {
+    public var id: UUID
+    public var name: String
+    public var language: String
+    public var isVisible: Bool
+    public var style: SubtitleRenderStyle
+    public var cues: [EditableSubtitleCue]
+
+    public init(
+        id: UUID = UUID(),
+        name: String = "자막 트랙 1",
+        language: String = "ko",
+        isVisible: Bool = true,
+        style: SubtitleRenderStyle = SubtitleRenderStyle(),
+        cues: [EditableSubtitleCue] = []
+    ) {
+        self.id = id
+        self.name = name
+        self.language = language
+        self.isVisible = isVisible
+        self.style = style
+        self.cues = cues.sorted { lhs, rhs in
+            if lhs.startTime != rhs.startTime { return lhs.startTime < rhs.startTime }
+            return lhs.endTime < rhs.endTime
+        }
+    }
+}
+
+/// 타임라인 상의 개별 자막 항목입니다.
+public struct EditableSubtitleCue: Codable, Sendable, Equatable, Identifiable, Hashable {
+    public var id: UUID
+    public var startTime: TimeInterval
+    public var endTime: TimeInterval
+    public var text: String
+    public var speaker: String?
+
+    public init(
+        id: UUID = UUID(),
+        startTime: TimeInterval,
+        endTime: TimeInterval,
+        text: String,
+        speaker: String? = nil
+    ) {
+        let safeStart = max(0, startTime.isFinite ? startTime : 0)
+        let safeEnd = max(safeStart + 0.1, endTime.isFinite ? endTime : safeStart + 2.0)
+        self.id = id
+        self.startTime = safeStart
+        self.endTime = safeEnd
+        self.text = text
+        self.speaker = speaker
+    }
+
+    public var duration: TimeInterval {
+        max(0.1, endTime - startTime)
+    }
+}
+
+/// 프리뷰 오버레이와 번인/ASS 내보내기에 공통으로 사용하는 자막 렌더링 스타일입니다.
+public struct SubtitleRenderStyle: Codable, Sendable, Equatable, Hashable {
+    public var fontName: String
+    /// 기준 1080p 화면 대비 논리 폰트 크기(pt, 12~64).
+    public var fontSize: Double
+    public var isBold: Bool
+    public var isItalic: Bool
+    /// "#RRGGBB" 형식의 글자 색상.
+    public var textColorHex: String
+    /// "#RRGGBB" 형식의 외곽선 색상.
+    public var outlineColorHex: String
+    public var outlineWidth: Double
+    /// "#RRGGBB" 형식의 배경 박스 색상.
+    public var backgroundColorHex: String
+    /// 배경 박스 불투명도 (0.0 ~ 1.0).
+    public var backgroundOpacity: Double
+    /// 세로 위치 (0.08 상단 ~ 0.94 하단, 기본 0.88).
+    public var positionY: Double
+
+    public init(
+        fontName: String = "Apple SD Gothic Neo",
+        fontSize: Double = 24,
+        isBold: Bool = true,
+        isItalic: Bool = false,
+        textColorHex: String = "#FFFFFF",
+        outlineColorHex: String = "#000000",
+        outlineWidth: Double = 1.5,
+        backgroundColorHex: String = "#000000",
+        backgroundOpacity: Double = 0.55,
+        positionY: Double = 0.88
+    ) {
+        self.fontName = fontName
+        self.fontSize = min(64, max(12, fontSize.isFinite ? fontSize : 24))
+        self.isBold = isBold
+        self.isItalic = isItalic
+        self.textColorHex = textColorHex
+        self.outlineColorHex = outlineColorHex
+        self.outlineWidth = min(6, max(0, outlineWidth.isFinite ? outlineWidth : 1.5))
+        self.backgroundColorHex = backgroundColorHex
+        self.backgroundOpacity = min(1, max(0, backgroundOpacity.isFinite ? backgroundOpacity : 0.55))
+        self.positionY = min(0.95, max(0.08, positionY.isFinite ? positionY : 0.88))
+    }
+
+    /// 원문 보조 자막용 기본 스타일입니다.
+    public static var secondaryOriginal: SubtitleRenderStyle {
+        SubtitleRenderStyle(
+            fontSize: 18,
+            isBold: false,
+            isItalic: true,
+            textColorHex: "#E5E5EA",
+            outlineWidth: 1.0,
+            backgroundOpacity: 0.45,
+            positionY: 0.93
+        )
+    }
+
+    public static func parseHexRGB(_ hex: String) -> (r: UInt8, g: UInt8, b: UInt8) {
+        let cleaned = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "#", with: "")
+        guard cleaned.count == 6, let value = UInt32(cleaned, radix: 16) else {
+            return (255, 255, 255)
+        }
+        let r = UInt8((value >> 16) & 0xFF)
+        let g = UInt8((value >> 8) & 0xFF)
+        let b = UInt8(value & 0xFF)
+        return (r, g, b)
+    }
+}
+
+public enum VideoEditExportMode: String, Codable, Sendable, CaseIterable, Identifiable {
+    /// 자막을 영상 프레임에 영구 합성(하드섭)하여 MP4로 내보냅니다.
+    case burnInMP4
+    /// 플레이어에서 켜고 끌 수 있는 소프트 자막 트랙(mov_text) + SRT와 함께 MP4로 내보냅니다.
+    case softSubtitleMP4
+    /// 필터/재인코딩 없이 빠른 무손실 컷·병합 MP4로 내보냅니다(단일/동일 코덱 클립).
+    case losslessCopyMP4
+    /// 편집한 자막 트랙만 SRT / WebVTT / ASS 파일로 내보냅니다.
+    case subtitleOnly
+
+    public var id: Self { self }
+
+    public var title: String {
+        switch self {
+        case .burnInMP4: "자막 입힌 MP4 (하드섭)"
+        case .softSubtitleMP4: "소프트 자막 MP4 (켜기/끄기)"
+        case .losslessCopyMP4: "빠른 무손실 컷 MP4"
+        case .subtitleOnly: "자막 파일만 내보내기"
+        }
+    }
+}
+
+public enum VideoEditCodec: String, Codable, Sendable, CaseIterable, Identifiable {
+    case h264
+    case hevc
+
+    public var id: Self { self }
+
+    public var title: String {
+        switch self {
+        case .h264: "H.264 (호환성 우선)"
+        case .hevc: "HEVC / H.265 (고효율)"
+        }
+    }
+}
+
+public enum VideoEditSubtitleFileFormat: String, Codable, Sendable, CaseIterable, Identifiable {
+    case srt
+    case vtt
+    case ass
+
+    public var id: Self { self }
+
+    public var fileExtension: String { rawValue }
+    public var title: String { rawValue.uppercased() }
+}
+
+public struct VideoEditExportOptions: Codable, Sendable, Equatable {
+    public var mode: VideoEditExportMode
+    public var codec: VideoEditCodec
+    public var subtitleFileFormat: VideoEditSubtitleFileFormat
+    public var alsoSaveSRTSidecar: Bool
+
+    public init(
+        mode: VideoEditExportMode = .burnInMP4,
+        codec: VideoEditCodec = .h264,
+        subtitleFileFormat: VideoEditSubtitleFileFormat = .srt,
+        alsoSaveSRTSidecar: Bool = true
+    ) {
+        self.mode = mode
+        self.codec = codec
+        self.subtitleFileFormat = subtitleFileFormat
+        self.alsoSaveSRTSidecar = alsoSaveSRTSidecar
+    }
+}
+
+/// 타임라인 상의 클립 배치 구간 정보입니다.
+public struct TimelineClipPlacement: Sendable, Equatable {
+    public let clipIndex: Int
+    public let clip: VideoClipSegment
+    public let timelineStart: TimeInterval
+    public let timelineEnd: TimeInterval
+
+    public init(clipIndex: Int, clip: VideoClipSegment, timelineStart: TimeInterval, timelineEnd: TimeInterval) {
+        self.clipIndex = clipIndex
+        self.clip = clip
+        self.timelineStart = timelineStart
+        self.timelineEnd = timelineEnd
+    }
+}

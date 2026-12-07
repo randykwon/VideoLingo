@@ -1,0 +1,1805 @@
+import AppKit
+import AVFoundation
+import SwiftUI
+import VideoLingoCore
+
+// MARK: - 편집 모드 왼쪽 사이드바
+
+struct EditorSidebarView: View {
+    @Environment(AppModel.self) private var model
+    @State private var sidebarTab: SidebarTab = .subtitles
+    @State private var cueSearchText = ""
+
+    private enum SidebarTab: String, CaseIterable, Identifiable {
+        case subtitles = "자막"
+        case clips = "클립"
+        var id: Self { self }
+    }
+
+    private var editor: VideoEditorModel { model.editor }
+
+    var body: some View {
+        @Bindable var model = model
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 10) {
+                Picker("플레이어 모드", selection: $model.playerMode) {
+                    ForEach(PlayerWorkspaceMode.allCases) { mode in
+                        Label(mode.title, systemImage: mode.symbol).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+
+                Picker("편집 사이드바", selection: $sidebarTab) {
+                    ForEach(SidebarTab.allCases) { tab in
+                        Text(tab.rawValue).tag(tab)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }
+            .padding(12)
+
+            Divider()
+
+            if sidebarTab == .subtitles {
+                subtitlesSidebarContent
+            } else {
+                clipsSidebarContent
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onAppear {
+            editor.syncFromAppModel(model)
+        }
+    }
+
+    private var subtitlesSidebarContent: some View {
+        let tracks = editor.project.subtitleTracks
+        let activeTrack = editor.selectedTrack
+        let filteredCues: [EditableSubtitleCue] = {
+            guard let track = activeTrack else { return [] }
+            guard !cueSearchText.isEmpty else { return track.cues }
+            return track.cues.filter { $0.text.localizedCaseInsensitiveContains(cueSearchText) }
+        }()
+
+        return VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Picker("트랙", selection: Binding(
+                        get: { editor.selectedTrack?.id ?? UUID() },
+                        set: { newID in
+                            editor.selectedTrackID = newID
+                            editor.selectedCueID = nil
+                        }
+                    )) {
+                        ForEach(tracks) { track in
+                            Text("\(track.name) (\(track.cues.count))").tag(track.id)
+                        }
+                    }
+                    .labelsHidden()
+
+                    Button("트랙 추가", systemImage: "plus") {
+                        editor.addSubtitleTrack()
+                    }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("새 자막 트랙 추가")
+                }
+
+                HStack(spacing: 6) {
+                    Button("자막 추가", systemImage: "plus.bubble") {
+                        editor.addCueAtPlayhead()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .help("현재 재생 위치에 새 자막 추가")
+
+                    Menu("가져오기", systemImage: "square.and.arrow.down") {
+                        Button("번역 모드 AI 자막 불러오기", systemImage: "sparkles") {
+                            editor.importSubtitlesFromAppModel(model)
+                        }
+                        Button("외부 SRT / VTT 파일 불러오기…", systemImage: "doc.text") {
+                            editor.importSubtitleFileWithPanel()
+                        }
+                    }
+                    .controlSize(.small)
+                }
+
+                // 일괄 싱크 보정
+                if activeTrack != nil {
+                    HStack(spacing: 4) {
+                        Text("싱크")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("-0.5s") { editor.shiftSelectedTrack(by: -0.5) }
+                        Button("-0.1s") { editor.shiftSelectedTrack(by: -0.1) }
+                        Button("+0.1s") { editor.shiftSelectedTrack(by: 0.1) }
+                        Button("+0.5s") { editor.shiftSelectedTrack(by: 0.5) }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .help("선택한 자막 트랙의 모든 자막 시간을 일괄 이동")
+                }
+
+                TextField("자막 검색", text: $cueSearchText)
+                    .textFieldStyle(.roundedBorder)
+                    .controlSize(.small)
+            }
+            .padding(12)
+
+            Divider()
+
+            if filteredCues.isEmpty {
+                ContentUnavailableView {
+                    Label(cueSearchText.isEmpty ? "자막이 없습니다" : "검색 결과 없음", systemImage: "captions.bubble")
+                } description: {
+                    Text(cueSearchText.isEmpty ? "위 '자막 추가' 버튼으로 직접 입력하거나 AI/SRT 자막을 불러오세요." : "다른 검색어를 입력해 보세요.")
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List(filteredCues, selection: Binding(
+                    get: { editor.selectedCueID },
+                    set: { newID in
+                        editor.selectedCueID = newID
+                        if let cue = filteredCues.first(where: { $0.id == newID }) {
+                            editor.seek(to: cue.startTime)
+                        }
+                    }
+                )) { cue in
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack {
+                            Text("\(VideoEditorModel.formatTimestamp(cue.startTime)) – \(VideoEditorModel.formatTimestamp(cue.endTime))")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Text(String(format: "%.1fs", cue.duration))
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.tertiary)
+                        }
+                        Text(cue.text.isEmpty ? "(빈 자막)" : cue.text)
+                            .font(.callout)
+                            .lineLimit(2)
+                    }
+                    .padding(.vertical, 2)
+                    .tag(cue.id)
+                    .contextMenu {
+                        Button("이 위치로 이동", systemImage: "play") {
+                            editor.selectedCueID = cue.id
+                            editor.seek(to: cue.startTime)
+                        }
+                        Button("분할", systemImage: "scissors") {
+                            editor.selectedCueID = cue.id
+                            editor.splitSelectedCue()
+                        }
+                        Button("다음 자막과 병합", systemImage: "arrow.triangle.merge") {
+                            editor.selectedCueID = cue.id
+                            editor.mergeSelectedCueWithNext()
+                        }
+                        Divider()
+                        Button("삭제", systemImage: "trash", role: .destructive) {
+                            editor.selectedCueID = cue.id
+                            editor.deleteSelectedCue()
+                        }
+                    }
+                }
+                .listStyle(.inset)
+            }
+        }
+    }
+
+    private var clipsSidebarContent: some View {
+        let placements = editor.clipPlacements
+        return VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Button("클립 추가…", systemImage: "plus.rectangle.on.rectangle") {
+                        editor.addClipsWithPanel()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+
+                    if let mediaURL = model.mediaURL {
+                        Button("현재 영상 불러오기", systemImage: "arrow.clockwise") {
+                            editor.syncFromAppModel(model, forceReload: true)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .help("'\(mediaURL.lastPathComponent)'로 편집 프로젝트 초기화")
+                    }
+                }
+                Text("클립 \(placements.count)개 · 전체 \(VideoEditorModel.formatTimestamp(editor.duration))")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            .padding(12)
+
+            Divider()
+
+            if placements.isEmpty {
+                ContentUnavailableView {
+                    Label("편집할 클립이 없습니다", systemImage: "film.stack")
+                } description: {
+                    Text("영상을 열거나 '클립 추가…'로 타임라인에 추가하세요.")
+                } actions: {
+                    Button("영상 클립 추가…") { editor.addClipsWithPanel() }
+                        .buttonStyle(.borderedProminent)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List(placements, id: \.clip.id, selection: Binding(
+                    get: { editor.selectedClipID },
+                    set: { newID in
+                        editor.selectedClipID = newID
+                        if let p = placements.first(where: { $0.clip.id == newID }) {
+                            editor.seek(to: p.timelineStart)
+                        }
+                    }
+                )) { placement in
+                    HStack(spacing: 8) {
+                        Text("#\(placement.clipIndex + 1)")
+                            .font(.caption2.weight(.bold).monospacedDigit())
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(Color.accentColor.opacity(0.18), in: Capsule())
+                            .foregroundStyle(Color.accentColor)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(placement.clip.displayName)
+                                .font(.callout)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            HStack(spacing: 6) {
+                                Text("\(VideoEditorModel.formatTimestamp(placement.clip.sourceStart))–\(VideoEditorModel.formatTimestamp(placement.clip.sourceEnd))")
+                                if abs(placement.clip.playbackRate - 1.0) > 0.01 {
+                                    Text(String(format: "%.2g×", placement.clip.playbackRate))
+                                        .foregroundStyle(Color.accentColor)
+                                }
+                                if placement.clip.isMuted {
+                                    Image(systemName: "speaker.slash.fill")
+                                        .foregroundStyle(.orange)
+                                }
+                            }
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Text(String(format: "%.1fs", placement.clip.effectiveDuration))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 2)
+                    .tag(placement.clip.id)
+                    .contextMenu {
+                        Button("위로 이동", systemImage: "arrow.up") {
+                            editor.moveClip(id: placement.clip.id, by: -1)
+                        }
+                        .disabled(placement.clipIndex == 0)
+                        Button("아래로 이동", systemImage: "arrow.down") {
+                            editor.moveClip(id: placement.clip.id, by: 1)
+                        }
+                        .disabled(placement.clipIndex >= placements.count - 1)
+                        Divider()
+                        Button("삭제", systemImage: "trash", role: .destructive) {
+                            editor.deleteClip(id: placement.clip.id)
+                        }
+                        .disabled(placements.count <= 1)
+                    }
+                }
+                .listStyle(.inset)
+            }
+        }
+    }
+}
+
+// MARK: - 편집 모드 메인 작업 공간
+
+struct VideoEditorWorkspaceView: View {
+    @Environment(AppModel.self) private var model
+    @State private var inspectorTab: InspectorTab = .subtitle
+
+    enum InspectorTab: String, CaseIterable, Identifiable {
+        case subtitle = "자막"
+        case clip = "클립"
+        case effects = "효과·BGM"
+        case style = "스타일"
+        case export = "내보내기"
+        var id: Self { self }
+    }
+
+    private var editor: VideoEditorModel { model.editor }
+
+    var body: some View {
+        @Bindable var editor = editor
+        VStack(spacing: 0) {
+            editorTopToolbar
+            Divider()
+
+            if editor.project.clips.isEmpty {
+                emptyEditorState
+            } else {
+                VSplitView {
+                    HStack(spacing: 0) {
+                        editorPreviewArea
+                        Divider()
+                        EditorInspectorPane(editor: editor, appModel: model, selectedTab: $inspectorTab)
+                            .frame(width: 300)
+                    }
+                    .frame(minHeight: 280)
+
+                    EditorTimelineView(editor: editor, onSelectCue: {
+                        inspectorTab = .subtitle
+                    }, onSelectClip: {
+                        inspectorTab = .clip
+                    }, onSelectBGM: {
+                        inspectorTab = .effects
+                    })
+                    .frame(minHeight: 190, idealHeight: 230, maxHeight: 340)
+                }
+            }
+        }
+        .onAppear {
+            editor.syncFromAppModel(model)
+        }
+        .onChange(of: model.mediaURL) { _, _ in
+            if model.playerMode == .editing {
+                editor.syncFromAppModel(model)
+            }
+        }
+        .alert("편집 오류", isPresented: Binding(
+            get: { editor.errorMessage != nil },
+            set: { if !$0 { editor.errorMessage = nil } }
+        )) {
+            Button("확인", role: .cancel) { editor.errorMessage = nil }
+        } message: {
+            Text(editor.errorMessage ?? "")
+        }
+    }
+
+    private var editorTopToolbar: some View {
+        @Bindable var editor = editor
+        return HStack(spacing: 8) {
+            Label("편집 모드", systemImage: "scissors")
+                .font(.headline)
+
+            Divider().frame(height: 18)
+
+            Group {
+                Button("클립 추가", systemImage: "plus.rectangle.on.rectangle") {
+                    editor.addClipsWithPanel()
+                }
+                .help("타임라인 끝에 새 영상 클립 추가")
+
+                Button("분할", systemImage: "scissors") {
+                    editor.splitAtPlayhead()
+                }
+                .keyboardShortcut("b", modifiers: .command)
+                .disabled(editor.project.clips.isEmpty)
+                .help("현재 재생 위치에서 클립 분할 (⌘B)")
+
+                Button("앞 자르기", systemImage: "arrow.right.to.line") {
+                    editor.trimStartToPlayhead()
+                }
+                .disabled(editor.project.clips.isEmpty)
+                .help("현재 위치 이전 구간을 트림해 제거")
+
+                Button("뒤 자르기", systemImage: "arrow.left.to.line") {
+                    editor.trimEndToPlayhead()
+                }
+                .disabled(editor.project.clips.isEmpty)
+                .help("현재 위치 이후 구간을 트림해 제거")
+
+                Button("자막 추가", systemImage: "plus.bubble") {
+                    editor.addCueAtPlayhead()
+                    inspectorTab = .subtitle
+                }
+                .keyboardShortcut("t", modifiers: [.command, .shift])
+                .help("현재 재생 위치에 자막 추가 (⌘⇧T)")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+
+            Divider().frame(height: 18)
+
+            HStack(spacing: 4) {
+                Button("실행 취소", systemImage: "arrow.uturn.backward") {
+                    editor.undo()
+                }
+                .labelStyle(.iconOnly)
+                .keyboardShortcut("z", modifiers: .command)
+                .disabled(!editor.canUndo)
+                .help("실행 취소 (⌘Z)")
+
+                Button("다시 실행", systemImage: "arrow.uturn.forward") {
+                    editor.redo()
+                }
+                .labelStyle(.iconOnly)
+                .keyboardShortcut("z", modifiers: [.command, .shift])
+                .disabled(!editor.canRedo)
+                .help("다시 실행 (⇧⌘Z)")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+
+            Toggle("자막 연동", isOn: $editor.rippleSubtitles)
+                .toggleStyle(.checkbox)
+                .font(.caption)
+                .help("켜면 클립을 트림·삭제할 때 뒤쪽 자막 타임코드도 자동으로 함께 당겨집니다")
+
+            Spacer(minLength: 8)
+
+            if !editor.statusMessage.isEmpty && !editor.isExporting {
+                Text(editor.statusMessage)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            if editor.isExporting {
+                HStack(spacing: 8) {
+                    ProgressView(value: editor.exportProgress)
+                        .frame(width: 90)
+                    Text("\(Int((editor.exportProgress * 100).rounded()))%")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    Button("취소", role: .cancel) {
+                        editor.cancelExport()
+                    }
+                    .controlSize(.small)
+                }
+            } else {
+                Button("내보내기…", systemImage: "square.and.arrow.up") {
+                    inspectorTab = .export
+                    editor.exportWithSavePanel()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(editor.project.clips.isEmpty && editor.project.exportOptions.mode != .subtitleOnly)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(.bar)
+    }
+
+    private var editorPreviewArea: some View {
+        VStack(spacing: 0) {
+            ZStack {
+                Color.black
+                PlayerVideoSurface(player: editor.player)
+                EditorSubtitlePreviewOverlay(editor: editor)
+                if editor.isBuildingPreview {
+                    ProgressView("프리뷰 준비 중…")
+                        .padding(12)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onTapGesture(count: 2) {
+                editor.togglePlayback()
+            }
+
+            Divider()
+            EditorTransportBar(editor: editor)
+        }
+    }
+
+    private var emptyEditorState: some View {
+        ContentUnavailableView {
+            Label("편집할 영상을 선택하세요", systemImage: "scissors")
+        } description: {
+            Text("영상을 열거나 클립을 추가하면 컷 편집·병합·자막 추가와 하드섭 MP4 내보내기를 바로 진행할 수 있습니다.")
+        } actions: {
+            HStack(spacing: 10) {
+                Button("영상 클립 추가…") {
+                    editor.addClipsWithPanel()
+                }
+                .buttonStyle(.borderedProminent)
+                if model.mediaURL != nil {
+                    Button("현재 플레이어 영상 불러오기") {
+                        editor.syncFromAppModel(model, forceReload: true)
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+// MARK: - 격리된 실시간 자막 프리뷰 & 트랜스포트 바 (20Hz 틱 격리)
+
+private struct EditorSubtitlePreviewOverlay: View {
+    let editor: VideoEditorModel
+
+    var body: some View {
+        let active = editor.activeCuesAtPlayhead
+        if !active.isEmpty {
+            GeometryReader { geo in
+                let scaleFactor = geo.size.height / 540.0
+                ZStack {
+                    ForEach(Array(active.enumerated()), id: \.element.cue.id) { idx, entry in
+                        let style = entry.track.style
+                        let rgb = SubtitleRenderStyle.parseHexRGB(style.textColorHex)
+                        let fgColor = Color(.sRGB, red: Double(rgb.r) / 255, green: Double(rgb.g) / 255, blue: Double(rgb.b) / 255)
+                        let bgRGB = SubtitleRenderStyle.parseHexRGB(style.backgroundColorHex)
+                        let bgColor = Color(.sRGB, red: Double(bgRGB.r) / 255, green: Double(bgRGB.g) / 255, blue: Double(bgRGB.b) / 255)
+                        let fontSize = max(11, CGFloat(style.fontSize) * scaleFactor)
+                        let font: Font = {
+                            let base = Font.custom(style.fontName, size: fontSize)
+                            let weighted = style.isBold ? base.weight(.semibold) : base.weight(.medium)
+                            return style.isItalic ? weighted.italic() : weighted
+                        }()
+                        let yOffset = CGFloat(idx) * (fontSize * 1.9)
+                        let yPos = min(geo.size.height - 20, max(20, geo.size.height * CGFloat(style.positionY) - yOffset))
+
+                        Text(entry.cue.text)
+                            .font(font)
+                            .foregroundStyle(fgColor)
+                            .multilineTextAlignment(.center)
+                            .shadow(color: .black.opacity(0.85), radius: max(1.5, CGFloat(style.outlineWidth)))
+                            .padding(.horizontal, max(10, fontSize * 0.55))
+                            .padding(.vertical, max(4, fontSize * 0.25))
+                            .background(
+                                bgColor.opacity(style.backgroundOpacity),
+                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            )
+                            .frame(maxWidth: max(120, geo.size.width * 0.88))
+                            .position(x: geo.size.width / 2, y: yPos)
+                            .allowsHitTesting(false)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct EditorTransportBar: View {
+    let editor: VideoEditorModel
+    @State private var scrubbingTime: TimeInterval?
+
+    var body: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 4) {
+                Button("이전 프레임", systemImage: "backward.frame.fill") {
+                    editor.stepFrame(forward: false)
+                }
+                .labelStyle(.iconOnly)
+                .help("1프레임 뒤로")
+
+                Button("5초 뒤로", systemImage: "gobackward.5") {
+                    editor.seek(to: editor.currentTime - 5)
+                }
+                .labelStyle(.iconOnly)
+
+                Button(editor.isPlaying ? "일시 정지" : "재생", systemImage: editor.isPlaying ? "pause.fill" : "play.fill") {
+                    editor.togglePlayback()
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.space, modifiers: [])
+
+                Button("5초 앞으로", systemImage: "goforward.5") {
+                    editor.seek(to: editor.currentTime + 5)
+                }
+                .labelStyle(.iconOnly)
+
+                Button("다음 프레임", systemImage: "forward.frame.fill") {
+                    editor.stepFrame(forward: true)
+                }
+                .labelStyle(.iconOnly)
+                .help("1프레임 앞으로")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+
+            Text(VideoEditorModel.formatTimestamp(scrubbingTime ?? editor.currentTime))
+                .font(.caption.monospacedDigit())
+                .frame(width: 64, alignment: .trailing)
+
+            Slider(
+                value: Binding(
+                    get: { min(scrubbingTime ?? editor.currentTime, max(editor.duration, 0.1)) },
+                    set: { scrubbingTime = $0 }
+                ),
+                in: 0...max(editor.duration, 0.1),
+                onEditingChanged: { editing in
+                    if !editing, let target = scrubbingTime {
+                        editor.seek(to: target)
+                        scrubbingTime = nil
+                    }
+                }
+            )
+            .controlSize(.small)
+            .disabled(editor.duration <= 0)
+
+            Text(VideoEditorModel.formatTimestamp(editor.duration))
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .frame(width: 64, alignment: .leading)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(.bar)
+    }
+}
+
+// MARK: - 오른쪽 인스펙터 (자막 · 클립 · 스타일 · 내보내기)
+
+private struct EditorInspectorPane: View {
+    let editor: VideoEditorModel
+    let appModel: AppModel
+    @Binding var selectedTab: VideoEditorWorkspaceView.InspectorTab
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Picker("인스펙터", selection: $selectedTab) {
+                ForEach(VideoEditorWorkspaceView.InspectorTab.allCases) { tab in
+                    Text(tab.rawValue).tag(tab)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .padding(10)
+
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    switch selectedTab {
+                    case .subtitle:
+                        subtitleInspector
+                    case .clip:
+                        clipInspector
+                    case .effects:
+                        effectsAndBGMInspector
+                    case .style:
+                        styleInspector
+                    case .export:
+                        exportInspector
+                    }
+                }
+                .padding(12)
+            }
+        }
+        .background(Color(nsColor: .controlBackgroundColor))
+    }
+
+    @ViewBuilder
+    private var subtitleInspector: some View {
+        if let track = editor.selectedTrack, let cue = editor.selectedCue {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Label("자막 편집", systemImage: "captions.bubble")
+                        .font(.headline)
+                    Spacer()
+                    Button("삭제", systemImage: "trash", role: .destructive) {
+                        editor.deleteSelectedCue()
+                    }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .help("선택한 자막 삭제")
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("자막 내용")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    TextEditor(text: Binding(
+                        get: { cue.text },
+                        set: { editor.updateCue(trackID: track.id, cueID: cue.id, text: $0, recordUndo: false) }
+                    ))
+                    .font(.body)
+                    .frame(height: 86)
+                    .padding(4)
+                    .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.separator))
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    timeAdjustRow(
+                        label: "시작",
+                        value: cue.startTime,
+                        onAdjust: { delta in
+                            let next = max(0, min(cue.endTime - EditTimelineEngine.minimumCueDuration, cue.startTime + delta))
+                            editor.updateCue(trackID: track.id, cueID: cue.id, startTime: next)
+                        },
+                        onSetToPlayhead: {
+                            let next = min(cue.endTime - EditTimelineEngine.minimumCueDuration, editor.currentTime)
+                            editor.updateCue(trackID: track.id, cueID: cue.id, startTime: max(0, next))
+                        }
+                    )
+                    timeAdjustRow(
+                        label: "종료",
+                        value: cue.endTime,
+                        onAdjust: { delta in
+                            let next = max(cue.startTime + EditTimelineEngine.minimumCueDuration, cue.endTime + delta)
+                            editor.updateCue(trackID: track.id, cueID: cue.id, endTime: next)
+                        },
+                        onSetToPlayhead: {
+                            let next = max(cue.startTime + EditTimelineEngine.minimumCueDuration, editor.currentTime)
+                            editor.updateCue(trackID: track.id, cueID: cue.id, endTime: next)
+                        }
+                    )
+                    Text("표시 길이: \(String(format: "%.2f초", cue.duration))")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+
+                Divider()
+
+                HStack(spacing: 8) {
+                    Button("분할", systemImage: "scissors") {
+                        editor.splitSelectedCue()
+                    }
+                    Button("다음과 병합", systemImage: "arrow.triangle.merge") {
+                        editor.mergeSelectedCueWithNext()
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        } else {
+            ContentUnavailableView {
+                Label("자막을 선택하세요", systemImage: "captions.bubble")
+            } description: {
+                Text("타임라인이나 왼쪽 목록에서 자막을 클릭하거나 현재 위치에 새 자막을 추가하세요.")
+            } actions: {
+                Button("현재 위치에 자막 추가") {
+                    editor.addCueAtPlayhead()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
+        }
+    }
+
+    private func timeAdjustRow(
+        label: String,
+        value: TimeInterval,
+        onAdjust: @escaping (TimeInterval) -> Void,
+        onSetToPlayhead: @escaping () -> Void
+    ) -> some View {
+        HStack(spacing: 4) {
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(width: 28, alignment: .leading)
+            Text(VideoEditorModel.formatTimestamp(value))
+                .font(.caption.monospacedDigit())
+                .frame(width: 56, alignment: .leading)
+            Button("-0.1") { onAdjust(-0.1) }
+            Button("+0.1") { onAdjust(0.1) }
+            Button("현재") { onSetToPlayhead() }
+                .help("현재 플레이헤드 시각으로 맞춤")
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.mini)
+    }
+
+    @ViewBuilder
+    private var clipInspector: some View {
+        if let clip = editor.selectedClip,
+           let placement = editor.clipPlacements.first(where: { $0.clip.id == clip.id }) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Label("클립 #\(placement.clipIndex + 1)", systemImage: "film")
+                        .font(.headline)
+                    Spacer()
+                    Button("삭제", systemImage: "trash", role: .destructive) {
+                        editor.deleteClip(id: clip.id)
+                    }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .disabled(editor.project.clips.count <= 1)
+                }
+
+                Text(clip.displayName)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+
+                GroupBox("트림 구간 (원본 기준)") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("시작: \(VideoEditorModel.formatTimestamp(clip.sourceStart))")
+                            Spacer()
+                            Text("종료: \(VideoEditorModel.formatTimestamp(clip.sourceEnd))")
+                        }
+                        .font(.caption.monospacedDigit())
+
+                        HStack(spacing: 6) {
+                            Button("앞 -0.5s") {
+                                editor.trimClip(id: clip.id, newSourceStart: clip.sourceStart - 0.5, newSourceEnd: clip.sourceEnd)
+                            }
+                            Button("앞 +0.5s") {
+                                editor.trimClip(id: clip.id, newSourceStart: clip.sourceStart + 0.5, newSourceEnd: clip.sourceEnd)
+                            }
+                            Spacer()
+                            Button("뒤 -0.5s") {
+                                editor.trimClip(id: clip.id, newSourceStart: clip.sourceStart, newSourceEnd: clip.sourceEnd - 0.5)
+                            }
+                            Button("뒤 +0.5s") {
+                                editor.trimClip(id: clip.id, newSourceStart: clip.sourceStart, newSourceEnd: clip.sourceEnd + 0.5)
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    }
+                    .padding(.vertical, 4)
+                }
+
+                GroupBox("속도 · 오디오") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Picker("재생 배속", selection: Binding(
+                            get: { clip.playbackRate },
+                            set: { rate in editor.updateClip(id: clip.id) { $0.playbackRate = rate } }
+                        )) {
+                            ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { rate in
+                                Text(String(format: "%.2g×", rate)).tag(rate)
+                            }
+                        }
+                        .controlSize(.small)
+
+                        Toggle("음소거", isOn: Binding(
+                            get: { clip.isMuted },
+                            set: { muted in editor.updateClip(id: clip.id) { $0.isMuted = muted } }
+                        ))
+                        .controlSize(.small)
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text("음량")
+                                Spacer()
+                                Text("\(Int((clip.volume * 100).rounded()))%")
+                                    .monospacedDigit().foregroundStyle(.secondary)
+                            }
+                            .font(.caption)
+                            Slider(
+                                value: Binding(
+                                    get: { clip.volume },
+                                    set: { vol in editor.updateClip(id: clip.id) { $0.volume = vol } }
+                                ),
+                                in: 0...1.5,
+                                step: 0.05
+                            )
+                            .controlSize(.small)
+                            .disabled(clip.isMuted)
+                        }
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text("페이드 인 / 아웃")
+                                Spacer()
+                                Text(String(format: "%.1fs / %.1fs", clip.fadeInDuration, clip.fadeOutDuration))
+                                    .monospacedDigit().foregroundStyle(.secondary)
+                            }
+                            .font(.caption)
+                            HStack(spacing: 8) {
+                                Slider(
+                                    value: Binding(
+                                        get: { clip.fadeInDuration },
+                                        set: { v in editor.updateClip(id: clip.id) { $0.fadeInDuration = v } }
+                                    ),
+                                    in: 0...3.0,
+                                    step: 0.2
+                                )
+                                Slider(
+                                    value: Binding(
+                                        get: { clip.fadeOutDuration },
+                                        set: { v in editor.updateClip(id: clip.id) { $0.fadeOutDuration = v } }
+                                    ),
+                                    in: 0...3.0,
+                                    step: 0.2
+                                )
+                            }
+                            .controlSize(.mini)
+                            .disabled(clip.isMuted)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+
+                HStack(spacing: 8) {
+                    Button("앞으로", systemImage: "arrow.left") {
+                        editor.moveClip(id: clip.id, by: -1)
+                    }
+                    .disabled(placement.clipIndex == 0)
+                    Button("뒤로", systemImage: "arrow.right") {
+                        editor.moveClip(id: clip.id, by: 1)
+                    }
+                    .disabled(placement.clipIndex >= editor.project.clips.count - 1)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        } else {
+            ContentUnavailableView("클립을 선택하세요", systemImage: "film", description: Text("타임라인에서 클립을 클릭하면 트림·배속·오디오를 조절할 수 있습니다."))
+        }
+    }
+
+    private var effectsAndBGMInspector: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            GroupBox("화면 비율 · 숏폼 크롭") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Picker("화면 비율", selection: Binding(
+                        get: { editor.project.aspectPreset },
+                        set: { editor.updateAspectPreset($0) }
+                    )) {
+                        ForEach(VideoEditAspectPreset.allCases) { preset in
+                            Text(preset.title).tag(preset)
+                        }
+                    }
+                    .controlSize(.small)
+
+                    if editor.project.aspectPreset == .shortForm9x16 || editor.project.aspectPreset == .square1x1 {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text("크롭 가로 위치")
+                                Spacer()
+                                Text("\(Int((editor.project.cropFocusX * 100).rounded()))%")
+                                    .monospacedDigit().foregroundStyle(.secondary)
+                            }
+                            .font(.caption)
+                            Slider(
+                                value: Binding(
+                                    get: { editor.project.cropFocusX },
+                                    set: { editor.updateCropFocusX($0) }
+                                ),
+                                in: 0...1,
+                                step: 0.05
+                            )
+                            .controlSize(.small)
+                        }
+                    }
+
+                    Picker("출력 해상도", selection: Binding(
+                        get: { editor.project.resolutionPreset },
+                        set: { editor.updateResolutionPreset($0) }
+                    )) {
+                        ForEach(VideoEditResolutionPreset.allCases) { res in
+                            Text(res.title).tag(res)
+                        }
+                    }
+                    .controlSize(.small)
+                }
+                .padding(.vertical, 4)
+            }
+
+            GroupBox("화면 색감 · 효과") {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Toggle("색감 효과 적용", isOn: Binding(
+                            get: { editor.project.colorEffect.isEnabled },
+                            set: { enabled in editor.updateColorEffect { $0.isEnabled = enabled } }
+                        ))
+                        .controlSize(.small)
+                        Spacer()
+                        Button("초기화") {
+                            editor.updateColorEffect { $0 = VideoEditColorEffect() }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .disabled(editor.project.colorEffect.isIdentity)
+                    }
+
+                    HStack(spacing: 4) {
+                        Button("선명") { editor.updateColorEffect { $0 = .vivid } }
+                        Button("따뜻함") { editor.updateColorEffect { $0 = .warm } }
+                        Button("시네마") { editor.updateColorEffect { $0 = .cinema } }
+                        Button("흑백") { editor.updateColorEffect { $0 = .monochrome } }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .disabled(!editor.project.colorEffect.isEnabled)
+
+                    colorSlider("밝기", value: Binding(
+                        get: { editor.project.colorEffect.brightness },
+                        set: { v in editor.updateColorEffect { $0.brightness = v } }
+                    ), range: -0.3...0.3)
+                    colorSlider("명암", value: Binding(
+                        get: { editor.project.colorEffect.contrast },
+                        set: { v in editor.updateColorEffect { $0.contrast = v } }
+                    ), range: 0.5...1.8)
+                    colorSlider("채도", value: Binding(
+                        get: { editor.project.colorEffect.saturation },
+                        set: { v in editor.updateColorEffect { $0.saturation = v } }
+                    ), range: 0...2.0)
+                    colorSlider("색온도", value: Binding(
+                        get: { editor.project.colorEffect.warmth },
+                        set: { v in editor.updateColorEffect { $0.warmth = v } }
+                    ), range: -1...1)
+                    colorSlider("선명도", value: Binding(
+                        get: { editor.project.colorEffect.sharpness },
+                        set: { v in editor.updateColorEffect { $0.sharpness = v } }
+                    ), range: 0...1.5)
+
+                    Button("플레이어 화면 조정 가져오기", systemImage: "slider.horizontal.3") {
+                        editor.importColorEffectFromAppModel(appModel)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+                .disabled(!editor.project.colorEffect.isEnabled)
+                .padding(.vertical, 4)
+            }
+
+            GroupBox("배경 음악 (BGM)") {
+                VStack(alignment: .leading, spacing: 8) {
+                    if let bgm = editor.project.bgmTrack {
+                        HStack(spacing: 6) {
+                            Image(systemName: "music.note")
+                                .foregroundStyle(.purple)
+                            Text(bgm.displayName)
+                                .font(.caption.weight(.medium))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer()
+                            Button("제거", systemImage: "trash", role: .destructive) {
+                                editor.removeBGMTrack()
+                            }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.borderless)
+                        }
+
+                        HStack(spacing: 10) {
+                            Toggle("음소거", isOn: Binding(
+                                get: { bgm.isMuted },
+                                set: { v in editor.updateBGMTrack { $0.isMuted = v } }
+                            ))
+                            Toggle("끝까지 반복", isOn: Binding(
+                                get: { bgm.isLooping },
+                                set: { v in editor.updateBGMTrack { $0.isLooping = v } }
+                            ))
+                        }
+                        .controlSize(.small)
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text("BGM 음량")
+                                Spacer()
+                                Text("\(Int((bgm.volume * 100).rounded()))%")
+                                    .monospacedDigit().foregroundStyle(.secondary)
+                            }
+                            .font(.caption)
+                            Slider(
+                                value: Binding(
+                                    get: { bgm.volume },
+                                    set: { v in editor.updateBGMTrack { $0.volume = v } }
+                                ),
+                                in: 0...1.0,
+                                step: 0.05
+                            )
+                            .controlSize(.small)
+                            .disabled(bgm.isMuted)
+                        }
+
+                        Toggle("자막 구간 자동 음량 낮춤 (덕킹)", isOn: Binding(
+                            get: { bgm.duckDuringSubtitles },
+                            set: { v in editor.updateBGMTrack { $0.duckDuringSubtitles = v } }
+                        ))
+                        .controlSize(.small)
+                        .disabled(bgm.isMuted)
+
+                        if bgm.duckDuringSubtitles && !bgm.isMuted {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text("덕킹 시 음량 비율")
+                                    Spacer()
+                                    Text("\(Int((bgm.duckingFactor * 100).rounded()))%")
+                                        .monospacedDigit().foregroundStyle(.secondary)
+                                }
+                                .font(.caption)
+                                Slider(
+                                    value: Binding(
+                                        get: { bgm.duckingFactor },
+                                        set: { v in editor.updateBGMTrack { $0.duckingFactor = v } }
+                                    ),
+                                    in: 0.15...0.85,
+                                    step: 0.05
+                                )
+                                .controlSize(.mini)
+                            }
+                        }
+
+                        Button("다른 BGM으로 교체…", systemImage: "music.note.list") {
+                            editor.chooseBGMTrackWithPanel()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    } else {
+                        Text("MP3, M4A, WAV 배경 음악을 추가하면 페이드·자동 반복·자막 구간 오디오 덕킹까지 한 번에 적용됩니다.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Button("BGM 오디오 추가…", systemImage: "music.note.list") {
+                            editor.chooseBGMTrackWithPanel()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+        }
+    }
+
+    private func colorSlider(_ title: String, value: Binding<Double>, range: ClosedRange<Double>) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(title)
+                Spacer()
+                Text(value.wrappedValue, format: .number.precision(.fractionLength(2)))
+                    .monospacedDigit().foregroundStyle(.secondary)
+            }
+            .font(.caption)
+            Slider(value: value, in: range, step: 0.02)
+                .controlSize(.mini)
+        }
+    }
+
+    @ViewBuilder
+    private var styleInspector: some View {
+        if let track = editor.selectedTrack {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Label("트랙 스타일", systemImage: "textformat")
+                        .font(.headline)
+                    Spacer()
+                    Toggle("표시", isOn: Binding(
+                        get: { track.isVisible },
+                        set: { visible in editor.updateTrack(id: track.id) { $0.isVisible = visible } }
+                    ))
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .labelsHidden()
+                }
+
+                TextField("트랙 이름", text: Binding(
+                    get: { track.name },
+                    set: { name in editor.updateTrack(id: track.id) { $0.name = name } }
+                ))
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.small)
+
+                Picker("폰트", selection: Binding(
+                    get: { track.style.fontName },
+                    set: { font in editor.updateTrack(id: track.id) { $0.style.fontName = font } }
+                )) {
+                    Text("Apple SD Gothic Neo").tag("Apple SD Gothic Neo")
+                    Text("Helvetica Neue").tag("Helvetica Neue")
+                    Text("Hiragino Sans").tag("Hiragino Sans")
+                    Text("Menlo").tag("Menlo")
+                }
+                .controlSize(.small)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("글자 크기")
+                        Spacer()
+                        Text("\(Int(track.style.fontSize.rounded())) pt")
+                            .monospacedDigit().foregroundStyle(.secondary)
+                    }
+                    .font(.caption)
+                    Slider(
+                        value: Binding(
+                            get: { track.style.fontSize },
+                            set: { size in editor.updateTrack(id: track.id) { $0.style.fontSize = size } }
+                        ),
+                        in: 12...56,
+                        step: 1
+                    )
+                    .controlSize(.small)
+                }
+
+                HStack(spacing: 12) {
+                    Toggle("굵게", isOn: Binding(
+                        get: { track.style.isBold },
+                        set: { b in editor.updateTrack(id: track.id) { $0.style.isBold = b } }
+                    ))
+                    Toggle("기울임", isOn: Binding(
+                        get: { track.style.isItalic },
+                        set: { i in editor.updateTrack(id: track.id) { $0.style.isItalic = i } }
+                    ))
+                }
+                .controlSize(.small)
+
+                HStack(spacing: 12) {
+                    ColorPicker("글자색", selection: hexColorBinding(
+                        get: { track.style.textColorHex },
+                        set: { hex in editor.updateTrack(id: track.id) { $0.style.textColorHex = hex } }
+                    ), supportsOpacity: false)
+                    ColorPicker("배경색", selection: hexColorBinding(
+                        get: { track.style.backgroundColorHex },
+                        set: { hex in editor.updateTrack(id: track.id) { $0.style.backgroundColorHex = hex } }
+                    ), supportsOpacity: false)
+                }
+                .font(.caption)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("배경 불투명도")
+                        Spacer()
+                        Text("\(Int((track.style.backgroundOpacity * 100).rounded()))%")
+                            .monospacedDigit().foregroundStyle(.secondary)
+                    }
+                    .font(.caption)
+                    Slider(
+                        value: Binding(
+                            get: { track.style.backgroundOpacity },
+                            set: { op in editor.updateTrack(id: track.id) { $0.style.backgroundOpacity = op } }
+                        ),
+                        in: 0...1,
+                        step: 0.05
+                    )
+                    .controlSize(.small)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("세로 위치")
+                        Spacer()
+                        Text("\(Int((track.style.positionY * 100).rounded()))%")
+                            .monospacedDigit().foregroundStyle(.secondary)
+                    }
+                    .font(.caption)
+                    Slider(
+                        value: Binding(
+                            get: { track.style.positionY },
+                            set: { pos in editor.updateTrack(id: track.id) { $0.style.positionY = pos } }
+                        ),
+                        in: 0.12...0.94,
+                        step: 0.01
+                    )
+                    .controlSize(.small)
+                }
+
+                HStack(spacing: 8) {
+                    Button("기본 스타일 복원") {
+                        editor.updateTrack(id: track.id) { $0.style = SubtitleRenderStyle() }
+                    }
+                    .controlSize(.small)
+                    if editor.project.subtitleTracks.count > 1 {
+                        Button("트랙 삭제", role: .destructive) {
+                            editor.deleteSubtitleTrack(id: track.id)
+                        }
+                        .controlSize(.small)
+                    }
+                }
+                .buttonStyle(.bordered)
+            }
+        } else {
+            ContentUnavailableView("자막 트랙 없음", systemImage: "textformat")
+        }
+    }
+
+    private var exportInspector: some View {
+        @Bindable var editor = editor
+        return VStack(alignment: .leading, spacing: 12) {
+            Label("내보내기 설정", systemImage: "square.and.arrow.up")
+                .font(.headline)
+
+            Picker("출력 방식", selection: $editor.project.exportOptions.mode) {
+                ForEach(VideoEditExportMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            .controlSize(.small)
+
+            if editor.project.exportOptions.mode == .subtitleOnly {
+                Picker("자막 형식", selection: $editor.project.exportOptions.subtitleFileFormat) {
+                    ForEach(VideoEditSubtitleFileFormat.allCases) { fmt in
+                        Text(fmt.title).tag(fmt)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .controlSize(.small)
+            } else {
+                if editor.project.exportOptions.mode != .losslessCopyMP4 {
+                    Picker("비디오 코덱", selection: $editor.project.exportOptions.codec) {
+                        ForEach(VideoEditCodec.allCases) { codec in
+                            Text(codec.title).tag(codec)
+                        }
+                    }
+                    .controlSize(.small)
+                }
+                Toggle("SRT 자막 파일 함께 저장", isOn: $editor.project.exportOptions.alsoSaveSRTSidecar)
+                    .controlSize(.small)
+            }
+
+            Text(exportModeDescription(editor.project.exportOptions.mode))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            Divider()
+
+            if editor.isExporting {
+                VStack(alignment: .leading, spacing: 6) {
+                    ProgressView(value: editor.exportProgress)
+                    HStack {
+                        Text(editor.exportStatusMessage)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text("\(Int((editor.exportProgress * 100).rounded()))%")
+                            .font(.caption.monospacedDigit())
+                    }
+                    Button("내보내기 취소", role: .cancel) {
+                        editor.cancelExport()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            } else {
+                Button {
+                    editor.exportWithSavePanel()
+                } label: {
+                    Label("내보내기 시작…", systemImage: "square.and.arrow.up")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(editor.project.clips.isEmpty && editor.project.exportOptions.mode != .subtitleOnly)
+            }
+
+            if let outputURL = editor.lastExportedURL {
+                GroupBox("최근 내보낸 파일") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(outputURL.lastPathComponent)
+                            .font(.caption.weight(.medium))
+                            .lineLimit(2)
+                        HStack(spacing: 8) {
+                            Button("Finder에서 보기", systemImage: "finder") {
+                                NSWorkspace.shared.activateFileViewerSelecting([outputURL])
+                            }
+                            if outputURL.pathExtension.lowercased() == "mp4" {
+                                Button("감상 모드에서 재생", systemImage: "play.fill") {
+                                    appModel.openLibraryVideo(outputURL)
+                                    appModel.playLibraryVideo(outputURL)
+                                }
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        }
+    }
+
+    private func exportModeDescription(_ mode: VideoEditExportMode) -> String {
+        switch mode {
+        case .burnInMP4:
+            "설정한 폰트·크기·색상·배경 그대로 영상 프레임에 자막을 영구 합성합니다. Apple Silicon 하드웨어 가속을 사용합니다."
+        case .softSubtitleMP4:
+            "플레이어에서 자막을 켜고 끌 수 있는 내장 자막 트랙(mov_text)으로 MP4를 저장합니다."
+        case .losslessCopyMP4:
+            "속도/음량 변경이 없는 컷·병합을 재인코딩 없이 빠르게 내보냅니다. (배속·페이드 적용 시 자동 인코딩)"
+        case .subtitleOnly:
+            "편집한 자막 트랙만 SRT, WebVTT 또는 스타일 포함 ASS 파일로 저장합니다."
+        }
+    }
+
+    private func hexColorBinding(get: @escaping () -> String, set: @escaping (String) -> Void) -> Binding<Color> {
+        Binding(
+            get: {
+                let rgb = SubtitleRenderStyle.parseHexRGB(get())
+                return Color(.sRGB, red: Double(rgb.r) / 255, green: Double(rgb.g) / 255, blue: Double(rgb.b) / 255)
+            },
+            set: { color in
+                guard let rgb = NSColor(color).usingColorSpace(.sRGB) else { return }
+                let r = Int((rgb.redComponent * 255).rounded())
+                let g = Int((rgb.greenComponent * 255).rounded())
+                let b = Int((rgb.blueComponent * 255).rounded())
+                set(String(format: "#%02X%02X%02X", r, g, b))
+            }
+        )
+    }
+}
+
+// MARK: - 비주얼 멀티트랙 타임라인
+
+private struct EditorTimelineView: View {
+    let editor: VideoEditorModel
+    let onSelectCue: () -> Void
+    let onSelectClip: () -> Void
+    let onSelectBGM: () -> Void
+
+    private let trackHeaderWidth: CGFloat = 110
+    private let rulerHeight: CGFloat = 24
+    private let videoLaneHeight: CGFloat = 46
+    private let subtitleLaneHeight: CGFloat = 34
+    private let bgmLaneHeight: CGFloat = 30
+
+    var body: some View {
+        @Bindable var editor = editor
+        let totalDuration = max(10, editor.duration)
+        let pps = CGFloat(editor.pixelsPerSecond)
+        let contentWidth = max(600, CGFloat(totalDuration) * pps + 80)
+
+        VStack(spacing: 0) {
+            // 타임라인 줌/상태 바
+            HStack(spacing: 10) {
+                Text("타임라인")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Text("클립 \(editor.project.clips.count) · 자막 \(editor.project.totalCueCount)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.tertiary)
+                Spacer()
+                HStack(spacing: 6) {
+                    Image(systemName: "minus.magnifyingglass")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Slider(value: $editor.pixelsPerSecond, in: 12...140)
+                        .frame(width: 120)
+                        .controlSize(.mini)
+                    Image(systemName: "plus.magnifyingglass")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(.bar)
+
+            Divider()
+
+            HStack(spacing: 0) {
+                // 왼쪽 트랙 라벨 고정 열
+                VStack(alignment: .leading, spacing: 0) {
+                    Color.clear.frame(height: rulerHeight)
+                    Divider()
+                    HStack(spacing: 5) {
+                        Image(systemName: "film")
+                            .foregroundStyle(.secondary)
+                        Text("영상")
+                            .font(.caption.weight(.medium))
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(width: trackHeaderWidth, height: videoLaneHeight, alignment: .leading)
+                    Divider()
+                    ForEach(editor.project.subtitleTracks) { track in
+                        HStack(spacing: 4) {
+                            Button {
+                                editor.updateTrack(id: track.id) { $0.isVisible.toggle() }
+                            } label: {
+                                Image(systemName: track.isVisible ? "eye.fill" : "eye.slash")
+                                    .font(.caption2)
+                                    .foregroundStyle(track.isVisible ? Color.accentColor : Color.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            Text(track.name)
+                                .font(.caption2.weight(editor.selectedTrack?.id == track.id ? .semibold : .regular))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        .padding(.horizontal, 8)
+                        .frame(width: trackHeaderWidth, height: subtitleLaneHeight, alignment: .leading)
+                        .background(editor.selectedTrack?.id == track.id ? Color.accentColor.opacity(0.08) : Color.clear)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            editor.selectedTrackID = track.id
+                        }
+                        Divider()
+                    }
+                    HStack(spacing: 4) {
+                        Image(systemName: "music.note")
+                            .font(.caption2)
+                            .foregroundStyle(editor.project.bgmTrack != nil ? .purple : .secondary)
+                        Text("BGM")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(editor.project.bgmTrack != nil ? .primary : .secondary)
+                    }
+                    .padding(.horizontal, 8)
+                    .frame(width: trackHeaderWidth, height: bgmLaneHeight, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .onTapGesture { onSelectBGM() }
+                    Divider()
+                    Spacer(minLength: 0)
+                }
+                .frame(width: trackHeaderWidth)
+                .background(Color(nsColor: .controlBackgroundColor))
+
+                Divider()
+
+                // 오른쪽 스크롤 가능한 타임라인 캔버스
+                ScrollView([.horizontal, .vertical]) {
+                    ZStack(alignment: .topLeading) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            timelineRuler(totalDuration: totalDuration, pps: pps, width: contentWidth)
+                            Divider()
+                            videoClipLane(pps: pps, width: contentWidth)
+                            Divider()
+                            ForEach(editor.project.subtitleTracks) { track in
+                                subtitleLane(track: track, pps: pps, width: contentWidth)
+                                Divider()
+                            }
+                            bgmLane(pps: pps, width: contentWidth)
+                            Divider()
+                            Spacer(minLength: 8)
+                        }
+                        .frame(width: contentWidth, alignment: .topLeading)
+
+                        // 20Hz 플레이헤드만 격리 렌더링
+                        EditorPlayheadOverlay(editor: editor, pps: pps)
+                    }
+                }
+            }
+        }
+    }
+
+    private func timelineRuler(totalDuration: TimeInterval, pps: CGFloat, width: CGFloat) -> some View {
+        let stepSeconds: TimeInterval = {
+            if pps >= 80 { return 1 }
+            if pps >= 40 { return 2 }
+            if pps >= 20 { return 5 }
+            return 10
+        }()
+        let tickCount = Int(ceil(totalDuration / stepSeconds))
+        return ZStack(alignment: .leading) {
+            Color(nsColor: .controlBackgroundColor).opacity(0.6)
+            ForEach(0...tickCount, id: \.self) { i in
+                let sec = Double(i) * stepSeconds
+                let x = CGFloat(sec) * pps
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(VideoEditorModel.formatTimestamp(sec))
+                        .font(.system(size: 9).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    Rectangle()
+                        .fill(Color.secondary.opacity(0.4))
+                        .frame(width: 1, height: 6)
+                }
+                .offset(x: x + 2)
+            }
+        }
+        .frame(width: width, height: rulerHeight, alignment: .leading)
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { value in
+                    let target = max(0, Double(value.location.x / pps))
+                    editor.seek(to: target)
+                }
+        )
+    }
+
+    private func videoClipLane(pps: CGFloat, width: CGFloat) -> some View {
+        let placements = editor.clipPlacements
+        return ZStack(alignment: .leading) {
+            Color(nsColor: .underPageBackgroundColor).opacity(0.5)
+            ForEach(placements, id: \.clip.id) { placement in
+                let isSelected = editor.selectedClipID == placement.clip.id
+                let x = CGFloat(placement.timelineStart) * pps
+                let w = max(18, CGFloat(placement.clip.effectiveDuration) * pps)
+                HStack(spacing: 4) {
+                    Text("#\(placement.clipIndex + 1)")
+                        .font(.caption2.weight(.bold).monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.9))
+                    Text(placement.clip.displayName)
+                        .font(.caption2)
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 0)
+                    if abs(placement.clip.playbackRate - 1.0) > 0.01 {
+                        Text(String(format: "%.2g×", placement.clip.playbackRate))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.yellow)
+                    }
+                }
+                .padding(.horizontal, 6)
+                .frame(width: w - 2, height: videoLaneHeight - 8, alignment: .leading)
+                .background(
+                    isSelected ? Color.accentColor.opacity(0.85) : Color.blue.opacity(0.55),
+                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                )
+                .overlay {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(isSelected ? Color.white : Color.white.opacity(0.25), lineWidth: isSelected ? 1.5 : 0.75)
+                }
+                .offset(x: x + 1)
+                .onTapGesture {
+                    editor.selectedClipID = placement.clip.id
+                    onSelectClip()
+                }
+            }
+        }
+        .frame(width: width, height: videoLaneHeight, alignment: .leading)
+    }
+
+    private func subtitleLane(track: EditableSubtitleTrack, pps: CGFloat, width: CGFloat) -> some View {
+        ZStack(alignment: .leading) {
+            Color(nsColor: .underPageBackgroundColor).opacity(0.25)
+            ForEach(track.cues) { cue in
+                TimelineSubtitleBlock(
+                    editor: editor,
+                    trackID: track.id,
+                    cue: cue,
+                    pps: pps,
+                    laneHeight: subtitleLaneHeight,
+                    isSelected: editor.selectedTrack?.id == track.id && editor.selectedCueID == cue.id,
+                    onSelect: {
+                        editor.selectedTrackID = track.id
+                        editor.selectedCueID = cue.id
+                        onSelectCue()
+                    }
+                )
+            }
+        }
+        .frame(width: width, height: subtitleLaneHeight, alignment: .leading)
+    }
+
+    private func bgmLane(pps: CGFloat, width: CGFloat) -> some View {
+        ZStack(alignment: .leading) {
+            Color(nsColor: .underPageBackgroundColor).opacity(0.18)
+            if let bgm = editor.project.bgmTrack {
+                let start = CGFloat(bgm.timelineStart) * pps
+                let span = bgm.isLooping ? max(0, editor.duration - bgm.timelineStart) : min(bgm.sourceDuration, max(0, editor.duration - bgm.timelineStart))
+                let w = max(36, CGFloat(span) * pps)
+                HStack(spacing: 6) {
+                    Image(systemName: bgm.isMuted ? "speaker.slash.fill" : "music.note")
+                        .font(.caption2)
+                    Text(bgm.displayName)
+                        .font(.caption2)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    if bgm.isLooping {
+                        Image(systemName: "repeat")
+                            .font(.caption2)
+                    }
+                    if bgm.duckDuringSubtitles {
+                        Text("덕킹")
+                            .font(.system(size: 9, weight: .semibold))
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(Color.white.opacity(0.22), in: Capsule())
+                    }
+                    Spacer(minLength: 0)
+                    Text("\(Int((bgm.volume * 100).rounded()))%")
+                        .font(.caption2.monospacedDigit())
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 8)
+                .frame(width: w, height: bgmLaneHeight - 6)
+                .background(
+                    (bgm.isMuted ? Color.gray : Color.purple).opacity(0.72),
+                    in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                )
+                .offset(x: start)
+                .onTapGesture { onSelectBGM() }
+            } else {
+                Button("+ BGM 오디오 추가…") {
+                    editor.chooseBGMTrackWithPanel()
+                    onSelectBGM()
+                }
+                .buttonStyle(.borderless)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .padding(.leading, 10)
+            }
+        }
+        .frame(width: width, height: bgmLaneHeight, alignment: .leading)
+    }
+}
+
+/// 타임라인 위 개별 자막 블록입니다. 본체 드래그(이동) 및 좌/우 끝 핸들 드래그(시작/종료 시간 조절)를 지원합니다.
+private struct TimelineSubtitleBlock: View {
+    let editor: VideoEditorModel
+    let trackID: UUID
+    let cue: EditableSubtitleCue
+    let pps: CGFloat
+    let laneHeight: CGFloat
+    let isSelected: Bool
+    let onSelect: () -> Void
+
+    @State private var dragOrigin: (start: TimeInterval, end: TimeInterval)?
+
+    var body: some View {
+        let x = CGFloat(cue.startTime) * pps
+        let w = max(20, CGFloat(cue.duration) * pps)
+        ZStack {
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(isSelected ? Color.orange.opacity(0.88) : Color.teal.opacity(0.65))
+            Text(cue.text)
+                .font(.caption2)
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .padding(.horizontal, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .allowsHitTesting(false)
+
+            // 좌/우 끝점 리사이즈 핸들
+            HStack(spacing: 0) {
+                Color.white.opacity(isSelected ? 0.35 : 0.001)
+                    .frame(width: 6)
+                    .contentShape(Rectangle())
+                    .gesture(leftResizeGesture)
+                Spacer(minLength: 4)
+                Color.white.opacity(isSelected ? 0.35 : 0.001)
+                    .frame(width: 6)
+                    .contentShape(Rectangle())
+                    .gesture(rightResizeGesture)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+        }
+        .frame(width: w, height: laneHeight - 6)
+        .overlay {
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .strokeBorder(isSelected ? Color.white : Color.white.opacity(0.25), lineWidth: isSelected ? 1.5 : 0.5)
+                .allowsHitTesting(false)
+        }
+        .offset(x: x)
+        .onTapGesture {
+            onSelect()
+            editor.seek(to: cue.startTime)
+        }
+        .gesture(moveGesture)
+        .help("\(VideoEditorModel.formatTimestamp(cue.startTime)) – \(VideoEditorModel.formatTimestamp(cue.endTime))\n\(cue.text)")
+    }
+
+    private var moveGesture: some Gesture {
+        DragGesture(minimumDistance: 3)
+            .onChanged { value in
+                if dragOrigin == nil {
+                    dragOrigin = (cue.startTime, cue.endTime)
+                    onSelect()
+                    editor.pushUndoSnapshotBeforeDrag()
+                }
+                guard let origin = dragOrigin else { return }
+                let dt = Double(value.translation.width / pps)
+                let dur = origin.end - origin.start
+                let newStart = max(0, origin.start + dt)
+                editor.updateCue(trackID: trackID, cueID: cue.id, startTime: newStart, endTime: newStart + dur, recordUndo: false)
+            }
+            .onEnded { _ in dragOrigin = nil }
+    }
+
+    private var leftResizeGesture: some Gesture {
+        DragGesture(minimumDistance: 1)
+            .onChanged { value in
+                if dragOrigin == nil {
+                    dragOrigin = (cue.startTime, cue.endTime)
+                    onSelect()
+                    editor.pushUndoSnapshotBeforeDrag()
+                }
+                guard let origin = dragOrigin else { return }
+                let dt = Double(value.translation.width / pps)
+                let newStart = min(origin.end - EditTimelineEngine.minimumCueDuration, max(0, origin.start + dt))
+                editor.updateCue(trackID: trackID, cueID: cue.id, startTime: newStart, recordUndo: false)
+            }
+            .onEnded { _ in dragOrigin = nil }
+    }
+
+    private var rightResizeGesture: some Gesture {
+        DragGesture(minimumDistance: 1)
+            .onChanged { value in
+                if dragOrigin == nil {
+                    dragOrigin = (cue.startTime, cue.endTime)
+                    onSelect()
+                    editor.pushUndoSnapshotBeforeDrag()
+                }
+                guard let origin = dragOrigin else { return }
+                let dt = Double(value.translation.width / pps)
+                let newEnd = max(origin.start + EditTimelineEngine.minimumCueDuration, origin.end + dt)
+                editor.updateCue(trackID: trackID, cueID: cue.id, endTime: newEnd, recordUndo: false)
+            }
+            .onEnded { _ in dragOrigin = nil }
+    }
+}
+
+private struct EditorPlayheadOverlay: View {
+    let editor: VideoEditorModel
+    let pps: CGFloat
+
+    var body: some View {
+        let x = CGFloat(editor.currentTime) * pps
+        Rectangle()
+            .fill(Color.red)
+            .frame(width: 2)
+            .frame(maxHeight: .infinity)
+            .offset(x: x)
+            .allowsHitTesting(false)
+    }
+}

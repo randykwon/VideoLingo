@@ -1,0 +1,862 @@
+import AppKit
+import AVFoundation
+import CoreGraphics
+import CoreImage
+import Foundation
+import VideoLingoCore
+
+/// 편집 프로젝트의 클립 배열로 실시간 프리뷰와 내보내기에 공용으로 사용하는
+/// `AVMutableComposition` + `AVAudioMix`를 생성합니다.
+enum VideoEditCompositionBuilder {
+    struct BuiltComposition {
+        let composition: AVMutableComposition
+        let audioMix: AVAudioMix?
+        let sourceSize: CGSize
+        let outputRenderSize: CGSize
+        let cropGeometry: VideoCropGeometry
+        let nominalFrameRate: Float
+    }
+
+    static func build(project: VideoEditProject) async throws -> BuiltComposition {
+        let clips = project.clips
+        let composition = AVMutableComposition()
+        guard let compVideoTrack = composition.addMutableTrack(
+            withMediaType: .video,
+            preferredTrackID: kCMPersistentTrackID_Invalid
+        ) else {
+            throw VideoLingoError.invalidPayload
+        }
+        let compAudioTrack = composition.addMutableTrack(
+            withMediaType: .audio,
+            preferredTrackID: kCMPersistentTrackID_Invalid
+        )
+
+        var cursor = CMTime.zero
+        var sourceSize = CGSize(width: 1920, height: 1080)
+        var capturedVideoProps = false
+        var nominalFPS: Float = 30
+        var hasAnyAudio = false
+        var audioParams = compAudioTrack.map { AVMutableAudioMixInputParameters(track: $0) }
+
+        for clip in clips {
+            let asset = AVURLAsset(url: clip.sourceURL)
+            let videoTracks = try await asset.loadTracks(withMediaType: .video)
+            guard let srcVideo = videoTracks.first else { continue }
+            let srcAudio = (try? await asset.loadTracks(withMediaType: .audio))?.first
+
+            let start = CMTime(seconds: clip.sourceStart, preferredTimescale: 600)
+            let rawLength = CMTime(seconds: clip.trimmedSourceDuration, preferredTimescale: 600)
+            let timeRange = CMTimeRange(start: start, duration: rawLength)
+
+            try compVideoTrack.insertTimeRange(timeRange, of: srcVideo, at: cursor)
+            if !capturedVideoProps {
+                let natSize = (try? await srcVideo.load(.naturalSize)) ?? CGSize(width: 1920, height: 1080)
+                let transform = (try? await srcVideo.load(.preferredTransform)) ?? .identity
+                let transformed = natSize.applying(transform)
+                let w = max(2, Int(abs(transformed.width).rounded()) & ~1)
+                let h = max(2, Int(abs(transformed.height).rounded()) & ~1)
+                sourceSize = CGSize(width: w, height: h)
+                compVideoTrack.preferredTransform = transform
+                let fps = (try? await srcVideo.load(.nominalFrameRate)) ?? 30
+                if fps.isFinite, fps >= 10, fps <= 120 {
+                    nominalFPS = fps
+                }
+                capturedVideoProps = true
+            }
+
+            if let compAudioTrack, let srcAudio {
+                try? compAudioTrack.insertTimeRange(timeRange, of: srcAudio, at: cursor)
+                hasAnyAudio = true
+            }
+
+            let targetDuration = CMTime(seconds: clip.effectiveDuration, preferredTimescale: 600)
+            let insertedRange = CMTimeRange(start: cursor, duration: rawLength)
+            if abs(clip.playbackRate - 1.0) > 0.005 {
+                compVideoTrack.scaleTimeRange(insertedRange, toDuration: targetDuration)
+                if hasAnyAudio, let compAudioTrack {
+                    compAudioTrack.scaleTimeRange(insertedRange, toDuration: targetDuration)
+                }
+            }
+
+            if let params = audioParams {
+                let effectiveVol: Float = clip.isMuted ? 0 : Float(min(1.0, max(0.0, clip.volume)))
+                let segStart = cursor
+                let segEnd = CMTimeAdd(cursor, targetDuration)
+                let segLen = clip.effectiveDuration
+
+                let fadeIn = min(clip.fadeInDuration, segLen * 0.45)
+                let fadeOut = min(clip.fadeOutDuration, segLen * 0.45)
+
+                if fadeIn > 0.05 && effectiveVol > 0 {
+                    let fadeInRange = CMTimeRange(
+                        start: segStart,
+                        duration: CMTime(seconds: fadeIn, preferredTimescale: 600)
+                    )
+                    params.setVolumeRamp(fromStartVolume: 0, toEndVolume: effectiveVol, timeRange: fadeInRange)
+                } else {
+                    params.setVolume(effectiveVol, at: segStart)
+                }
+
+                if fadeOut > 0.05 && effectiveVol > 0 {
+                    let fadeOutStart = CMTimeSubtract(segEnd, CMTime(seconds: fadeOut, preferredTimescale: 600))
+                    let fadeOutRange = CMTimeRange(
+                        start: fadeOutStart,
+                        duration: CMTime(seconds: fadeOut, preferredTimescale: 600)
+                    )
+                    params.setVolumeRamp(fromStartVolume: effectiveVol, toEndVolume: 0, timeRange: fadeOutRange)
+                }
+            }
+
+            cursor = CMTimeAdd(cursor, targetDuration)
+        }
+
+        if !hasAnyAudio, let compAudioTrack {
+            composition.removeTrack(compAudioTrack)
+            audioParams = nil
+        }
+
+        var allInputParameters: [AVMutableAudioMixInputParameters] = []
+        if let params = audioParams, hasAnyAudio {
+            allInputParameters.append(params)
+        }
+
+        // BGM 오디오 트랙 삽입 + 루프 + 페이드 + 자막 구간 자동 덕킹
+        let totalDurationSec = cursor.seconds.isFinite ? max(0, cursor.seconds) : project.totalDuration
+        if let bgm = project.bgmTrack,
+           !bgm.isMuted,
+           bgm.volume > 0.001,
+           totalDurationSec > 0.1,
+           FileManager.default.fileExists(atPath: bgm.sourcePath),
+           let compBGMTrack = composition.addMutableTrack(
+            withMediaType: .audio,
+            preferredTrackID: kCMPersistentTrackID_Invalid
+           ) {
+            let bgmAsset = AVURLAsset(url: bgm.sourceURL)
+            if let srcBGM = (try? await bgmAsset.loadTracks(withMediaType: .audio))?.first {
+                let bgmAssetDuration = (try? await bgmAsset.load(.duration).seconds) ?? bgm.sourceDuration
+                let safeBGMDur = max(0.2, bgmAssetDuration.isFinite ? bgmAssetDuration : bgm.sourceDuration)
+                var bgmCursor = min(bgm.timelineStart, totalDurationSec)
+                var insertedBGM = false
+
+                while bgmCursor < totalDurationSec - 0.05 {
+                    let remaining = totalDurationSec - bgmCursor
+                    let pieceLen = min(safeBGMDur, remaining)
+                    guard pieceLen >= 0.05 else { break }
+                    let pieceRange = CMTimeRange(
+                        start: .zero,
+                        duration: CMTime(seconds: pieceLen, preferredTimescale: 600)
+                    )
+                    let atTime = CMTime(seconds: bgmCursor, preferredTimescale: 600)
+                    try? compBGMTrack.insertTimeRange(pieceRange, of: srcBGM, at: atTime)
+                    insertedBGM = true
+                    bgmCursor += pieceLen
+                    if !bgm.isLooping { break }
+                }
+
+                if insertedBGM {
+                    let bgmEnd = min(totalDurationSec, bgmCursor)
+                    let bgmStart = min(bgm.timelineStart, bgmEnd)
+                    let bgmSpan = max(0.1, bgmEnd - bgmStart)
+                    let baseVol = Float(min(1.0, max(0.0, bgm.volume)))
+                    let bgmParams = AVMutableAudioMixInputParameters(track: compBGMTrack)
+
+                    let fadeIn = min(bgm.fadeInDuration, bgmSpan * 0.4)
+                    let fadeOut = min(bgm.fadeOutDuration, bgmSpan * 0.4)
+
+                    if fadeIn > 0.05 {
+                        bgmParams.setVolumeRamp(
+                            fromStartVolume: 0,
+                            toEndVolume: baseVol,
+                            timeRange: CMTimeRange(
+                                start: CMTime(seconds: bgmStart, preferredTimescale: 600),
+                                duration: CMTime(seconds: fadeIn, preferredTimescale: 600)
+                            )
+                        )
+                    } else {
+                        bgmParams.setVolume(baseVol, at: CMTime(seconds: bgmStart, preferredTimescale: 600))
+                    }
+
+                    // 자막(대사) 구간에서 BGM 음량을 부드럽게 낮추는 자동 덕킹
+                    if bgm.duckDuringSubtitles {
+                        let duckedVol = baseVol * Float(bgm.duckingFactor)
+                        let duckIntervals = EditTimelineEngine.bgmDuckingIntervals(
+                            tracks: project.subtitleTracks,
+                            totalDuration: bgmEnd
+                        )
+                        let fadeInEnd = bgmStart + fadeIn
+                        let fadeOutStart = bgmEnd - fadeOut
+                        for interval in duckIntervals {
+                            let dStart = max(fadeInEnd, interval.lowerBound)
+                            let dEnd = min(fadeOutStart, interval.upperBound)
+                            guard dEnd - dStart >= 0.25 else { continue }
+                            let ramp = min(0.2, (dEnd - dStart) * 0.25)
+                            bgmParams.setVolumeRamp(
+                                fromStartVolume: baseVol,
+                                toEndVolume: duckedVol,
+                                timeRange: CMTimeRange(
+                                    start: CMTime(seconds: dStart, preferredTimescale: 600),
+                                    duration: CMTime(seconds: ramp, preferredTimescale: 600)
+                                )
+                            )
+                            bgmParams.setVolumeRamp(
+                                fromStartVolume: duckedVol,
+                                toEndVolume: baseVol,
+                                timeRange: CMTimeRange(
+                                    start: CMTime(seconds: dEnd - ramp, preferredTimescale: 600),
+                                    duration: CMTime(seconds: ramp, preferredTimescale: 600)
+                                )
+                            )
+                        }
+                    }
+
+                    if fadeOut > 0.05 {
+                        let outStart = max(bgmStart, bgmEnd - fadeOut)
+                        bgmParams.setVolumeRamp(
+                            fromStartVolume: baseVol,
+                            toEndVolume: 0,
+                            timeRange: CMTimeRange(
+                                start: CMTime(seconds: outStart, preferredTimescale: 600),
+                                duration: CMTime(seconds: bgmEnd - outStart, preferredTimescale: 600)
+                            )
+                        )
+                    }
+
+                    allInputParameters.append(bgmParams)
+                } else {
+                    composition.removeTrack(compBGMTrack)
+                }
+            } else {
+                composition.removeTrack(compBGMTrack)
+            }
+        }
+
+        var audioMix: AVAudioMix?
+        if !allInputParameters.isEmpty {
+            let mix = AVMutableAudioMix()
+            mix.inputParameters = allInputParameters
+            audioMix = mix
+        }
+
+        let crop = EditTimelineEngine.cropGeometry(
+            sourceWidth: Double(sourceSize.width),
+            sourceHeight: Double(sourceSize.height),
+            aspectPreset: project.aspectPreset,
+            focusX: project.cropFocusX,
+            resolutionPreset: project.resolutionPreset
+        )
+        let outputRenderSize = CGSize(width: crop.outputWidth, height: crop.outputHeight)
+
+        return BuiltComposition(
+            composition: composition,
+            audioMix: audioMix,
+            sourceSize: sourceSize,
+            outputRenderSize: outputRenderSize,
+            cropGeometry: crop,
+            nominalFrameRate: nominalFPS
+        )
+    }
+
+    /// 크롭(9:16 숏폼 등)·해상도·색감 효과·자막 번인을 통합 적용하는 공용 AVVideoComposition을 생성합니다.
+    static func makeVideoComposition(
+        for built: BuiltComposition,
+        project: VideoEditProject,
+        burnInSubtitles: Bool
+    ) -> AVVideoComposition? {
+        let hasVisibleCues = burnInSubtitles && project.subtitleTracks.contains { $0.isVisible && !$0.cues.isEmpty }
+        let needsColor = project.colorEffect.isEnabled && !project.colorEffect.isIdentity
+        let needsCropOrScale = project.aspectPreset != .original || project.resolutionPreset != .original
+        guard hasVisibleCues || needsColor || needsCropOrScale else { return nil }
+
+        let sourceSize = built.sourceSize
+        let crop = built.cropGeometry
+        let outputSize = built.outputRenderSize
+        let color = project.colorEffect
+        let compositor = hasVisibleCues
+            ? SubtitleBurnInCompositor(tracks: project.subtitleTracks, renderSize: outputSize)
+            : nil
+        let ciContext = CIContext(options: [.cacheIntermediates: false])
+
+        let videoComp = AVMutableVideoComposition(asset: built.composition, applyingCIFiltersWithHandler: { request in
+            var image = request.sourceImage
+
+            if needsCropOrScale {
+                let srcExtent = image.extent
+                let srcW = max(1, srcExtent.width)
+                let srcH = max(1, srcExtent.height)
+                let scaleXToSrc = srcW / max(1, sourceSize.width)
+                let scaleYToSrc = srcH / max(1, sourceSize.height)
+                let cropRect = CGRect(
+                    x: srcExtent.minX + CGFloat(crop.cropX) * scaleXToSrc,
+                    y: srcExtent.minY + CGFloat(crop.cropY) * scaleYToSrc,
+                    width: CGFloat(crop.cropWidth) * scaleXToSrc,
+                    height: CGFloat(crop.cropHeight) * scaleYToSrc
+                )
+                image = image
+                    .cropped(to: cropRect)
+                    .transformed(by: CGAffineTransform(translationX: -cropRect.minX, y: -cropRect.minY))
+                let sx = outputSize.width / max(1, cropRect.width)
+                let sy = outputSize.height / max(1, cropRect.height)
+                if abs(sx - 1.0) > 0.002 || abs(sy - 1.0) > 0.002 {
+                    image = image.transformed(by: CGAffineTransform(scaleX: sx, y: sy))
+                }
+            }
+
+            if needsColor {
+                let extent = image.extent
+                var graded = image.clampedToExtent().applyingFilter("CIColorControls", parameters: [
+                    kCIInputBrightnessKey: color.brightness,
+                    kCIInputContrastKey: color.contrast,
+                    kCIInputSaturationKey: color.saturation
+                ])
+                if abs(color.warmth) > 0.001 {
+                    graded = graded.applyingFilter("CITemperatureAndTint", parameters: [
+                        "inputNeutral": CIVector(x: 6500 + color.warmth * 2000, y: 0),
+                        "inputTargetNeutral": CIVector(x: 6500, y: 0)
+                    ])
+                }
+                if color.sharpness > 0.001 {
+                    graded = graded.applyingFilter("CISharpenLuminance", parameters: [
+                        kCIInputSharpnessKey: color.sharpness
+                    ])
+                }
+                image = graded.cropped(to: extent)
+            }
+
+            if let compositor, let overlay = compositor.overlayImage(at: request.compositionTime.seconds) {
+                image = overlay.composited(over: image).cropped(to: CGRect(origin: .zero, size: outputSize))
+            }
+
+            request.finish(with: image, context: ciContext)
+        })
+        videoComp.renderSize = outputSize
+        return videoComp
+    }
+}
+
+/// CoreGraphics + NSAttributedString으로 자막을 큐 단위로 래스터화·캐싱해
+/// `AVVideoComposition`의 각 프레임에 GPU 합성(하드섭 번인)합니다.
+/// 외부 `libass` 없이 한국어·일본어·영어·이모지를 프리뷰와 동일하게 렌더링합니다.
+final class SubtitleBurnInCompositor: @unchecked Sendable {
+    private let tracks: [EditableSubtitleTrack]
+    private let renderSize: CGSize
+    private let lock = NSLock()
+    private var lastCacheKey: String = ""
+    private var cachedOverlay: CIImage?
+
+    init(tracks: [EditableSubtitleTrack], renderSize: CGSize) {
+        self.tracks = tracks.filter { $0.isVisible && !$0.cues.isEmpty }
+        self.renderSize = renderSize
+    }
+
+    func overlayImage(at time: TimeInterval) -> CIImage? {
+        guard !tracks.isEmpty else { return nil }
+        let active = EditTimelineEngine.activeCues(in: tracks, at: time)
+        guard !active.isEmpty else { return nil }
+
+        let key = active.map { "\($0.track.id.uuidString):\($0.cue.id.uuidString):\($0.cue.text)" }.joined(separator: "|")
+        if let hit = lock.withLock({ key == lastCacheKey ? cachedOverlay : nil }) {
+            return hit
+        }
+
+        let rendered = renderOverlayCIImage(active: active, size: renderSize)
+        lock.withLock {
+            lastCacheKey = key
+            cachedOverlay = rendered
+        }
+        return rendered
+    }
+
+    private func renderOverlayCIImage(
+        active: [(track: EditableSubtitleTrack, cue: EditableSubtitleCue)],
+        size: CGSize
+    ) -> CIImage? {
+        let width = max(2, Int(size.width.rounded()))
+        let height = max(2, Int(size.height.rounded()))
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return nil
+        }
+
+        ctx.clear(CGRect(x: 0, y: 0, width: width, height: height))
+
+        // AppKit 좌표계(좌하단 원점)로 NSAttributedString을 그립니다.
+        let nsContext = NSGraphicsContext(cgContext: ctx, flipped: false)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = nsContext
+        defer { NSGraphicsContext.restoreGraphicsState() }
+
+        let scaleFactor = CGFloat(height) / 540.0
+        let horizontalMargin = CGFloat(width) * 0.06
+        let maxTextWidth = max(120, CGFloat(width) - horizontalMargin * 2)
+
+        // 같은 Y 위치에 여러 트랙이 겹치지 않도록 아래쪽부터 쌓아 올립니다.
+        var occupiedBands: [ClosedRange<CGFloat>] = []
+
+        for entry in active {
+            let text = entry.cue.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { continue }
+            let style = entry.track.style
+
+            let fontSize = max(12, CGFloat(style.fontSize) * scaleFactor)
+            let baseFont = NSFont(name: style.fontName, size: fontSize)
+                ?? NSFont.systemFont(ofSize: fontSize, weight: style.isBold ? .semibold : .medium)
+            var traits: NSFontTraitMask = []
+            if style.isBold { traits.insert(.boldFontMask) }
+            if style.isItalic { traits.insert(.italicFontMask) }
+            let font = traits.isEmpty ? baseFont : NSFontManager.shared.convert(baseFont, toHaveTrait: traits)
+
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.alignment = .center
+            paragraph.lineBreakMode = .byWordWrapping
+            paragraph.lineSpacing = max(2, fontSize * 0.14)
+
+            let fgRGB = SubtitleRenderStyle.parseHexRGB(style.textColorHex)
+            let fgColor = NSColor(
+                srgbRed: CGFloat(fgRGB.r) / 255.0,
+                green: CGFloat(fgRGB.g) / 255.0,
+                blue: CGFloat(fgRGB.b) / 255.0,
+                alpha: 1.0
+            )
+            let outRGB = SubtitleRenderStyle.parseHexRGB(style.outlineColorHex)
+            let outColor = NSColor(
+                srgbRed: CGFloat(outRGB.r) / 255.0,
+                green: CGFloat(outRGB.g) / 255.0,
+                blue: CGFloat(outRGB.b) / 255.0,
+                alpha: 0.92
+            )
+
+            let shadow = NSShadow()
+            shadow.shadowColor = outColor.withAlphaComponent(0.75)
+            shadow.shadowBlurRadius = max(2, CGFloat(style.outlineWidth) * scaleFactor * 1.5)
+            shadow.shadowOffset = NSSize(width: 0, height: -1)
+
+            let strokeWidthPercent: CGFloat = style.outlineWidth > 0.05 ? -min(6, CGFloat(style.outlineWidth) * 1.8) : 0
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: font,
+                .foregroundColor: fgColor,
+                .strokeColor: outColor,
+                .strokeWidth: strokeWidthPercent,
+                .paragraphStyle: paragraph,
+                .shadow: shadow
+            ]
+            let attributed = NSAttributedString(string: text, attributes: attrs)
+            let measured = attributed.boundingRect(
+                with: NSSize(width: maxTextWidth, height: CGFloat(height) * 0.4),
+                options: [.usesLineFragmentOrigin, .usesFontLeading]
+            ).integral
+
+            let padX = max(12, fontSize * 0.6)
+            let padY = max(6, fontSize * 0.3)
+            let boxW = min(CGFloat(width) - 24, measured.width + padX * 2)
+            let boxH = measured.height + padY * 2
+
+            // positionY: 0.0=상단, 1.0=하단 -> CGContext(좌하단 원점)으로 변환
+            var centerY = CGFloat(height) * CGFloat(1.0 - style.positionY)
+            centerY = min(CGFloat(height) - boxH / 2 - 12, max(boxH / 2 + 12, centerY))
+
+            var boxMinY = centerY - boxH / 2
+            var boxMaxY = centerY + boxH / 2
+            for band in occupiedBands {
+                if boxMinY <= band.upperBound + 6 && boxMaxY >= band.lowerBound - 6 {
+                    boxMinY = band.upperBound + 8
+                    boxMaxY = boxMinY + boxH
+                }
+            }
+            boxMaxY = min(CGFloat(height) - 12, boxMaxY)
+            boxMinY = max(12, boxMaxY - boxH)
+            occupiedBands.append(boxMinY...boxMaxY)
+
+            let boxRect = CGRect(
+                x: (CGFloat(width) - boxW) / 2,
+                y: boxMinY,
+                width: boxW,
+                height: boxH
+            )
+
+            if style.backgroundOpacity > 0.02 {
+                let bgRGB = SubtitleRenderStyle.parseHexRGB(style.backgroundColorHex)
+                let bgColor = NSColor(
+                    srgbRed: CGFloat(bgRGB.r) / 255.0,
+                    green: CGFloat(bgRGB.g) / 255.0,
+                    blue: CGFloat(bgRGB.b) / 255.0,
+                    alpha: CGFloat(style.backgroundOpacity)
+                )
+                let radius = max(8, fontSize * 0.35)
+                let path = NSBezierPath(roundedRect: boxRect, xRadius: radius, yRadius: radius)
+                bgColor.setFill()
+                path.fill()
+            }
+
+            let textRect = CGRect(
+                x: boxRect.minX + padX,
+                y: boxRect.minY + padY,
+                width: boxRect.width - padX * 2,
+                height: boxRect.height - padY * 2
+            )
+            attributed.draw(with: textRect, options: [.usesLineFragmentOrigin, .usesFontLeading])
+        }
+
+        guard let cgImage = ctx.makeImage() else { return nil }
+        return CIImage(cgImage: cgImage)
+    }
+}
+
+/// 편집 프로젝트를 MP4(하드섭 / 소프트섭 / 무손실 빠른 컷) 또는 자막 파일로 내보내는 실행기입니다.
+actor VideoEditExporter {
+    private var activeExportSession: AVAssetExportSession?
+    private var activeFFmpegProcess: Process?
+    private var isCancelled = false
+
+    func cancel() {
+        isCancelled = true
+        activeExportSession?.cancelExport()
+        if let proc = activeFFmpegProcess, proc.isRunning {
+            proc.terminate()
+        }
+    }
+
+    func export(
+        project: VideoEditProject,
+        to destinationURL: URL,
+        onProgress: @escaping @Sendable (Double, String) -> Void
+    ) async throws -> URL {
+        isCancelled = false
+        let options = project.exportOptions
+
+        switch options.mode {
+        case .subtitleOnly:
+            onProgress(0.3, "자막 파일 생성 중…")
+            let content: String = switch options.subtitleFileFormat {
+            case .srt: ASSSubtitleExporter.srt(tracks: project.subtitleTracks)
+            case .vtt: ASSSubtitleExporter.webVTT(tracks: project.subtitleTracks)
+            case .ass: ASSSubtitleExporter.ass(tracks: project.subtitleTracks)
+            }
+            guard !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw VideoLingoError.invalidPayload
+            }
+            try content.write(to: destinationURL, atomically: true, encoding: .utf8)
+            onProgress(1.0, "자막 내보내기 완료")
+            return destinationURL
+
+        case .losslessCopyMP4:
+            guard !project.clips.isEmpty else { throw VideoLingoError.invalidPayload }
+            let canStreamCopy = FFmpegToolLocator.executable(named: "ffmpeg") != nil
+                && project.bgmTrack == nil
+                && !project.hasActiveVideoFilters
+                && project.clips.allSatisfy {
+                    abs($0.playbackRate - 1.0) < 0.005
+                        && abs($0.volume - 1.0) < 0.01
+                        && !$0.isMuted
+                        && $0.fadeInDuration < 0.01
+                        && $0.fadeOutDuration < 0.01
+                }
+            if canStreamCopy {
+                try await exportLosslessCopyWithFFmpeg(project: project, to: destinationURL, onProgress: onProgress)
+            } else {
+                try await exportWithAVFoundation(
+                    project: project,
+                    to: destinationURL,
+                    burnInSubtitles: false,
+                    onProgress: onProgress
+                )
+            }
+            if options.alsoSaveSRTSidecar {
+                writeSidecarSRTIfNonEmpty(tracks: project.subtitleTracks, beside: destinationURL)
+            }
+            onProgress(1.0, "내보내기 완료")
+            return destinationURL
+
+        case .softSubtitleMP4:
+            guard !project.clips.isEmpty else { throw VideoLingoError.invalidPayload }
+            let hasSubtitles = project.subtitleTracks.contains { $0.isVisible && !$0.cues.isEmpty }
+            if hasSubtitles, let ffmpeg = FFmpegToolLocator.executable(named: "ffmpeg") {
+                let tempVideo = FileManager.default.temporaryDirectory
+                    .appending(path: "vl-edit-soft-\(UUID().uuidString).mp4")
+                let tempSRT = FileManager.default.temporaryDirectory
+                    .appending(path: "vl-edit-soft-\(UUID().uuidString).srt")
+                defer {
+                    try? FileManager.default.removeItem(at: tempVideo)
+                    try? FileManager.default.removeItem(at: tempSRT)
+                }
+                try await exportWithAVFoundation(
+                    project: project,
+                    to: tempVideo,
+                    burnInSubtitles: false,
+                    progressScale: 0.85,
+                    onProgress: onProgress
+                )
+                try checkNotCancelled()
+                onProgress(0.88, "소프트 자막 트랙(mov_text) 병합 중…")
+                let srtContent = ASSSubtitleExporter.srt(tracks: project.subtitleTracks)
+                try srtContent.write(to: tempSRT, atomically: true, encoding: .utf8)
+                try? FileManager.default.removeItem(at: destinationURL)
+                try await runFFmpeg(
+                    executable: ffmpeg,
+                    arguments: [
+                        "-y", "-v", "error",
+                        "-i", tempVideo.path,
+                        "-i", tempSRT.path,
+                        "-map", "0:v",
+                        "-map", "0:a?",
+                        "-map", "1:0",
+                        "-c:v", "copy",
+                        "-c:a", "copy",
+                        "-c:s", "mov_text",
+                        "-metadata:s:s:0", "language=kor",
+                        "-movflags", "+faststart",
+                        destinationURL.path
+                    ]
+                )
+            } else {
+                try await exportWithAVFoundation(
+                    project: project,
+                    to: destinationURL,
+                    burnInSubtitles: false,
+                    onProgress: onProgress
+                )
+            }
+            if options.alsoSaveSRTSidecar {
+                writeSidecarSRTIfNonEmpty(tracks: project.subtitleTracks, beside: destinationURL)
+            }
+            onProgress(1.0, "소프트 자막 MP4 내보내기 완료")
+            return destinationURL
+
+        case .burnInMP4:
+            guard !project.clips.isEmpty else { throw VideoLingoError.invalidPayload }
+            try await exportWithAVFoundation(
+                project: project,
+                to: destinationURL,
+                burnInSubtitles: true,
+                onProgress: onProgress
+            )
+            if options.alsoSaveSRTSidecar {
+                writeSidecarSRTIfNonEmpty(tracks: project.subtitleTracks, beside: destinationURL)
+            }
+            onProgress(1.0, "하드섭 MP4 내보내기 완료")
+            return destinationURL
+        }
+    }
+
+    // MARK: - AVFoundation 하드웨어 가속 내보내기 (하드섭 포함)
+
+    private func exportWithAVFoundation(
+        project: VideoEditProject,
+        to destinationURL: URL,
+        burnInSubtitles: Bool,
+        progressScale: Double = 1.0,
+        onProgress: @escaping @Sendable (Double, String) -> Void
+    ) async throws {
+        onProgress(0.02, "타임라인 컴포지션 준비 중…")
+        let built = try await VideoEditCompositionBuilder.build(project: project)
+        try checkNotCancelled()
+
+        let preset = project.exportOptions.codec == .hevc
+            ? AVAssetExportPresetHEVCHighestQuality
+            : AVAssetExportPresetHighestQuality
+
+        guard let session = AVAssetExportSession(asset: built.composition, presetName: preset) else {
+            throw VideoLingoError.modelUnavailable("AVAssetExportSession을 초기화할 수 없습니다.")
+        }
+        activeExportSession = session
+        defer { activeExportSession = nil }
+
+        try? FileManager.default.removeItem(at: destinationURL)
+        session.outputURL = destinationURL
+        session.outputFileType = .mp4
+        session.shouldOptimizeForNetworkUse = true
+        session.audioMix = built.audioMix
+
+        let hasVisibleCues = burnInSubtitles && project.subtitleTracks.contains { $0.isVisible && !$0.cues.isEmpty }
+        if let videoComp = VideoEditCompositionBuilder.makeVideoComposition(
+            for: built,
+            project: project,
+            burnInSubtitles: burnInSubtitles
+        ) {
+            session.videoComposition = videoComp
+        }
+
+        let phaseLabel = hasVisibleCues
+            ? "자막·효과 합성 및 VideoToolbox 인코딩 중…"
+            : (project.hasActiveVideoFilters || project.bgmTrack != nil ? "화면 효과·오디오 믹스 인코딩 중…" : "영상 인코딩 중…")
+        onProgress(0.05 * progressScale, phaseLabel)
+
+        let pollTask = Task {
+            while !Task.isCancelled {
+                let p = Double(self.activeExportSession?.progress ?? 0)
+                onProgress(min(0.99, max(0.05, p)) * progressScale, phaseLabel)
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+        }
+        defer { pollTask.cancel() }
+
+        nonisolated(unsafe) let exportSession = session
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            exportSession.exportAsynchronously {
+                continuation.resume()
+            }
+        }
+
+        if isCancelled || session.status == .cancelled {
+            try? FileManager.default.removeItem(at: destinationURL)
+            throw CancellationError()
+        }
+        if session.status != .completed {
+            try? FileManager.default.removeItem(at: destinationURL)
+            let detail = session.error?.localizedDescription ?? "알 수 없는 오류(\(session.status.rawValue))"
+            throw VideoLingoError.modelUnavailable("영상 내보내기 실패: \(detail)")
+        }
+    }
+
+    // MARK: - FFmpeg 무손실 빠른 컷·병합
+
+    private func exportLosslessCopyWithFFmpeg(
+        project: VideoEditProject,
+        to destinationURL: URL,
+        onProgress: @escaping @Sendable (Double, String) -> Void
+    ) async throws {
+        guard let ffmpeg = FFmpegToolLocator.executable(named: "ffmpeg") else {
+            throw VideoLingoError.modelUnavailable("ffmpeg를 찾을 수 없습니다.")
+        }
+        try? FileManager.default.removeItem(at: destinationURL)
+
+        if project.clips.count == 1 {
+            let clip = project.clips[0]
+            onProgress(0.25, "무손실 빠른 컷 처리 중…")
+            try await runFFmpeg(
+                executable: ffmpeg,
+                arguments: [
+                    "-y", "-v", "error",
+                    "-ss", String(format: "%.6f", clip.sourceStart),
+                    "-to", String(format: "%.6f", clip.sourceEnd),
+                    "-i", clip.sourcePath,
+                    "-map", "0:v:0",
+                    "-map", "0:a:0?",
+                    "-c", "copy",
+                    "-movflags", "+faststart",
+                    destinationURL.path
+                ]
+            )
+            return
+        }
+
+        let workDir = FileManager.default.temporaryDirectory
+            .appending(path: "vl-edit-concat-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: workDir) }
+
+        var segmentFiles: [URL] = []
+        let total = Double(project.clips.count)
+        for (idx, clip) in project.clips.enumerated() {
+            try checkNotCancelled()
+            onProgress(0.1 + 0.7 * (Double(idx) / total), "클립 \(idx + 1)/\(project.clips.count) 무손실 추출 중…")
+            let partURL = workDir.appending(path: String(format: "part_%03d.mp4", idx))
+            try await runFFmpeg(
+                executable: ffmpeg,
+                arguments: [
+                    "-y", "-v", "error",
+                    "-ss", String(format: "%.6f", clip.sourceStart),
+                    "-to", String(format: "%.6f", clip.sourceEnd),
+                    "-i", clip.sourcePath,
+                    "-map", "0:v:0",
+                    "-map", "0:a:0?",
+                    "-c", "copy",
+                    "-avoid_negative_ts", "make_zero",
+                    partURL.path
+                ]
+            )
+            segmentFiles.append(partURL)
+        }
+
+        try checkNotCancelled()
+        onProgress(0.85, "클립 병합 중…")
+        let listURL = workDir.appending(path: "concat.txt")
+        let listText = segmentFiles.map { url in
+            let escaped = url.path.replacingOccurrences(of: "'", with: "'\\''")
+            return "file '\(escaped)'"
+        }.joined(separator: "\n") + "\n"
+        try listText.write(to: listURL, atomically: true, encoding: .utf8)
+
+        try await runFFmpeg(
+            executable: ffmpeg,
+            arguments: [
+                "-y", "-v", "error",
+                "-f", "concat",
+                "-safe", "0",
+                "-i", listURL.path,
+                "-c", "copy",
+                "-movflags", "+faststart",
+                destinationURL.path
+            ]
+        )
+    }
+
+    private func writeSidecarSRTIfNonEmpty(tracks: [EditableSubtitleTrack], beside videoURL: URL) {
+        let srt = ASSSubtitleExporter.srt(tracks: tracks)
+        guard !srt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let srtURL = videoURL.deletingPathExtension().appendingPathExtension("srt")
+        try? srt.write(to: srtURL, atomically: true, encoding: .utf8)
+    }
+
+    private func checkNotCancelled() throws {
+        if isCancelled || Task.isCancelled {
+            throw CancellationError()
+        }
+    }
+
+    private func runFFmpeg(executable: URL, arguments: [String]) async throws {
+        final class Box: @unchecked Sendable {
+            let proc = Process()
+            let errPipe = Pipe()
+            private let lock = NSLock()
+            private var errData = Data()
+            func append(_ d: Data) { lock.withLock { errData.append(d) } }
+            func finish() -> String {
+                errPipe.fileHandleForReading.readabilityHandler = nil
+                let tail = errPipe.fileHandleForReading.readDataToEndOfFile()
+                return lock.withLock {
+                    if !tail.isEmpty { errData.append(tail) }
+                    return String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                }
+            }
+        }
+        let box = Box()
+        box.proc.executableURL = executable
+        box.proc.arguments = arguments
+        box.proc.standardOutput = FileHandle.nullDevice
+        box.proc.standardError = box.errPipe
+        box.errPipe.fileHandleForReading.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            if chunk.isEmpty { handle.readabilityHandler = nil } else { box.append(chunk) }
+        }
+        activeFFmpegProcess = box.proc
+        defer { activeFFmpegProcess = nil }
+
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            box.proc.terminationHandler = { finished in
+                let stderr = box.finish()
+                if finished.terminationStatus == 0 {
+                    continuation.resume()
+                } else if finished.terminationReason == .uncaughtSignal {
+                    continuation.resume(throwing: CancellationError())
+                } else {
+                    let msg = stderr.isEmpty ? "코드 \(finished.terminationStatus)" : stderr
+                    continuation.resume(throwing: VideoLingoError.modelUnavailable("FFmpeg 내보내기 실패: \(msg)"))
+                }
+            }
+            do {
+                try box.proc.run()
+            } catch {
+                box.errPipe.fileHandleForReading.readabilityHandler = nil
+                continuation.resume(throwing: error)
+            }
+        }
+    }
+}
