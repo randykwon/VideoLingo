@@ -467,6 +467,87 @@ public enum EditTimelineEngine {
 
     // MARK: - 내부 유틸리티
 
+    /// 동일 트랙 내에서 시간 구간이 서로 겹치는 자막 ID 집합을 반환합니다.
+    public static func overlappingCueIDs(
+        in track: EditableSubtitleTrack,
+        tolerance: TimeInterval = 0.015
+    ) -> Set<UUID> {
+        let sorted = sortAndNormalizeCues(track.cues)
+        guard sorted.count >= 2 else { return [] }
+        var result = Set<UUID>()
+        for i in 0..<(sorted.count - 1) {
+            let current = sorted[i]
+            let next = sorted[i + 1]
+            if current.endTime > next.startTime + tolerance {
+                result.insert(current.id)
+                result.insert(next.id)
+            }
+        }
+        return result
+    }
+
+    /// 트랙 내 겹치는 자막 구간을 앞 자막의 종료 시각을 조정해 자동으로 정리합니다.
+    public static func resolveOverlaps(
+        in project: VideoEditProject,
+        trackID: UUID,
+        minimumGap: TimeInterval = 0.02
+    ) -> VideoEditProject {
+        guard let trackIndex = project.subtitleTracks.firstIndex(where: { $0.id == trackID }) else {
+            return project
+        }
+        var sorted = sortAndNormalizeCues(project.subtitleTracks[trackIndex].cues)
+        guard sorted.count >= 2 else { return project }
+
+        var changed = false
+        for i in 0..<(sorted.count - 1) {
+            let nextStart = sorted[i + 1].startTime
+            let maxAllowedEnd = nextStart - minimumGap
+            if sorted[i].endTime > nextStart - 0.001 {
+                if maxAllowedEnd >= sorted[i].startTime + minimumCueDuration {
+                    sorted[i].endTime = maxAllowedEnd
+                } else {
+                    // 앞 자막이 최소 길이를 확보할 수 없으면 다음 자막 시작을 뒤로 밀어줍니다.
+                    sorted[i].endTime = sorted[i].startTime + minimumCueDuration
+                    let shiftedStart = sorted[i].endTime + minimumGap
+                    sorted[i + 1].startTime = shiftedStart
+                    if sorted[i + 1].endTime < shiftedStart + minimumCueDuration {
+                        sorted[i + 1].endTime = shiftedStart + minimumCueDuration
+                    }
+                }
+                changed = true
+            }
+        }
+        guard changed else { return project }
+        var updated = project
+        updated.subtitleTracks[trackIndex].cues = sortAndNormalizeCues(sorted)
+        updated.updatedAt = .now
+        return updated
+    }
+
+    /// 후보 시각을 지정한 임계값 내의 가장 가까운 스냅 대상(클립 경계·플레이헤드·인접 자막)에 자석 정렬합니다.
+    public static func snapTime(
+        _ candidate: TimeInterval,
+        targets: [TimeInterval],
+        threshold: TimeInterval
+    ) -> (time: TimeInterval, snappedTo: TimeInterval?) {
+        guard threshold > 0, !targets.isEmpty else { return (max(0, candidate), nil) }
+        var bestTarget: TimeInterval?
+        var bestDistance = threshold
+        for target in targets {
+            let dist = abs(target - candidate)
+            if dist <= bestDistance {
+                bestDistance = dist
+                bestTarget = target
+            }
+        }
+        if let bestTarget {
+            return (max(0, bestTarget), bestTarget)
+        }
+        return (max(0, candidate), nil)
+    }
+
+    // MARK: - 내부 유틸
+
     private static func rippleCuesAfterRemoval(
         _ cues: [EditableSubtitleCue],
         removedStart: TimeInterval,

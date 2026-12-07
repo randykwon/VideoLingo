@@ -1551,3 +1551,30 @@ import Testing
     let restored = try JSONDecoder().decode(VideoEditProject.self, from: data)
     #expect(restored == project)
 }
+
+@Test func editTimelineEngineDetectsResolvesOverlapsAndSnapsToTargets() {
+    let c1 = EditableSubtitleCue(startTime: 1.0, endTime: 4.5, text: "첫 자막")
+    let c2 = EditableSubtitleCue(startTime: 3.0, endTime: 6.0, text: "겹친 자막")
+    let c3 = EditableSubtitleCue(startTime: 8.0, endTime: 10.0, text: "정상 자막")
+    let track = EditableSubtitleTrack(cues: [c1, c2, c3])
+
+    let overlapping = EditTimelineEngine.overlappingCueIDs(in: track)
+    #expect(overlapping == Set([c1.id, c2.id]))
+    #expect(!overlapping.contains(c3.id))
+
+    let project = VideoEditProject(
+        clips: [VideoClipSegment(sourcePath: "/tmp/a.mp4", sourceDuration: 12)],
+        subtitleTracks: [track]
+    )
+    let resolved = EditTimelineEngine.resolveOverlaps(in: project, trackID: track.id)
+    #expect(EditTimelineEngine.overlappingCueIDs(in: resolved.subtitleTracks[0]).isEmpty)
+    #expect(resolved.subtitleTracks[0].cues[0].endTime < resolved.subtitleTracks[0].cues[1].startTime)
+
+    let snapped = EditTimelineEngine.snapTime(5.12, targets: [0, 5.0, 10.0], threshold: 0.2)
+    #expect(snapped.snappedTo == 5.0)
+    #expect(abs(snapped.time - 5.0) < 0.0001)
+
+    let unsnapped = EditTimelineEngine.snapTime(7.4, targets: [0, 5.0, 10.0], threshold: 0.2)
+    #expect(unsnapped.snappedTo == nil)
+    #expect(abs(unsnapped.time - 7.4) < 0.0001)
+}

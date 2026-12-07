@@ -19,6 +19,20 @@ final class VideoEditorModel {
 
     /// 타임라인 확대 배율 (초당 픽셀 수: 12 ~ 180 pt/sec).
     var pixelsPerSecond: Double = 36
+    /// 타임라인 자막/핸들 드래그 시 클립 경계·플레이헤드·인접 자막 자석 스냅 여부.
+    var snapEnabled = true
+    /// 드래그 중 현재 스냅된 기준 시각 (타임라인에 수직 가이드선 표시용).
+    var activeSnapGuideTime: TimeInterval?
+
+    /// 타임라인 클립 썸네일 스트립 캐시 (clip.id -> [NSImage]).
+    private(set) var clipThumbnails: [UUID: [NSImage]] = [:]
+    @ObservationIgnored private var thumbnailKeys: [UUID: String] = [:]
+    @ObservationIgnored private var thumbnailTasks: [UUID: Task<Void, Never>] = [:]
+
+    // 인라인 AI 자막 번역 상태
+    var isTranslatingCue = false
+    var pendingAppleCueTranslation: PendingAppleCueTranslation?
+    @ObservationIgnored private var cueTranslationTask: Task<Void, Never>?
 
     // 프리뷰 재생 상태
     var currentTime: TimeInterval = 0
@@ -260,6 +274,11 @@ final class VideoEditorModel {
         compositionBuildTask?.cancel()
         saveTask?.cancel()
         exportTask?.cancel()
+        cueTranslationTask?.cancel()
+        for task in thumbnailTasks.values { task.cancel() }
+        thumbnailTasks.removeAll()
+        thumbnailKeys.removeAll()
+        clipThumbnails.removeAll()
         if let timeObserver {
             player.removeTimeObserver(timeObserver)
             self.timeObserver = nil
@@ -269,6 +288,329 @@ final class VideoEditorModel {
             self.endObserver = nil
         }
         player.replaceCurrentItem(with: nil)
+    }
+
+    func zoomTimeline(byFactor factor: Double) {
+        pixelsPerSecond = min(140, max(12, pixelsPerSecond * factor))
+    }
+
+    /// 현재 선택한 자막(우선) 또는 클립을 삭제합니다 (`⌘⌫`).
+    func deleteSelectedItem() {
+        if selectedCueID != nil {
+            deleteSelectedCue()
+        } else if let clipID = selectedClipID, project.clips.count > 1 {
+            deleteClip(id: clipID)
+        }
+    }
+
+    // MARK: - 타임라인 스냅 · 겹침 정리 · 썸네일 스트립
+
+    func snapTimelineTime(
+        _ candidate: TimeInterval,
+        excludingCueID: UUID? = nil
+    ) -> TimeInterval {
+        guard snapEnabled else {
+            activeSnapGuideTime = nil
+            return max(0, candidate)
+        }
+        var targets: [TimeInterval] = [0, currentTime, duration]
+        for placement in clipPlacements {
+            targets.append(placement.timelineStart)
+            targets.append(placement.timelineEnd)
+        }
+        if let track = selectedTrack {
+            for cue in track.cues where cue.id != excludingCueID {
+                targets.append(cue.startTime)
+                targets.append(cue.endTime)
+            }
+        }
+        // 화면상 약 9pt 이내를 자석 임계값으로 환산합니다.
+        let threshold = min(0.35, max(0.08, 9.0 / max(12.0, pixelsPerSecond)))
+        let snapped = EditTimelineEngine.snapTime(candidate, targets: targets, threshold: threshold)
+        activeSnapGuideTime = snapped.snappedTo
+        return snapped.time
+    }
+
+    func clearSnapGuide() {
+        if activeSnapGuideTime != nil {
+            activeSnapGuideTime = nil
+        }
+    }
+
+    func overlappingCueIDs(for track: EditableSubtitleTrack) -> Set<UUID> {
+        EditTimelineEngine.overlappingCueIDs(in: track)
+    }
+
+    func resolveOverlapsInSelectedTrack() {
+        guard let trackID = selectedTrack?.id else { return }
+        let updated = EditTimelineEngine.resolveOverlaps(in: project, trackID: trackID)
+        guard updated != project else {
+            statusMessage = "겹치는 자막이 없습니다."
+            return
+        }
+        commitProject(updated, rebuildComposition: false)
+        statusMessage = "겹치는 자막 구간을 자동으로 정리했습니다."
+    }
+
+    func ensureThumbnails(for clip: VideoClipSegment, desiredCount: Int) {
+        let clampedCount = min(12, max(1, desiredCount))
+        let key = "\(clip.sourcePath)|\(Int((clip.sourceStart * 10).rounded()))|\(Int((clip.sourceEnd * 10).rounded()))|\(clampedCount)"
+        if thumbnailKeys[clip.id] == key { return }
+        thumbnailKeys[clip.id] = key
+        thumbnailTasks[clip.id]?.cancel()
+
+        let url = clip.sourceURL
+        let start = clip.sourceStart
+        let span = max(0.1, clip.sourceEnd - clip.sourceStart)
+        let clipID = clip.id
+        thumbnailTasks[clipID] = Task { [weak self] in
+            let cgImages = await Task.detached(priority: .utility) { () -> [CGImage] in
+                guard FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) else { return [] }
+                let asset = AVURLAsset(url: url)
+                let generator = AVAssetImageGenerator(asset: asset)
+                generator.appliesPreferredTrackTransform = true
+                generator.maximumSize = CGSize(width: 144, height: 84)
+                generator.requestedTimeToleranceBefore = CMTime(seconds: 0.4, preferredTimescale: 600)
+                generator.requestedTimeToleranceAfter = CMTime(seconds: 0.4, preferredTimescale: 600)
+
+                var frames: [CGImage] = []
+                frames.reserveCapacity(clampedCount)
+                for idx in 0..<clampedCount {
+                    if Task.isCancelled { return [] }
+                    let fraction = (Double(idx) + 0.5) / Double(clampedCount)
+                    let t = CMTime(seconds: start + span * fraction, preferredTimescale: 600)
+                    if let result = try? await generator.image(at: t) {
+                        frames.append(result.image)
+                    }
+                }
+                return frames
+            }.value
+
+            guard let self, !Task.isCancelled, self.thumbnailKeys[clipID] == key else { return }
+            self.clipThumbnails[clipID] = cgImages.map { NSImage(cgImage: $0, size: NSSize(width: $0.width, height: $0.height)) }
+        }
+    }
+
+    // MARK: - 선택 자막 즉시 AI 번역
+
+    enum CueTranslationApplyMode: Sendable {
+        case replaceText
+        case addToTranslationTrack
+    }
+
+    struct PendingAppleCueTranslation: Equatable, Sendable {
+        let id: UUID
+        let trackID: UUID
+        let cueID: UUID
+        let text: String
+        let startTime: TimeInterval
+        let endTime: TimeInterval
+        let sourceLanguageCode: String?
+        let targetLanguageCode: String
+        let applyMode: CueTranslationApplyMode
+    }
+
+    func translateSelectedCue(using appModel: AppModel, applyMode: CueTranslationApplyMode = .replaceText) {
+        guard !isTranslatingCue else { return }
+        guard let track = selectedTrack, let cue = selectedCue else { return }
+        let sourceText = cue.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !sourceText.isEmpty else {
+            errorMessage = "번역할 자막 내용이 비어 있습니다."
+            return
+        }
+
+        let targetLanguage = appModel.selectedLanguage.isEmpty ? "ko" : appModel.selectedLanguage
+        let sourceLanguage = appModel.sourceLanguage.isEmpty ? nil : appModel.sourceLanguage
+        let options = appModel.currentProcessingOptions()
+        let request = PendingAppleCueTranslation(
+            id: UUID(),
+            trackID: track.id,
+            cueID: cue.id,
+            text: sourceText,
+            startTime: cue.startTime,
+            endTime: cue.endTime,
+            sourceLanguageCode: sourceLanguage,
+            targetLanguageCode: targetLanguage,
+            applyMode: applyMode
+        )
+
+        isTranslatingCue = true
+        statusMessage = "자막 번역 중…"
+        cueTranslationTask?.cancel()
+
+        let activeEngine = appModel.translationEngine
+        switch activeEngine {
+        case .managedLlama:
+            cueTranslationTask = Task { [weak self] in
+                do {
+                    try await ManagedRuntimeManager.shared.ensureReady(.translation)
+                    let endpoint = ManagedRuntimeRole.translation.baseURL.appendingPathComponent("v1/chat/completions").absoluteString
+                    let apiKey = ManagedRuntimeManager.shared.authorization(for: .translation)
+                    let modelName = ManagedRuntimeManager.shared.selected(.translation)?.filename ?? "local-model"
+                    let translated = try await Self.translateViaOpenAICompatible(
+                        text: sourceText,
+                        targetLanguage: targetLanguage,
+                        endpoint: endpoint,
+                        model: modelName,
+                        apiKey: apiKey
+                    )
+                    guard let self, !Task.isCancelled else { return }
+                    self.applyTranslatedCueResult(request: request, translatedText: translated)
+                } catch is CancellationError {
+                    self?.isTranslatingCue = false
+                } catch {
+                    self?.isTranslatingCue = false
+                    self?.errorMessage = "로컬 번역 실패: \(error.localizedDescription)"
+                }
+            }
+
+        case .externalOpenAI:
+            let endpoint = options.externalServerEndpoint ?? ""
+            let model = options.externalServerModel ?? ""
+            let apiKey = options.externalServerAPIKey ?? ""
+            cueTranslationTask = Task { [weak self] in
+                do {
+                    let translated = try await Self.translateViaOpenAICompatible(
+                        text: sourceText,
+                        targetLanguage: targetLanguage,
+                        endpoint: endpoint,
+                        model: model,
+                        apiKey: apiKey
+                    )
+                    guard let self, !Task.isCancelled else { return }
+                    self.applyTranslatedCueResult(request: request, translatedText: translated)
+                } catch is CancellationError {
+                    self?.isTranslatingCue = false
+                } catch {
+                    self?.isTranslatingCue = false
+                    self?.errorMessage = "외부 LLM 번역 실패: \(error.localizedDescription)"
+                }
+            }
+
+        case .azure:
+            let azureKey = options.azureAPIKey ?? ""
+            let azureReg = options.azureRegion ?? ""
+            cueTranslationTask = Task { [weak self] in
+                do {
+                    let client = AzureTranslatorClient(apiKey: azureKey, region: azureReg)
+                    let translated = try await client.translate(sourceText, targetLanguage: targetLanguage)
+                    guard let self, !Task.isCancelled else { return }
+                    self.applyTranslatedCueResult(request: request, translatedText: translated)
+                } catch is CancellationError {
+                    self?.isTranslatingCue = false
+                } catch {
+                    self?.isTranslatingCue = false
+                    self?.errorMessage = "Azure 번역 실패: \(error.localizedDescription)"
+                }
+            }
+
+        case .localAPI:
+            let localSettings = options.localTranslationAPI ?? appModel.localTranslationAPI
+            let localKey = options.localTranslationAPIKey ?? ""
+            cueTranslationTask = Task { [weak self] in
+                do {
+                    let client = CustomLocalTranslatorClient(
+                        settings: localSettings,
+                        apiKey: localKey
+                    )
+                    let translated = try await client.translate(
+                        sourceText,
+                        source: sourceLanguage ?? "auto",
+                        target: targetLanguage
+                    )
+                    guard let self, !Task.isCancelled else { return }
+                    self.applyTranslatedCueResult(request: request, translatedText: translated)
+                } catch is CancellationError {
+                    self?.isTranslatingCue = false
+                } catch {
+                    self?.isTranslatingCue = false
+                    self?.errorMessage = "로컬 API 번역 실패: \(error.localizedDescription)"
+                }
+            }
+
+        case .appleTranslation, .mlx, .appleFoundation:
+            // 내장 Apple Translation 프레임워크(.translationTask)로 즉시 온디바이스 번역합니다.
+            pendingAppleCueTranslation = request
+        }
+    }
+
+    func applyTranslatedCueResult(request: PendingAppleCueTranslation, translatedText: String) {
+        let cleaned = translatedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        isTranslatingCue = false
+        pendingAppleCueTranslation = nil
+        guard !cleaned.isEmpty else {
+            errorMessage = "번역 결과가 비어 있습니다."
+            return
+        }
+
+        switch request.applyMode {
+        case .replaceText:
+            let updated = EditTimelineEngine.updateCue(
+                in: project,
+                trackID: request.trackID,
+                cueID: request.cueID,
+                text: cleaned
+            )
+            commitProject(updated, rebuildComposition: false)
+            statusMessage = "선택한 자막을 번역해 반영했습니다."
+
+        case .addToTranslationTrack:
+            var copy = project
+            let targetTrackID: UUID
+            if let existing = copy.subtitleTracks.first(where: { $0.id != request.trackID && $0.language == request.targetLanguageCode }) {
+                targetTrackID = existing.id
+            } else {
+                let newTrack = EditableSubtitleTrack(
+                    name: "번역 자막 (\(request.targetLanguageCode))",
+                    language: request.targetLanguageCode,
+                    isVisible: true,
+                    style: SubtitleRenderStyle(),
+                    cues: []
+                )
+                copy.subtitleTracks.insert(newTrack, at: 0)
+                targetTrackID = newTrack.id
+            }
+            let result = EditTimelineEngine.addCue(
+                in: copy,
+                trackID: targetTrackID,
+                startTime: request.startTime,
+                duration: max(EditTimelineEngine.minimumCueDuration, request.endTime - request.startTime),
+                text: cleaned
+            )
+            commitProject(result.project, rebuildComposition: false)
+            selectedTrackID = targetTrackID
+            selectedCueID = result.cueID
+            statusMessage = "번역 자막 트랙에 추가했습니다."
+        }
+    }
+
+    func failAppleCueTranslation(_ message: String) {
+        isTranslatingCue = false
+        pendingAppleCueTranslation = nil
+        errorMessage = message
+    }
+
+    private static func translateViaOpenAICompatible(
+        text: String,
+        targetLanguage: String,
+        endpoint: String,
+        model: String,
+        apiKey: String
+    ) async throws -> String {
+        guard let config = ExternalLLMClient.Configuration(
+            endpoint: endpoint,
+            model: model,
+            apiKey: apiKey
+        ) else {
+            throw VideoLingoError.modelUnavailable("번역 서버 주소와 모델 설정을 확인해주세요.")
+        }
+        let targetName = VideoLingoLanguageCatalog.englishName(for: targetLanguage)
+        let client = ExternalLLMClient(configuration: config, timeout: 45, maxAttempts: 2)
+        return try await client.complete(
+            instructions: "You are a concise subtitle translator. Translate the user's subtitle into natural \(targetName). Output only the translated subtitle text with no quotes or explanations.",
+            prompt: text,
+            maximumTokens: 512
+        )
     }
 
     // MARK: - 클립 편집
@@ -437,10 +779,18 @@ final class VideoEditorModel {
         }
     }
 
-    func updateTrack(id: UUID, _ transform: (inout EditableSubtitleTrack) -> Void) {
+    func updateTrack(id: UUID, recordUndo: Bool = true, _ transform: (inout EditableSubtitleTrack) -> Void) {
         guard let idx = project.subtitleTracks.firstIndex(where: { $0.id == id }) else { return }
-        mutateProject { proj in
-            transform(&proj.subtitleTracks[idx])
+        if recordUndo {
+            mutateProject { proj in
+                transform(&proj.subtitleTracks[idx])
+            }
+        } else {
+            var copy = project
+            transform(&copy.subtitleTracks[idx])
+            copy.updatedAt = .now
+            project = copy
+            scheduleAutoSave()
         }
     }
 

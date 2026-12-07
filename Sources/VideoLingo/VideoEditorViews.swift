@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import SwiftUI
+import Translation
 import VideoLingoCore
 
 // MARK: - 편집 모드 왼쪽 사이드바
@@ -57,6 +58,7 @@ struct EditorSidebarView: View {
     private var subtitlesSidebarContent: some View {
         let tracks = editor.project.subtitleTracks
         let activeTrack = editor.selectedTrack
+        let overlappingIDs = activeTrack.map { editor.overlappingCueIDs(for: $0) } ?? []
         let filteredCues: [EditableSubtitleCue] = {
             guard let track = activeTrack else { return [] }
             guard !cueSearchText.isEmpty else { return track.cues }
@@ -107,7 +109,7 @@ struct EditorSidebarView: View {
                     .controlSize(.small)
                 }
 
-                // 일괄 싱크 보정
+                // 일괄 싱크 보정 + 겹침 경고
                 if activeTrack != nil {
                     HStack(spacing: 4) {
                         Text("싱크")
@@ -122,6 +124,23 @@ struct EditorSidebarView: View {
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
                     .help("선택한 자막 트랙의 모든 자막 시간을 일괄 이동")
+
+                    if !overlappingIDs.isEmpty {
+                        HStack(spacing: 6) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                                .font(.caption)
+                            Text("겹침 \(overlappingIDs.count)개")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                            Spacer()
+                            Button("겹침 정리") {
+                                editor.resolveOverlapsInSelectedTrack()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        }
+                    }
                 }
 
                 TextField("자막 검색", text: $cueSearchText)
@@ -150,7 +169,13 @@ struct EditorSidebarView: View {
                     }
                 )) { cue in
                     VStack(alignment: .leading, spacing: 3) {
-                        HStack {
+                        HStack(spacing: 4) {
+                            if overlappingIDs.contains(cue.id) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.caption2)
+                                    .foregroundStyle(.orange)
+                                    .help("다른 자막과 표시 시간이 겹칩니다")
+                            }
                             Text("\(VideoEditorModel.formatTimestamp(cue.startTime)) – \(VideoEditorModel.formatTimestamp(cue.endTime))")
                                 .font(.caption2.monospacedDigit())
                                 .foregroundStyle(.secondary)
@@ -295,9 +320,14 @@ struct EditorSidebarView: View {
 
 // MARK: - 편집 모드 메인 작업 공간
 
+private struct EditorTranslationSessionBox: @unchecked Sendable {
+    let session: TranslationSession
+}
+
 struct VideoEditorWorkspaceView: View {
     @Environment(AppModel.self) private var model
     @State private var inspectorTab: InspectorTab = .subtitle
+    @State private var appleTranslationConfig: TranslationSession.Configuration?
 
     enum InspectorTab: String, CaseIterable, Identifiable {
         case subtitle = "자막"
@@ -347,6 +377,28 @@ struct VideoEditorWorkspaceView: View {
                 editor.syncFromAppModel(model)
             }
         }
+        .onChange(of: editor.pendingAppleCueTranslation?.id) { _, _ in
+            guard let request = editor.pendingAppleCueTranslation else { return }
+            let sourceLang = request.sourceLanguageCode.map { Locale.Language(identifier: VideoLingoLanguageCatalog.appleTranslationCode(for: $0)) }
+            let targetLang = Locale.Language(identifier: VideoLingoLanguageCatalog.appleTranslationCode(for: request.targetLanguageCode))
+            if let existing = appleTranslationConfig, existing.source == sourceLang, existing.target == targetLang {
+                appleTranslationConfig?.invalidate()
+            } else {
+                appleTranslationConfig = TranslationSession.Configuration(source: sourceLang, target: targetLang)
+            }
+        }
+        .translationTask(appleTranslationConfig) { session in
+            let box = EditorTranslationSessionBox(session: session)
+            guard let request = editor.pendingAppleCueTranslation else { return }
+            do {
+                let response = try await box.session.translate(request.text)
+                guard !Task.isCancelled else { return }
+                editor.applyTranslatedCueResult(request: request, translatedText: response.targetText)
+            } catch {
+                guard !Task.isCancelled else { return }
+                editor.failAppleCueTranslation("온디바이스 번역 실패: \(error.localizedDescription)")
+            }
+        }
         .alert("편집 오류", isPresented: Binding(
             get: { editor.errorMessage != nil },
             set: { if !$0 { editor.errorMessage = nil } }
@@ -381,14 +433,16 @@ struct VideoEditorWorkspaceView: View {
                 Button("앞 자르기", systemImage: "arrow.right.to.line") {
                     editor.trimStartToPlayhead()
                 }
+                .keyboardShortcut("[", modifiers: .command)
                 .disabled(editor.project.clips.isEmpty)
-                .help("현재 위치 이전 구간을 트림해 제거")
+                .help("현재 위치 이전 구간을 트림해 제거 (⌘[)")
 
                 Button("뒤 자르기", systemImage: "arrow.left.to.line") {
                     editor.trimEndToPlayhead()
                 }
+                .keyboardShortcut("]", modifiers: .command)
                 .disabled(editor.project.clips.isEmpty)
-                .help("현재 위치 이후 구간을 트림해 제거")
+                .help("현재 위치 이후 구간을 트림해 제거 (⌘])")
 
                 Button("자막 추가", systemImage: "plus.bubble") {
                     editor.addCueAtPlayhead()
@@ -396,6 +450,14 @@ struct VideoEditorWorkspaceView: View {
                 }
                 .keyboardShortcut("t", modifiers: [.command, .shift])
                 .help("현재 재생 위치에 자막 추가 (⌘⇧T)")
+
+                Button("선택 삭제", systemImage: "trash") {
+                    editor.deleteSelectedItem()
+                }
+                .labelStyle(.iconOnly)
+                .keyboardShortcut(.delete, modifiers: .command)
+                .disabled(editor.selectedCueID == nil && (editor.selectedClipID == nil || editor.project.clips.count <= 1))
+                .help("선택한 자막 또는 클립 삭제 (⌘⌫)")
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
@@ -512,6 +574,8 @@ struct VideoEditorWorkspaceView: View {
 
 private struct EditorSubtitlePreviewOverlay: View {
     let editor: VideoEditorModel
+    @State private var draggingTrackID: UUID?
+    @State private var dragOriginPositionY: Double?
 
     var body: some View {
         let active = editor.activeCuesAtPlayhead
@@ -519,6 +583,27 @@ private struct EditorSubtitlePreviewOverlay: View {
             GeometryReader { geo in
                 let scaleFactor = geo.size.height / 540.0
                 ZStack {
+                    // 드래그 중 수평 위치 가이드선 + 퍼센트 배지
+                    if let trackID = draggingTrackID,
+                       let track = editor.project.subtitleTracks.first(where: { $0.id == trackID }) {
+                        let guideY = geo.size.height * CGFloat(track.style.positionY)
+                        Path { path in
+                            path.move(to: CGPoint(x: 0, y: guideY))
+                            path.addLine(to: CGPoint(x: geo.size.width, y: guideY))
+                        }
+                        .stroke(Color.accentColor.opacity(0.75), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                        .allowsHitTesting(false)
+
+                        Text("세로 위치 \(Int((track.style.positionY * 100).rounded()))%")
+                            .font(.caption2.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color.accentColor.opacity(0.9), in: Capsule())
+                            .position(x: min(geo.size.width - 60, max(60, geo.size.width - 70)), y: max(16, guideY - 16))
+                            .allowsHitTesting(false)
+                    }
+
                     ForEach(Array(active.enumerated()), id: \.element.cue.id) { idx, entry in
                         let style = entry.track.style
                         let rgb = SubtitleRenderStyle.parseHexRGB(style.textColorHex)
@@ -533,6 +618,7 @@ private struct EditorSubtitlePreviewOverlay: View {
                         }()
                         let yOffset = CGFloat(idx) * (fontSize * 1.9)
                         let yPos = min(geo.size.height - 20, max(20, geo.size.height * CGFloat(style.positionY) - yOffset))
+                        let isDraggingThis = draggingTrackID == entry.track.id
 
                         Text(entry.cue.text)
                             .font(font)
@@ -545,9 +631,35 @@ private struct EditorSubtitlePreviewOverlay: View {
                                 bgColor.opacity(style.backgroundOpacity),
                                 in: RoundedRectangle(cornerRadius: 8, style: .continuous)
                             )
+                            .overlay {
+                                if isDraggingThis {
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .strokeBorder(Color.accentColor, lineWidth: 1.5)
+                                }
+                            }
                             .frame(maxWidth: max(120, geo.size.width * 0.88))
                             .position(x: geo.size.width / 2, y: yPos)
-                            .allowsHitTesting(false)
+                            .help("위아래로 드래그해 자막 세로 위치를 직접 조절할 수 있습니다")
+                            .gesture(
+                                DragGesture(minimumDistance: 2)
+                                    .onChanged { value in
+                                        if draggingTrackID != entry.track.id {
+                                            draggingTrackID = entry.track.id
+                                            dragOriginPositionY = style.positionY
+                                            editor.selectedTrackID = entry.track.id
+                                            editor.selectedCueID = entry.cue.id
+                                            editor.pushUndoSnapshotBeforeDrag()
+                                        }
+                                        let baseY = dragOriginPositionY ?? style.positionY
+                                        let deltaNormalized = Double(value.translation.height / max(1, geo.size.height))
+                                        let nextY = min(0.94, max(0.12, baseY + deltaNormalized))
+                                        editor.updateTrack(id: entry.track.id, recordUndo: false) { $0.style.positionY = nextY }
+                                    }
+                                    .onEnded { _ in
+                                        draggingTrackID = nil
+                                        dragOriginPositionY = nil
+                                    }
+                            )
                     }
                 }
             }
@@ -566,7 +678,8 @@ private struct EditorTransportBar: View {
                     editor.stepFrame(forward: false)
                 }
                 .labelStyle(.iconOnly)
-                .help("1프레임 뒤로")
+                .keyboardShortcut(.leftArrow, modifiers: .option)
+                .help("1프레임 뒤로 (⌥←)")
 
                 Button("5초 뒤로", systemImage: "gobackward.5") {
                     editor.seek(to: editor.currentTime - 5)
@@ -589,7 +702,8 @@ private struct EditorTransportBar: View {
                     editor.stepFrame(forward: true)
                 }
                 .labelStyle(.iconOnly)
-                .help("1프레임 앞으로")
+                .keyboardShortcut(.rightArrow, modifiers: .option)
+                .help("1프레임 앞으로 (⌥→)")
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
@@ -739,6 +853,39 @@ private struct EditorInspectorPane: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+
+                Divider()
+
+                VStack(alignment: .leading, spacing: 6) {
+                    let targetSpec = VideoLingoLanguageCatalog.spec(for: appModel.selectedLanguage)
+                    let targetLabel = targetSpec?.koreanName ?? appModel.selectedLanguage
+                    HStack(spacing: 8) {
+                        if editor.isTranslatingCue {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("번역 중…")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Menu {
+                                Button("이 자막을 \(targetLabel)로 번역 교체", systemImage: "sparkles") {
+                                    editor.translateSelectedCue(using: appModel, applyMode: .replaceText)
+                                }
+                                Button("\(targetLabel) 번역 트랙에 새 자막 추가", systemImage: "text.badge.plus") {
+                                    editor.translateSelectedCue(using: appModel, applyMode: .addToTranslationTrack)
+                                }
+                            } label: {
+                                Label("AI 번역 (\(targetLabel))", systemImage: "sparkles")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(cue.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                    }
+                    Text("현재 설정된 번역 엔진(\(appModel.activeTranslationDisplayName))으로 이 자막만 즉시 번역합니다.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
             }
         } else {
             ContentUnavailableView {
@@ -1426,17 +1573,38 @@ private struct EditorTimelineView: View {
                 Text("클립 \(editor.project.clips.count) · 자막 \(editor.project.totalCueCount)")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.tertiary)
+
+                Divider().frame(height: 14)
+
+                Toggle(isOn: $editor.snapEnabled) {
+                    Label("스냅", systemImage: "magnet")
+                        .font(.caption)
+                }
+                .toggleStyle(.button)
+                .controlSize(.mini)
+                .help("클립 경계·플레이헤드·인접 자막에 자석 정렬")
+
                 Spacer()
-                HStack(spacing: 6) {
-                    Image(systemName: "minus.magnifyingglass")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                HStack(spacing: 4) {
+                    Button("축소", systemImage: "minus.magnifyingglass") {
+                        editor.zoomTimeline(byFactor: 0.78)
+                    }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .keyboardShortcut("-", modifiers: .command)
+                    .help("타임라인 축소 (⌘-)")
+
                     Slider(value: $editor.pixelsPerSecond, in: 12...140)
-                        .frame(width: 120)
+                        .frame(width: 110)
                         .controlSize(.mini)
-                    Image(systemName: "plus.magnifyingglass")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+
+                    Button("확대", systemImage: "plus.magnifyingglass") {
+                        editor.zoomTimeline(byFactor: 1.28)
+                    }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .keyboardShortcut("=", modifiers: .command)
+                    .help("타임라인 확대 (⌘+)")
                 }
             }
             .padding(.horizontal, 12)
@@ -1521,6 +1689,16 @@ private struct EditorTimelineView: View {
                         }
                         .frame(width: contentWidth, alignment: .topLeading)
 
+                        // 자석 스냅 가이드선
+                        if let snapTime = editor.activeSnapGuideTime {
+                            Rectangle()
+                                .fill(Color.yellow)
+                                .frame(width: 1.5)
+                                .frame(maxHeight: .infinity)
+                                .offset(x: CGFloat(snapTime) * pps)
+                                .allowsHitTesting(false)
+                        }
+
                         // 20Hz 플레이헤드만 격리 렌더링
                         EditorPlayheadOverlay(editor: editor, pps: pps)
                     }
@@ -1571,37 +1749,76 @@ private struct EditorTimelineView: View {
             ForEach(placements, id: \.clip.id) { placement in
                 let isSelected = editor.selectedClipID == placement.clip.id
                 let x = CGFloat(placement.timelineStart) * pps
-                let w = max(18, CGFloat(placement.clip.effectiveDuration) * pps)
-                HStack(spacing: 4) {
-                    Text("#\(placement.clipIndex + 1)")
-                        .font(.caption2.weight(.bold).monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.9))
-                    Text(placement.clip.displayName)
-                        .font(.caption2)
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Spacer(minLength: 0)
-                    if abs(placement.clip.playbackRate - 1.0) > 0.01 {
-                        Text(String(format: "%.2g×", placement.clip.playbackRate))
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.yellow)
+                let w = max(24, CGFloat(placement.clip.effectiveDuration) * pps)
+                let thumbCount = max(1, min(12, Int(ceil((w - 2) / 68))))
+                let thumbs = editor.clipThumbnails[placement.clip.id] ?? []
+
+                ZStack(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(isSelected ? Color.accentColor.opacity(0.85) : Color.blue.opacity(0.55))
+
+                    // 비동기 프레임 썸네일 필름스트립
+                    if !thumbs.isEmpty {
+                        HStack(spacing: 0) {
+                            ForEach(Array(thumbs.enumerated()), id: \.offset) { _, nsImage in
+                                Image(nsImage: nsImage)
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    .clipped()
+                            }
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay {
+                            LinearGradient(
+                                colors: [Color.black.opacity(0.55), Color.black.opacity(0.18), Color.black.opacity(0.45)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        }
                     }
+
+                    HStack(spacing: 4) {
+                        Text("#\(placement.clipIndex + 1)")
+                            .font(.caption2.weight(.bold).monospacedDigit())
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(Color.black.opacity(0.45), in: Capsule())
+                        Text(placement.clip.displayName)
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.white)
+                            .shadow(color: .black.opacity(0.8), radius: 1.5)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer(minLength: 0)
+                        if abs(placement.clip.playbackRate - 1.0) > 0.01 {
+                            Text(String(format: "%.2g×", placement.clip.playbackRate))
+                                .font(.caption2.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(.yellow)
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 1)
+                                .background(Color.black.opacity(0.55), in: Capsule())
+                        }
+                    }
+                    .padding(.horizontal, 6)
                 }
-                .padding(.horizontal, 6)
                 .frame(width: w - 2, height: videoLaneHeight - 8, alignment: .leading)
-                .background(
-                    isSelected ? Color.accentColor.opacity(0.85) : Color.blue.opacity(0.55),
-                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                )
                 .overlay {
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(isSelected ? Color.white : Color.white.opacity(0.25), lineWidth: isSelected ? 1.5 : 0.75)
+                        .strokeBorder(isSelected ? Color.white : Color.white.opacity(0.28), lineWidth: isSelected ? 2 : 0.75)
                 }
                 .offset(x: x + 1)
                 .onTapGesture {
                     editor.selectedClipID = placement.clip.id
                     onSelectClip()
+                }
+                .onAppear {
+                    editor.ensureThumbnails(for: placement.clip, desiredCount: thumbCount)
+                }
+                .onChange(of: thumbCount) { _, newCount in
+                    editor.ensureThumbnails(for: placement.clip, desiredCount: newCount)
                 }
             }
         }
@@ -1609,7 +1826,8 @@ private struct EditorTimelineView: View {
     }
 
     private func subtitleLane(track: EditableSubtitleTrack, pps: CGFloat, width: CGFloat) -> some View {
-        ZStack(alignment: .leading) {
+        let overlappingIDs = editor.overlappingCueIDs(for: track)
+        return ZStack(alignment: .leading) {
             Color(nsColor: .underPageBackgroundColor).opacity(0.25)
             ForEach(track.cues) { cue in
                 TimelineSubtitleBlock(
@@ -1619,6 +1837,7 @@ private struct EditorTimelineView: View {
                     pps: pps,
                     laneHeight: subtitleLaneHeight,
                     isSelected: editor.selectedTrack?.id == track.id && editor.selectedCueID == cue.id,
+                    isOverlapping: overlappingIDs.contains(cue.id),
                     onSelect: {
                         editor.selectedTrackID = track.id
                         editor.selectedCueID = cue.id
@@ -1691,6 +1910,7 @@ private struct TimelineSubtitleBlock: View {
     let pps: CGFloat
     let laneHeight: CGFloat
     let isSelected: Bool
+    let isOverlapping: Bool
     let onSelect: () -> Void
 
     @State private var dragOrigin: (start: TimeInterval, end: TimeInterval)?
@@ -1698,17 +1918,29 @@ private struct TimelineSubtitleBlock: View {
     var body: some View {
         let x = CGFloat(cue.startTime) * pps
         let w = max(20, CGFloat(cue.duration) * pps)
+        let fillColor: Color = {
+            if isSelected { return Color.orange.opacity(0.9) }
+            if isOverlapping { return Color.red.opacity(0.72) }
+            return Color.teal.opacity(0.68)
+        }()
         ZStack {
             RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .fill(isSelected ? Color.orange.opacity(0.88) : Color.teal.opacity(0.65))
-            Text(cue.text)
-                .font(.caption2)
-                .foregroundStyle(.white)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .padding(.horizontal, 8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .allowsHitTesting(false)
+                .fill(fillColor)
+            HStack(spacing: 3) {
+                if isOverlapping {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 9))
+                        .foregroundStyle(.yellow)
+                }
+                Text(cue.text)
+                    .font(.caption2)
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .allowsHitTesting(false)
 
             // 좌/우 끝점 리사이즈 핸들
             HStack(spacing: 0) {
@@ -1727,7 +1959,10 @@ private struct TimelineSubtitleBlock: View {
         .frame(width: w, height: laneHeight - 6)
         .overlay {
             RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .strokeBorder(isSelected ? Color.white : Color.white.opacity(0.25), lineWidth: isSelected ? 1.5 : 0.5)
+                .strokeBorder(
+                    isSelected ? Color.white : (isOverlapping ? Color.yellow.opacity(0.85) : Color.white.opacity(0.25)),
+                    lineWidth: isSelected ? 1.5 : (isOverlapping ? 1.0 : 0.5)
+                )
                 .allowsHitTesting(false)
         }
         .offset(x: x)
@@ -1736,7 +1971,7 @@ private struct TimelineSubtitleBlock: View {
             editor.seek(to: cue.startTime)
         }
         .gesture(moveGesture)
-        .help("\(VideoEditorModel.formatTimestamp(cue.startTime)) – \(VideoEditorModel.formatTimestamp(cue.endTime))\n\(cue.text)")
+        .help("\(VideoEditorModel.formatTimestamp(cue.startTime)) – \(VideoEditorModel.formatTimestamp(cue.endTime))\(isOverlapping ? " (시간 겹침)" : "")\n\(cue.text)")
     }
 
     private var moveGesture: some Gesture {
@@ -1750,10 +1985,14 @@ private struct TimelineSubtitleBlock: View {
                 guard let origin = dragOrigin else { return }
                 let dt = Double(value.translation.width / pps)
                 let dur = origin.end - origin.start
-                let newStart = max(0, origin.start + dt)
-                editor.updateCue(trackID: trackID, cueID: cue.id, startTime: newStart, endTime: newStart + dur, recordUndo: false)
+                let rawStart = max(0, origin.start + dt)
+                let snappedStart = editor.snapTimelineTime(rawStart, excludingCueID: cue.id)
+                editor.updateCue(trackID: trackID, cueID: cue.id, startTime: snappedStart, endTime: snappedStart + dur, recordUndo: false)
             }
-            .onEnded { _ in dragOrigin = nil }
+            .onEnded { _ in
+                dragOrigin = nil
+                editor.clearSnapGuide()
+            }
     }
 
     private var leftResizeGesture: some Gesture {
@@ -1766,10 +2005,15 @@ private struct TimelineSubtitleBlock: View {
                 }
                 guard let origin = dragOrigin else { return }
                 let dt = Double(value.translation.width / pps)
-                let newStart = min(origin.end - EditTimelineEngine.minimumCueDuration, max(0, origin.start + dt))
-                editor.updateCue(trackID: trackID, cueID: cue.id, startTime: newStart, recordUndo: false)
+                let rawStart = max(0, origin.start + dt)
+                let snappedStart = editor.snapTimelineTime(rawStart, excludingCueID: cue.id)
+                let clampedStart = min(origin.end - EditTimelineEngine.minimumCueDuration, snappedStart)
+                editor.updateCue(trackID: trackID, cueID: cue.id, startTime: clampedStart, recordUndo: false)
             }
-            .onEnded { _ in dragOrigin = nil }
+            .onEnded { _ in
+                dragOrigin = nil
+                editor.clearSnapGuide()
+            }
     }
 
     private var rightResizeGesture: some Gesture {
@@ -1782,10 +2026,15 @@ private struct TimelineSubtitleBlock: View {
                 }
                 guard let origin = dragOrigin else { return }
                 let dt = Double(value.translation.width / pps)
-                let newEnd = max(origin.start + EditTimelineEngine.minimumCueDuration, origin.end + dt)
-                editor.updateCue(trackID: trackID, cueID: cue.id, endTime: newEnd, recordUndo: false)
+                let rawEnd = origin.end + dt
+                let snappedEnd = editor.snapTimelineTime(rawEnd, excludingCueID: cue.id)
+                let clampedEnd = max(origin.start + EditTimelineEngine.minimumCueDuration, snappedEnd)
+                editor.updateCue(trackID: trackID, cueID: cue.id, endTime: clampedEnd, recordUndo: false)
             }
-            .onEnded { _ in dragOrigin = nil }
+            .onEnded { _ in
+                dragOrigin = nil
+                editor.clearSnapGuide()
+            }
     }
 }
 
