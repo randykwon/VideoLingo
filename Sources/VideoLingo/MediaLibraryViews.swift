@@ -25,27 +25,31 @@ struct PlayerMediaLibraryView: View {
     @State private var pendingDeleteMode: MediaLibrary.VideoDeleteMode = .moveToTrash
     @State private var isTrashing = false
     @State private var trashMessage = ""
+    @State private var cachedVisibleItems: [MediaLibraryItem] = []
+    @State private var cachedMatchingCount = 0
 
     private var isTranslationMode: Bool {
         model.playerMode == .translation
     }
 
-    private var matchingItems: [MediaLibraryItem] {
-        let folderPrefix = model.playerFolderPath.hasSuffix("/") ? model.playerFolderPath : model.playerFolderPath + "/"
-        return library.items.filter { item in
-            let folderMatches = model.playerFolderPath.isEmpty
-                || item.videoURL.standardizedFileURL.path(percentEncoded: false).hasPrefix(folderPrefix)
-            return folderMatches && (searchText.isEmpty
-                || item.title.localizedCaseInsensitiveContains(searchText)
-                || item.videoURL.path.localizedCaseInsensitiveContains(searchText)
-                || item.resultSummary.translationLanguages.contains { $0.localizedCaseInsensitiveContains(searchText) })
+    private func recomputeVisibleItems() {
+        let folderPath = model.playerFolderPath
+        let folderPrefix = folderPath.hasSuffix("/") ? folderPath : folderPath + "/"
+        let query = searchText
+        let matched = library.items.filter { item in
+            let folderMatches = folderPath.isEmpty || item.id.hasPrefix(folderPrefix)
+            guard folderMatches else { return false }
+            if query.isEmpty { return true }
+            return item.title.localizedCaseInsensitiveContains(query)
+                || item.id.localizedCaseInsensitiveContains(query)
+                || item.resultSummary.translationLanguages.contains { $0.localizedCaseInsensitiveContains(query) }
         }
-    }
-
-    private var visibleItems: [MediaLibraryItem] {
-        let items = matchingItems
-        return MediaFilenameDeduplicator.representativeIndices(for: items.map(\.videoURL), preferredURL: model.mediaURL)
-            .map { items[$0] }
+        cachedMatchingCount = matched.count
+        let indices = MediaFilenameDeduplicator.representativeIndices(
+            for: matched.map(\.videoURL),
+            preferredURL: model.mediaURL
+        )
+        cachedVisibleItems = indices.map { matched[$0] }
     }
 
     private var isViewingMultiView: Bool {
@@ -61,7 +65,7 @@ struct PlayerMediaLibraryView: View {
                 return model.mediaURL?.standardizedFileURL.path(percentEncoded: false)
             },
             set: { selected in
-                guard let item = visibleItems.first(where: { $0.id == selected }) else { return }
+                guard let item = cachedVisibleItems.first(where: { $0.id == selected }) else { return }
                 if isViewingMultiView {
                     model.multiView.addVideos([item.videoURL], autoPlay: true)
                 } else if isTranslationMode && clickToBackgroundTranslate {
@@ -75,8 +79,9 @@ struct PlayerMediaLibraryView: View {
 
     var body: some View {
         @Bindable var model = model
-        let items = visibleItems
-        let selectedItem = items.first { $0.videoURL.standardizedFileURL == model.mediaURL?.standardizedFileURL }
+        let items = cachedVisibleItems
+        let currentMediaID = model.mediaURL?.standardizedFileURL.path(percentEncoded: false)
+        let selectedItem = currentMediaID.flatMap { id in items.first { $0.id == id } }
         VStack(alignment: .leading, spacing: 8) {
             Picker("영상 폴더", selection: $model.playerFolderPath) {
                 Text("모든 폴더").tag("")
@@ -152,7 +157,7 @@ struct PlayerMediaLibraryView: View {
             } else {
                 List(selection: playbackSelection) {
                     ForEach(items) { item in
-                        libraryRow(item)
+                        libraryRow(item, isPlayingThis: item.id == currentMediaID)
                     }
                 }
                 .frame(minHeight: 100, maxHeight: .infinity)
@@ -165,7 +170,7 @@ struct PlayerMediaLibraryView: View {
             }
 
             HStack(spacing: 8) {
-                Text("영상 \(items.count)개 · 동명 파일 \(matchingItems.count - items.count)개 숨김")
+                Text("영상 \(items.count)개 · 동명 파일 \(max(0, cachedMatchingCount - items.count))개 숨김")
                     .font(.caption).foregroundStyle(.secondary).monospacedDigit()
                 Spacer(minLength: 0)
                 if isTrashing { ProgressView().controlSize(.small) }
@@ -178,7 +183,14 @@ struct PlayerMediaLibraryView: View {
                 .help("선택한 실제 영상 파일 하나를 휴지통으로 이동합니다. 번역 중인 영상은 이동할 수 없습니다.")
             }
         }
-        .onChange(of: model.playerFolderPath) { _, _ in searchText = "" }
+        .onAppear { recomputeVisibleItems() }
+        .onChange(of: library.itemsVersion) { _, _ in recomputeVisibleItems() }
+        .onChange(of: searchText) { _, _ in recomputeVisibleItems() }
+        .onChange(of: model.mediaURL) { _, _ in recomputeVisibleItems() }
+        .onChange(of: model.playerFolderPath) { _, _ in
+            searchText = ""
+            recomputeVisibleItems()
+        }
         .confirmationDialog(
             pendingDeleteMode == .permanentlyDelete
                 ? "영상 파일을 디스크에서 영구 삭제할까요?"
@@ -211,8 +223,7 @@ struct PlayerMediaLibraryView: View {
     }
 
     @ViewBuilder
-    private func libraryRow(_ item: MediaLibraryItem) -> some View {
-        let isPlayingThis = model.mediaURL?.standardizedFileURL == item.videoURL.standardizedFileURL
+    private func libraryRow(_ item: MediaLibraryItem, isPlayingThis: Bool) -> some View {
         let bgJob = backgroundManager.job(for: item.videoURL)
 
         HStack(spacing: 8) {

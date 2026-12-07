@@ -18,7 +18,7 @@ enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
         case .volumeUp: "음량 크게"
         case .volumeDown: "음량 작게"
         case .toggleSimpleMode: "심플 모드 전환"
-        case .toggleMiniViewer: "미니 뷰어 전환"
+        case .toggleMiniViewer: "작게 보기 전환"
         case .toggleBottomPanel: "아래 결과 패널 전환"
         case .toggleTranslucency: "앱 반투명 모드 전환"
         case .hideApp: "앱 숨기기"
@@ -289,6 +289,12 @@ struct WindowModeAccessor: NSViewRepresentable {
     @MainActor
     final class Coordinator {
         private var normalFrame: NSRect?
+        private var savedMiniSize: NSSize?
+        private var normalToolbarVisible = true
+        private var normalTitlebarTransparent = false
+        private var normalTitleVisibility: NSWindow.TitleVisibility = .visible
+        private var normalHadFullSizeContentView = false
+        private var normalMovableByBackground = false
         private var appliedMini: Bool?
         private var appliedOpacity: Double?
         private var appliedTranslucent: Bool?
@@ -356,20 +362,55 @@ struct WindowModeAccessor: NSViewRepresentable {
 
         func apply(mini: Bool, to window: NSWindow) {
             guard appliedMini != mini else { return }
+            let wasMini = (appliedMini == true)
             appliedMini = mini
             if mini {
+                if window.styleMask.contains(.fullScreen) {
+                    window.toggleFullScreen(nil)
+                }
                 normalFrame = window.frame
+                normalToolbarVisible = window.toolbar?.isVisible ?? true
+                normalTitlebarTransparent = window.titlebarAppearsTransparent
+                normalTitleVisibility = window.titleVisibility
+                normalHadFullSizeContentView = window.styleMask.contains(.fullSizeContentView)
+                normalMovableByBackground = window.isMovableByWindowBackground
+
                 window.level = .floating
                 window.collectionBehavior.insert(.fullScreenAuxiliary)
-                window.minSize = NSSize(width: 360, height: 240)
+                window.toolbar?.isVisible = false
+                window.titleVisibility = .hidden
+                window.titlebarAppearsTransparent = true
+                window.styleMask.insert(.fullSizeContentView)
+                window.standardWindowButton(.closeButton)?.isHidden = true
+                window.standardWindowButton(.miniaturizeButton)?.isHidden = true
+                window.standardWindowButton(.zoomButton)?.isHidden = true
+                window.isMovableByWindowBackground = true
+                window.minSize = NSSize(width: 240, height: 135)
+
+                let targetSize = savedMiniSize ?? NSSize(width: 360, height: 203)
                 var frame = window.frame
-                frame.origin.y = frame.maxY - 360
-                frame.size = NSSize(width: 520, height: 360)
+                frame.origin.y = frame.maxY - targetSize.height
+                frame.size = targetSize
+                if let visible = (window.screen ?? NSScreen.main)?.visibleFrame {
+                    frame.origin.x = min(max(frame.origin.x, visible.minX + 12), visible.maxX - frame.width - 12)
+                    frame.origin.y = min(max(frame.origin.y, visible.minY + 12), visible.maxY - frame.height - 12)
+                }
                 window.setFrame(frame, display: true, animate: true)
-            } else {
+            } else if wasMini {
+                savedMiniSize = window.frame.size
                 window.level = .normal
                 window.collectionBehavior.remove(.fullScreenAuxiliary)
-                window.minSize = NSSize(width: 1_050, height: 680)
+                window.titleVisibility = normalTitleVisibility
+                window.titlebarAppearsTransparent = normalTitlebarTransparent
+                if !normalHadFullSizeContentView {
+                    window.styleMask.remove(.fullSizeContentView)
+                }
+                window.standardWindowButton(.closeButton)?.isHidden = false
+                window.standardWindowButton(.miniaturizeButton)?.isHidden = false
+                window.standardWindowButton(.zoomButton)?.isHidden = false
+                window.toolbar?.isVisible = normalToolbarVisible
+                window.isMovableByWindowBackground = normalMovableByBackground
+                window.minSize = NSSize(width: 820, height: 560)
                 if let normalFrame { window.setFrame(normalFrame, display: true, animate: true) }
             }
         }

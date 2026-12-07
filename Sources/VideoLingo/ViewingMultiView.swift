@@ -118,6 +118,9 @@ final class MultiViewTileModel: Identifiable {
         cleanupObservers()
         let asset = AVURLAsset(url: itemURL)
         let item = AVPlayerItem(asset: asset)
+        if isUsingCompatibilityStream {
+            item.preferredForwardBufferDuration = 12
+        }
         player.replaceCurrentItem(with: item)
         player.volume = volume
         player.isMuted = isMuted
@@ -133,12 +136,17 @@ final class MultiViewTileModel: Identifiable {
 
         let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
         timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
-            let sec = time.seconds
-            Task { @MainActor [weak self] in
-                guard let self, sec.isFinite else { return }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let sec = time.seconds
+                guard sec.isFinite else { return }
                 let clamped = max(0, sec)
-                self.currentTime = clamped
-                self.updateActiveSubtitle(at: clamped)
+                if self.currentTime != clamped {
+                    self.currentTime = clamped
+                }
+                if !self.subtitleItems.isEmpty {
+                    self.updateActiveSubtitle(at: clamped)
+                }
                 // HLS 버퍼링 중에는 rate가 잠시 0일 수 있으므로 timeControlStatus != .paused로 재생 의도를 유지합니다.
                 let running = self.player.timeControlStatus != .paused
                 if self.isPlaying != running { self.isPlaying = running }
@@ -746,16 +754,13 @@ final class ViewingMultiViewController {
         return outcome
     }
 
-    /// 현재 열린 멀티뷰 타일 + 라이브러리에서 같은 파일명을 가진 파일 수(자신 포함)를 반환합니다.
+    /// 현재 열린 멀티뷰 타일 + 라이브러리에서 같은 파일명을 가진 파일 수(자신 포함)를 O(1) 인덱스로 반환합니다.
     func sameFilenameCount(for url: URL) -> Int {
         let key = MediaFilenameDeduplicator.canonicalFilenameKey(for: url)
-        var uniquePaths = Set<String>()
+        var uniquePaths = MediaLibrary.shared.filenamePathsByKey[key] ?? []
         uniquePaths.insert(url.standardizedFileURL.path(percentEncoded: false))
         for tile in tiles where MediaFilenameDeduplicator.canonicalFilenameKey(for: tile.url) == key {
             uniquePaths.insert(tile.url.standardizedFileURL.path(percentEncoded: false))
-        }
-        for item in MediaLibrary.shared.items where MediaFilenameDeduplicator.canonicalFilenameKey(for: item.videoURL) == key {
-            uniquePaths.insert(item.videoURL.standardizedFileURL.path(percentEncoded: false))
         }
         return uniquePaths.count
     }
@@ -845,9 +850,11 @@ final class ViewingMultiViewController {
 
 struct ViewingMultiViewWorkspace: View {
     @Environment(AppModel.self) private var model
+    @Environment(ThemeManager.self) private var theme
     @State private var library = MediaLibrary.shared
     @State private var isDropTargeted = false
     @State private var showClearConfirm = false
+    @State private var isHoveringMiniExit = false
 
     private var controller: ViewingMultiViewController { model.multiView }
 
@@ -860,7 +867,7 @@ struct ViewingMultiViewWorkspace: View {
     var body: some View {
         @Bindable var controller = controller
         VStack(spacing: 0) {
-            if !model.isTheaterMode {
+            if !model.isTheaterMode && !model.isMiniViewer {
                 multiViewToolbar
                 Divider()
             }
@@ -956,6 +963,32 @@ struct ViewingMultiViewWorkspace: View {
                 .background(.bar)
             }
         }
+        .overlay(alignment: .topTrailing) {
+            if model.isMiniViewer && isHoveringMiniExit {
+                Button {
+                    withAnimation(.snappy) { model.isMiniViewer = false }
+                } label: {
+                    Label("원래 크기로", systemImage: "pip.exit")
+                        .font(.caption.weight(.medium))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(.regularMaterial, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("작게 보기 종료 (Esc · ⌘⇧M)")
+                .padding(8)
+                .transition(.opacity)
+            }
+        }
+        .onHover { hovering in
+            guard model.isMiniViewer else {
+                if isHoveringMiniExit { isHoveringMiniExit = false }
+                return
+            }
+            withAnimation(.easeOut(duration: 0.16)) {
+                isHoveringMiniExit = hovering
+            }
+        }
         .sheet(isPresented: $controller.showingDuplicateManager) {
             MultiViewDuplicateManagerSheet(
                 controller: controller,
@@ -1047,6 +1080,28 @@ struct ViewingMultiViewWorkspace: View {
                     }
                     Divider()
                     Toggle("원문과 번역 함께 보기", isOn: $controller.showOriginalWithTranslation)
+                    Menu("자막 크기 · \(Int(theme.subtitleFontSize.rounded())) pt") {
+                        Button("크게 (+2 pt)", systemImage: "textformat.size.larger") {
+                            theme.adjustSubtitleFontSize(by: 2)
+                        }
+                        .disabled(theme.subtitleFontSize >= ThemeManager.subtitleFontSizeRange.upperBound)
+                        Button("작게 (-2 pt)", systemImage: "textformat.size.smaller") {
+                            theme.adjustSubtitleFontSize(by: -2)
+                        }
+                        .disabled(theme.subtitleFontSize <= ThemeManager.subtitleFontSizeRange.lowerBound)
+                        Divider()
+                        ForEach([14, 16, 20, 24, 28, 32, 36], id: \.self) { size in
+                            Button {
+                                theme.subtitleFontSize = Double(size)
+                            } label: {
+                                if Int(theme.subtitleFontSize.rounded()) == size {
+                                    Label("\(size) pt\(size == 20 ? " (기본)" : "")", systemImage: "checkmark")
+                                } else {
+                                    Text("\(size) pt\(size == 20 ? " (기본)" : "")")
+                                }
+                            }
+                        }
+                    }
                     Menu("자막 언어 · \(controller.subtitleLanguage.isEmpty ? "원문 STT" : controller.subtitleLanguage.uppercased())") {
                         Button {
                             controller.setSubtitleLanguage("", preferredTranslationModel: model.translationModel)
@@ -1198,6 +1253,13 @@ struct ViewingMultiViewWorkspace: View {
                 .help("멀티 뷰의 모든 영상 닫기")
             }
 
+            Button("작게 보기", systemImage: "pip.enter") {
+                withAnimation(.snappy) { model.isMiniViewer = true }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help("스크린만 조그맣게 띄워 보기 (⌘⇧M)")
+
             Button("단일 보기") {
                 model.setViewingMultiView(false)
             }
@@ -1257,25 +1319,26 @@ private struct MultiViewTileCard: View {
     @State private var isHovering = false
     @State private var moveStartRect: MultiViewNormalizedRect?
     @State private var resizeStartRect: MultiViewNormalizedRect?
-    @State private var scrubbingTime: TimeInterval?
     @State private var pendingDeleteMode: MediaLibrary.VideoDeleteMode?
     @State private var isDeletingFile = false
 
     private var controller: ViewingMultiViewController { model.multiView }
     private var isSelected: Bool { controller.selectedTileID == tile.id }
     private var showChrome: Bool {
-        controller.alwaysShowTileControls || isHovering || isSelected || moveStartRect != nil || resizeStartRect != nil
+        if model.isMiniViewer {
+            return isHovering || moveStartRect != nil || resizeStartRect != nil
+        }
+        return controller.alwaysShowTileControls || isHovering || isSelected || moveStartRect != nil || resizeStartRect != nil
     }
     private var duplicateCount: Int {
         controller.sameFilenameCount(for: tile.url)
     }
-    private var tileFileSizeText: String {
+    private func resolveTileFileSizeText() -> String {
         let size = (try? tile.url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
         return size > 0 ? ByteCountFormatter.string(fromByteCount: size, countStyle: .file) : ""
     }
 
     var body: some View {
-        @Bindable var tile = tile
         ZStack {
             MultiViewPlayerSurface(player: tile.player, fillsFrame: tile.fillsFrame)
                 .contentShape(Rectangle())
@@ -1292,10 +1355,19 @@ private struct MultiViewTileCard: View {
                 }
                 Spacer(minLength: 0)
                 if controller.subtitlesEnabled && tile.subtitlesEnabled {
-                    tileSubtitleOverlay
+                    MultiViewTileSubtitleOverlay(
+                        tile: tile,
+                        showOriginalWithTranslation: controller.showOriginalWithTranslation,
+                        canvasHeight: canvasSize.height,
+                        isMaximized: isMaximized
+                    )
                 }
                 if showChrome {
-                    tileBottomControls
+                    MultiViewTileBottomControls(
+                        tile: tile,
+                        controller: controller,
+                        isMaximized: isMaximized
+                    )
                 }
             }
 
@@ -1320,7 +1392,6 @@ private struct MultiViewTileCard: View {
                 )
                 .allowsHitTesting(false)
         }
-        .shadow(color: .black.opacity(0.45), radius: 6, y: 2)
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.14)) {
                 isHovering = hovering
@@ -1358,7 +1429,9 @@ private struct MultiViewTileCard: View {
                 }
             }
             Button(
-                tile.isUsingCompatibilityStream ? "떨림 보정 · 코덱 호환 끄기" : "떨림 보정 · 코덱 호환 켜기 (FFmpeg)",
+                !FFmpegToolLocator.isAvailable
+                    ? "떨림 보정 · 코덱 호환 (FFmpeg 필요: brew install ffmpeg)"
+                    : (tile.isUsingCompatibilityStream ? "떨림 보정 · 코덱 호환 끄기" : "떨림 보정 · 코덱 호환 켜기 (FFmpeg)"),
                 systemImage: "waveform.path.ecg"
             ) {
                 tile.setCompatibilityStreamEnabled(!tile.isUsingCompatibilityStream)
@@ -1440,7 +1513,8 @@ private struct MultiViewTileCard: View {
             }
             Button("취소", role: .cancel) {}
         } message: { mode in
-            let sizeInfo = tileFileSizeText.isEmpty ? "" : " (\(tileFileSizeText))"
+            let resolvedSize = resolveTileFileSizeText()
+            let sizeInfo = resolvedSize.isEmpty ? "" : " (\(resolvedSize))"
             if mode == .permanentlyDelete {
                 Text("\(tile.url.path(percentEncoded: false))\(sizeInfo)\n\n휴지통을 거치지 않고 파일 시스템에서 즉시 영구 삭제됩니다. 이 작업은 되돌릴 수 없습니다.")
             } else {
@@ -1563,10 +1637,15 @@ private struct MultiViewTileCard: View {
                     Toggle("반복 재생", isOn: Binding(get: { tile.isLooping }, set: { tile.isLooping = $0 }))
                     Toggle("화면 꽉 채우기", isOn: Binding(get: { tile.fillsFrame }, set: { tile.fillsFrame = $0 }))
                     Toggle("이 화면 자막 표시", isOn: Binding(get: { tile.subtitlesEnabled }, set: { tile.subtitlesEnabled = $0 }))
-                    Toggle("떨림 보정 · 코덱 호환 (FFmpeg)", isOn: Binding(
-                        get: { tile.isUsingCompatibilityStream },
-                        set: { tile.setCompatibilityStreamEnabled($0) }
-                    ))
+                    Toggle(
+                        !FFmpegToolLocator.isAvailable
+                            ? "떨림 보정 · 코덱 호환 (FFmpeg 미설치)"
+                            : "떨림 보정 · 코덱 호환 (FFmpeg)",
+                        isOn: Binding(
+                            get: { tile.isUsingCompatibilityStream },
+                            set: { tile.setCompatibilityStreamEnabled($0) }
+                        )
+                    )
                     .disabled(!FFmpegToolLocator.isAvailable)
                     Divider()
                     if controller.tiles.count >= 2 {
@@ -1627,16 +1706,75 @@ private struct MultiViewTileCard: View {
         .background(Color.black.opacity(0.62))
     }
 
-    @ViewBuilder
-    private var tileSubtitleOverlay: some View {
+    private var resizeHandle: some View {
+        ZStack {
+            Color.clear.frame(width: 20, height: 20)
+            Image(systemName: "arrow.down.right")
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(.white.opacity(showChrome ? 0.9 : 0.45))
+                .padding(3)
+                .background(Color.black.opacity(showChrome ? 0.65 : 0.3), in: RoundedRectangle(cornerRadius: 4))
+        }
+        .contentShape(Rectangle())
+        .gesture(resizeDragGesture)
+        .help("드래그해 이 영상의 화면 크기를 자유롭게 조절하세요")
+    }
+
+    private var moveDragGesture: some Gesture {
+        DragGesture(minimumDistance: 3, coordinateSpace: .global)
+            .onChanged { value in
+                guard !isMaximized, canvasSize.width > 0, canvasSize.height > 0 else { return }
+                if moveStartRect == nil {
+                    moveStartRect = tile.rect
+                    controller.bringToFront(tile.id)
+                }
+                guard let start = moveStartRect else { return }
+                let dx = Double(value.translation.width / canvasSize.width)
+                let dy = Double(value.translation.height / canvasSize.height)
+                controller.updateTileRect(tile.id, rect: start.moved(dx: dx, dy: dy))
+            }
+            .onEnded { _ in
+                moveStartRect = nil
+            }
+    }
+
+    private var resizeDragGesture: some Gesture {
+        DragGesture(minimumDistance: 2, coordinateSpace: .global)
+            .onChanged { value in
+                guard !isMaximized, canvasSize.width > 0, canvasSize.height > 0 else { return }
+                if resizeStartRect == nil {
+                    resizeStartRect = tile.rect
+                    controller.bringToFront(tile.id)
+                }
+                guard let start = resizeStartRect else { return }
+                let dw = Double(value.translation.width / canvasSize.width)
+                let dh = Double(value.translation.height / canvasSize.height)
+                controller.updateTileRect(tile.id, rect: start.resized(dw: dw, dh: dh))
+            }
+            .onEnded { _ in
+                resizeStartRect = nil
+            }
+    }
+}
+
+/// 멀티뷰 타일의 자막 오버레이를 격리해 자막 변경 시 타일 전체·비디오 표면이 다시 그려지지 않게 합니다.
+private struct MultiViewTileSubtitleOverlay: View {
+    @Environment(ThemeManager.self) private var theme
+    let tile: MultiViewTileModel
+    let showOriginalWithTranslation: Bool
+    let canvasHeight: CGFloat
+    let isMaximized: Bool
+
+    var body: some View {
         let primaryText = tile.activeTranslationSubtitle ?? tile.activeOriginalSubtitle
-        let showOriginalLine = controller.showOriginalWithTranslation
+        let showOriginalLine = showOriginalWithTranslation
             && tile.activeTranslationSubtitle != nil
             && !tile.activeOriginalSubtitle.isEmpty
             && tile.activeOriginalSubtitle != tile.activeTranslationSubtitle
         if !primaryText.isEmpty {
-            let tileHeight = isMaximized ? canvasSize.height : CGFloat(tile.rect.height) * canvasSize.height
-            let fontSize = max(10, min(18, tileHeight * 0.048))
+            let tileHeight = isMaximized ? canvasHeight : CGFloat(tile.rect.height) * canvasHeight
+            let baseSize = max(10, min(18, tileHeight * 0.048))
+            let fontSize = max(9, min(36, baseSize * CGFloat(theme.subtitleFontScale)))
             VStack(spacing: 2) {
                 Text(primaryText)
                     .font(.system(size: fontSize, weight: .semibold))
@@ -1659,10 +1797,17 @@ private struct MultiViewTileCard: View {
             .allowsHitTesting(false)
         }
     }
+}
 
-    private var tileBottomControls: some View {
-        @Bindable var tile = tile
-        return VStack(spacing: 4) {
+/// 멀티뷰 타일의 4Hz 타임라인 갱신을 하단 컨트롤 바 내부로 격리해 타일 전체 리렌더를 차단합니다.
+private struct MultiViewTileBottomControls: View {
+    let tile: MultiViewTileModel
+    let controller: ViewingMultiViewController
+    let isMaximized: Bool
+    @State private var scrubbingTime: TimeInterval?
+
+    var body: some View {
+        VStack(spacing: 4) {
             // 시크 타임라인
             HStack(spacing: 6) {
                 Text(formatTime(scrubbingTime ?? tile.currentTime))
@@ -1763,56 +1908,6 @@ private struct MultiViewTileCard: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
         .background(Color.black.opacity(0.66))
-    }
-
-    private var resizeHandle: some View {
-        ZStack {
-            Color.clear.frame(width: 20, height: 20)
-            Image(systemName: "arrow.down.right")
-                .font(.system(size: 9, weight: .bold))
-                .foregroundStyle(.white.opacity(showChrome ? 0.9 : 0.45))
-                .padding(3)
-                .background(Color.black.opacity(showChrome ? 0.65 : 0.3), in: RoundedRectangle(cornerRadius: 4))
-        }
-        .contentShape(Rectangle())
-        .gesture(resizeDragGesture)
-        .help("드래그해 이 영상의 화면 크기를 자유롭게 조절하세요")
-    }
-
-    private var moveDragGesture: some Gesture {
-        DragGesture(minimumDistance: 3, coordinateSpace: .global)
-            .onChanged { value in
-                guard !isMaximized, canvasSize.width > 0, canvasSize.height > 0 else { return }
-                if moveStartRect == nil {
-                    moveStartRect = tile.rect
-                    controller.bringToFront(tile.id)
-                }
-                guard let start = moveStartRect else { return }
-                let dx = Double(value.translation.width / canvasSize.width)
-                let dy = Double(value.translation.height / canvasSize.height)
-                controller.updateTileRect(tile.id, rect: start.moved(dx: dx, dy: dy))
-            }
-            .onEnded { _ in
-                moveStartRect = nil
-            }
-    }
-
-    private var resizeDragGesture: some Gesture {
-        DragGesture(minimumDistance: 2, coordinateSpace: .global)
-            .onChanged { value in
-                guard !isMaximized, canvasSize.width > 0, canvasSize.height > 0 else { return }
-                if resizeStartRect == nil {
-                    resizeStartRect = tile.rect
-                    controller.bringToFront(tile.id)
-                }
-                guard let start = resizeStartRect else { return }
-                let dw = Double(value.translation.width / canvasSize.width)
-                let dh = Double(value.translation.height / canvasSize.height)
-                controller.updateTileRect(tile.id, rect: start.resized(dw: dw, dh: dh))
-            }
-            .onEnded { _ in
-                resizeStartRect = nil
-            }
     }
 
     private func volumeIcon(volume: Float, muted: Bool) -> String {

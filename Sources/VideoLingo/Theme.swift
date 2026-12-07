@@ -155,9 +155,40 @@ final class ThemeManager {
         didSet { UserDefaults.standard.set(volumeBarPosition.rawValue, forKey: "volumeBarPosition") }
     }
 
+    static let defaultSubtitleFontSize: Double = 20
+    static let subtitleFontSizeRange: ClosedRange<Double> = 12...44
+
     /// 영상 위 자막의 불투명도입니다. 반투명하게 두면 자막이 화면을 덜 가립니다.
     var subtitleOpacity: Double {
         didSet { UserDefaults.standard.set(subtitleOpacity, forKey: "subtitleOpacity") }
+    }
+
+    /// 영상 위 자막의 글자 크기(pt)입니다. 단일 보기와 멀티 뷰 자막에 즉시 반영됩니다.
+    var subtitleFontSize: Double {
+        didSet {
+            let clamped = min(Self.subtitleFontSizeRange.upperBound, max(Self.subtitleFontSizeRange.lowerBound, subtitleFontSize))
+            if subtitleFontSize != clamped {
+                subtitleFontSize = clamped
+                return
+            }
+            UserDefaults.standard.set(clamped, forKey: "subtitleFontSize")
+        }
+    }
+
+    var subtitleFontScale: Double {
+        subtitleFontSize / Self.defaultSubtitleFontSize
+    }
+
+    func adjustSubtitleFontSize(by delta: Double) {
+        subtitleFontSize = min(
+            Self.subtitleFontSizeRange.upperBound,
+            max(Self.subtitleFontSizeRange.lowerBound, (subtitleFontSize + delta).rounded())
+        )
+    }
+
+    func resetSubtitleStyle() {
+        applySubtitlePreset(.standard)
+        subtitleFontSize = Self.defaultSubtitleFontSize
     }
 
     /// 반투명 상태인지 여부와 한 번에 전환하는 헬퍼입니다.
@@ -179,6 +210,9 @@ final class ThemeManager {
             .map { $0.isFinite ? min(1, max(0, $0)) : 0.42 } ?? 0.42
         subtitleOpacity = (UserDefaults.standard.object(forKey: "subtitleOpacity") as? Double)
             .map { min(1, max(0.35, $0)) } ?? 1
+        subtitleFontSize = (UserDefaults.standard.object(forKey: "subtitleFontSize") as? Double)
+            .map { $0.isFinite ? min(Self.subtitleFontSizeRange.upperBound, max(Self.subtitleFontSizeRange.lowerBound, $0)) : Self.defaultSubtitleFontSize }
+            ?? Self.defaultSubtitleFontSize
         volumeBarPosition = VolumeBarPosition(
             rawValue: UserDefaults.standard.string(forKey: "volumeBarPosition") ?? ""
         ) ?? .bottom

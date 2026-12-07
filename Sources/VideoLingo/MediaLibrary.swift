@@ -5,16 +5,39 @@ import UniformTypeIdentifiers
 import VideoLingoCore
 
 struct MediaLibraryItem: Identifiable, Sendable {
+    let id: String
     let videoURL: URL
     let rootURL: URL
+    let rootPath: String
+    let title: String
+    let directoryName: String
+    let canonicalFilenameKey: String
     let size: Int64
     let modifiedAt: Date?
     let resultSummary: MediaSidecarSummary
 
-    var id: String { videoURL.standardizedFileURL.path(percentEncoded: false) }
-    var title: String { videoURL.deletingPathExtension().lastPathComponent }
-    var directoryName: String { videoURL.deletingLastPathComponent().lastPathComponent }
     var hasResults: Bool { resultSummary.hasTranscript || resultSummary.translationFileCount > 0 }
+
+    init(
+        videoURL: URL,
+        rootURL: URL,
+        size: Int64,
+        modifiedAt: Date?,
+        resultSummary: MediaSidecarSummary
+    ) {
+        let standardizedVideo = videoURL.standardizedFileURL
+        let standardizedRoot = rootURL.standardizedFileURL
+        self.videoURL = standardizedVideo
+        self.rootURL = standardizedRoot
+        self.id = standardizedVideo.path(percentEncoded: false)
+        self.rootPath = standardizedRoot.path(percentEncoded: false)
+        self.title = standardizedVideo.deletingPathExtension().lastPathComponent
+        self.directoryName = standardizedVideo.deletingLastPathComponent().lastPathComponent
+        self.canonicalFilenameKey = MediaFilenameDeduplicator.canonicalFilenameKey(for: standardizedVideo)
+        self.size = size
+        self.modifiedAt = modifiedAt
+        self.resultSummary = resultSummary
+    }
 }
 
 @MainActor
@@ -26,7 +49,13 @@ final class MediaLibrary {
     private static let disabledFoldersKey = "mediaLibraryDisabledFolderPaths"
     var folders: [URL] = []
     private(set) var disabledFolderPaths: Set<String> = []
-    private(set) var items: [MediaLibraryItem] = []
+    private(set) var items: [MediaLibraryItem] = [] {
+        didSet { rebuildIndexes() }
+    }
+    /// canonicalFilenameKey별 고유 경로 목록 캐시 (멀티뷰·목록의 O(1) 중복 수 조회용)
+    @ObservationIgnored private(set) var filenamePathsByKey: [String: Set<String>] = [:]
+    @ObservationIgnored private(set) var itemCountByRootPath: [String: Int] = [:]
+    private(set) var itemsVersion: Int = 0
     private(set) var isScanning = false
     private(set) var movingVideoPaths: Set<String> = []
     private(set) var statusMessage = ""
@@ -110,7 +139,20 @@ final class MediaLibrary {
     }
 
     func videoCount(in folder: URL) -> Int {
-        items.lazy.filter { $0.rootURL.standardizedFileURL == folder.standardizedFileURL }.count
+        itemCountByRootPath[folderKey(folder)] ?? 0
+    }
+
+    private func rebuildIndexes() {
+        var byKey: [String: Set<String>] = [:]
+        byKey.reserveCapacity(items.count)
+        var byRoot: [String: Int] = [:]
+        for item in items {
+            byKey[item.canonicalFilenameKey, default: []].insert(item.id)
+            byRoot[item.rootPath, default: 0] += 1
+        }
+        filenamePathsByKey = byKey
+        itemCountByRootPath = byRoot
+        itemsVersion &+= 1
     }
 
     func refresh() {
@@ -158,8 +200,8 @@ final class MediaLibrary {
 
     /// 단일 영상의 STT·번역 사이드카 요약만 즉시 갱신합니다 (전체 폴더 재검색 없음).
     func refreshResultSummary(for url: URL) {
-        let target = url.standardizedFileURL
-        guard let index = items.firstIndex(where: { $0.videoURL.standardizedFileURL == target }) else { return }
+        let targetID = url.standardizedFileURL.path(percentEncoded: false)
+        guard let index = items.firstIndex(where: { $0.id == targetID }) else { return }
         let current = items[index]
         let updatedSummary = MediaSidecarStore.resultSummary(for: current.videoURL)
         items[index] = MediaLibraryItem(

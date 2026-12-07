@@ -16,6 +16,11 @@ enum FFmpegToolLocator {
         candidates.append(URL(fileURLWithPath: "/opt/homebrew/bin/\(tool)"))
         candidates.append(URL(fileURLWithPath: "/usr/local/bin/\(tool)"))
         candidates.append(URL(fileURLWithPath: "/usr/bin/\(tool)"))
+        if let pathEnv = ProcessInfo.processInfo.environment["PATH"] {
+            for dir in pathEnv.split(separator: ":").map(String.init) where !dir.isEmpty {
+                candidates.append(URL(fileURLWithPath: dir).appending(path: tool))
+            }
+        }
         return candidates.first { fm.isExecutableFile(atPath: $0.path) }
     }
 
@@ -84,7 +89,7 @@ actor VideoCompatibilityInspector {
         let fps = (rFPS >= 5 && rFPS <= 120) ? rFPS : avgFPS
         let bitRate = Int(parseDouble(video["bit_rate"]) ?? 6_000_000)
 
-        // 2단계: 25프레임 샘플링으로 B-프레임 PTS 역전(화면 떨림) 및 인터레이스 플래그 검사
+        // 2단계: 45프레임 샘플링으로 B-프레임 PTS 역전(화면 떨림) 및 인터레이스 플래그 검사
         let sampleStart = duration > 45 ? 30.0 : max(0, duration * 0.15)
         var backwardsPTS = 0
         var interlacedFrames = 0
@@ -96,7 +101,7 @@ actor VideoCompatibilityInspector {
                 "-v", "error",
                 "-select_streams", "v:0",
                 "-show_entries", "frame=pts_time,interlaced_frame",
-                "-read_intervals", String(format: "%.1f%%+#25", sampleStart),
+                "-read_intervals", String(format: "%.1f%%+#45", sampleStart),
                 "-of", "json",
                 url.path
             ]
@@ -150,9 +155,8 @@ actor VideoCompatibilityInspector {
                 proc.executableURL = executable
                 proc.arguments = arguments
                 let outPipe = Pipe()
-                let errPipe = Pipe()
                 proc.standardOutput = outPipe
-                proc.standardError = errPipe
+                proc.standardError = FileHandle.nullDevice
                 do {
                     try proc.run()
                     let data = outPipe.fileHandleForReading.readDataToEndOfFile()
@@ -185,7 +189,7 @@ final class LocalCodecStreamProxy: @unchecked Sendable {
         let id: String
         let sourceURL: URL
         let assessment: VideoCompatibilityAssessment
-        let segmentDuration: Double = 4.0
+        let segmentDuration: Double = 8.0
         var cache: [Int: Data] = [:]
         var cacheOrder: [Int] = []
         var inFlight: [Int: Task<Data, Error>] = [:]
@@ -491,7 +495,7 @@ final class LocalCodecStreamProxy: @unchecked Sendable {
                 state.cache[index] = data
                 state.cacheOrder.removeAll { $0 == index }
                 state.cacheOrder.append(index)
-                while state.cacheOrder.count > 16 {
+                while state.cacheOrder.count > 8 {
                     let evicted = state.cacheOrder.removeFirst()
                     state.cache.removeValue(forKey: evicted)
                 }
@@ -574,9 +578,26 @@ final class LocalCodecStreamProxy: @unchecked Sendable {
         final class ProcBox: @unchecked Sendable {
             let process: Process
             let errPipe: Pipe
+            private let stderrLock = NSLock()
+            private var stderrData = Data()
+
             init(_ p: Process, errPipe: Pipe) {
                 self.process = p
                 self.errPipe = errPipe
+            }
+
+            func appendStderr(_ chunk: Data) {
+                stderrLock.withLock { stderrData.append(chunk) }
+            }
+
+            func finishStderr() -> String {
+                errPipe.fileHandleForReading.readabilityHandler = nil
+                let trailing = errPipe.fileHandleForReading.readDataToEndOfFile()
+                return stderrLock.withLock {
+                    if !trailing.isEmpty { stderrData.append(trailing) }
+                    return String(data: stderrData, encoding: .utf8)?
+                        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                }
             }
         }
         let proc = Process()
@@ -586,12 +607,20 @@ final class LocalCodecStreamProxy: @unchecked Sendable {
         proc.standardOutput = FileHandle.nullDevice
         proc.standardError = errPipe
         let box = ProcBox(proc, errPipe: errPipe)
+        // stderr 파이프 버퍼(64KB)가 가득 차 프로세스가 멈추는 데드락을 방지하기 위해 실행 중 비동기로 비웁니다.
+        errPipe.fileHandleForReading.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            if chunk.isEmpty {
+                handle.readabilityHandler = nil
+            } else {
+                box.appendStderr(chunk)
+            }
+        }
 
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 box.process.terminationHandler = { finished in
-                    let stderrText = String(data: box.errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
-                        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let stderrText = box.finishStderr()
                     if finished.terminationStatus == 0 {
                         continuation.resume()
                     } else if finished.terminationReason == .uncaughtSignal {
@@ -604,6 +633,7 @@ final class LocalCodecStreamProxy: @unchecked Sendable {
                 do {
                     try box.process.run()
                 } catch {
+                    box.errPipe.fileHandleForReading.readabilityHandler = nil
                     continuation.resume(throwing: error)
                 }
             }

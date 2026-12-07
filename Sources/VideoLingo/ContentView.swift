@@ -23,7 +23,7 @@ struct ContentView: View {
     var body: some View {
         @Bindable var model = model
         Group {
-        if model.isTheaterMode {
+        if model.isTheaterMode || model.isMiniViewer {
             Group {
                 if model.playerMode == .viewing && model.isViewingMultiView {
                     ViewingMultiViewWorkspace()
@@ -33,6 +33,11 @@ struct ContentView: View {
             }
             .background(Color.black)
             .ignoresSafeArea()
+            .onExitCommand {
+                if model.isMiniViewer {
+                    model.isMiniViewer = false
+                }
+            }
         } else {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             Group {
@@ -77,12 +82,14 @@ struct ContentView: View {
                                 .frame(maxWidth: .infinity)
                         }
                         .help("폴더 안의 영상 목록을 보고 선택해서 재생합니다")
-                        Button { model.isShowingDemosaicSheet = true } label: {
-                            Label("모자이크 제거…", systemImage: "wand.and.stars")
-                                .frame(maxWidth: .infinity)
+                        if FeatureVisibility.showDemosaicFeature {
+                            Button { model.isShowingDemosaicSheet = true } label: {
+                                Label("모자이크 제거…", systemImage: "wand.and.stars")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .disabled(!model.canOpenDemosaicSheet)
+                            .help(model.mediaURL == nil ? "먼저 영상을 열어 주세요" : (model.canMutateStorage ? "CoreML · MLX FlashVSR · ComfyUI/uv 3가지 엔진으로 모자이크 제거·영상 복원 테스트 (⌘⇧M)" : "현재 진행 중인 작업이 끝난 뒤 사용할 수 있습니다"))
                         }
-                        .disabled(!model.canOpenDemosaicSheet)
-                        .help(model.mediaURL == nil ? "먼저 영상을 열어 주세요" : (model.canMutateStorage ? "CoreML · MLX FlashVSR · ComfyUI/uv 3가지 엔진으로 모자이크 제거·영상 복원 테스트 (⌘⇧M)" : "현재 진행 중인 작업이 끝난 뒤 사용할 수 있습니다"))
                     }
                     .buttonStyle(.bordered)
 
@@ -342,19 +349,23 @@ struct ContentView: View {
                         }
                     }
                     Button("SRT 내보내기", systemImage: "square.and.arrow.up") { model.exportSRT() }
-                    Button("iPhone·iPad로 공유", systemImage: "iphone.and.arrow.forward") {
-                        model.exportMobilePackage()
+                    if FeatureVisibility.showMobileShareFeature {
+                        Button("iPhone·iPad로 공유", systemImage: "iphone.and.arrow.forward") {
+                            model.exportMobilePackage()
+                        }
+                        .disabled(model.isExportingMobilePackage || model.transcript.isEmpty)
                     }
-                    .disabled(model.isExportingMobilePackage || model.transcript.isEmpty)
                     Button("영상 옆 결과 폴더 열기", systemImage: "folder") { model.revealOutput() }
-                    if model.isExportingMobilePackage {
-                        ProgressView()
-                            .controlSize(.small)
-                    }
-                    if !model.mobileExportMessage.isEmpty {
-                        Text(model.mobileExportMessage)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                    if FeatureVisibility.showMobileShareFeature {
+                        if model.isExportingMobilePackage {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                        if !model.mobileExportMessage.isEmpty {
+                            Text(model.mobileExportMessage)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
                 Section("STT·번역 품질 개선") {
@@ -420,9 +431,6 @@ struct ContentView: View {
                 columnVisibility = simpleMode ? .detailOnly : .all
             }
         }
-        .onChange(of: model.isMiniViewer) { _, miniViewer in
-            if miniViewer { model.isSimpleMode = true }
-        }
         .confirmationDialog(
             regenerationRequest?.title ?? "결과를 재생성할까요?",
             isPresented: Binding(
@@ -442,7 +450,10 @@ struct ContentView: View {
         } message: { request in
             Text(request.message)
         }
-        .sheet(isPresented: $model.isShowingDemosaicSheet) {
+        .sheet(isPresented: Binding(
+            get: { FeatureVisibility.showDemosaicFeature && model.isShowingDemosaicSheet },
+            set: { model.isShowingDemosaicSheet = $0 }
+        )) {
             DemosaicSheet()
                 .environment(model)
         }
@@ -513,12 +524,14 @@ private struct SimpleSidebarView: View {
                         .buttonStyle(.borderedProminent)
                         .disabled(!model.canStart)
                 }
-                Button("모자이크 제거…", systemImage: "wand.and.stars") {
-                    model.isShowingDemosaicSheet = true
+                if FeatureVisibility.showDemosaicFeature {
+                    Button("모자이크 제거…", systemImage: "wand.and.stars") {
+                        model.isShowingDemosaicSheet = true
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(!model.canOpenDemosaicSheet)
+                    .help(model.mediaURL == nil ? "먼저 영상을 열어 주세요" : "모자이크 제거 · 영상 복원 테스트 창 열기 (⌘⇧M)")
                 }
-                .buttonStyle(.bordered)
-                .disabled(!model.canOpenDemosaicSheet)
-                .help(model.mediaURL == nil ? "먼저 영상을 열어 주세요" : "모자이크 제거 · 영상 복원 테스트 창 열기 (⌘⇧M)")
                 if let snapshot = model.snapshot {
                     ProgressView(value: snapshot.progress)
                     Text(snapshot.message)
@@ -547,10 +560,12 @@ private struct SimpleSidebarView: View {
 /// AI 작업 설정을 감추고 재생·자막·화면 제어만 제공하는 영상 감상 전용 사이드바입니다.
 private struct ViewingSidebarView: View {
     @Environment(AppModel.self) private var model
+    @Environment(ThemeManager.self) private var theme
     @State private var showSettings = false
 
     var body: some View {
         @Bindable var model = model
+        @Bindable var theme = theme
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 12) {
                 Picker("플레이어 모드", selection: $model.playerMode) {
@@ -608,11 +623,13 @@ private struct ViewingSidebarView: View {
                 }
                 HStack(spacing: 8) {
                     Button("자막·화면 설정", systemImage: "gearshape") { showSettings.toggle() }
-                    Button("모자이크 제거…", systemImage: "wand.and.stars") {
-                        model.isShowingDemosaicSheet = true
+                    if FeatureVisibility.showDemosaicFeature {
+                        Button("모자이크 제거…", systemImage: "wand.and.stars") {
+                            model.isShowingDemosaicSheet = true
+                        }
+                        .disabled(!model.canOpenDemosaicSheet)
+                        .help(model.mediaURL == nil ? "먼저 영상을 열어 주세요" : "모자이크 제거 · 영상 복원 테스트 창 열기 (⌘⇧M)")
                     }
-                    .disabled(!model.canOpenDemosaicSheet)
-                    .help(model.mediaURL == nil ? "먼저 영상을 열어 주세요" : "모자이크 제거 · 영상 복원 테스트 창 열기 (⌘⇧M)")
                 }
                     .popover(isPresented: $showSettings) {
                         Form {
@@ -627,18 +644,77 @@ private struct ViewingSidebarView: View {
                 .onChange(of: model.selectedLanguage) { _, _ in model.refreshResults() }
                 Toggle("원문과 번역 함께 보기", isOn: $model.showOriginalWithTranslation)
                     .disabled(!model.subtitlesEnabled)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("자막 크기")
+                        Spacer()
+                        Text("\(Int(theme.subtitleFontSize.rounded())) pt")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    HStack(spacing: 6) {
+                        Button("자막 작게", systemImage: "textformat.size.smaller") {
+                            theme.adjustSubtitleFontSize(by: -2)
+                        }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(theme.subtitleFontSize <= ThemeManager.subtitleFontSizeRange.lowerBound)
+                        Slider(value: $theme.subtitleFontSize, in: ThemeManager.subtitleFontSizeRange, step: 1) {
+                            Text("자막 크기")
+                        }
+                        .labelsHidden()
+                        Button("자막 크게", systemImage: "textformat.size.larger") {
+                            theme.adjustSubtitleFontSize(by: 2)
+                        }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(theme.subtitleFontSize >= ThemeManager.subtitleFontSizeRange.upperBound)
+                    }
+                }
+                .disabled(!model.subtitlesEnabled)
             }
 
             Section("화면") {
                 Button("전체 화면", systemImage: "arrow.up.left.and.arrow.down.right") {
                     model.toggleFullScreen()
                 }
-                Button(model.isMiniViewer ? "미니 뷰어 종료" : "미니 뷰어", systemImage: "pip") {
+                Button(model.isMiniViewer ? "작게 보기 종료" : "작게 보기", systemImage: model.isMiniViewer ? "pip.exit" : "pip.enter") {
                     model.isMiniViewer.toggle()
                 }
                 Button("영화관 보기", systemImage: "rectangle.inset.filled") {
                     model.isTheaterMode = true
                     model.toggleFullScreen()
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("창 불투명도")
+                        Spacer()
+                        Text("\(Int((model.windowOpacity * 100).rounded()))%")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    HStack(spacing: 6) {
+                        Button("10% 투명하게", systemImage: "minus") {
+                            model.adjustWindowOpacity(by: -0.1)
+                        }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(model.windowOpacity <= 0.101)
+                        Slider(value: $model.windowOpacity, in: 0.1...1.0, step: 0.1) {
+                            Text("창 불투명도")
+                        }
+                        .labelsHidden()
+                        Button("10% 선명하게", systemImage: "plus") {
+                            model.adjustWindowOpacity(by: 0.1)
+                        }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(model.windowOpacity >= 0.999)
+                    }
                 }
             }
             .disabled(model.mediaURL == nil)
@@ -651,7 +727,7 @@ private struct ViewingSidebarView: View {
 
                         }
                         .formStyle(.grouped)
-                        .frame(width: 340, height: 400)
+                        .frame(width: 340, height: 520)
                     }
             }
             .padding(12)
@@ -816,67 +892,64 @@ private struct PlayerPane: View {
     @State private var swipeSeekTarget: TimeInterval?
     @State private var swipeSeekFeedback: TimeInterval?
     @State private var swipeFeedbackID = UUID()
+    @State private var isHoveringMini = false
 
     var body: some View {
         VStack(spacing: 0) {
             PlayerVideoSurface(player: model.player)
                 .background(Color.black)
                 .overlay(alignment: .top) {
-                    if model.screenTextTranslationEnabled,
-                       let screenText = model.translatedScreenText,
-                       !screenText.isEmpty {
-                        PlayerCaption(text: screenText, color: .yellow)
-                            .padding(.top, model.mediaURL != nil && theme.volumeBarPosition == .top ? 58 : 14)
-                            .allowsHitTesting(false)
-                    }
+                    PlayerScreenTextOverlay()
                 }
                 .overlay {
-                    GeometryReader { geometry in
-                        if model.subtitlesEnabled, !model.activeSubtitle.isEmpty {
-                            VStack(spacing: 6) {
-                                PlayerCaption(
-                                    text: model.activeSubtitle,
-                                    color: theme.subtitleColor,
-                                    opacity: theme.subtitleOpacity,
-                                    backgroundColor: theme.subtitleBackgroundColor,
-                                    backgroundOpacity: theme.subtitleBackgroundOpacity
-                                )
-                                if model.showOriginalWithTranslation,
-                                   model.activeTranslationSubtitle != nil,
-                                   !model.activeOriginalSubtitle.isEmpty {
-                                    PlayerCaption(
-                                        text: model.activeOriginalSubtitle,
-                                        color: theme.subtitleOriginalColor,
-                                        isSecondary: true,
-                                        isItalic: model.originalSubtitleItalic,
-                                        opacity: theme.subtitleOpacity * (model.originalSubtitleTranslucent ? 0.68 : 1),
-                                        backgroundColor: theme.subtitleBackgroundColor,
-                                        backgroundOpacity: theme.subtitleBackgroundOpacity
-                                    )
-                                }
-                            }
-                                .frame(maxWidth: max(0, geometry.size.width - 48))
-                                .position(
-                                    x: geometry.size.width * subtitlePositionX,
-                                    y: geometry.size.height * subtitlePositionY
-                                )
-                                .contentShape(Rectangle())
-                                .overlay {
-                                    if !subtitlePositionLocked {
-                                        RightMouseDragSurface { translation in
-                                            moveSubtitle(by: translation, in: geometry.size)
-                                        } onEnded: {
-                                            subtitleDragStart = nil
-                                        }
-                                    }
-                                }
-                                .help(subtitlePositionLocked ? "자막 위치가 고정되어 있습니다" : "오른쪽 버튼을 누른 채 드래그해서 자막 위치 이동")
-                        }
-                    }
+                    PlayerSubtitleOverlay(
+                        subtitlePositionX: $subtitlePositionX,
+                        subtitlePositionY: $subtitlePositionY,
+                        subtitlePositionLocked: subtitlePositionLocked,
+                        subtitleDragStart: $subtitleDragStart
+                    )
                 }
                 .overlay(alignment: .topTrailing) {
-                    if model.mediaURL != nil {
+                    if model.isMiniViewer {
+                        if isHoveringMini {
+                            Button {
+                                withAnimation(.snappy) { model.isMiniViewer = false }
+                            } label: {
+                                Label("원래 크기로", systemImage: "pip.exit")
+                                    .font(.caption.weight(.medium))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 5)
+                                    .background(.regularMaterial, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .help("작게 보기 종료 (Esc · ⌘⇧M)")
+                            .padding(8)
+                            .transition(.opacity)
+                        }
+                    } else if model.mediaURL != nil {
                         HStack(spacing: 8) {
+                            if model.isUsingCompatibilityStream {
+                                Button {
+                                    withAnimation(.snappy) {
+                                        model.setCompatibilityStreamEnabled(false)
+                                    }
+                                } label: {
+                                    Label(
+                                        model.compatibilityAssessment?.badgeTitle ?? "떨림 보정",
+                                        systemImage: "waveform.path.ecg"
+                                    )
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.green)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(.regularMaterial, in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .help("FFmpeg VideoToolbox 호환 스트림 활성 · \(model.compatibilityAssessment?.summary ?? "타임스탬프·코덱 보정 중") (클릭하여 끄기)")
+                            }
+                            CaptionOverlayButton(title: "작게 보기", systemImage: "pip.enter") {
+                                withAnimation(.snappy) { model.isMiniViewer = true }
+                            }
                             CaptionOverlayButton(title: "화면 조정", systemImage: "slider.horizontal.3") {
                                 showVideoAppearance.toggle()
                             }
@@ -949,14 +1022,41 @@ private struct PlayerPane: View {
                         .transition(.opacity.combined(with: .scale(scale: 0.92)))
                     }
                 }
-                .overlay(alignment: theme.volumeBarPosition.alignment) {
+                .overlay(alignment: model.isMiniViewer ? .bottom : theme.volumeBarPosition.alignment) {
                     // 재생 조작 레이어보다 뒤에 놓아야 슬라이더 드래그가 가려지지 않습니다.
                     if model.mediaURL != nil {
-                        LivePlayerControlBar()
-                        .padding(theme.volumeBarPosition.edge, 12)
+                        if model.isMiniViewer {
+                            if isHoveringMini {
+                                CompactMiniPlayerControlBar()
+                                    .padding(.horizontal, 8)
+                                    .padding(.bottom, 8)
+                                    .transition(.opacity)
+                            }
+                        } else {
+                            LivePlayerControlBar()
+                                .padding(theme.volumeBarPosition.edge, 12)
+                        }
+                    }
+                }
+                .onHover { hovering in
+                    guard model.isMiniViewer else {
+                        if isHoveringMini { isHoveringMini = false }
+                        return
+                    }
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        isHoveringMini = hovering
                     }
                 }
                 .contextMenu {
+                    Button {
+                        withAnimation(.snappy) { model.isMiniViewer.toggle() }
+                    } label: {
+                        Label(
+                            model.isMiniViewer ? "원래 크기로 복귀" : "작게 보기",
+                            systemImage: model.isMiniViewer ? "pip.exit" : "pip.enter"
+                        )
+                    }
+                    Divider()
                     Button {
                         model.subtitlesEnabled.toggle()
                     } label: {
@@ -965,17 +1065,36 @@ private struct PlayerPane: View {
                             systemImage: model.subtitlesEnabled ? "captions.bubble.fill" : "captions.bubble"
                         )
                     }
+                    Menu {
+                        Button("크게 (+2 pt)", systemImage: "textformat.size.larger") {
+                            theme.adjustSubtitleFontSize(by: 2)
+                        }
+                        .disabled(theme.subtitleFontSize >= ThemeManager.subtitleFontSizeRange.upperBound)
+                        Button("작게 (-2 pt)", systemImage: "textformat.size.smaller") {
+                            theme.adjustSubtitleFontSize(by: -2)
+                        }
+                        .disabled(theme.subtitleFontSize <= ThemeManager.subtitleFontSizeRange.lowerBound)
+                        Divider()
+                        Button("기본 크기 (20 pt)", systemImage: "arrow.counterclockwise") {
+                            theme.subtitleFontSize = ThemeManager.defaultSubtitleFontSize
+                        }
+                    } label: {
+                        Label("자막 크기 (\(Int(theme.subtitleFontSize.rounded())) pt)", systemImage: "textformat.size")
+                    }
+                    .disabled(!model.subtitlesEnabled)
                     Button {
                         model.setCompatibilityStreamEnabled(!model.isUsingCompatibilityStream)
                     } label: {
                         Label(
-                            model.isUsingCompatibilityStream ? "떨림 보정 · 코덱 호환 끄기" : "떨림 보정 · 코덱 호환 켜기 (FFmpeg)",
+                            !FFmpegToolLocator.isAvailable
+                                ? "떨림 보정 · 코덱 호환 (FFmpeg 필요: brew install ffmpeg)"
+                                : (model.isUsingCompatibilityStream ? "떨림 보정 · 코덱 호환 끄기" : "떨림 보정 · 코덱 호환 켜기 (FFmpeg)"),
                             systemImage: "waveform.path.ecg"
                         )
                     }
                     .disabled(model.mediaURL == nil || !FFmpegToolLocator.isAvailable)
                 }
-            if model.playerMode == .translation && !model.isSimpleMode && !model.hideTranscriptPanel {
+            if !model.isMiniViewer && model.playerMode == .translation && !model.isSimpleMode && !model.hideTranscriptPanel {
                 PanelResizeHandle(height: $transcriptPanelHeight)
                 TranscriptInspector()
                     .frame(height: max(160, min(700, transcriptPanelHeight)))
@@ -1022,14 +1141,6 @@ private struct PlayerPane: View {
         }
     }
 
-    private func moveSubtitle(by translation: CGSize, in size: CGSize) {
-        guard size.width > 0, size.height > 0 else { return }
-        let start = subtitleDragStart ?? CGPoint(x: subtitlePositionX, y: subtitlePositionY)
-        if subtitleDragStart == nil { subtitleDragStart = start }
-        subtitlePositionX = min(0.92, max(0.08, start.x + translation.width / size.width))
-        subtitlePositionY = min(0.92, max(0.08, start.y + translation.height / size.height))
-    }
-
     private func seekWithSwipe(by seconds: TimeInterval) {
         guard let item = model.player.currentItem else { return }
         let current = model.player.currentTime().seconds
@@ -1070,6 +1181,89 @@ private struct PlayerPane: View {
             ? String(localized: "%lld초 뒤로")
             : String(localized: "%lld초 앞으로")
         return String(format: format, rounded)
+    }
+}
+
+/// 화면 글자 OCR 번역 자막 오버레이를 격리해 PlayerPane 본체 리렌더를 방지합니다.
+private struct PlayerScreenTextOverlay: View {
+    @Environment(AppModel.self) private var model
+    @Environment(ThemeManager.self) private var theme
+
+    var body: some View {
+        if model.screenTextTranslationEnabled,
+           let screenText = model.translatedScreenText,
+           !screenText.isEmpty {
+            PlayerCaption(text: screenText, color: .yellow)
+                .padding(.top, model.mediaURL != nil && theme.volumeBarPosition == .top ? 58 : 14)
+                .allowsHitTesting(false)
+        }
+    }
+}
+
+/// 재생 자막 오버레이를 격리해 자막 변경이 비디오 표면·컨트롤 바·결과 패널을 다시 그리지 않게 합니다.
+private struct PlayerSubtitleOverlay: View {
+    @Environment(AppModel.self) private var model
+    @Environment(ThemeManager.self) private var theme
+    @Binding var subtitlePositionX: Double
+    @Binding var subtitlePositionY: Double
+    let subtitlePositionLocked: Bool
+    @Binding var subtitleDragStart: CGPoint?
+
+    var body: some View {
+        if model.subtitlesEnabled, !model.activeSubtitle.isEmpty {
+            let primarySize = model.isMiniViewer ? max(11, theme.subtitleFontSize * 0.65) : theme.subtitleFontSize
+            let secondarySize = max(10, primarySize * 0.80)
+            GeometryReader { geometry in
+                VStack(spacing: 6) {
+                    PlayerCaption(
+                        text: model.activeSubtitle,
+                        color: theme.subtitleColor,
+                        opacity: theme.subtitleOpacity,
+                        backgroundColor: theme.subtitleBackgroundColor,
+                        backgroundOpacity: theme.subtitleBackgroundOpacity,
+                        fontSize: primarySize
+                    )
+                    if model.showOriginalWithTranslation,
+                       model.activeTranslationSubtitle != nil,
+                       !model.activeOriginalSubtitle.isEmpty {
+                        PlayerCaption(
+                            text: model.activeOriginalSubtitle,
+                            color: theme.subtitleOriginalColor,
+                            isSecondary: true,
+                            isItalic: model.originalSubtitleItalic,
+                            opacity: theme.subtitleOpacity * (model.originalSubtitleTranslucent ? 0.68 : 1),
+                            backgroundColor: theme.subtitleBackgroundColor,
+                            backgroundOpacity: theme.subtitleBackgroundOpacity,
+                            fontSize: secondarySize
+                        )
+                    }
+                }
+                .frame(maxWidth: max(0, geometry.size.width - 48))
+                .position(
+                    x: geometry.size.width * subtitlePositionX,
+                    y: geometry.size.height * subtitlePositionY
+                )
+                .contentShape(Rectangle())
+                .overlay {
+                    if !subtitlePositionLocked {
+                        RightMouseDragSurface { translation in
+                            moveSubtitle(by: translation, in: geometry.size)
+                        } onEnded: {
+                            subtitleDragStart = nil
+                        }
+                    }
+                }
+                .help(subtitlePositionLocked ? "자막 위치가 고정되어 있습니다" : "오른쪽 버튼을 누른 채 드래그해서 자막 위치 이동")
+            }
+        }
+    }
+
+    private func moveSubtitle(by translation: CGSize, in size: CGSize) {
+        guard size.width > 0, size.height > 0 else { return }
+        let start = subtitleDragStart ?? CGPoint(x: subtitlePositionX, y: subtitlePositionY)
+        if subtitleDragStart == nil { subtitleDragStart = start }
+        subtitlePositionX = min(0.92, max(0.08, start.x + translation.width / size.width))
+        subtitlePositionY = min(0.92, max(0.08, start.y + translation.height / size.height))
     }
 }
 
@@ -1787,6 +1981,70 @@ private struct LivePlayerControlBar: View {
     }
 }
 
+/// 작게 보기(스크린 전용 플로팅)에서 호버 시에만 표시되는 초경량 재생 컨트롤 바입니다.
+private struct CompactMiniPlayerControlBar: View {
+    @Environment(AppModel.self) private var model
+    @State private var scrubbingTime: TimeInterval?
+    @State private var volumeBeforeMute: Float?
+    @State private var isMuted = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button {
+                model.togglePlayback()
+            } label: {
+                Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
+                    .frame(width: 16, height: 16)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .help(model.isPlaying ? "일시 정지" : "재생")
+
+            Slider(
+                value: Binding(
+                    get: { min(scrubbingTime ?? model.currentTime, max(model.duration, 0.1)) },
+                    set: { scrubbingTime = $0 }
+                ),
+                in: 0...max(model.duration, 0.1),
+                onEditingChanged: { editing in
+                    guard !editing, let target = scrubbingTime else { return }
+                    model.seekVideo(to: target)
+                    scrubbingTime = nil
+                }
+            )
+            .controlSize(.mini)
+            .disabled(model.duration <= 0)
+
+            Button {
+                toggleMute()
+            } label: {
+                Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                    .frame(width: 16, height: 16)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .help(isMuted ? "음소거 해제" : "음소거")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(.regularMaterial, in: Capsule())
+        .onAppear {
+            isMuted = model.player.volume <= 0.001
+        }
+    }
+
+    private func toggleMute() {
+        if model.player.volume > 0.001 {
+            volumeBeforeMute = model.player.volume
+            model.player.volume = 0
+            isMuted = true
+        } else {
+            model.player.volume = max(0.2, volumeBeforeMute ?? 0.8)
+            isMuted = false
+        }
+    }
+}
+
 struct PlayerControlBar: View {
     @Binding var volume: Double
     let currentTime: TimeInterval
@@ -1937,6 +2195,34 @@ private struct SubtitleAppearanceControls: View {
         ColorPicker("자막 색상", selection: $theme.subtitleColor, supportsOpacity: false)
         ColorPicker("원문 자막 색상", selection: $theme.subtitleOriginalColor, supportsOpacity: false)
         ColorPicker("자막 배경 색상", selection: $theme.subtitleBackgroundColor, supportsOpacity: false)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("자막 글자 크기")
+                Spacer()
+                Text("\(Int(theme.subtitleFontSize.rounded())) pt")
+                    .monospacedDigit().foregroundStyle(.secondary)
+            }
+            HStack(spacing: 8) {
+                Button("작게", systemImage: "textformat.size.smaller") {
+                    theme.adjustSubtitleFontSize(by: -2)
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(theme.subtitleFontSize <= ThemeManager.subtitleFontSizeRange.lowerBound)
+                Slider(value: $theme.subtitleFontSize, in: ThemeManager.subtitleFontSizeRange, step: 1) {
+                    Text("자막 글자 크기")
+                }
+                .labelsHidden()
+                Button("크게", systemImage: "textformat.size.larger") {
+                    theme.adjustSubtitleFontSize(by: 2)
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(theme.subtitleFontSize >= ThemeManager.subtitleFontSizeRange.upperBound)
+            }
+        }
         opacitySlider("글자 불투명도", value: $theme.subtitleOpacity, range: 0.35...1)
         opacitySlider("배경 불투명도", value: $theme.subtitleBackgroundOpacity, range: 0...1)
         Text("배경 0%는 투명, 100%는 불투명입니다.")
@@ -1946,11 +2232,12 @@ private struct SubtitleAppearanceControls: View {
             color: theme.subtitleColor,
             opacity: theme.subtitleOpacity,
             backgroundColor: theme.subtitleBackgroundColor,
-            backgroundOpacity: theme.subtitleBackgroundOpacity
+            backgroundOpacity: theme.subtitleBackgroundOpacity,
+            fontSize: theme.subtitleFontSize
         )
         .frame(maxWidth: .infinity)
         Button("자막 스타일 초기화", systemImage: "arrow.counterclockwise") {
-            theme.applySubtitlePreset(.standard)
+            theme.resetSubtitleStyle()
         }
     }
 
@@ -1975,6 +2262,7 @@ private struct PlayerCaption: View {
     var opacity: Double
     var backgroundColor: Color
     var backgroundOpacity: Double
+    var fontSize: Double
 
     init(
         text: String,
@@ -1983,7 +2271,8 @@ private struct PlayerCaption: View {
         isItalic: Bool = false,
         opacity: Double = 1,
         backgroundColor: Color = .black,
-        backgroundOpacity: Double = 0.42
+        backgroundOpacity: Double = 0.42,
+        fontSize: Double = ThemeManager.defaultSubtitleFontSize
     ) {
         self.text = text
         self.color = color
@@ -1992,6 +2281,7 @@ private struct PlayerCaption: View {
         self.opacity = opacity
         self.backgroundColor = backgroundColor
         self.backgroundOpacity = backgroundOpacity
+        self.fontSize = fontSize
     }
 
     var body: some View {
@@ -2017,7 +2307,8 @@ private struct PlayerCaption: View {
     }
 
     private var captionFont: Font {
-        let base: Font = isSecondary ? .callout.weight(.medium) : .title3.weight(.semibold)
+        let clampedSize = CGFloat(min(48, max(10, fontSize)))
+        let base: Font = .system(size: clampedSize, weight: isSecondary ? .medium : .semibold)
         return isItalic ? base.italic() : base
     }
 }
@@ -2221,16 +2512,12 @@ private struct TranscriptInspector: View {
         }
     }
 
-    private var segmentsByID: [UUID: TranscriptSegment] {
-        Dictionary(uniqueKeysWithValues: model.transcript.map { ($0.id, $0) })
-    }
-
     /// 모든 구간의 번역이 채워졌는지. 진행 상태가 아니라 실제 결과를 기준으로 판단합니다.
     private var resultsAreComplete: Bool {
-        !model.transcript.isEmpty && model.untranslatedSegments.isEmpty
+        !model.transcript.isEmpty && model.untranslatedSegmentCount == 0
     }
 
-    private var remainingSegmentCount: Int { model.untranslatedSegments.count }
+    private var remainingSegmentCount: Int { model.untranslatedSegmentCount }
 
     var body: some View {
         let groupingBinding = Binding<ResultGroupingMode>(
@@ -2314,7 +2601,7 @@ private struct TranscriptInspector: View {
                     }
                     .labelStyle(.iconOnly)
                     .help("저장된 STT·번역 결과 다시 불러오기")
-                    let pendingCount = model.untranslatedSegments.count
+                    let pendingCount = model.untranslatedSegmentCount
                     Button {
                         model.retryUntranslatedSegments()
                     } label: {
@@ -2329,7 +2616,7 @@ private struct TranscriptInspector: View {
                 Divider()
 
                 if groupingMode == .sentence {
-                    let lookup = segmentsByID
+                    let lookup = model.transcriptByID
                     List(filteredSentences) { item in
                         sentenceRow(item, parentSegment: lookup[item.segmentID])
                             .id(item.id)
@@ -2748,19 +3035,21 @@ private struct AdvancedFeatureSettingsView: View {
         @Bindable var model = model
         let activePlayer = model.mediaURL != nil ? model : AppModel.firstPlayerModelWithMedia()
         Form {
-            Section("영상 복원 · 모자이크 제거") {
-                Button("모자이크 제거…", systemImage: "wand.and.stars") {
-                    if let activePlayer {
-                        targetPlayerModel = activePlayer
-                        showDemosaicSheet = true
+            if FeatureVisibility.showDemosaicFeature {
+                Section("영상 복원 · 모자이크 제거") {
+                    Button("모자이크 제거…", systemImage: "wand.and.stars") {
+                        if let activePlayer {
+                            targetPlayerModel = activePlayer
+                            showDemosaicSheet = true
+                        }
                     }
-                }
-                .disabled(activePlayer?.canOpenDemosaicSheet != true)
-                Text("실험적 · CoreML(LaMa/Real-ESRGAN/GFPGAN) · MLX FlashVSR · ComfyUI/uv MPS 3가지 트랙을 선택해 테스트할 수 있습니다. 권리 있는 영상에만 사용하세요.")
-                    .font(.caption).foregroundStyle(.secondary)
-                if activePlayer == nil {
-                    Text("플레이어에서 영상을 연 뒤 사용할 수 있습니다. 플레이어 왼쪽 사이드바나 메뉴(⌘⇧M)에서도 바로 열 수 있습니다.")
+                    .disabled(activePlayer?.canOpenDemosaicSheet != true)
+                    Text("실험적 · CoreML(LaMa/Real-ESRGAN/GFPGAN) · MLX FlashVSR · ComfyUI/uv MPS 3가지 트랙을 선택해 테스트할 수 있습니다. 권리 있는 영상에만 사용하세요.")
                         .font(.caption).foregroundStyle(.secondary)
+                    if activePlayer == nil {
+                        Text("플레이어에서 영상을 연 뒤 사용할 수 있습니다. 플레이어 왼쪽 사이드바나 메뉴(⌘⇧M)에서도 바로 열 수 있습니다.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
             }
             Section("화면 글자 번역 자막") {
@@ -3608,48 +3897,50 @@ private struct ModelFilesSettingsView: View {
                     .buttonStyle(.borderedProminent)
                 }
             }
-            DisclosureGroup("고급 · 영상 복원 · 모자이크 제거 모델 (CoreML 3종 원클릭)") {
-                ForEach(VideoRestorationCatalog.coreMLPresets.filter { $0.downloadURL != nil }) { preset in
-                    HStack(spacing: 8) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("\(preset.title) · \(preset.sizeDescription)")
-                                .font(.callout)
-                            Text("\(preset.license) · \(preset.summary)")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        demosaicStatus(preset.id)
-                        if let url = preset.downloadURL {
-                            Button("다운로드", systemImage: "square.and.arrow.down") {
-                                model.downloadDemosaicModel(name: preset.id, sourceURL: url)
+            if FeatureVisibility.showDemosaicFeature {
+                DisclosureGroup("고급 · 영상 복원 · 모자이크 제거 모델 (CoreML 3종 원클릭)") {
+                    ForEach(VideoRestorationCatalog.coreMLPresets.filter { $0.downloadURL != nil }) { preset in
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("\(preset.title) · \(preset.sizeDescription)")
+                                    .font(.callout)
+                                Text("\(preset.license) · \(preset.summary)")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
                             }
-                            .controlSize(.small)
+                            Spacer()
+                            demosaicStatus(preset.id)
+                            if let url = preset.downloadURL {
+                                Button("다운로드", systemImage: "square.and.arrow.down") {
+                                    model.downloadDemosaicModel(name: preset.id, sourceURL: url)
+                                }
+                                .controlSize(.small)
+                            }
                         }
                     }
-                }
-                Divider()
-                Picker("직접 URL 모델 이름", selection: $demosaicModelName) {
-                    Text("lama").tag("lama")
-                    Text("realesrgan").tag("realesrgan")
-                    Text("gfpgan").tag("gfpgan")
-                    Text("codeformer").tag("codeformer")
-                }
-                TextField("Core ML 모델 URL (.zip 권장)", text: $demosaicModelURL)
-                    .textFieldStyle(.roundedBorder)
-                HStack {
-                    Button("URL에서 다운로드", systemImage: "square.and.arrow.down") {
-                        if let url = URL(string: demosaicModelURL.trimmingCharacters(in: .whitespaces)) {
-                            model.downloadDemosaicModel(name: demosaicModelName, sourceURL: url)
-                        }
+                    Divider()
+                    Picker("직접 URL 모델 이름", selection: $demosaicModelName) {
+                        Text("lama").tag("lama")
+                        Text("realesrgan").tag("realesrgan")
+                        Text("gfpgan").tag("gfpgan")
+                        Text("codeformer").tag("codeformer")
                     }
-                    .disabled(URL(string: demosaicModelURL.trimmingCharacters(in: .whitespaces)) == nil)
-                    Spacer()
-                    demosaicStatus(demosaicModelName)
+                    TextField("Core ML 모델 URL (.zip 권장)", text: $demosaicModelURL)
+                        .textFieldStyle(.roundedBorder)
+                    HStack {
+                        Button("URL에서 다운로드", systemImage: "square.and.arrow.down") {
+                            if let url = URL(string: demosaicModelURL.trimmingCharacters(in: .whitespaces)) {
+                                model.downloadDemosaicModel(name: demosaicModelName, sourceURL: url)
+                            }
+                        }
+                        .disabled(URL(string: demosaicModelURL.trimmingCharacters(in: .whitespaces)) == nil)
+                        Spacer()
+                        demosaicStatus(demosaicModelName)
+                    }
+                    Text("Models/Demosaic/<이름>.mlpackage 로 저장되며 .zip은 격리 폴더에서 안전하게 자동 추출됩니다.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                 }
-                Text("Models/Demosaic/<이름>.mlpackage 로 저장되며 .zip은 격리 폴더에서 안전하게 자동 추출됩니다.")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
             }
             Section("WhisperKit STT 모델 (\(model.models.count)종)") {
                 ForEach(model.models, id: \.self) { modelID in

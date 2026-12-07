@@ -85,6 +85,12 @@ private actor ScreenTextOCRWorker {
 
 }
 
+/// 앱 UI에서 선택적으로 숨길 수 있는 기능 플래그입니다.
+enum FeatureVisibility {
+    static let showDemosaicFeature = false
+    static let showMobileShareFeature = false
+}
+
 @MainActor
 @Observable
 final class AppModel {
@@ -112,6 +118,10 @@ final class AppModel {
 
     private func applyVideoAppearance() {
         appearanceTask?.cancel()
+        if isUsingCompatibilityStream || !videoAppearanceEnabled || videoAppearance == VideoAppearance() {
+            player.currentItem?.videoComposition = nil
+            return
+        }
         appearanceTask = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
             guard let self, !self.playerWindowClosed else { return }
@@ -364,15 +374,20 @@ final class AppModel {
             broadcastSharedPreferences()
         }
     }
-    /// 단축키를 누를 때마다 순환하는 창 불투명도 단계입니다. (75% → 50% → 25% → 100%)
-    static let translucencyLevels: [Double] = [0.75, 0.5, 0.25, 1.0]
+    /// 단축키를 누를 때마다 10%씩 순환하는 창 불투명도 단계입니다. (90% → 80% → … → 10% → 100%)
+    static let translucencyLevels: [Double] = [0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1, 1.0]
 
     var windowOpacity: Double = {
         guard let stored = UserDefaults.standard.object(forKey: "windowOpacity") as? Double else { return 1 }
         return min(1, max(0.1, stored))
     }() {
         didSet {
-            UserDefaults.standard.set(windowOpacity, forKey: "windowOpacity")
+            let clamped = min(1, max(0.1, (windowOpacity * 100).rounded() / 100))
+            if abs(windowOpacity - clamped) > 0.0001 {
+                windowOpacity = clamped
+                return
+            }
+            UserDefaults.standard.set(clamped, forKey: "windowOpacity")
             applyWindowTransparency()
         }
     }
@@ -380,7 +395,7 @@ final class AppModel {
     /// 설정 화면의 반투명 토글 등 Bool 소비자를 위한 파생 속성입니다.
     var translucentMode: Bool {
         get { windowOpacity < 1 }
-        set { windowOpacity = newValue ? (windowOpacity < 1 ? windowOpacity : 0.75) : 1 }
+        set { windowOpacity = newValue ? (windowOpacity < 1 ? windowOpacity : 0.9) : 1 }
     }
 
     // 창별 보기 모드입니다. 창마다 전체보기·심플 보기·미니 뷰어를 독립적으로 전환합니다.
@@ -426,26 +441,36 @@ final class AppModel {
     var snapshot: JobSnapshot?
     var transcript: [TranscriptSegment] = [] {
         didSet {
+            guard !suppressDerivedRebuilds else { return }
             subtitleIndex = PlaybackSubtitleIndex(transcript)
             activeTranscriptSegmentIndex = nil
+            rebuildDerivedTranscriptCaches()
             rebuildAlignedSentences()
             updateActiveTranscriptSegment(for: currentTime)
         }
     }
     var translations: [UUID: TranslationSegment] = [:] {
         didSet {
+            guard !suppressDerivedRebuilds else { return }
+            rebuildDerivedTranscriptCaches()
             rebuildAlignedSentences()
             updateActiveTranscriptSegment(for: currentTime)
         }
     }
     var currentTime: TimeInterval = 0 {
-        didSet { updateActiveTranscriptSegment(for: currentTime) }
+        didSet {
+            guard !transcript.isEmpty || !alignedSentences.isEmpty || activeTranscriptSegmentID != nil || activeAlignedSentenceID != nil else { return }
+            updateActiveTranscriptSegment(for: currentTime)
+        }
     }
     /// 자막 목록은 이 값만 관찰합니다. 재생 시간은 0.2초마다 변하지만 이 ID는 실제 자막이
     /// 바뀔 때만 변하므로 긴 결과 목록 전체가 불필요하게 다시 그려지지 않습니다.
     private(set) var activeTranscriptSegmentID: UUID?
     /// 한 문장 단위로 정렬된 STT·번역 목록입니다. transcript/translations가 바뀔 때만 다시 계산합니다.
     private(set) var alignedSentences: [AlignedSentenceItem] = []
+    /// ID 기준 O(1) 조회 및 미번역 카운트 캐시입니다.
+    @ObservationIgnored private(set) var transcriptByID: [UUID: TranscriptSegment] = [:]
+    private(set) var untranslatedSegmentCount: Int = 0
     /// 현재 재생 시각에 해당하는 단일 문장 ID입니다.
     private(set) var activeAlignedSentenceID: String?
     @ObservationIgnored private var activeTranscriptSegmentIndex: Int?
@@ -635,26 +660,30 @@ final class AppModel {
 
     @ObservationIgnored private var playerWindowClosed = false
     @ObservationIgnored private var isSyncingSharedPreferences = false
-    private var appearanceTask: Task<Void, Never>?
-    private var videoOutput: AVPlayerItemVideoOutput?
+    @ObservationIgnored private var suppressDerivedRebuilds = false
+    @ObservationIgnored private var appearanceTask: Task<Void, Never>?
+    @ObservationIgnored private var videoLoadTask: Task<Void, Never>?
+    @ObservationIgnored private var durationLoadTask: Task<Void, Never>?
+    @ObservationIgnored private var cachedPositionKey: (path: String, key: String)?
+    @ObservationIgnored private var videoOutput: AVPlayerItemVideoOutput?
     /// 새 작업은 60초를 사용하고, 저장된 작업을 재개할 때는 기존 청크 경계를 보존합니다.
-    private var processingChunkDuration = ProcessingOptions.defaultChunkDuration
-    private var screenTextTask: Task<Void, Never>?
-    private var lastPositionSaveWallTime: TimeInterval = 0
-    private var currentJobID: UUID?
-    private var autoRetriedJobIDs: Set<UUID> = []
-    private var pendingRetryChunkIndices: Set<Int> = []
-    private var databaseURL: URL?
-    private var workspaceURL: URL?
-    private var persistentStore: JobStore?
-    private var connection: NSXPCConnection?
-    private var connectionGeneration = UUID()
-    private var statusTask: Task<Void, Never>?
-    private var serviceHealthTask: Task<Void, Never>?
-    private var reconnectTask: Task<Void, Never>?
-    private var currentRequest: StartJobRequest?
-    private var pendingResumeAfterRestart = false
-    private var timeObserver: Any?
+    @ObservationIgnored private var processingChunkDuration = ProcessingOptions.defaultChunkDuration
+    @ObservationIgnored private var screenTextTask: Task<Void, Never>?
+    @ObservationIgnored private var lastPositionSaveWallTime: TimeInterval = 0
+    @ObservationIgnored private var currentJobID: UUID?
+    @ObservationIgnored private var autoRetriedJobIDs: Set<UUID> = []
+    @ObservationIgnored private var pendingRetryChunkIndices: Set<Int> = []
+    @ObservationIgnored private var databaseURL: URL?
+    @ObservationIgnored private var workspaceURL: URL?
+    @ObservationIgnored private var persistentStore: JobStore?
+    @ObservationIgnored private var connection: NSXPCConnection?
+    @ObservationIgnored private var connectionGeneration = UUID()
+    @ObservationIgnored private var statusTask: Task<Void, Never>?
+    @ObservationIgnored private var serviceHealthTask: Task<Void, Never>?
+    @ObservationIgnored private var reconnectTask: Task<Void, Never>?
+    @ObservationIgnored private var currentRequest: StartJobRequest?
+    @ObservationIgnored private var pendingResumeAfterRestart = false
+    @ObservationIgnored private var timeObserver: Any?
 
     /// 열려 있는 창의 모델을 약한 참조로 모아 둡니다. 전체 음소거처럼 앱 단위 동작에 씁니다.
     private final class WeakModelBox {
@@ -800,6 +829,12 @@ final class AppModel {
         player.pause()
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         timeObserver = nil
+        videoLoadTask?.cancel()
+        videoLoadTask = nil
+        durationLoadTask?.cancel()
+        durationLoadTask = nil
+        releaseCompatibilitySession()
+        isUsingCompatibilityStream = false
         screenTextTask?.cancel()
         appearanceTask?.cancel()
         videoOutput = nil
@@ -825,6 +860,20 @@ final class AppModel {
               transcript.indices.contains(index),
               transcript[index].id == activeTranscriptSegmentID else { return nil }
         return transcript[index]
+    }
+
+    private func rebuildDerivedTranscriptCaches() {
+        var lookup: [UUID: TranscriptSegment] = [:]
+        lookup.reserveCapacity(transcript.count)
+        var pending = 0
+        for segment in transcript {
+            lookup[segment.id] = segment
+            if (translations[segment.id]?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                pending += 1
+            }
+        }
+        transcriptByID = lookup
+        untranslatedSegmentCount = pending
     }
 
     private func rebuildAlignedSentences() {
@@ -1074,11 +1123,23 @@ final class AppModel {
         refreshResults()
     }
 
-    /// 단축키를 누를 때마다 75% → 50% → 25% → 100% 순으로 창 투명도를 조정합니다.
+    /// 단축키를 누를 때마다 10%씩 낮추며 순환합니다. (100% → 90% → … → 10% → 100%)
     func cycleTranslucency() {
-        let levels = AppModel.translucencyLevels
-        let currentIndex = levels.firstIndex { abs($0 - windowOpacity) < 0.001 } ?? (levels.count - 1)
-        windowOpacity = levels[(currentIndex + 1) % levels.count]
+        let currentPercent = Int((windowOpacity * 100).rounded())
+        if currentPercent <= 10 {
+            windowOpacity = 1.0
+            return
+        }
+        let nextTen = ((currentPercent - 1) / 10) * 10
+        windowOpacity = Double(max(10, nextTen)) / 100.0
+    }
+
+    /// 창 불투명도를 지정한 폭(기본 ±10%)만큼 조절합니다.
+    func adjustWindowOpacity(by delta: Double) {
+        let currentPercent = Int((windowOpacity * 100).rounded())
+        let step = Int((delta * 100).rounded())
+        let nextPercent = min(100, max(10, currentPercent + step))
+        windowOpacity = Double(nextPercent) / 100.0
     }
 
     func hideApplication() {
@@ -1188,6 +1249,7 @@ final class AppModel {
             duration = assessment.info.duration
         }
         let item = AVPlayerItem(url: session.playlistURL)
+        item.preferredForwardBufferDuration = 12
         videoOutput = nil
         player.automaticallyWaitsToMinimizeStalling = true
         player.replaceCurrentItem(with: item)
@@ -2251,11 +2313,13 @@ final class AppModel {
         }
     }
 
-    /// 현재 재생 위치를 영상별로 저장합니다. (3초마다 스로틀, 끝부분이면 저장 대신 삭제)
-    private func savePlaybackPositionIfNeeded() {
+    /// 현재 재생 위치를 영상별로 저장합니다. (10초마다 스로틀, 끝부분이면 저장 대신 삭제)
+    private func savePlaybackPositionIfNeeded(force: Bool = false) {
         guard rememberPlaybackPosition, let url = mediaURL else { return }
         let now = Date.now.timeIntervalSince1970
-        guard now - lastPositionSaveWallTime >= 3 else { return }
+        if !force {
+            guard now - lastPositionSaveWallTime >= 10 else { return }
+        }
         lastPositionSaveWallTime = now
         let time = player.currentTime().seconds
         guard time.isFinite, time > 1 else { return }
@@ -2269,119 +2333,300 @@ final class AppModel {
     }
 
     private func positionKey(for url: URL) -> String {
-        let digest = SHA256.hash(data: Data(url.path.utf8)).map { String(format: "%02x", $0) }.joined()
-        return "VideoLingo.playbackPosition.\(digest)"
+        let path = url.path
+        if let cached = cachedPositionKey, cached.path == path {
+            return cached.key
+        }
+        let digest = SHA256.hash(data: Data(path.utf8)).map { String(format: "%02x", $0) }.joined()
+        let key = "VideoLingo.playbackPosition.\(digest)"
+        cachedPositionKey = (path, key)
+        return key
+    }
+
+    private struct AsyncVideoMetadataLoad: Sendable {
+        let paths: AppPaths
+        let jobID: UUID
+        let workspaceURL: URL
+        let resultDirectoryURL: URL
+        let storedOptions: ProcessingOptions?
+        let snapshot: JobSnapshot?
+        let discoveredSTTModel: String?
+        let discoveredSourceLanguage: String?
+        let discoveredTranslationModel: String?
+        let transcript: [TranscriptSegment]
+        let translations: [UUID: TranslationSegment]
+        let subtitleIndex: PlaybackSubtitleIndex
+        let alignedSentences: [AlignedSentenceItem]
+        let transcriptByID: [UUID: TranscriptSegment]
+        let untranslatedSegmentCount: Int
     }
 
     private func loadVideo(_ url: URL, remember: Bool, preferredJobID: UUID? = nil) {
-        guard FileManager.default.fileExists(atPath: url.path) else {
-            if remember {
-                errorMessage = String(localized: "영상 파일을 찾을 수 없습니다: \(url.lastPathComponent)")
-            }
-            return
+        let standardizedURL = url.standardizedFileURL
+        // 이전 영상 재생 위치를 전환 전에 기록합니다.
+        if mediaURL != nil, mediaURL?.standardizedFileURL != standardizedURL {
+            savePlaybackPositionIfNeeded(force: true)
         }
+
         statusTask?.cancel()
+        videoLoadTask?.cancel()
+        durationLoadTask?.cancel()
+        appearanceTask?.cancel()
         releaseCompatibilitySession()
         isUsingCompatibilityStream = false
         compatibilityAssessment = nil
         currentRequest = nil
         demosaicManualRegions.removeAll()
-        mediaURL = url
+
+        mediaURL = standardizedURL
         if timeObserver == nil { setupPlayerObserver() }
-        let item = AVPlayerItem(url: url)
+
+        let item = AVPlayerItem(url: standardizedURL)
         videoOutput = nil
         player.replaceCurrentItem(with: item)
         configureVideoOutput()
         applyVideoAppearance()
-        scheduleCompatibilityInspection(for: url)
+        scheduleCompatibilityInspection(for: standardizedURL)
+
         duration = 0
-        // 길이는 비동기로 결정되므로, 확정되면 반영해 정지 상태에서도 타임라인이 동작하게 합니다.
-        Task { [weak self] in
-            let asset = AVURLAsset(url: url)
+        // 이미 생성된 item.asset을 재사용해 외장 디스크 중복 헤더 읽기를 피합니다.
+        let asset = item.asset
+        durationLoadTask = Task { [weak self] in
             guard let loaded = try? await asset.load(.duration) else { return }
             let seconds = loaded.seconds
             guard seconds.isFinite, seconds > 0 else { return }
-            guard let self, self.player.currentItem === item, !self.playerWindowClosed else { return }
+            guard let self, !Task.isCancelled, self.player.currentItem === item, !self.playerWindowClosed else { return }
             self.duration = seconds
         }
+
         recognizedScreenText = nil
         translatedScreenText = nil
-        currentTime = 0
         lastPositionSaveWallTime = 0
+        snapshot = nil
+        suppressDerivedRebuilds = true
+        transcript = []
+        translations = [:]
+        subtitleIndex = PlaybackSubtitleIndex([])
+        activeTranscriptSegmentIndex = nil
+        activeTranscriptSegmentID = nil
+        alignedSentences = []
+        activeAlignedSentenceID = nil
+        transcriptByID = [:]
+        untranslatedSegmentCount = 0
+        activeOriginalSubtitle = ""
+        activeTranslationSubtitle = nil
+        suppressDerivedRebuilds = false
+
         // 이전 재생 위치가 있으면 그 시점부터 이어봅니다.
+        var initialTime: TimeInterval = 0
         if rememberPlaybackPosition,
-           let saved = UserDefaults.standard.object(forKey: positionKey(for: url)) as? Double,
+           let saved = UserDefaults.standard.object(forKey: positionKey(for: standardizedURL)) as? Double,
            saved > 1 {
             player.seek(
                 to: CMTime(seconds: saved, preferredTimescale: 600),
                 toleranceBefore: .zero,
                 toleranceAfter: CMTime(seconds: 0.5, preferredTimescale: 600)
             )
-            currentTime = saved
+            initialTime = saved
         }
-        snapshot = nil
-        transcript = []
-        translations = [:]
+        currentTime = initialTime
         processingChunkDuration = ProcessingOptions.defaultChunkDuration
-        resultDirectoryURL = MediaSidecarStore.existingResultsDirectoryURL(for: url)
-            ?? MediaSidecarStore.directoryURL(for: url)
+        resultDirectoryURL = MediaSidecarStore.directoryURL(for: standardizedURL)
         errorMessage = nil
 
-        do {
-            let paths = try AppPaths()
-            databaseURL = paths.database
-            let store = try store(at: paths.database)
-            let databaseJobID: UUID?
-            if let preferredJobID {
-                databaseJobID = preferredJobID
-            } else {
-                databaseJobID = try store.mostRecentJobID(for: url)
-            }
-            let databaseHasResults = try databaseJobID.map { try !store.transcript(jobID: $0).isEmpty } ?? false
-            let discoveredSidecar = databaseHasResults ? nil : try MediaSidecarStore.discoverResults(
-                for: url,
-                preferredLanguage: selectedLanguage,
-                preferredTranslationModel: translationModel
-            )
-            if let discoveredSidecar {
-                sttModel = discoveredSidecar.sttModel
-                sourceLanguage = discoveredSidecar.sourceLanguage ?? ""
-                if let discoveredModel = discoveredSidecar.translationModel {
-                    translationModel = discoveredModel
+        if remember {
+            UserDefaults.standard.set(standardizedURL.path, forKey: "lastMediaPath")
+        }
+
+        let fallbackJobID = stableJobID(for: standardizedURL)
+        let preferredLang = selectedLanguage
+        let preferredModel = translationModel
+        let currentSTTModel = sttModel
+        let currentSourceLang = sourceLanguage
+
+        // SQLite 조회, 외장 디스크 사이드카 스캔, 문장 정렬(NLP)을 모두 백그라운드에서 1회만 수행해
+        // 영상 전환 시 메인 스레드 멈춤을 제거합니다.
+        videoLoadTask = Task { [weak self] in
+            let worker = Task.detached(priority: .userInitiated) { () throws -> AsyncVideoMetadataLoad? in
+                guard FileManager.default.fileExists(atPath: standardizedURL.path) else {
+                    return nil
                 }
-            }
-            let jobID = databaseHasResults
-                ? databaseJobID!
-                : discoveredSidecar?.jobID ?? databaseJobID ?? stableJobID(for: url)
-            currentJobID = jobID
-            workspaceURL = paths.workspace(for: jobID)
-            let storedOptions = try store.processingOptions(jobID: jobID)
-            if let storedOptions { applyProcessingOptions(storedOptions) }
-            snapshot = try store.snapshot(jobID: jobID)
-            refreshResults()
-            if transcript.isEmpty, let discoveredSidecar {
-                transcript = discoveredSidecar.transcripts
-                translations = Dictionary(uniqueKeysWithValues: discoveredSidecar.translations.map {
-                    ($0.transcriptID, $0)
-                })
-            }
-            if snapshot.map({ activeStatuses.contains($0.status) }) == true,
-               let options = storedOptions {
-                currentRequest = try makeRequest(
-                    jobID: jobID,
-                    mediaURL: url,
-                    paths: paths,
-                    options: options
+                try Task.checkCancellation()
+                let paths = try AppPaths()
+                let bgStore = try JobStore(url: paths.database)
+                let databaseJobID: UUID? = if let preferredJobID {
+                    preferredJobID
+                } else {
+                    try bgStore.mostRecentJobID(for: standardizedURL)
+                }
+                try Task.checkCancellation()
+
+                var dbTranscript = try databaseJobID.map { try bgStore.transcript(jobID: $0) } ?? []
+                let databaseHasResults = !dbTranscript.isEmpty
+                let discoveredSidecar = databaseHasResults ? nil : try MediaSidecarStore.discoverResults(
+                    for: standardizedURL,
+                    preferredLanguage: preferredLang,
+                    preferredTranslationModel: preferredModel
                 )
-                pendingResumeAfterRestart = true
-                serviceMessage = String(localized: "저장된 작업을 내장 AI 서버에 복원 중")
-                if serviceIsAvailable { resumeAfterRestartIfNeeded() }
+                try Task.checkCancellation()
+
+                let jobID = databaseHasResults
+                    ? databaseJobID!
+                    : discoveredSidecar?.jobID ?? databaseJobID ?? fallbackJobID
+
+                let storedOptions = try bgStore.processingOptions(jobID: jobID)
+                let loadedSnapshot = try bgStore.snapshot(jobID: jobID)
+
+                let effectiveLanguage: String = {
+                    if let stored = storedOptions {
+                        let targets = stored.targetLanguages.isEmpty ? ["ko"] : stored.targetLanguages
+                        return targets.contains(preferredLang) ? preferredLang : targets[0]
+                    }
+                    return preferredLang
+                }()
+                let effectiveTranslationModel: String = {
+                    if let stored = storedOptions {
+                        if stored.translationModel == "apple-foundation-models", preferredModel != "apple-foundation-models" {
+                            return preferredModel
+                        }
+                        return stored.translationModel
+                    }
+                    return discoveredSidecar?.translationModel ?? preferredModel
+                }()
+                let effectiveSTTModel = discoveredSidecar?.sttModel ?? storedOptions?.sttModel ?? currentSTTModel
+                let effectiveSourceLang = discoveredSidecar?.sourceLanguage ?? storedOptions?.sourceLanguage ?? currentSourceLang
+
+                if dbTranscript.isEmpty, jobID != databaseJobID {
+                    dbTranscript = try bgStore.transcript(jobID: jobID)
+                }
+                let dbTranslations = try bgStore.translations(
+                    jobID: jobID,
+                    language: effectiveLanguage,
+                    modelID: effectiveTranslationModel
+                )
+                try Task.checkCancellation()
+
+                let finalTranscript: [TranscriptSegment]
+                let finalTranslations: [UUID: TranslationSegment]
+                if !dbTranscript.isEmpty {
+                    finalTranscript = dbTranscript
+                    if !dbTranslations.isEmpty {
+                        finalTranslations = dbTranslations
+                    } else if let sidecar = try? MediaSidecarStore(
+                        mediaURL: standardizedURL,
+                        jobID: jobID,
+                        sttModel: effectiveSTTModel,
+                        sourceLanguage: effectiveSourceLang.isEmpty ? nil : effectiveSourceLang
+                    ), let sidecarTranslations = try? sidecar.loadTranslations(
+                        language: effectiveLanguage,
+                        modelID: effectiveTranslationModel
+                    ), !sidecarTranslations.isEmpty {
+                        finalTranslations = Dictionary(uniqueKeysWithValues: sidecarTranslations.map { ($0.transcriptID, $0) })
+                    } else {
+                        finalTranslations = [:]
+                    }
+                } else if let discoveredSidecar {
+                    finalTranscript = discoveredSidecar.transcripts
+                    finalTranslations = Dictionary(uniqueKeysWithValues: discoveredSidecar.translations.map { ($0.transcriptID, $0) })
+                } else {
+                    finalTranscript = []
+                    finalTranslations = [:]
+                }
+                try Task.checkCancellation()
+
+                let subtitleIndex = PlaybackSubtitleIndex(finalTranscript)
+                let aligned = SentenceAlignmentGrouper.group(
+                    transcript: finalTranscript,
+                    translations: finalTranslations
+                )
+                var byID: [UUID: TranscriptSegment] = [:]
+                byID.reserveCapacity(finalTranscript.count)
+                var pendingCount = 0
+                for seg in finalTranscript {
+                    byID[seg.id] = seg
+                    if (finalTranslations[seg.id]?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        pendingCount += 1
+                    }
+                }
+                let resultDir = MediaSidecarStore.existingResultsDirectoryURL(for: standardizedURL)
+                    ?? MediaSidecarStore.directoryURL(for: standardizedURL)
+
+                return AsyncVideoMetadataLoad(
+                    paths: paths,
+                    jobID: jobID,
+                    workspaceURL: paths.workspace(for: jobID),
+                    resultDirectoryURL: resultDir,
+                    storedOptions: storedOptions,
+                    snapshot: loadedSnapshot,
+                    discoveredSTTModel: discoveredSidecar?.sttModel,
+                    discoveredSourceLanguage: discoveredSidecar?.sourceLanguage,
+                    discoveredTranslationModel: discoveredSidecar?.translationModel,
+                    transcript: finalTranscript,
+                    translations: finalTranslations,
+                    subtitleIndex: subtitleIndex,
+                    alignedSentences: aligned,
+                    transcriptByID: byID,
+                    untranslatedSegmentCount: pendingCount
+                )
             }
-            if remember {
-                UserDefaults.standard.set(url.path, forKey: "lastMediaPath")
+
+            do {
+                let loaded = try await withTaskCancellationHandler {
+                    try await worker.value
+                } onCancel: {
+                    worker.cancel()
+                }
+                guard let self, !Task.isCancelled, !self.playerWindowClosed,
+                      self.mediaURL?.standardizedFileURL == standardizedURL else { return }
+
+                guard let loaded else {
+                    if remember {
+                        self.errorMessage = String(localized: "영상 파일을 찾을 수 없습니다: \(standardizedURL.lastPathComponent)")
+                    }
+                    return
+                }
+
+                self.databaseURL = loaded.paths.database
+                self.currentJobID = loaded.jobID
+                self.workspaceURL = loaded.workspaceURL
+                self.resultDirectoryURL = loaded.resultDirectoryURL
+                if let stt = loaded.discoveredSTTModel { self.sttModel = stt }
+                if let src = loaded.discoveredSourceLanguage { self.sourceLanguage = src }
+                if let tm = loaded.discoveredTranslationModel { self.translationModel = tm }
+                if let storedOptions = loaded.storedOptions {
+                    self.applyProcessingOptions(storedOptions)
+                }
+                self.snapshot = loaded.snapshot
+
+                self.suppressDerivedRebuilds = true
+                self.transcript = loaded.transcript
+                self.translations = loaded.translations
+                self.subtitleIndex = loaded.subtitleIndex
+                self.activeTranscriptSegmentIndex = nil
+                self.alignedSentences = loaded.alignedSentences
+                self.transcriptByID = loaded.transcriptByID
+                self.untranslatedSegmentCount = loaded.untranslatedSegmentCount
+                self.suppressDerivedRebuilds = false
+                self.updateActiveTranscriptSegment(for: self.currentTime)
+
+                if loaded.snapshot.map({ self.activeStatuses.contains($0.status) }) == true,
+                   let options = loaded.storedOptions {
+                    self.currentRequest = try self.makeRequest(
+                        jobID: loaded.jobID,
+                        mediaURL: standardizedURL,
+                        paths: loaded.paths,
+                        options: options
+                    )
+                    self.pendingResumeAfterRestart = true
+                    self.serviceMessage = String(localized: "저장된 작업을 내장 AI 서버에 복원 중")
+                    if self.serviceIsAvailable { self.resumeAfterRestartIfNeeded() }
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard let self, self.mediaURL?.standardizedFileURL == standardizedURL else { return }
+                self.errorMessage = error.localizedDescription
             }
-        } catch {
-            errorMessage = error.localizedDescription
         }
     }
 

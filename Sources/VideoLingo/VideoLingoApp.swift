@@ -129,8 +129,8 @@ private struct PlayerWindow: View {
         ContentView()
             .environment(model)
             .frame(
-                minWidth: model.isMiniViewer ? 360 : model.playerMode == .viewing ? 820 : 1_050,
-                minHeight: model.isMiniViewer ? 240 : model.playerMode == .viewing ? 560 : 680
+                minWidth: model.isMiniViewer ? 240 : model.playerMode == .viewing ? 820 : 1_050,
+                minHeight: model.isMiniViewer ? 135 : model.playerMode == .viewing ? 560 : 680
             )
             // 언어 변경 시 문구만 새로 그리고, 창의 모델(플레이어·작업)은 그대로 유지합니다.
             .environment(\.locale, localization.locale)
@@ -218,17 +218,36 @@ private struct VideoLingoCommands: Commands {
             Button(model?.isSimpleMode == true ? "전체 보기" : "심플 보기") { model?.isSimpleMode.toggle() }
                 .keyboardShortcut(shortcuts[.toggleSimpleMode].keyEquivalent, modifiers: shortcuts[.toggleSimpleMode].modifiers)
                 .disabled(model == nil)
-            Button(model?.isMiniViewer == true ? "미니 뷰어 종료" : "미니 뷰어") { model?.isMiniViewer.toggle() }
+            Button(model?.isMiniViewer == true ? "작게 보기 종료" : "작게 보기") { model?.isMiniViewer.toggle() }
                 .keyboardShortcut(shortcuts[.toggleMiniViewer].keyEquivalent, modifiers: shortcuts[.toggleMiniViewer].modifiers)
                 .disabled(model == nil)
             Button(model?.hideTranscriptPanel == true ? "결과 패널 표시" : "결과 패널 감추기") { model?.hideTranscriptPanel.toggle() }
                 .keyboardShortcut(shortcuts[.toggleBottomPanel].keyEquivalent, modifiers: shortcuts[.toggleBottomPanel].modifiers)
                 .disabled(model == nil)
             Divider()
-            Button("투명도 조절 (\(Int(((model?.windowOpacity ?? 1) * 100).rounded()))%)") {
+            Button("투명도 조절 -10% (\(Int(((model?.windowOpacity ?? 1) * 100).rounded()))%)") {
                 model?.cycleTranslucency()
             }
             .keyboardShortcut(shortcuts[.toggleTranslucency].keyEquivalent, modifiers: shortcuts[.toggleTranslucency].modifiers)
+            .disabled(model == nil)
+            Menu("창 투명도 선택 (\(Int(((model?.windowOpacity ?? 1) * 100).rounded()))%)") {
+                Button("10% 더 선명하게") { model?.adjustWindowOpacity(by: 0.1) }
+                    .disabled((model?.windowOpacity ?? 1) >= 0.999)
+                Button("10% 더 투명하게") { model?.adjustWindowOpacity(by: -0.1) }
+                    .disabled((model?.windowOpacity ?? 1) <= 0.101)
+                Divider()
+                ForEach([100, 90, 80, 70, 60, 50, 40, 30, 20, 10], id: \.self) { percent in
+                    Button {
+                        model?.windowOpacity = Double(percent) / 100.0
+                    } label: {
+                        if Int(((model?.windowOpacity ?? 1) * 100).rounded()) == percent {
+                            Label("\(percent)%", systemImage: "checkmark")
+                        } else {
+                            Text("\(percent)%")
+                        }
+                    }
+                }
+            }
             .disabled(model == nil)
             Button("앱 숨기기") { NSApplication.shared.hide(nil) }
                 .keyboardShortcut(shortcuts[.hideApp].keyEquivalent, modifiers: shortcuts[.hideApp].modifiers)
@@ -280,14 +299,18 @@ private struct VideoLingoCommands: Commands {
             Button("SRT 내보내기") { model?.exportSRT() }
                 .keyboardShortcut(shortcuts[.exportSRT].keyEquivalent, modifiers: shortcuts[.exportSRT].modifiers)
                 .disabled(model == nil)
-            Button("iPhone·iPad로 공유") { model?.exportMobilePackage() }
-                .disabled(model?.transcript.isEmpty ?? true)
+            if FeatureVisibility.showMobileShareFeature {
+                Button("iPhone·iPad로 공유") { model?.exportMobilePackage() }
+                    .disabled(model?.transcript.isEmpty ?? true)
+            }
             Button("결과 폴더 열기") { model?.revealOutput() }
                 .keyboardShortcut(shortcuts[.revealOutput].keyEquivalent, modifiers: shortcuts[.revealOutput].modifiers)
                 .disabled(model == nil)
-            Button("모자이크 제거…") { model?.isShowingDemosaicSheet = true }
-                .keyboardShortcut("m", modifiers: [.command, .shift])
-                .disabled(!(model?.canOpenDemosaicSheet ?? false))
+            if FeatureVisibility.showDemosaicFeature {
+                Button("모자이크 제거…") { model?.isShowingDemosaicSheet = true }
+                    .keyboardShortcut("m", modifiers: [.command, .shift])
+                    .disabled(!(model?.canOpenDemosaicSheet ?? false))
+            }
             Button("STT · 번역 LLM 관리…") { model?.openModelManager() }
                 .keyboardShortcut("l", modifiers: [.command, .shift])
                 .disabled(model == nil)
