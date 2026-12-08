@@ -317,14 +317,29 @@ final class AppModel {
     var volumeAdjustmentStep: Double {
         get {
             let stored = UserDefaults.standard.double(forKey: "volumeAdjustmentStep")
-            return [0.01, 0.02, 0.05, 0.10].contains(stored) ? stored : 0.10
+            return [0.01, 0.02, 0.05, 0.10].contains(stored) ? stored : 0.02
         }
         set {
             let allowed = [0.01, 0.02, 0.05, 0.10]
             UserDefaults.standard.set(
-                allowed.contains(newValue) ? newValue : 0.10,
+                allowed.contains(newValue) ? newValue : 0.02,
                 forKey: "volumeAdjustmentStep"
             )
+        }
+    }
+
+    /// 플레이어 음량 (0.0 ~ 1.0). AVPlayer.volume은 @Observable이 아니므로
+    /// 키보드·버튼·슬라이더 어디서 조절해도 UI가 즉시 1% 단위로 동기화되도록 상태로 보관합니다.
+    var playerVolume: Double = 1.0 {
+        didSet {
+            let clamped = min(1.0, max(0.0, playerVolume))
+            if abs(playerVolume - clamped) > 0.0001 {
+                playerVolume = clamped
+                return
+            }
+            if abs(Double(player.volume) - clamped) > 0.0005 {
+                player.volume = Float(clamped)
+            }
         }
     }
 
@@ -719,7 +734,7 @@ final class AppModel {
     static func muteAllWindows() {
         liveModels.removeAll { $0.model == nil }
         for box in liveModels {
-            box.model?.player.volume = 0
+            box.model?.playerVolume = 0
             box.model?.multiView.muteAll()
         }
     }
@@ -832,7 +847,8 @@ final class AppModel {
             targetLanguages.append(selectedLanguage)
         }
         // 시작 시 무음 설정(기본 켜짐). 사용자가 음량을 올리면 그때부터 소리가 납니다.
-        if startMuted { player.volume = 0 }
+        playerVolume = startMuted ? 0 : 1.0
+        player.volume = Float(playerVolume)
         connectService()
         beginServiceMonitoring()
         if autoloadLastVideo {
@@ -1336,7 +1352,7 @@ final class AppModel {
         loadVideo(url, remember: false, preferredJobID: jobID)
     }
 
-    func seekVideo(by seconds: TimeInterval) {
+    func seekVideo(by seconds: TimeInterval, exact: Bool = false) {
         if playerMode == .viewing && isViewingMultiView {
             multiView.seekAll(by: seconds)
             return
@@ -1349,23 +1365,27 @@ final class AppModel {
         if duration.isFinite, duration > 0 {
             target = min(target, duration)
         }
+        currentTime = target
+        let tolerance = exact ? CMTime.zero : CMTime(seconds: 0.08, preferredTimescale: 600)
         player.seek(
             to: CMTime(seconds: target, preferredTimescale: 600),
-            toleranceBefore: CMTime(seconds: 0.1, preferredTimescale: 600),
-            toleranceAfter: CMTime(seconds: 0.1, preferredTimescale: 600)
+            toleranceBefore: tolerance,
+            toleranceAfter: tolerance
         )
     }
 
     /// 타임라인 스크러버에서 지정한 지점으로 바로 이동합니다.
-    func seekVideo(to seconds: TimeInterval) {
+    func seekVideo(to seconds: TimeInterval, exact: Bool = false) {
         guard player.currentItem != nil else { return }
         let total = player.currentItem?.duration.seconds ?? 0
         var target = max(0, seconds)
         if total.isFinite, total > 0 { target = min(target, total) }
+        currentTime = target
+        let tolerance = exact ? CMTime.zero : CMTime(seconds: 0.08, preferredTimescale: 600)
         player.seek(
             to: CMTime(seconds: target, preferredTimescale: 600),
-            toleranceBefore: CMTime(seconds: 0.1, preferredTimescale: 600),
-            toleranceAfter: CMTime(seconds: 0.1, preferredTimescale: 600)
+            toleranceBefore: tolerance,
+            toleranceAfter: tolerance
         )
     }
 
@@ -1384,7 +1404,8 @@ final class AppModel {
     }
 
     func adjustVolume(by amount: Double) {
-        player.volume = min(1, max(0, player.volume + Float(amount)))
+        let next = ((playerVolume + amount) * 100).rounded() / 100
+        playerVolume = min(1.0, max(0.0, next))
     }
 
     func startOrResume() {

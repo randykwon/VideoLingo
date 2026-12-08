@@ -680,6 +680,13 @@ private struct ViewingSidebarView: View {
                     }
                 }
                 .disabled(!model.subtitlesEnabled)
+                Picker("자막 위치", selection: $theme.subtitleVerticalZone) {
+                    ForEach(SubtitleVerticalZone.allCases) { zone in
+                        Label(zone.displayName, systemImage: zone.symbol).tag(zone)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .disabled(!model.subtitlesEnabled)
             }
 
             Section("화면") {
@@ -890,18 +897,21 @@ private struct PlayerPane: View {
     @State private var showVideoAppearance = false
     @State private var screenTextConfig: TranslationSession.Configuration?
     @AppStorage("transcriptPanelHeight") private var transcriptPanelHeight: Double = 320
-    @AppStorage("subtitlePositionX") private var subtitlePositionX = 0.5
-    @AppStorage("subtitlePositionY") private var subtitlePositionY = 0.86
     @AppStorage("subtitlePositionLocked") private var subtitlePositionLocked = false
     @State private var subtitleDragStart: CGPoint?
     @State private var swipeSeekStart: TimeInterval?
     @State private var swipeSeekTarget: TimeInterval?
     @State private var swipeSeekFeedback: TimeInterval?
     @State private var swipeFeedbackID = UUID()
-    @State private var isHoveringMini = false
+    @State private var isHoveringVideo = false
 
     var body: some View {
         VStack(spacing: 0) {
+            if !model.isMiniViewer && model.mediaURL != nil && theme.volumeBarPosition == .top {
+                LivePlayerControlBar()
+                Divider()
+            }
+
             PlayerVideoSurface(player: model.player)
                 .background(Color.black)
                 .overlay(alignment: .top) {
@@ -909,15 +919,13 @@ private struct PlayerPane: View {
                 }
                 .overlay {
                     PlayerSubtitleOverlay(
-                        subtitlePositionX: $subtitlePositionX,
-                        subtitlePositionY: $subtitlePositionY,
                         subtitlePositionLocked: subtitlePositionLocked,
                         subtitleDragStart: $subtitleDragStart
                     )
                 }
                 .overlay(alignment: .topTrailing) {
                     if model.isMiniViewer {
-                        if isHoveringMini {
+                        if isHoveringVideo {
                             Button {
                                 withAnimation(.snappy) { model.isMiniViewer = false }
                             } label: {
@@ -933,6 +941,7 @@ private struct PlayerPane: View {
                             .transition(.opacity)
                         }
                     } else if model.mediaURL != nil {
+                        let showTopButtons = isHoveringVideo || showVideoAppearance || showSubtitleAppearance
                         HStack(spacing: 8) {
                             if model.isUsingCompatibilityStream {
                                 Button {
@@ -1001,6 +1010,9 @@ private struct PlayerPane: View {
                             }
                         }
                         .padding(12)
+                        .opacity(showTopButtons ? 1 : 0)
+                        .allowsHitTesting(showTopButtons)
+                        .animation(.easeOut(duration: 0.18), value: showTopButtons)
                     }
                 }
                 .overlay {
@@ -1028,29 +1040,19 @@ private struct PlayerPane: View {
                         .transition(.opacity.combined(with: .scale(scale: 0.92)))
                     }
                 }
-                .overlay(alignment: model.isMiniViewer ? .bottom : theme.volumeBarPosition.alignment) {
-                    // 재생 조작 레이어보다 뒤에 놓아야 슬라이더 드래그가 가려지지 않습니다.
-                    if model.mediaURL != nil {
-                        if model.isMiniViewer {
-                            if isHoveringMini {
-                                CompactMiniPlayerControlBar()
-                                    .padding(.horizontal, 8)
-                                    .padding(.bottom, 8)
-                                    .transition(.opacity)
-                            }
-                        } else {
-                            LivePlayerControlBar()
-                                .padding(theme.volumeBarPosition.edge, 12)
-                        }
+                .overlay(alignment: .bottom) {
+                    // 작게 보기(스크린 전용 플로팅)에서만 호버 시 초경량 컨트롤 바를 표시합니다.
+                    // 일반 보기에서는 컨트롤 바가 영상 바깥에 도킹되어 화면을 전혀 가리지 않습니다.
+                    if model.mediaURL != nil && model.isMiniViewer && isHoveringVideo {
+                        CompactMiniPlayerControlBar()
+                            .padding(.horizontal, 8)
+                            .padding(.bottom, 8)
+                            .transition(.opacity)
                     }
                 }
                 .onHover { hovering in
-                    guard model.isMiniViewer else {
-                        if isHoveringMini { isHoveringMini = false }
-                        return
-                    }
                     withAnimation(.easeOut(duration: 0.16)) {
-                        isHoveringMini = hovering
+                        isHoveringVideo = hovering
                     }
                 }
                 .contextMenu {
@@ -1088,6 +1090,22 @@ private struct PlayerPane: View {
                         Label("자막 크기 (\(Int(theme.subtitleFontSize.rounded())) pt)", systemImage: "textformat.size")
                     }
                     .disabled(!model.subtitlesEnabled)
+                    Menu {
+                        ForEach(SubtitleVerticalZone.allCases) { zone in
+                            Button {
+                                theme.subtitleVerticalZone = zone
+                            } label: {
+                                if theme.subtitleVerticalZone == zone {
+                                    Label(zone.displayName, systemImage: "checkmark")
+                                } else {
+                                    Label(zone.displayName, systemImage: zone.symbol)
+                                }
+                            }
+                        }
+                    } label: {
+                        Label("자막 위치 (\(theme.subtitleVerticalZone == .top ? "상단" : "하단"))", systemImage: theme.subtitleVerticalZone.symbol)
+                    }
+                    .disabled(!model.subtitlesEnabled)
                     Button {
                         model.setCompatibilityStreamEnabled(!model.isUsingCompatibilityStream)
                     } label: {
@@ -1100,6 +1118,10 @@ private struct PlayerPane: View {
                     }
                     .disabled(model.mediaURL == nil || !FFmpegToolLocator.isAvailable)
                 }
+            if !model.isMiniViewer && model.mediaURL != nil && theme.volumeBarPosition == .bottom {
+                Divider()
+                LivePlayerControlBar()
+            }
             if !model.isMiniViewer && model.playerMode == .translation && !model.isSimpleMode && !model.hideTranscriptPanel {
                 PanelResizeHandle(height: $transcriptPanelHeight)
                 TranscriptInspector()
@@ -1200,7 +1222,7 @@ private struct PlayerScreenTextOverlay: View {
            let screenText = model.translatedScreenText,
            !screenText.isEmpty {
             PlayerCaption(text: screenText, color: .yellow)
-                .padding(.top, model.mediaURL != nil && theme.volumeBarPosition == .top ? 58 : 14)
+                .padding(.top, 14)
                 .allowsHitTesting(false)
         }
     }
@@ -1210,8 +1232,6 @@ private struct PlayerScreenTextOverlay: View {
 private struct PlayerSubtitleOverlay: View {
     @Environment(AppModel.self) private var model
     @Environment(ThemeManager.self) private var theme
-    @Binding var subtitlePositionX: Double
-    @Binding var subtitlePositionY: Double
     let subtitlePositionLocked: Bool
     @Binding var subtitleDragStart: CGPoint?
 
@@ -1220,7 +1240,7 @@ private struct PlayerSubtitleOverlay: View {
             let primarySize = model.isMiniViewer ? max(11, theme.subtitleFontSize * 0.65) : theme.subtitleFontSize
             let secondarySize = max(10, primarySize * 0.80)
             GeometryReader { geometry in
-                VStack(spacing: 6) {
+                VStack(spacing: CGFloat(theme.subtitleStackSpacing)) {
                     PlayerCaption(
                         text: model.activeSubtitle,
                         color: theme.subtitleColor,
@@ -1244,10 +1264,10 @@ private struct PlayerSubtitleOverlay: View {
                         )
                     }
                 }
-                .frame(maxWidth: max(0, geometry.size.width - 48))
+                .frame(maxWidth: max(0, geometry.size.width * CGFloat(theme.subtitleMaxWidthRatio)))
                 .position(
-                    x: geometry.size.width * subtitlePositionX,
-                    y: geometry.size.height * subtitlePositionY
+                    x: geometry.size.width * theme.subtitlePositionX,
+                    y: geometry.size.height * theme.subtitlePositionY
                 )
                 .contentShape(Rectangle())
                 .overlay {
@@ -1266,10 +1286,16 @@ private struct PlayerSubtitleOverlay: View {
 
     private func moveSubtitle(by translation: CGSize, in size: CGSize) {
         guard size.width > 0, size.height > 0 else { return }
-        let start = subtitleDragStart ?? CGPoint(x: subtitlePositionX, y: subtitlePositionY)
+        let start = subtitleDragStart ?? CGPoint(x: theme.subtitlePositionX, y: theme.subtitlePositionY)
         if subtitleDragStart == nil { subtitleDragStart = start }
-        subtitlePositionX = min(0.92, max(0.08, start.x + translation.width / size.width))
-        subtitlePositionY = min(0.92, max(0.08, start.y + translation.height / size.height))
+        theme.subtitlePositionX = min(
+            ThemeManager.subtitlePositionRange.upperBound,
+            max(ThemeManager.subtitlePositionRange.lowerBound, start.x + translation.width / size.width)
+        )
+        theme.subtitlePositionY = min(
+            ThemeManager.subtitlePositionRange.upperBound,
+            max(ThemeManager.subtitlePositionRange.lowerBound, start.y + translation.height / size.height)
+        )
     }
 }
 
@@ -1971,30 +1997,30 @@ struct PlayerVideoSurface: NSViewRepresentable {
     }
 }
 
-/// 영상 위에 겹쳐 놓는 재생 컨트롤 바입니다. 재생·타임라인·음량을 하나로 모았습니다.
+/// 영상 화면 바깥(상단 또는 하단)에 도킹되어 영상을 전혀 가리지 않는 정밀 재생·음량 컨트롤 바입니다.
 private struct LivePlayerControlBar: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
+        @Bindable var model = model
         PlayerControlBar(
-            volume: Binding(get: { Double(model.player.volume) }, set: { model.player.volume = Float($0) }),
+            volume: $model.playerVolume,
             currentTime: model.currentTime,
             duration: model.duration,
             isPlaying: model.isPlaying,
             onTogglePlayback: { model.togglePlayback() },
-            onSeek: { model.seekVideo(to: $0) }
+            onSeek: { target, exact in model.seekVideo(to: target, exact: exact) },
+            onStepSeek: { delta in model.seekVideo(by: delta, exact: true) }
         )
     }
 }
 
-/// 작게 보기(스크린 전용 플로팅)에서 호버 시에만 표시되는 초경량 재생 컨트롤 바입니다.
+/// 작게 보기(스크린 전용 플로팅)에서 호버 시에만 표시되는 초경량 정밀 재생·음량 컨트롤 바입니다.
 private struct CompactMiniPlayerControlBar: View {
     @Environment(AppModel.self) private var model
-    @State private var scrubbingTime: TimeInterval?
-    @State private var volumeBeforeMute: Float?
-    @State private var isMuted = false
 
     var body: some View {
+        @Bindable var model = model
         HStack(spacing: 8) {
             Button {
                 model.togglePlayback()
@@ -2006,132 +2032,469 @@ private struct CompactMiniPlayerControlBar: View {
             .buttonStyle(.borderless)
             .help(model.isPlaying ? "일시 정지" : "재생")
 
-            Slider(
-                value: Binding(
-                    get: { min(scrubbingTime ?? model.currentTime, max(model.duration, 0.1)) },
-                    set: { scrubbingTime = $0 }
-                ),
-                in: 0...max(model.duration, 0.1),
-                onEditingChanged: { editing in
-                    guard !editing, let target = scrubbingTime else { return }
-                    model.seekVideo(to: target)
-                    scrubbingTime = nil
-                }
+            PrecisionSeekScrubber(
+                currentTime: model.currentTime,
+                duration: model.duration,
+                darkOverlayStyle: false,
+                compact: true,
+                onSeek: { target, exact in model.seekVideo(to: target, exact: exact) }
             )
-            .controlSize(.mini)
-            .disabled(model.duration <= 0)
 
-            Button {
-                toggleMute()
-            } label: {
-                Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                    .frame(width: 16, height: 16)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.borderless)
-            .help(isMuted ? "음소거 해제" : "음소거")
+            PrecisionVolumeControl(
+                volume: $model.playerVolume,
+                darkOverlayStyle: false,
+                compact: true,
+                sliderWidth: 54
+            )
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 6)
+        .padding(.vertical, 5)
         .background(.regularMaterial, in: Capsule())
-        .onAppear {
-            isMuted = model.player.volume <= 0.001
-        }
-    }
-
-    private func toggleMute() {
-        if model.player.volume > 0.001 {
-            volumeBeforeMute = model.player.volume
-            model.player.volume = 0
-            isMuted = true
-        } else {
-            model.player.volume = max(0.2, volumeBeforeMute ?? 0.8)
-            isMuted = false
-        }
     }
 }
 
+/// 화면을 가리지 않고 플레이어 바깥에 도킹되는 전체 폭 정밀 재생·볼륨 컨트롤 바입니다.
 struct PlayerControlBar: View {
     @Binding var volume: Double
     let currentTime: TimeInterval
     let duration: TimeInterval
     let isPlaying: Bool
     let onTogglePlayback: () -> Void
-    let onSeek: (TimeInterval) -> Void
+    let onSeek: (TimeInterval, Bool) -> Void
+    var onStepSeek: ((TimeInterval) -> Void)? = nil
 
-    @State private var volumeBeforeMute: Double?
-    /// 드래그 중에는 재생 위치 갱신이 슬라이더를 되돌리지 않도록 로컬 값을 씁니다.
-    @State private var scrubbingTime: TimeInterval?
+    @State private var previewScrubTime: TimeInterval?
 
     var body: some View {
         HStack(spacing: 10) {
-            Button(action: onTogglePlayback) {
-                Label(isPlaying ? "일시 정지" : "재생", systemImage: isPlaying ? "pause.fill" : "play.fill")
-                    .labelStyle(.iconOnly)
-                    .frame(width: 18)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.borderless)
-            .help(isPlaying ? "일시 정지" : "재생")
+            // 재생 및 1초/5초 미세 이동 버튼
+            HStack(spacing: 3) {
+                if let onStepSeek {
+                    Button {
+                        onStepSeek(-5)
+                    } label: {
+                        Image(systemName: "gobackward.5")
+                            .font(.caption)
+                            .frame(width: 22, height: 22)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(duration <= 0)
+                    .help("5초 뒤로")
 
-            Text(timeText(scrubbingTime ?? currentTime))
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
-                .frame(width: 42, alignment: .trailing)
-
-            Slider(
-                value: Binding(
-                    get: { min(scrubbingTime ?? currentTime, max(duration, 0.1)) },
-                    set: { scrubbingTime = $0 }
-                ),
-                in: 0...max(duration, 0.1),
-                onEditingChanged: { editing in
-                    guard !editing, let target = scrubbingTime else { return }
-                    onSeek(target)
-                    scrubbingTime = nil
+                    Button {
+                        onStepSeek(-1)
+                    } label: {
+                        Text("-1s")
+                            .font(.system(size: 10, weight: .medium).monospacedDigit())
+                            .frame(width: 24, height: 22)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(duration <= 0)
+                    .help("1초 뒤로 (정밀 이동)")
                 }
-            )
-            .frame(width: 190)
-            .controlSize(.small)
-            .disabled(duration <= 0)
 
-            Text(timeText(duration))
+                Button(action: onTogglePlayback) {
+                    Label(isPlaying ? "일시 정지" : "재생", systemImage: isPlaying ? "pause.fill" : "play.fill")
+                        .labelStyle(.iconOnly)
+                        .font(.callout)
+                        .frame(width: 24, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .help(isPlaying ? "일시 정지" : "재생")
+
+                if let onStepSeek {
+                    Button {
+                        onStepSeek(1)
+                    } label: {
+                        Text("+1s")
+                            .font(.system(size: 10, weight: .medium).monospacedDigit())
+                            .frame(width: 24, height: 22)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(duration <= 0)
+                    .help("1초 앞으로 (정밀 이동)")
+
+                    Button {
+                        onStepSeek(5)
+                    } label: {
+                        Image(systemName: "goforward.5")
+                            .font(.caption)
+                            .frame(width: 22, height: 22)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(duration <= 0)
+                    .help("5초 앞으로")
+                }
+            }
+
+            Text(PrecisionSeekScrubber.formatTime(previewScrubTime ?? currentTime, totalDuration: duration))
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)
-                .frame(width: 42, alignment: .leading)
+                .frame(minWidth: duration >= 3600 ? 54 : 42, alignment: .trailing)
+
+            PrecisionSeekScrubber(
+                currentTime: currentTime,
+                duration: duration,
+                darkOverlayStyle: false,
+                compact: false,
+                onScrubPreviewChanged: { previewScrubTime = $0 },
+                onSeek: onSeek
+            )
+
+            Text(PrecisionSeekScrubber.formatTime(duration, totalDuration: duration))
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .frame(minWidth: duration >= 3600 ? 54 : 42, alignment: .leading)
 
             Divider().frame(height: 16)
 
-            Button {
-                toggleMute()
-            } label: {
-                Label(volume <= 0 ? "음량 켜기" : "음소거", systemImage: symbol)
-                    .labelStyle(.iconOnly)
-                    .frame(width: 18)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.borderless)
-            .help(volume <= 0 ? "음량 켜기" : "음소거")
-
-            Slider(value: $volume, in: 0...1)
-                .frame(width: 92)
-                .controlSize(.small)
-
-            Text(volume, format: .percent.precision(.fractionLength(0)))
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
-                .frame(width: 36, alignment: .trailing)
+            PrecisionVolumeControl(
+                volume: $volume,
+                darkOverlayStyle: false,
+                compact: false,
+                sliderWidth: 112
+            )
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
-        .background(.regularMaterial, in: Capsule())
+        .frame(maxWidth: .infinity)
+        .background(.bar)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("재생 컨트롤")
     }
+}
 
-    private func timeText(_ seconds: TimeInterval) -> String {
-        let value = max(0, Int(seconds.rounded(.down)))
-        return String(format: "%d:%02d", value / 60, value % 60)
+/// 클릭 즉시 이동, 호버 시각 미리보기, ⌥/⇧ 또는 세로 드래그 감속 정밀 탐색을 지원하는 커스텀 위치 조정바입니다.
+struct PrecisionSeekScrubber: View {
+    let currentTime: TimeInterval
+    let duration: TimeInterval
+    var darkOverlayStyle: Bool = false
+    var compact: Bool = false
+    var onScrubPreviewChanged: ((TimeInterval?) -> Void)? = nil
+    let onSeek: (TimeInterval, Bool) -> Void
+
+    @State private var isHovering = false
+    @State private var hoverX: CGFloat?
+    @State private var isDragging = false
+    @State private var scrubbingTime: TimeInterval?
+    @State private var lastDragX: CGFloat = 0
+    @State private var dragStartY: CGFloat = 0
+    @State private var activePrecisionScale: Double = 1.0
+    @State private var lastLiveSeekWallTime: TimeInterval = 0
+
+    var body: some View {
+        GeometryReader { geo in
+            let width = max(1, geo.size.width)
+            let safeDuration = max(duration, 0.001)
+            let displayedTime = min(max(0, scrubbingTime ?? currentTime), safeDuration)
+            let progress = duration > 0 ? CGFloat(displayedTime / safeDuration) : 0
+            let trackHeight: CGFloat = (isHovering || isDragging) ? (compact ? 5 : 6) : (compact ? 3 : 4)
+            let thumbSize: CGFloat = compact ? 10 : 12
+
+            ZStack(alignment: .leading) {
+                // 바탕 트랙
+                Capsule()
+                    .fill(darkOverlayStyle ? Color.white.opacity(0.24) : Color.primary.opacity(0.14))
+                    .frame(height: trackHeight)
+
+                // 호버 미리보기 범위 하이라이트
+                if isHovering, !isDragging, let hoverX, duration > 0 {
+                    Capsule()
+                        .fill(darkOverlayStyle ? Color.white.opacity(0.22) : Color.primary.opacity(0.10))
+                        .frame(width: min(width, max(0, hoverX)), height: trackHeight)
+                }
+
+                // 현재 재생 진행 바
+                Capsule()
+                    .fill(Color.accentColor)
+                    .frame(width: min(width, max(0, width * progress)), height: trackHeight)
+
+                // 호버 커서 위치 표시선
+                if isHovering, !isDragging, let hoverX, duration > 0 {
+                    Rectangle()
+                        .fill(darkOverlayStyle ? Color.white.opacity(0.85) : Color.primary.opacity(0.55))
+                        .frame(width: 1.5, height: trackHeight + 4)
+                        .offset(x: min(width - 1.5, max(0, hoverX - 0.75)))
+                        .allowsHitTesting(false)
+                }
+
+                // 썸(노브): 호버 또는 드래그 시 선명하게 표시
+                if (isHovering || isDragging) && duration > 0 {
+                    Circle()
+                        .fill(Color.white)
+                        .overlay(Circle().strokeBorder(Color.accentColor, lineWidth: 1.5))
+                        .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
+                        .frame(width: thumbSize, height: thumbSize)
+                        .offset(x: min(width - thumbSize, max(0, width * progress - thumbSize / 2)))
+                        .allowsHitTesting(false)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .overlay(alignment: .topLeading) {
+                // 호버 또는 정밀 드래그 중 플로팅 시각 툴팁
+                if duration > 0, let tooltip = activeTooltip(width: width) {
+                    HStack(spacing: 4) {
+                        Text(tooltip.text)
+                            .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                        if let badge = tooltip.precisionBadge {
+                            Text(badge)
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(.orange)
+                        }
+                    }
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2.5)
+                    .background(.regularMaterial, in: Capsule())
+                    .overlay(Capsule().strokeBorder(.separator.opacity(0.6), lineWidth: 0.5))
+                    .shadow(color: .black.opacity(0.18), radius: 3, y: 1)
+                    .fixedSize()
+                    .position(x: min(max(34, tooltip.x), max(34, width - 34)), y: -12)
+                    .allowsHitTesting(false)
+                }
+            }
+            .onContinuousHover { phase in
+                switch phase {
+                case .active(let location):
+                    isHovering = true
+                    hoverX = min(width, max(0, location.x))
+                case .ended:
+                    isHovering = false
+                    hoverX = nil
+                }
+            }
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        guard duration > 0 else { return }
+                        let clampedX = min(width, max(0, value.location.x))
+                        if !isDragging {
+                            isDragging = true
+                            dragStartY = value.location.y
+                            lastDragX = clampedX
+                            activePrecisionScale = 1.0
+                            let initialTarget = TimeInterval(clampedX / width) * duration
+                            scrubbingTime = initialTarget
+                            onScrubPreviewChanged?(initialTarget)
+                            lastLiveSeekWallTime = CACurrentMediaTime()
+                            onSeek(initialTarget, false)
+                            return
+                        }
+
+                        let precision = Self.precisionScale(verticalOffset: abs(value.location.y - dragStartY))
+                        activePrecisionScale = precision
+                        let dx = value.location.x - lastDragX
+                        lastDragX = value.location.x
+
+                        let currentBase = scrubbingTime ?? currentTime
+                        let deltaSeconds = (Double(dx) / Double(width)) * duration * precision
+                        let nextTarget = min(duration, max(0, currentBase + deltaSeconds))
+                        scrubbingTime = nextTarget
+                        onScrubPreviewChanged?(nextTarget)
+
+                        let now = CACurrentMediaTime()
+                        if now - lastLiveSeekWallTime >= 0.08 {
+                            lastLiveSeekWallTime = now
+                            onSeek(nextTarget, false)
+                        }
+                    }
+                    .onEnded { _ in
+                        guard isDragging else { return }
+                        let finalTarget = scrubbingTime ?? currentTime
+                        isDragging = false
+                        activePrecisionScale = 1.0
+                        scrubbingTime = nil
+                        onScrubPreviewChanged?(nil)
+                        onSeek(finalTarget, true)
+                    }
+            )
+            .help("클릭·드래그로 위치 이동 · ⌥/⇧ 키를 누르거나 위아래로 떼어 드래그하면 초정밀 탐색")
+        }
+        .frame(height: compact ? 16 : 20)
+        .disabled(duration <= 0)
+    }
+
+    private func activeTooltip(width: CGFloat) -> (x: CGFloat, text: String, precisionBadge: String?)? {
+        if isDragging, let t = scrubbingTime {
+            let x = CGFloat(t / max(duration, 0.001)) * width
+            let badge: String? = {
+                if activePrecisionScale <= 0.12 { return "초정밀" }
+                if activePrecisionScale < 0.99 { return "정밀" }
+                return nil
+            }()
+            return (x, Self.formatTime(t, totalDuration: duration, includeTenths: activePrecisionScale < 0.99), badge)
+        }
+        if isHovering, let hoverX, !compact {
+            let previewTime = TimeInterval(min(width, max(0, hoverX)) / width) * duration
+            return (hoverX, Self.formatTime(previewTime, totalDuration: duration), nil)
+        }
+        return nil
+    }
+
+    private static func precisionScale(verticalOffset: CGFloat) -> Double {
+        let flags = NSEvent.modifierFlags
+        if flags.contains(.option) { return 0.1 }
+        if flags.contains(.shift) { return 0.25 }
+        if verticalOffset > 56 { return 0.08 }
+        if verticalOffset > 24 { return 0.25 }
+        return 1.0
+    }
+
+    static func formatTime(_ seconds: TimeInterval, totalDuration: TimeInterval, includeTenths: Bool = false) -> String {
+        let safe = seconds.isFinite ? max(0, seconds) : 0
+        let tenths = Int((safe * 10).rounded(.down)) % 10
+        let total = Int(safe.rounded(.down))
+        let h = total / 3600
+        let m = (total % 3600) / 60
+        let s = total % 60
+        if totalDuration >= 3600 || h > 0 {
+            return includeTenths
+                ? String(format: "%d:%02d:%02d.%d", h, m, s, tenths)
+                : String(format: "%d:%02d:%02d", h, m, s)
+        }
+        return includeTenths
+            ? String(format: "%d:%02d.%d", m, s, tenths)
+            : String(format: "%d:%02d", m, s)
+    }
+}
+
+/// 1% 단위 정밀 조절(-/+ 미세 버튼, 클릭/드래그 및 ⌥/⇧ 감속 드래그)을 지원하는 커스텀 볼륨 컨트롤입니다.
+struct PrecisionVolumeControl: View {
+    @Binding var volume: Double
+    var darkOverlayStyle: Bool = false
+    var compact: Bool = false
+    var sliderWidth: CGFloat = 112
+
+    @State private var volumeBeforeMute: Double?
+    @State private var isHoveringTrack = false
+    @State private var isDragging = false
+    @State private var lastDragX: CGFloat = 0
+
+    var body: some View {
+        let fg: Color = darkOverlayStyle ? .white : .primary
+        let mutedFg: Color = darkOverlayStyle ? .white.opacity(0.75) : .secondary
+
+        HStack(spacing: compact ? 4 : 5) {
+            Button {
+                toggleMute()
+            } label: {
+                Label(volume <= 0.001 ? "음량 켜기" : "음소거", systemImage: symbol)
+                    .labelStyle(.iconOnly)
+                    .font(compact ? .caption : .callout)
+                    .foregroundStyle(volume <= 0.001 ? .orange : fg)
+                    .frame(width: compact ? 16 : 18, height: 18)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .help(volume <= 0.001 ? "음량 켜기" : "음소거")
+
+            if !compact {
+                Button {
+                    nudgeVolume(by: -stepDelta)
+                } label: {
+                    Image(systemName: "minus")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(mutedFg)
+                        .frame(width: 16, height: 18)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .disabled(volume <= 0.001)
+                .help("음량 1% 낮추기 (⇧ 5%)")
+            }
+
+            GeometryReader { geo in
+                let width = max(1, geo.size.width)
+                let clamped = min(1, max(0, volume))
+                let trackHeight: CGFloat = (isHoveringTrack || isDragging) ? 5 : 3.5
+                let thumbSize: CGFloat = compact ? 9 : 11
+
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(darkOverlayStyle ? Color.white.opacity(0.24) : Color.primary.opacity(0.14))
+                        .frame(height: trackHeight)
+
+                    Capsule()
+                        .fill(clamped <= 0.001 ? Color.secondary.opacity(0.5) : Color.accentColor)
+                        .frame(width: width * CGFloat(clamped), height: trackHeight)
+
+                    Circle()
+                        .fill(Color.white)
+                        .overlay(Circle().strokeBorder(Color.accentColor, lineWidth: 1.25))
+                        .shadow(color: .black.opacity(0.22), radius: 1.5, y: 0.5)
+                        .frame(width: thumbSize, height: thumbSize)
+                        .offset(x: min(width - thumbSize, max(0, width * CGFloat(clamped) - thumbSize / 2)))
+                        .opacity((isHoveringTrack || isDragging) ? 1 : 0.78)
+                        .allowsHitTesting(false)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .onHover { hovering in
+                    withAnimation(.easeOut(duration: 0.12)) {
+                        isHoveringTrack = hovering
+                    }
+                }
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            let clampedX = min(width, max(0, value.location.x))
+                            if !isDragging {
+                                isDragging = true
+                                lastDragX = clampedX
+                                let clicked = (Double(clampedX / width) * 100).rounded() / 100
+                                volume = min(1, max(0, clicked))
+                                return
+                            }
+                            let flags = NSEvent.modifierFlags
+                            let scale = (flags.contains(.option) || flags.contains(.shift)) ? 0.25 : 1.0
+                            let dx = value.location.x - lastDragX
+                            lastDragX = value.location.x
+                            let next = volume + (Double(dx) / Double(width)) * scale
+                            volume = min(1, max(0, (next * 100).rounded() / 100))
+                        }
+                        .onEnded { _ in
+                            isDragging = false
+                        }
+                )
+            }
+            .frame(width: sliderWidth, height: 18)
+            .help("클릭·드래그로 1% 단위 조절 · ⌥/⇧ 드래그로 초미세 조절")
+
+            if !compact {
+                Button {
+                    nudgeVolume(by: stepDelta)
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(mutedFg)
+                        .frame(width: 16, height: 18)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .disabled(volume >= 0.999)
+                .help("음량 1% 높이기 (⇧ 5%)")
+            }
+
+            Text("\(Int((min(1, max(0, volume)) * 100).rounded()))%")
+                .font((compact ? Font.caption2 : Font.caption).monospacedDigit())
+                .foregroundStyle(mutedFg)
+                .frame(width: compact ? 28 : 34, alignment: .trailing)
+        }
+    }
+
+    private var stepDelta: Double {
+        NSEvent.modifierFlags.contains(.shift) ? 0.05 : 0.01
+    }
+
+    private func nudgeVolume(by delta: Double) {
+        let next = ((volume + delta) * 100).rounded() / 100
+        volume = min(1, max(0, next))
     }
 
     private var symbol: String {
@@ -2144,11 +2507,11 @@ struct PlayerControlBar: View {
     }
 
     private func toggleMute() {
-        if volume > 0 {
+        if volume > 0.005 {
             volumeBeforeMute = volume
             volume = 0
         } else {
-            volume = volumeBeforeMute ?? 0.5
+            volume = max(0.05, volumeBeforeMute ?? 0.5)
         }
     }
 }
@@ -2191,6 +2554,15 @@ private struct SubtitleAppearanceControls: View {
 
     var body: some View {
         @Bindable var theme = theme
+        Picker("자막 위치", selection: $theme.subtitleVerticalZone) {
+            ForEach(SubtitleVerticalZone.allCases) { zone in
+                Label(zone.displayName, systemImage: zone.symbol).tag(zone)
+            }
+        }
+        .pickerStyle(.segmented)
+        Text("세부 위치(가로·세로 % · 최대 폭 · 줄 간격)는 설정(⌘,) ▸ 화면 자막 ▸ 고급에서 조절할 수 있습니다.")
+            .font(.caption2)
+            .foregroundStyle(.secondary)
         Menu {
             ForEach(SubtitleColorPreset.allCases) { preset in
                 Button(preset.title) { theme.applySubtitlePreset(preset) }
@@ -2256,6 +2628,184 @@ private struct SubtitleAppearanceControls: View {
                     .monospacedDigit().foregroundStyle(.secondary)
             }
             Slider(value: value, in: range, step: 0.01) { Text(title) }.labelsHidden()
+        }
+    }
+}
+
+/// 설정(⌘,) > 화면 자막 > 고급에서 자막의 X/Y 세부 좌표, 최대 폭, 줄 간격을 정밀 조정하는 패널입니다.
+private struct AdvancedSubtitlePositionControls: View {
+    @Environment(ThemeManager.self) private var theme
+
+    var body: some View {
+        @Bindable var theme = theme
+        VStack(alignment: .leading, spacing: 12) {
+            // 16:9 인터랙티브 자막 위치 미리보기 (직접 드래그 배치 가능)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("위치 미리보기 (드래그하여 직접 이동)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text("X \(Int((theme.subtitlePositionX * 100).rounded()))% · Y \(Int((theme.subtitlePositionY * 100).rounded()))%")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+
+                GeometryReader { geo in
+                    let w = max(1, geo.size.width)
+                    let h = max(1, geo.size.height)
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color.black.opacity(0.88))
+
+                        // 중앙 50% 십자 가이드선
+                        Path { path in
+                            path.move(to: CGPoint(x: w * 0.5, y: 0))
+                            path.addLine(to: CGPoint(x: w * 0.5, y: h))
+                            path.move(to: CGPoint(x: 0, y: h * 0.5))
+                            path.addLine(to: CGPoint(x: w, y: h * 0.5))
+                        }
+                        .stroke(Color.white.opacity(0.18), style: StrokeStyle(lineWidth: 0.75, dash: [3, 3]))
+                        .allowsHitTesting(false)
+
+                        Text("자막 미리보기")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(theme.subtitleColor.opacity(theme.subtitleOpacity))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(
+                                theme.subtitleBackgroundColor.opacity(theme.subtitleBackgroundOpacity),
+                                in: RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            )
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .strokeBorder(Color.accentColor.opacity(0.85), lineWidth: 1)
+                            }
+                            .frame(maxWidth: w * CGFloat(theme.subtitleMaxWidthRatio))
+                            .position(
+                                x: w * CGFloat(theme.subtitlePositionX),
+                                y: h * CGFloat(theme.subtitlePositionY)
+                            )
+                            .allowsHitTesting(false)
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(.separator, lineWidth: 0.75)
+                    }
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { value in
+                                let nx = Double(value.location.x / w)
+                                let ny = Double(value.location.y / h)
+                                theme.subtitlePositionX = (nx * 100).rounded() / 100
+                                theme.subtitlePositionY = (ny * 100).rounded() / 100
+                            }
+                    )
+                }
+                .aspectRatio(16 / 9, contentMode: .fit)
+                .frame(maxWidth: 320)
+            }
+
+            // 가로 위치 (X) 정밀 슬라이더 + -1% / +1% + 프리셋
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    Text("가로 위치 (X)")
+                    Spacer()
+                    Text("\(Int((theme.subtitlePositionX * 100).rounded()))%")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                HStack(spacing: 6) {
+                    Button("-1%") {
+                        theme.subtitlePositionX = ((theme.subtitlePositionX - 0.01) * 100).rounded() / 100
+                    }
+                    .disabled(theme.subtitlePositionX <= ThemeManager.subtitlePositionRange.lowerBound + 0.001)
+                    Slider(value: $theme.subtitlePositionX, in: ThemeManager.subtitlePositionRange, step: 0.01) {
+                        Text("가로 위치")
+                    }
+                    .labelsHidden()
+                    Button("+1%") {
+                        theme.subtitlePositionX = ((theme.subtitlePositionX + 0.01) * 100).rounded() / 100
+                    }
+                    .disabled(theme.subtitlePositionX >= ThemeManager.subtitlePositionRange.upperBound - 0.001)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+
+                HStack(spacing: 6) {
+                    Button("왼쪽 (22%)") { theme.subtitlePositionX = 0.22 }
+                    Button("중앙 (50%)") { theme.subtitlePositionX = 0.50 }
+                    Button("오른쪽 (78%)") { theme.subtitlePositionX = 0.78 }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+            }
+
+            // 세로 위치 (Y) 정밀 슬라이더 + -1% / +1% + 프리셋
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    Text("세로 위치 (Y)")
+                    Spacer()
+                    Text("\(Int((theme.subtitlePositionY * 100).rounded()))%")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                HStack(spacing: 6) {
+                    Button("-1%") {
+                        theme.subtitlePositionY = ((theme.subtitlePositionY - 0.01) * 100).rounded() / 100
+                    }
+                    .disabled(theme.subtitlePositionY <= ThemeManager.subtitlePositionRange.lowerBound + 0.001)
+                    Slider(value: $theme.subtitlePositionY, in: ThemeManager.subtitlePositionRange, step: 0.01) {
+                        Text("세로 위치")
+                    }
+                    .labelsHidden()
+                    Button("+1%") {
+                        theme.subtitlePositionY = ((theme.subtitlePositionY + 0.01) * 100).rounded() / 100
+                    }
+                    .disabled(theme.subtitlePositionY >= ThemeManager.subtitlePositionRange.upperBound - 0.001)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+
+                HStack(spacing: 6) {
+                    Button("상단 (14%)") { theme.subtitlePositionY = ThemeManager.defaultSubtitleTopY }
+                    Button("중단 (50%)") { theme.subtitlePositionY = 0.50 }
+                    Button("하단 (86%)") { theme.subtitlePositionY = ThemeManager.defaultSubtitlePositionY }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+            }
+
+            // 자막 최대 폭 및 이중 자막 줄 간격
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("자막 최대 가로 폭")
+                    Spacer()
+                    Text("\(Int((theme.subtitleMaxWidthRatio * 100).rounded()))%")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                Slider(value: $theme.subtitleMaxWidthRatio, in: ThemeManager.subtitleMaxWidthRange, step: 0.01) {
+                    Text("자막 최대 가로 폭")
+                }
+                .labelsHidden()
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("이중 자막 줄 간격")
+                    Spacer()
+                    Text("\(Int(theme.subtitleStackSpacing.rounded())) pt")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                Slider(value: $theme.subtitleStackSpacing, in: ThemeManager.subtitleStackSpacingRange, step: 1) {
+                    Text("이중 자막 줄 간격")
+                }
+                .labelsHidden()
+            }
         }
     }
 }
@@ -3080,9 +3630,8 @@ private struct GeneralSettingsView: View {
     @Environment(ThemeManager.self) private var theme
     @Environment(AppModel.self) private var model
     @Environment(BatchProcessor.self) private var batchProcessor
-    @AppStorage("subtitlePositionX") private var subtitlePositionX = 0.5
-    @AppStorage("subtitlePositionY") private var subtitlePositionY = 0.86
     @AppStorage("subtitlePositionLocked") private var subtitlePositionLocked = false
+    @State private var showAdvancedSubtitlePosition = false
 
     var body: some View {
         @Bindable var localization = localization
@@ -3155,13 +3704,16 @@ private struct GeneralSettingsView: View {
                 Toggle("원문 자막 이탤릭체", isOn: $model.originalSubtitleItalic)
                     .disabled(!model.showOriginalWithTranslation)
                 Toggle("자막 위치 고정", isOn: $subtitlePositionLocked)
+                DisclosureGroup("고급: 자막 세부 위치 조정", isExpanded: $showAdvancedSubtitlePosition) {
+                    AdvancedSubtitlePositionControls()
+                        .padding(.top, 6)
+                }
                 HStack {
                     Button("색상 초기화", systemImage: "paintbrush") {
                         theme.resetSubtitleColor()
                     }
                     Button("위치 초기화", systemImage: "arrow.counterclockwise") {
-                        subtitlePositionX = 0.5
-                        subtitlePositionY = 0.86
+                        theme.resetSubtitlePosition()
                     }
                 }
                 Text("이중 자막을 켜면 번역 아래에 원문 STT를 표시합니다. 잠금을 해제한 뒤 자막을 오른쪽 버튼으로 드래그해 옮길 수 있으며 왼쪽 클릭은 재생 조작에 사용됩니다.")

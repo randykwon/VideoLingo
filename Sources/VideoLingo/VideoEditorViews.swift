@@ -712,21 +712,14 @@ private struct EditorTransportBar: View {
                 .font(.caption.monospacedDigit())
                 .frame(width: 64, alignment: .trailing)
 
-            Slider(
-                value: Binding(
-                    get: { min(scrubbingTime ?? editor.currentTime, max(editor.duration, 0.1)) },
-                    set: { scrubbingTime = $0 }
-                ),
-                in: 0...max(editor.duration, 0.1),
-                onEditingChanged: { editing in
-                    if !editing, let target = scrubbingTime {
-                        editor.seek(to: target)
-                        scrubbingTime = nil
-                    }
-                }
+            PrecisionSeekScrubber(
+                currentTime: editor.currentTime,
+                duration: editor.duration,
+                darkOverlayStyle: false,
+                compact: false,
+                onScrubPreviewChanged: { scrubbingTime = $0 },
+                onSeek: { target, _ in editor.seek(to: target) }
             )
-            .controlSize(.small)
-            .disabled(editor.duration <= 0)
 
             Text(VideoEditorModel.formatTimestamp(editor.duration))
                 .font(.caption.monospacedDigit())

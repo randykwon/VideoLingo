@@ -97,6 +97,28 @@ enum VolumeBarPosition: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// 자막의 빠른 상단/하단 배치 영역입니다. 세부 좌표(X/Y)는 고급 설정에서 조절합니다.
+enum SubtitleVerticalZone: String, CaseIterable, Identifiable, Sendable {
+    case top
+    case bottom
+
+    var id: String { rawValue }
+
+    var displayName: LocalizedStringKey {
+        switch self {
+        case .top: "상단"
+        case .bottom: "하단"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .top: "arrow.up.to.line"
+        case .bottom: "arrow.down.to.line"
+        }
+    }
+}
+
 /// 앱 전역 UI 스타일(외형·강조색·밀도)을 관리합니다. 설정에서 바꾸면 즉시 반영됩니다.
 @MainActor
 @Observable
@@ -157,10 +179,88 @@ final class ThemeManager {
 
     static let defaultSubtitleFontSize: Double = 20
     static let subtitleFontSizeRange: ClosedRange<Double> = 12...44
+    static let defaultSubtitlePositionX: Double = 0.5
+    static let defaultSubtitlePositionY: Double = 0.86
+    static let defaultSubtitleTopY: Double = 0.14
+    static let subtitlePositionRange: ClosedRange<Double> = 0.06...0.94
+    static let subtitleMaxWidthRange: ClosedRange<Double> = 0.45...0.98
+    static let subtitleStackSpacingRange: ClosedRange<Double> = 0...20
 
     /// 영상 위 자막의 불투명도입니다. 반투명하게 두면 자막이 화면을 덜 가립니다.
     var subtitleOpacity: Double {
         didSet { UserDefaults.standard.set(subtitleOpacity, forKey: "subtitleOpacity") }
+    }
+
+    /// 영상 위 자막의 가로 중심 위치 (0.06 왼쪽 ~ 0.94 오른쪽, 기본 0.50 중앙).
+    var subtitlePositionX: Double {
+        didSet {
+            let clamped = min(Self.subtitlePositionRange.upperBound, max(Self.subtitlePositionRange.lowerBound, subtitlePositionX))
+            if abs(subtitlePositionX - clamped) > 0.0001 {
+                subtitlePositionX = clamped
+                return
+            }
+            UserDefaults.standard.set(clamped, forKey: "subtitlePositionX")
+        }
+    }
+
+    /// 영상 위 자막의 세로 중심 위치 (0.06 상단 ~ 0.94 하단, 기본 0.86 하단).
+    var subtitlePositionY: Double {
+        didSet {
+            let clamped = min(Self.subtitlePositionRange.upperBound, max(Self.subtitlePositionRange.lowerBound, subtitlePositionY))
+            if abs(subtitlePositionY - clamped) > 0.0001 {
+                subtitlePositionY = clamped
+                return
+            }
+            UserDefaults.standard.set(clamped, forKey: "subtitlePositionY")
+        }
+    }
+
+    /// 자막이 차지할 수 있는 최대 가로 폭 비율 (0.45 ~ 0.98, 기본 0.92).
+    var subtitleMaxWidthRatio: Double {
+        didSet {
+            let clamped = min(Self.subtitleMaxWidthRange.upperBound, max(Self.subtitleMaxWidthRange.lowerBound, subtitleMaxWidthRatio))
+            if abs(subtitleMaxWidthRatio - clamped) > 0.0001 {
+                subtitleMaxWidthRatio = clamped
+                return
+            }
+            UserDefaults.standard.set(clamped, forKey: "subtitleMaxWidthRatio")
+        }
+    }
+
+    /// 이중 자막(번역 + 원문) 사이의 세로 간격(pt, 기본 6).
+    var subtitleStackSpacing: Double {
+        didSet {
+            let clamped = min(Self.subtitleStackSpacingRange.upperBound, max(Self.subtitleStackSpacingRange.lowerBound, subtitleStackSpacing))
+            if abs(subtitleStackSpacing - clamped) > 0.0001 {
+                subtitleStackSpacing = clamped
+                return
+            }
+            UserDefaults.standard.set(clamped, forKey: "subtitleStackSpacing")
+        }
+    }
+
+    /// 빠른 상단/하단 전환용 속성입니다. 전환 시 가장자리 여백(예: 86% ↔ 14%)을 대칭으로 유지합니다.
+    var subtitleVerticalZone: SubtitleVerticalZone {
+        get { subtitlePositionY < 0.5 ? .top : .bottom }
+        set {
+            switch newValue {
+            case .top:
+                guard subtitlePositionY >= 0.5 else { return }
+                let mirrored = 1.0 - subtitlePositionY
+                subtitlePositionY = min(0.38, max(Self.subtitlePositionRange.lowerBound, mirrored))
+            case .bottom:
+                guard subtitlePositionY < 0.5 else { return }
+                let mirrored = 1.0 - subtitlePositionY
+                subtitlePositionY = min(Self.subtitlePositionRange.upperBound, max(0.62, mirrored))
+            }
+        }
+    }
+
+    func resetSubtitlePosition() {
+        subtitlePositionX = Self.defaultSubtitlePositionX
+        subtitlePositionY = Self.defaultSubtitlePositionY
+        subtitleMaxWidthRatio = 0.92
+        subtitleStackSpacing = 6
     }
 
     /// 영상 위 자막의 글자 크기(pt)입니다. 단일 보기와 멀티 뷰 자막에 즉시 반영됩니다.
@@ -213,6 +313,18 @@ final class ThemeManager {
         subtitleFontSize = (UserDefaults.standard.object(forKey: "subtitleFontSize") as? Double)
             .map { $0.isFinite ? min(Self.subtitleFontSizeRange.upperBound, max(Self.subtitleFontSizeRange.lowerBound, $0)) : Self.defaultSubtitleFontSize }
             ?? Self.defaultSubtitleFontSize
+        subtitlePositionX = (UserDefaults.standard.object(forKey: "subtitlePositionX") as? Double)
+            .map { $0.isFinite ? min(Self.subtitlePositionRange.upperBound, max(Self.subtitlePositionRange.lowerBound, $0)) : Self.defaultSubtitlePositionX }
+            ?? Self.defaultSubtitlePositionX
+        subtitlePositionY = (UserDefaults.standard.object(forKey: "subtitlePositionY") as? Double)
+            .map { $0.isFinite ? min(Self.subtitlePositionRange.upperBound, max(Self.subtitlePositionRange.lowerBound, $0)) : Self.defaultSubtitlePositionY }
+            ?? Self.defaultSubtitlePositionY
+        subtitleMaxWidthRatio = (UserDefaults.standard.object(forKey: "subtitleMaxWidthRatio") as? Double)
+            .map { $0.isFinite ? min(Self.subtitleMaxWidthRange.upperBound, max(Self.subtitleMaxWidthRange.lowerBound, $0)) : 0.92 }
+            ?? 0.92
+        subtitleStackSpacing = (UserDefaults.standard.object(forKey: "subtitleStackSpacing") as? Double)
+            .map { $0.isFinite ? min(Self.subtitleStackSpacingRange.upperBound, max(Self.subtitleStackSpacingRange.lowerBound, $0)) : 6 }
+            ?? 6
         volumeBarPosition = VolumeBarPosition(
             rawValue: UserDefaults.standard.string(forKey: "volumeBarPosition") ?? ""
         ) ?? .bottom

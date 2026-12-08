@@ -1102,6 +1102,19 @@ struct ViewingMultiViewWorkspace: View {
                             }
                         }
                     }
+                    Menu("자막 위치 · \(theme.subtitleVerticalZone == .top ? "상단" : "하단")") {
+                        ForEach(SubtitleVerticalZone.allCases) { zone in
+                            Button {
+                                theme.subtitleVerticalZone = zone
+                            } label: {
+                                if theme.subtitleVerticalZone == zone {
+                                    Label(zone.displayName, systemImage: "checkmark")
+                                } else {
+                                    Label(zone.displayName, systemImage: zone.symbol)
+                                }
+                            }
+                        }
+                    }
                     Menu("자막 언어 · \(controller.subtitleLanguage.isEmpty ? "원문 STT" : controller.subtitleLanguage.uppercased())") {
                         Button {
                             controller.setSubtitleLanguage("", preferredTranslationModel: model.translationModel)
@@ -1311,6 +1324,7 @@ struct ViewingMultiViewWorkspace: View {
 
 private struct MultiViewTileCard: View {
     @Environment(AppModel.self) private var model
+    @Environment(ThemeManager.self) private var theme
     let tile: MultiViewTileModel
     let slotNumber: Int
     let canvasSize: CGSize
@@ -1328,7 +1342,7 @@ private struct MultiViewTileCard: View {
         if model.isMiniViewer {
             return isHovering || moveStartRect != nil || resizeStartRect != nil
         }
-        return controller.alwaysShowTileControls || isHovering || isSelected || moveStartRect != nil || resizeStartRect != nil
+        return controller.alwaysShowTileControls || isHovering || moveStartRect != nil || resizeStartRect != nil
     }
     private var duplicateCount: Int {
         controller.sameFilenameCount(for: tile.url)
@@ -1353,8 +1367,16 @@ private struct MultiViewTileCard: View {
                 if showChrome {
                     tileHeaderBar
                 }
+                if theme.subtitleVerticalZone == .top && controller.subtitlesEnabled && tile.subtitlesEnabled {
+                    MultiViewTileSubtitleOverlay(
+                        tile: tile,
+                        showOriginalWithTranslation: controller.showOriginalWithTranslation,
+                        canvasHeight: canvasSize.height,
+                        isMaximized: isMaximized
+                    )
+                }
                 Spacer(minLength: 0)
-                if controller.subtitlesEnabled && tile.subtitlesEnabled {
+                if theme.subtitleVerticalZone == .bottom && controller.subtitlesEnabled && tile.subtitlesEnabled {
                     MultiViewTileSubtitleOverlay(
                         tile: tile,
                         showOriginalWithTranslation: controller.showOriginalWithTranslation,
@@ -1775,7 +1797,12 @@ private struct MultiViewTileSubtitleOverlay: View {
             let tileHeight = isMaximized ? canvasHeight : CGFloat(tile.rect.height) * canvasHeight
             let baseSize = max(10, min(18, tileHeight * 0.048))
             let fontSize = max(9, min(36, baseSize * CGFloat(theme.subtitleFontScale)))
-            VStack(spacing: 2) {
+            let horizontalAlignment: Alignment = {
+                if theme.subtitlePositionX < 0.35 { return .leading }
+                if theme.subtitlePositionX > 0.65 { return .trailing }
+                return .center
+            }()
+            VStack(spacing: max(1, CGFloat(theme.subtitleStackSpacing) * 0.5)) {
                 Text(primaryText)
                     .font(.system(size: fontSize, weight: .semibold))
                     .foregroundStyle(.white)
@@ -1793,7 +1820,9 @@ private struct MultiViewTileSubtitleOverlay: View {
             .padding(.vertical, 5)
             .background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             .padding(.horizontal, 10)
-            .padding(.bottom, 6)
+            .padding(.top, theme.subtitleVerticalZone == .top ? 6 : 0)
+            .padding(.bottom, theme.subtitleVerticalZone == .bottom ? 6 : 0)
+            .frame(maxWidth: .infinity, alignment: horizontalAlignment)
             .allowsHitTesting(false)
         }
     }
@@ -1804,54 +1833,57 @@ private struct MultiViewTileBottomControls: View {
     let tile: MultiViewTileModel
     let controller: ViewingMultiViewController
     let isMaximized: Bool
-    @State private var scrubbingTime: TimeInterval?
+    @State private var previewScrubTime: TimeInterval?
 
     var body: some View {
         VStack(spacing: 4) {
-            // 시크 타임라인
+            // 정밀 시크 타임라인
             HStack(spacing: 6) {
-                Text(formatTime(scrubbingTime ?? tile.currentTime))
+                Text(PrecisionSeekScrubber.formatTime(previewScrubTime ?? tile.currentTime, totalDuration: tile.duration))
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.white.opacity(0.85))
-                    .frame(width: 36, alignment: .trailing)
+                    .frame(minWidth: tile.duration >= 3600 ? 46 : 36, alignment: .trailing)
 
-                Slider(
-                    value: Binding(
-                        get: { min(scrubbingTime ?? tile.currentTime, max(tile.duration, 0.1)) },
-                        set: { scrubbingTime = $0 }
-                    ),
-                    in: 0...max(tile.duration, 0.1),
-                    onEditingChanged: { editing in
-                        if !editing, let target = scrubbingTime {
-                            tile.seek(to: target)
-                            scrubbingTime = nil
-                        }
-                    }
+                PrecisionSeekScrubber(
+                    currentTime: tile.currentTime,
+                    duration: tile.duration,
+                    darkOverlayStyle: true,
+                    compact: true,
+                    onScrubPreviewChanged: { previewScrubTime = $0 },
+                    onSeek: { target, _ in tile.seek(to: target) }
                 )
-                .controlSize(.mini)
-                .disabled(tile.duration <= 0)
 
-                Text(formatTime(tile.duration))
+                Text(PrecisionSeekScrubber.formatTime(tile.duration, totalDuration: tile.duration))
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.white.opacity(0.7))
-                    .frame(width: 36, alignment: .leading)
+                    .frame(minWidth: tile.duration >= 3600 ? 46 : 36, alignment: .leading)
             }
 
-            // 재생 제어 + 독립 음량 + 솔로 오디오
+            // 재생 제어 + 미세 이동 + 독립 정밀 음량 + 솔로 오디오
             HStack(spacing: 8) {
-                HStack(spacing: 6) {
-                    Button { tile.seek(by: -10) } label: {
-                        Image(systemName: "gobackward.10")
+                HStack(spacing: 5) {
+                    Button { tile.seek(by: -5) } label: {
+                        Image(systemName: "gobackward.5")
                     }
-                    .help("10초 뒤로")
+                    .help("5초 뒤로")
+                    Button { tile.seek(by: -1) } label: {
+                        Text("-1s")
+                            .font(.system(size: 9, weight: .semibold).monospacedDigit())
+                    }
+                    .help("1초 뒤로")
                     Button { tile.togglePlayback() } label: {
                         Image(systemName: tile.isPlaying ? "pause.fill" : "play.fill")
                     }
                     .help(tile.isPlaying ? "일시 정지" : "재생")
-                    Button { tile.seek(by: 10) } label: {
-                        Image(systemName: "goforward.10")
+                    Button { tile.seek(by: 1) } label: {
+                        Text("+1s")
+                            .font(.system(size: 9, weight: .semibold).monospacedDigit())
                     }
-                    .help("10초 앞으로")
+                    .help("1초 앞으로")
+                    Button { tile.seek(by: 5) } label: {
+                        Image(systemName: "goforward.5")
+                    }
+                    .help("5초 앞으로")
                 }
                 .font(.caption)
                 .buttonStyle(.plain)
@@ -1859,7 +1891,7 @@ private struct MultiViewTileBottomControls: View {
 
                 Spacer(minLength: 4)
 
-                // 솔로 오디오 + 음소거 + 볼륨 슬라이더
+                // 솔로 오디오 + 1% 정밀 볼륨 컨트롤
                 HStack(spacing: 5) {
                     Button {
                         controller.soloAudio(for: tile.id)
@@ -1871,35 +1903,18 @@ private struct MultiViewTileBottomControls: View {
                     .buttonStyle(.plain)
                     .help("이 영상만 소리 켜기 (나머지 음소거)")
 
-                    Button {
-                        tile.toggleMute()
-                    } label: {
-                        Image(systemName: volumeIcon(volume: tile.volume, muted: tile.isMuted))
-                            .font(.caption)
-                            .foregroundStyle(tile.isMuted ? .orange : .white)
-                            .frame(width: 16)
-                    }
-                    .buttonStyle(.plain)
-                    .help(tile.isMuted ? "음소거 해제" : "음소거")
-
-                    Slider(
-                        value: Binding(
+                    PrecisionVolumeControl(
+                        volume: Binding(
                             get: { tile.isMuted ? 0 : Double(tile.volume) },
                             set: { newValue in
                                 tile.volume = Float(newValue)
                                 tile.isMuted = newValue <= 0.001
                             }
                         ),
-                        in: 0...1
+                        darkOverlayStyle: true,
+                        compact: false,
+                        sliderWidth: 74
                     )
-                    .controlSize(.mini)
-                    .frame(width: 64)
-                    .help("이 영상의 음량 (\(tile.isMuted ? 0 : Int((tile.volume * 100).rounded()))%)")
-
-                    Text("\(tile.isMuted ? 0 : Int((tile.volume * 100).rounded()))%")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.8))
-                        .frame(width: 28, alignment: .trailing)
                 }
                 // 우하단 리사이즈 핸들과 겹치지 않도록 오른쪽 여백 확보
                 .padding(.trailing, isMaximized ? 0 : 14)
@@ -1907,19 +1922,7 @@ private struct MultiViewTileBottomControls: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
-        .background(Color.black.opacity(0.66))
-    }
-
-    private func volumeIcon(volume: Float, muted: Bool) -> String {
-        if muted || volume <= 0.01 { return "speaker.slash.fill" }
-        if volume < 0.35 { return "speaker.wave.1.fill" }
-        if volume < 0.7 { return "speaker.wave.2.fill" }
-        return "speaker.wave.3.fill"
-    }
-
-    private func formatTime(_ seconds: TimeInterval) -> String {
-        let s = seconds.isFinite ? max(0, Int(seconds.rounded(.down))) : 0
-        return String(format: "%d:%02d", s / 60, s % 60)
+        .background(Color.black.opacity(0.68))
     }
 }
 

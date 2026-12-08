@@ -5196,20 +5196,6 @@ struct BatchCompletedPreviewView: View {
             PlayerVideoSurface(player: model.player)
                 .background(.black)
                 .overlay(alignment: .bottom) {
-                    PlayerControlBar(
-                        volume: Binding(
-                            get: { Double(model.player.volume) },
-                            set: { model.player.volume = Float($0) }
-                        ),
-                        currentTime: model.currentTime,
-                        duration: model.duration,
-                        isPlaying: model.isPlaying,
-                        onTogglePlayback: { model.togglePlayback() },
-                        onSeek: { model.seekVideo(to: $0) }
-                    )
-                    .padding(.bottom, 12)
-                }
-                .overlay(alignment: .bottom) {
                     if model.subtitlesEnabled, !model.activeSubtitle.isEmpty {
                         VStack(spacing: 6) {
                             BatchReviewCaption(text: model.activeSubtitle, isOriginal: false)
@@ -5220,10 +5206,23 @@ struct BatchCompletedPreviewView: View {
                                     .opacity(model.originalSubtitleTranslucent ? 0.68 : 1)
                             }
                         }
-                        .padding(.bottom, 44)
+                        .padding(.bottom, 16)
                         .allowsHitTesting(false)
                     }
                 }
+            Divider()
+            PlayerControlBar(
+                volume: Binding(
+                    get: { model.playerVolume },
+                    set: { model.playerVolume = $0 }
+                ),
+                currentTime: model.currentTime,
+                duration: model.duration,
+                isPlaying: model.isPlaying,
+                onTogglePlayback: { model.togglePlayback() },
+                onSeek: { target, exact in model.seekVideo(to: target, exact: exact) },
+                onStepSeek: { delta in model.seekVideo(by: delta, exact: true) }
+            )
 
             Divider()
             HStack(spacing: 12) {
