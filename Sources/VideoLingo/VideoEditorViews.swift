@@ -357,6 +357,16 @@ struct VideoEditorWorkspaceView: View {
         case style = "스타일"
         case export = "내보내기"
         var id: Self { self }
+
+        var symbol: String {
+            switch self {
+            case .subtitle: return "captions.bubble"
+            case .clip: return "film"
+            case .effects: return "wand.and.stars"
+            case .style: return "textformat"
+            case .export: return "square.and.arrow.up"
+            }
+        }
     }
 
     private var editor: VideoEditorModel { model.editor }
@@ -375,7 +385,8 @@ struct VideoEditorWorkspaceView: View {
                         editorPreviewArea
                         Divider()
                         EditorInspectorPane(editor: editor, appModel: model, selectedTab: $inspectorTab)
-                            .frame(width: 300)
+                            .frame(width: 316)
+                            .clipped()
                     }
                     .frame(minHeight: 280)
 
@@ -828,7 +839,7 @@ private struct EditorTransportBar: View {
     }
 }
 
-// MARK: - 오른쪽 인스펙터 (자막 · 클립 · 스타일 · 내보내기)
+// MARK: - 오른쪽 인스펙터 (자막 · 클립 · 효과·BGM · 스타일 · 내보내기)
 
 private struct EditorInspectorPane: View {
     let editor: VideoEditorModel
@@ -837,14 +848,40 @@ private struct EditorInspectorPane: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("인스펙터", selection: $selectedTab) {
+            HStack(spacing: 2) {
                 ForEach(VideoEditorWorkspaceView.InspectorTab.allCases) { tab in
-                    Text(tab.rawValue).tag(tab)
+                    let isSelected = selectedTab == tab
+                    Button {
+                        withAnimation(.snappy(duration: 0.16)) {
+                            selectedTab = tab
+                        }
+                    } label: {
+                        VStack(spacing: 3) {
+                            Image(systemName: tab.symbol)
+                                .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
+                            Text(tab.rawValue)
+                                .font(.caption2.weight(isSelected ? .semibold : .regular))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5)
+                        .padding(.horizontal, 2)
+                        .foregroundStyle(isSelected ? Color.white : Color.primary)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(isSelected ? Color.accentColor : Color.clear)
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(tab.rawValue)
                 }
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .padding(10)
+            .padding(3)
+            .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 8)
 
             Divider()
 
