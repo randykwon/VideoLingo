@@ -966,7 +966,7 @@ struct ViewingMultiViewWorkspace: View {
         .overlay(alignment: .topTrailing) {
             if model.isMiniViewer && isHoveringMiniExit {
                 Button {
-                    withAnimation(.snappy) { model.isMiniViewer = false }
+                    model.isMiniViewer = false
                 } label: {
                     Label("원래 크기로", systemImage: "pip.exit")
                         .font(.caption.weight(.medium))
@@ -1267,7 +1267,7 @@ struct ViewingMultiViewWorkspace: View {
             }
 
             Button("작게 보기", systemImage: "pip.enter") {
-                withAnimation(.snappy) { model.isMiniViewer = true }
+                model.isMiniViewer = true
             }
             .buttonStyle(.bordered)
             .controlSize(.small)

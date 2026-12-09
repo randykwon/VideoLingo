@@ -927,7 +927,7 @@ private struct PlayerPane: View {
                     if model.isMiniViewer {
                         if isHoveringVideo {
                             Button {
-                                withAnimation(.snappy) { model.isMiniViewer = false }
+                                model.isMiniViewer = false
                             } label: {
                                 Label("원래 크기로", systemImage: "pip.exit")
                                     .font(.caption.weight(.medium))
@@ -963,7 +963,7 @@ private struct PlayerPane: View {
                                 .help("FFmpeg VideoToolbox 호환 스트림 활성 · \(model.compatibilityAssessment?.summary ?? "타임스탬프·코덱 보정 중") (클릭하여 끄기)")
                             }
                             CaptionOverlayButton(title: "작게 보기", systemImage: "pip.enter") {
-                                withAnimation(.snappy) { model.isMiniViewer = true }
+                                model.isMiniViewer = true
                             }
                             CaptionOverlayButton(title: "화면 조정", systemImage: "slider.horizontal.3") {
                                 showVideoAppearance.toggle()
@@ -1057,7 +1057,7 @@ private struct PlayerPane: View {
                 }
                 .contextMenu {
                     Button {
-                        withAnimation(.snappy) { model.isMiniViewer.toggle() }
+                        model.isMiniViewer.toggle()
                     } label: {
                         Label(
                             model.isMiniViewer ? "원래 크기로 복귀" : "작게 보기",

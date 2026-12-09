@@ -395,7 +395,10 @@ struct WindowModeAccessor: NSViewRepresentable {
                     frame.origin.x = min(max(frame.origin.x, visible.minX + 12), visible.maxX - frame.width - 12)
                     frame.origin.y = min(max(frame.origin.y, visible.minY + 12), visible.maxY - frame.height - 12)
                 }
-                window.setFrame(frame, display: true, animate: true)
+                // animate: true는 NSMoveHelper의 중첩 런루프 + liveResize 상태를 열어
+                // SwiftUI NavigationSplitView/List(NSOutlineView) 해제 도중 viewDidEndLiveResize -> makeRowViewForRow:
+                // 재진입 크래시(EXC_BREAKPOINT)를 유발하므로 반드시 animate: false로 즉시 적용합니다.
+                window.setFrame(frame, display: true, animate: false)
             } else if wasMini {
                 savedMiniSize = window.frame.size
                 window.level = .normal
@@ -411,7 +414,7 @@ struct WindowModeAccessor: NSViewRepresentable {
                 window.toolbar?.isVisible = normalToolbarVisible
                 window.isMovableByWindowBackground = normalMovableByBackground
                 window.minSize = NSSize(width: 820, height: 560)
-                if let normalFrame { window.setFrame(normalFrame, display: true, animate: true) }
+                if let normalFrame { window.setFrame(normalFrame, display: true, animate: false) }
             }
         }
 
