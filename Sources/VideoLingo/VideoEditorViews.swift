@@ -187,6 +187,17 @@ struct EditorSidebarView: View {
                             Text(String(format: "%.1fs", cue.duration))
                                 .font(.caption2.monospacedDigit())
                                 .foregroundStyle(.tertiary)
+                            if let trackID = activeTrack?.id {
+                                Button {
+                                    editor.cutVideoForCue(trackID: trackID, cueID: cue.id)
+                                } label: {
+                                    Image(systemName: "scissors")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.borderless)
+                                .help("텍스트 기반 컷 편집: 이 대사 구간의 영상까지 함께 잘라내기 (⌘Z로 복구)")
+                            }
                         }
                         Text(cue.text.isEmpty ? "(빈 자막)" : cue.text)
                             .font(.callout)
@@ -199,7 +210,13 @@ struct EditorSidebarView: View {
                             editor.selectedCueID = cue.id
                             editor.seek(to: cue.startTime)
                         }
-                        Button("분할", systemImage: "scissors") {
+                        if let trackID = activeTrack?.id {
+                            Button("이 대사 구간 영상까지 잘라내기 (텍스트 컷)", systemImage: "scissors") {
+                                editor.cutVideoForCue(trackID: trackID, cueID: cue.id)
+                            }
+                        }
+                        Divider()
+                        Button("자막 분할", systemImage: "rectangle.split.2x1") {
                             editor.selectedCueID = cue.id
                             editor.splitSelectedCue()
                         }
@@ -208,7 +225,7 @@ struct EditorSidebarView: View {
                             editor.mergeSelectedCueWithNext()
                         }
                         Divider()
-                        Button("삭제", systemImage: "trash", role: .destructive) {
+                        Button("자막만 삭제", systemImage: "trash", role: .destructive) {
                             editor.selectedCueID = cue.id
                             editor.deleteSelectedCue()
                         }
@@ -562,6 +579,7 @@ struct VideoEditorWorkspaceView: View {
                 } else {
                     PlayerVideoSurface(player: editor.player)
                 }
+                EditorPrivacyBlurPreviewOverlay(editor: editor)
                 EditorSubtitlePreviewOverlay(editor: editor)
                 if editor.isBuildingPreview {
                     ProgressView("프리뷰 준비 중…")
@@ -1830,6 +1848,8 @@ private struct EditorTimelineView: View {
                 let w = max(24, CGFloat(placement.clip.effectiveDuration) * pps)
                 let thumbCount = max(1, min(12, Int(ceil((w - 2) / 68))))
                 let thumbs = editor.clipThumbnails[placement.clip.id] ?? []
+                let waveBuckets = max(24, min(280, Int(ceil((w - 2) / 3.5))))
+                let waveform = editor.clipWaveforms[placement.clip.id] ?? []
 
                 ZStack(alignment: .leading) {
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -1849,12 +1869,27 @@ private struct EditorTimelineView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         .overlay {
                             LinearGradient(
-                                colors: [Color.black.opacity(0.55), Color.black.opacity(0.18), Color.black.opacity(0.45)],
+                                colors: [Color.black.opacity(0.55), Color.black.opacity(0.18), Color.black.opacity(0.52)],
                                 startPoint: .top,
                                 endPoint: .bottom
                             )
                             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         }
+                    }
+
+                    // 기능 #2: 실시간 오디오 파형(Waveform) + 감지된 무음 구간 음영 표시
+                    if !waveform.isEmpty {
+                        EditorClipWaveformOverlay(peaks: waveform)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .allowsHitTesting(false)
+                    }
+
+                    if let silences = editor.lastSignalProfile?.silences, !silences.isEmpty {
+                        EditorClipSilenceShadingOverlay(clip: placement.clip, silences: silences)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .allowsHitTesting(false)
                     }
 
                     HStack(spacing: 4) {
@@ -1894,9 +1929,13 @@ private struct EditorTimelineView: View {
                 }
                 .onAppear {
                     editor.ensureThumbnails(for: placement.clip, desiredCount: thumbCount)
+                    editor.ensureWaveform(for: placement.clip, desiredBuckets: waveBuckets)
                 }
                 .onChange(of: thumbCount) { _, newCount in
                     editor.ensureThumbnails(for: placement.clip, desiredCount: newCount)
+                }
+                .onChange(of: waveBuckets) { _, newBuckets in
+                    editor.ensureWaveform(for: placement.clip, desiredBuckets: newBuckets)
                 }
             }
         }
@@ -2164,6 +2203,10 @@ private struct AIEditAssistantSidebarView: View {
                 Divider()
                 recipesSection
                 Divider()
+                aiDubbingSection
+                Divider()
+                privacyBlurSection
+                Divider()
                 visualSceneSearchSection
                 Divider()
                 savedVariantsSection
@@ -2173,6 +2216,9 @@ private struct AIEditAssistantSidebarView: View {
             .padding(12)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onAppear {
+            editor.loadAvailableDubbingVoices()
+        }
     }
 
     private var styleProfileSection: some View {
@@ -2694,6 +2740,252 @@ private struct AIEditAssistantSidebarView: View {
                             }
                         }
                         .padding(.horizontal, 4)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - 기능 #1: AI 다국어 더빙 트랙 섹션
+
+    private var aiDubbingSection: some View {
+        @Bindable var editor = model.editor
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("AI 다국어 더빙 트랙", systemImage: "waveform.and.person.filled")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if editor.project.dubbingTrack != nil {
+                    Button("제거", role: .destructive) {
+                        editor.removeDubbingTrack()
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.caption2)
+                }
+            }
+
+            if !editor.availableDubbingVoices.isEmpty {
+                Picker("음성", selection: $editor.selectedDubbingVoice) {
+                    Text("자동 (자막 언어 맞춤)").tag("")
+                    ForEach(editor.availableDubbingVoices) { voice in
+                        Text(voice.displayLabel).tag(voice.name)
+                    }
+                }
+                .controlSize(.small)
+                .disabled(editor.isSynthesizingDubbing)
+            }
+
+            if editor.isSynthesizingDubbing {
+                HStack(spacing: 8) {
+                    ProgressView(value: editor.dubbingProgress)
+                    Text("\(Int((editor.dubbingProgress * 100).rounded()))%")
+                        .font(.caption2.monospacedDigit())
+                    Button("취소") {
+                        editor.cancelDubbingSynthesis()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+                if !editor.dubbingStatusMessage.isEmpty {
+                    Text(editor.dubbingStatusMessage)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                Button {
+                    editor.generateDubbingFromSelectedTrack()
+                } label: {
+                    Label(
+                        editor.project.dubbingTrack == nil ? "선택 자막으로 AI 더빙 생성" : "AI 더빙 다시 생성",
+                        systemImage: "mic.badge.plus"
+                    )
+                    .font(.caption.weight(.medium))
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(editor.project.totalCueCount == 0 || editor.project.clips.isEmpty)
+                .help("선택한 번역/원문 자막 트랙의 타임코드에 맞춰 AI 더빙 음성을 합성하고 원본 음성을 자동 덕킹합니다")
+            }
+
+            if let dub = editor.project.dubbingTrack {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("\(dub.name) · \(dub.segments.count)문장")
+                            .font(.caption2.weight(.medium))
+                            .lineLimit(1)
+                        Spacer()
+                        Toggle("음소거", isOn: Binding(
+                            get: { dub.isMuted },
+                            set: { v in editor.updateDubbingTrack { $0.isMuted = v } }
+                        ))
+                        .toggleStyle(.checkbox)
+                        .controlSize(.mini)
+                        .font(.caption2)
+                    }
+
+                    HStack {
+                        Text("더빙 음량")
+                        Spacer()
+                        Text("\(Int((dub.volume * 100).rounded()))%")
+                            .monospacedDigit().foregroundStyle(.secondary)
+                    }
+                    .font(.caption2)
+                    Slider(
+                        value: Binding(
+                            get: { dub.volume },
+                            set: { v in editor.updateDubbingTrack { $0.volume = v } }
+                        ),
+                        in: 0...1.5,
+                        step: 0.05
+                    )
+                    .controlSize(.mini)
+
+                    Toggle("더빙 중 원본 음성 완전 음소거", isOn: Binding(
+                        get: { dub.muteOriginalDuringDub },
+                        set: { v in editor.updateDubbingTrack { $0.muteOriginalDuringDub = v } }
+                    ))
+                    .toggleStyle(.checkbox)
+                    .controlSize(.mini)
+                    .font(.caption2)
+
+                    if !dub.muteOriginalDuringDub {
+                        HStack {
+                            Text("원본 음성 덕킹")
+                            Spacer()
+                            Text("\(Int((dub.originalAudioDuckingFactor * 100).rounded()))%")
+                                .monospacedDigit().foregroundStyle(.secondary)
+                        }
+                        .font(.caption2)
+                        Slider(
+                            value: Binding(
+                                get: { dub.originalAudioDuckingFactor },
+                                set: { v in editor.updateDubbingTrack { $0.originalAudioDuckingFactor = v } }
+                            ),
+                            in: 0...0.6,
+                            step: 0.05
+                        )
+                        .controlSize(.mini)
+                    }
+                }
+                .padding(8)
+                .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+            }
+        }
+    }
+
+    // MARK: - 기능 #3: Apple Vision 프라이버시 블러 / 모자이크 자동 추적 섹션
+
+    private var privacyBlurSection: some View {
+        let cfg = editor.project.privacyBlur
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("AI 프라이버시 블러 · 모자이크", systemImage: "eye.slash.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if !cfg.boxes.isEmpty {
+                    Toggle("", isOn: Binding(
+                        get: { cfg.isEnabled },
+                        set: { v in editor.updatePrivacyBlur { $0.isEnabled = v } }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle("얼굴 자동 추적 가리기", isOn: Binding(
+                    get: { cfg.blurFaces },
+                    set: { v in editor.updatePrivacyBlur { $0.blurFaces = v } }
+                ))
+                if cfg.blurFaces {
+                    Toggle("대표 화자(중앙 인물) 제외 · 행인만 가리기", isOn: Binding(
+                        get: { cfg.excludePrimarySpeaker },
+                        set: { v in editor.updatePrivacyBlur { $0.excludePrimarySpeaker = v } }
+                    ))
+                    .padding(.leading, 14)
+                }
+                Toggle("화면 속 개인정보 텍스트 (전화·이메일·번호판)", isOn: Binding(
+                    get: { cfg.blurScreenText },
+                    set: { v in editor.updatePrivacyBlur { $0.blurScreenText = v } }
+                ))
+            }
+            .toggleStyle(.checkbox)
+            .controlSize(.mini)
+            .font(.caption2)
+
+            HStack(spacing: 8) {
+                Picker("스타일", selection: Binding(
+                    get: { cfg.style },
+                    set: { v in editor.updatePrivacyBlur { $0.style = v } }
+                )) {
+                    ForEach(PrivacyBlurStyle.allCases) { st in
+                        Text(st.title).tag(st)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .controlSize(.mini)
+            }
+
+            HStack {
+                Text("강도")
+                    .font(.caption2)
+                Slider(
+                    value: Binding(
+                        get: { cfg.intensity },
+                        set: { v in editor.updatePrivacyBlur { $0.intensity = v } }
+                    ),
+                    in: 0.25...1.0,
+                    step: 0.05
+                )
+                .controlSize(.mini)
+                Text("\(Int((cfg.intensity * 100).rounded()))%")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+
+            if editor.isTrackingPrivacy {
+                HStack(spacing: 8) {
+                    ProgressView(value: editor.privacyProgress)
+                    Text("\(Int((editor.privacyProgress * 100).rounded()))%")
+                        .font(.caption2.monospacedDigit())
+                    Button("취소") {
+                        editor.cancelPrivacyTracking()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+                if !editor.privacyStatusMessage.isEmpty {
+                    Text(editor.privacyStatusMessage)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                HStack(spacing: 6) {
+                    Button {
+                        editor.runPrivacyTracking()
+                    } label: {
+                        Label(
+                            cfg.boxes.isEmpty ? "Vision 자동 추적 실행" : "다시 추적 (\(cfg.boxes.count)개)",
+                            systemImage: "face.dashed.fill"
+                        )
+                        .font(.caption.weight(.medium))
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(editor.project.clips.isEmpty || (!cfg.blurFaces && !cfg.blurScreenText))
+
+                    if !cfg.boxes.isEmpty {
+                        Button("초기화") {
+                            editor.clearPrivacyBoxes()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                     }
                 }
             }
