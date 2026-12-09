@@ -447,7 +447,21 @@ final class SubtitleBurnInCompositor: @unchecked Sendable {
                 .paragraphStyle: paragraph,
                 .shadow: shadow
             ]
-            let attributed = NSAttributedString(string: text, attributes: attrs)
+            let attributed = NSMutableAttributedString(string: text, attributes: attrs)
+            if !entry.cue.highlightedKeywords.isEmpty {
+                let highlightFont = NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask)
+                let highlightColor = NSColor(srgbRed: 1.0, green: 0.84, blue: 0.04, alpha: 1.0)
+                let nsText = text as NSString
+                for kw in entry.cue.highlightedKeywords where kw.count >= 2 {
+                    let range = nsText.range(of: kw, options: [.caseInsensitive])
+                    if range.location != NSNotFound {
+                        attributed.addAttributes([
+                            .font: highlightFont,
+                            .foregroundColor: highlightColor
+                        ], range: range)
+                    }
+                }
+            }
             let measured = attributed.boundingRect(
                 with: NSSize(width: maxTextWidth, height: CGFloat(height) * 0.4),
                 options: [.usesLineFragmentOrigin, .usesFontLeading]
@@ -737,6 +751,33 @@ actor VideoEditExporter {
             let detail = session.error?.localizedDescription ?? "알 수 없는 오류(\(session.status.rawValue))"
             throw VideoLingoError.modelUnavailable("영상 내보내기 실패: \(detail)")
         }
+
+        // Phase 3: AI 오디오 어시스턴트 -16 LUFS 라우드니스 정규화 후처리 (비디오는 무손실 copy)
+        if project.exportOptions.normalizeLoudness,
+           let ffmpeg = FFmpegToolLocator.executable(named: "ffmpeg") {
+            try checkNotCancelled()
+            onProgress(0.95 * progressScale, "대사 음량 -16 LUFS 정규화 적용 중…")
+            let rawTemp = FileManager.default.temporaryDirectory
+                .appending(path: "vl-loudnorm-\(UUID().uuidString).mp4")
+            try? FileManager.default.removeItem(at: rawTemp)
+            try FileManager.default.moveItem(at: destinationURL, to: rawTemp)
+            defer { try? FileManager.default.removeItem(at: rawTemp) }
+            try await runFFmpeg(
+                executable: ffmpeg,
+                arguments: [
+                    "-y", "-v", "error",
+                    "-i", rawTemp.path,
+                    "-map", "0:v:0",
+                    "-map", "0:a:0?",
+                    "-c:v", "copy",
+                    "-af", "loudnorm=I=-16:TP=-1.5:LRA=11",
+                    "-c:a", "aac_at",
+                    "-b:a", "256k",
+                    "-movflags", "+faststart",
+                    destinationURL.path
+                ]
+            )
+        }
     }
 
     // MARK: - FFmpeg 리얼 코덱(hev1·MKV·WebM·AV1) VideoToolbox 편집 내보내기
@@ -862,23 +903,39 @@ actor VideoEditExporter {
         }
 
         try checkNotCancelled()
-        if vfFilters.isEmpty {
+        let needsLoudnorm = project.exportOptions.normalizeLoudness
+        if vfFilters.isEmpty && !needsLoudnorm {
             onProgress(0.92 * progressScale, "최종 파일 저장 중…")
             try FileManager.default.moveItem(at: mergedURL, to: destinationURL)
             return
         }
 
-        onProgress(0.78 * progressScale, hasVisibleCues ? "리얼 코덱 자막 번인 · VideoToolbox 인코딩 중…" : "화면 효과 · VideoToolbox 인코딩 중…")
+        let statusDesc: String = {
+            if hasVisibleCues && needsLoudnorm { return "리얼 코덱 자막 번인 · -16 LUFS 정규화 중…" }
+            if hasVisibleCues { return "리얼 코덱 자막 번인 · VideoToolbox 인코딩 중…" }
+            if needsLoudnorm && vfFilters.isEmpty { return "대사 음량 -16 LUFS 정규화 적용 중…" }
+            return "화면 효과 · VideoToolbox 인코딩 중…"
+        }()
+        onProgress(0.78 * progressScale, statusDesc)
+
         var finalArgs: [String] = [
             "-y", "-v", "error",
-            "-i", mergedURL.path,
-            "-vf", vfFilters.joined(separator: ","),
-            "-c:v", videoCodec, "-q:v", "80"
+            "-i", mergedURL.path
         ]
-        if useHEVC {
-            finalArgs += ["-tag:v", "hvc1"]
+        if vfFilters.isEmpty {
+            finalArgs += ["-c:v", "copy"]
+        } else {
+            finalArgs += ["-vf", vfFilters.joined(separator: ","), "-c:v", videoCodec, "-q:v", "80"]
+            if useHEVC {
+                finalArgs += ["-tag:v", "hvc1"]
+            }
         }
-        finalArgs += ["-c:a", "copy", "-movflags", "+faststart", destinationURL.path]
+        if needsLoudnorm {
+            finalArgs += ["-af", "loudnorm=I=-16:TP=-1.5:LRA=11", "-c:a", "aac_at", "-b:a", "256k"]
+        } else {
+            finalArgs += ["-c:a", "copy"]
+        }
+        finalArgs += ["-movflags", "+faststart", destinationURL.path]
         try await runFFmpeg(executable: ffmpeg, arguments: finalArgs)
     }
 

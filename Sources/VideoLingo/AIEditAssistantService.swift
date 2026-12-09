@@ -1,5 +1,7 @@
+import AppKit
 import AVFoundation
 import Foundation
+import Observation
 import VideoLingoCore
 import Vision
 
@@ -125,9 +127,8 @@ actor VideoEditSignalAnalyzer {
         var centers: [Double] = []
         for t in sampleTimes {
             if Task.isCancelled { return nil }
-            let cmTime = CMTime(seconds: t, preferredTimescale: 600)
-            guard let cgImage = try? await generator.image(at: cmTime).image else { continue }
-            if let faceX = detectPrimaryFaceCenterX(in: cgImage) {
+            if let cgImage = await extractFrame(url: url, asset: asset, generator: generator, at: t),
+               let faceX = detectPrimaryFaceCenterX(in: cgImage) {
                 centers.append(faceX)
             }
         }
@@ -136,6 +137,150 @@ actor VideoEditSignalAnalyzer {
         let sorted = centers.sorted()
         let median = sorted[sorted.count / 2]
         return min(0.85, max(0.15, median))
+    }
+
+    /// Phase 3: Apple Vision 기반 로컬 시맨틱 장면 인덱싱 (Premiere Media Intelligence 스타일).
+    /// AVFoundation 미지원 코덱(hev1·MKV·WebM)은 FFmpeg 단일 프레임 추출로 자동 폴백합니다.
+    func indexVisualScenes(
+        url: URL,
+        duration: TimeInterval,
+        maxSamples: Int = 14,
+        onStatus: (@Sendable (String) -> Void)? = nil
+    ) async -> [VisualSceneIndexEntry] {
+        let safeDur = max(1.0, duration)
+        let count = min(maxSamples, max(4, Int((safeDur / 15.0).rounded(.up))))
+        let asset = AVURLAsset(url: url)
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 512, height: 512)
+        generator.requestedTimeToleranceBefore = CMTime(seconds: 0.5, preferredTimescale: 600)
+        generator.requestedTimeToleranceAfter = CMTime(seconds: 0.5, preferredTimescale: 600)
+
+        var entries: [VisualSceneIndexEntry] = []
+        for idx in 0..<count {
+            if Task.isCancelled { break }
+            let fraction = (Double(idx) + 0.5) / Double(count)
+            let sampleTime = safeDur * fraction
+            onStatus?("시맨틱 장면 인덱싱 중 (\(idx + 1)/\(count))…")
+
+            guard let cgImage = await extractFrame(url: url, asset: asset, generator: generator, at: sampleTime) else {
+                continue
+            }
+            let classified = classifySceneFrame(cgImage)
+            if !classified.tags.isEmpty || !classified.description.isEmpty {
+                entries.append(VisualSceneIndexEntry(
+                    time: sampleTime,
+                    description: classified.description,
+                    tags: classified.tags
+                ))
+            }
+        }
+        return entries
+    }
+
+    private func extractFrame(
+        url: URL,
+        asset: AVURLAsset,
+        generator: AVAssetImageGenerator,
+        at seconds: TimeInterval
+    ) async -> CGImage? {
+        let cmTime = CMTime(seconds: max(0, seconds), preferredTimescale: 600)
+        if let cg = try? await generator.image(at: cmTime).image {
+            return cg
+        }
+        // AVFoundation 미지원 코덱(hev1/MKV/WebM) 폴백: FFmpeg로 1프레임 PNG 추출
+        guard let ffmpeg = FFmpegToolLocator.executable(named: "ffmpeg") else { return nil }
+        let proc = Process()
+        proc.executableURL = ffmpeg
+        proc.arguments = [
+            "-v", "error",
+            "-ss", String(format: "%.3f", max(0, seconds)),
+            "-i", url.path(percentEncoded: false),
+            "-frames:v", "1",
+            "-vf", "scale='min(512,iw)':-2",
+            "-f", "image2pipe",
+            "-vcodec", "png",
+            "-"
+        ]
+        let outPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = FileHandle.nullDevice
+        do {
+            try proc.run()
+            let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+            proc.waitUntilExit()
+            guard proc.terminationStatus == 0, !data.isEmpty,
+                  let nsImage = NSImage(data: data),
+                  let cg = nsImage.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+                return nil
+            }
+            return cg
+        } catch {
+            return nil
+        }
+    }
+
+    private func classifySceneFrame(_ cgImage: CGImage) -> (description: String, tags: [String]) {
+        let classifyReq = VNClassifyImageRequest()
+        let faceReq = VNDetectFaceRectanglesRequest()
+        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+        try? handler.perform([classifyReq, faceReq])
+
+        var tags: [String] = []
+        var koreanParts: [String] = []
+        let faceCount = faceReq.results?.count ?? 0
+        if faceCount == 1 {
+            tags.append("person")
+            tags.append("인물")
+            koreanParts.append("화자 1명")
+        } else if faceCount >= 2 {
+            tags.append("people")
+            tags.append("대화")
+            koreanParts.append("인물 \(faceCount)명")
+        }
+
+        let topObs = (classifyReq.results ?? [])
+            .filter { $0.confidence >= 0.25 }
+            .prefix(5)
+
+        for obs in topObs {
+            let rawID = obs.identifier.replacingOccurrences(of: "_", with: " ")
+            tags.append(rawID)
+            if let localized = Self.koreanSceneLabel(for: rawID), !koreanParts.contains(localized) {
+                koreanParts.append(localized)
+                tags.append(localized)
+            }
+        }
+
+        let desc: String
+        if !koreanParts.isEmpty {
+            desc = koreanParts.prefix(3).joined(separator: " · ")
+        } else if let first = topObs.first {
+            desc = first.identifier.replacingOccurrences(of: "_", with: " ")
+        } else {
+            desc = "일반 장면"
+        }
+        return (desc, Array(NSOrderedSet(array: tags).compactMap { $0 as? String }))
+    }
+
+    private static func koreanSceneLabel(for identifier: String) -> String? {
+        let lower = identifier.lowercased()
+        let table: [(String, String)] = [
+            ("outdoor", "야외"), ("indoor", "실내"), ("computer", "컴퓨터/화면"),
+            ("screen", "화면"), ("monitor", "모니터"), ("laptop", "노트북"),
+            ("text", "텍스트/문서"), ("document", "문서"), ("food", "음식"),
+            ("meal", "식사"), ("restaurant", "식당"), ("kitchen", "주방"),
+            ("nature", "자연"), ("sky", "하늘"), ("forest", "숲"),
+            ("beach", "해변"), ("city", "도시"), ("street", "거리"),
+            ("car", "자동차"), ("vehicle", "차량"), ("stage", "무대/발표"),
+            ("office", "사무실"), ("desk", "책상"), ("animal", "동물"),
+            ("cat", "고양이"), ("dog", "강아지"), ("sport", "스포츠"),
+            ("crowd", "군중"), ("night", "야간"), ("sunset", "노을")
+        ]
+        for (key, ko) in table where lower.contains(key) {
+            return ko
+        }
+        return nil
     }
 
     private func detectPrimaryFaceCenterX(in cgImage: CGImage) -> Double? {
@@ -321,13 +466,14 @@ actor AIEditPlannerService {
         )
     }
 
-    /// LLM에 타임라인·대본·오디오 분석 정보를 전달해 구조화된 `AIEditPlan`을 생성합니다.
+    /// LLM에 타임라인·대본·오디오·비주얼·스타일 프로필 정보를 전달해 구조화된 `AIEditPlan`을 생성합니다.
     func generatePlan(
         project: VideoEditProject,
         signals: VideoEditSignalProfile?,
         recipe: AIEditRecipe?,
         userInstruction: String,
         targetDurationSeconds: TimeInterval?,
+        styleProfile: AIEditStyleProfile? = nil,
         llm: ResolvedAIEditLLM
     ) async throws -> AIEditPlan {
         let promptPair = AIEditPromptBuilder.buildPrompt(
@@ -335,7 +481,8 @@ actor AIEditPlannerService {
             signals: signals,
             recipe: recipe,
             userInstruction: userInstruction,
-            targetDurationSeconds: targetDurationSeconds
+            targetDurationSeconds: targetDurationSeconds,
+            styleProfile: styleProfile
         )
         let client = ExternalLLMClient(configuration: llm.configuration, timeout: 180, maxAttempts: 2)
         let rawResponse = try await client.complete(
