@@ -9,7 +9,9 @@ import Vision
 
 /// AI 자동 편집에서 사용할 LLM 백엔드 선택 모드입니다.
 enum AIEditLLMMode: String, CaseIterable, Identifiable, Sendable {
-    /// 앱 번역 설정(외부 LLM 서버 → 자체 llama-server → 로컬 Ollama 순)을 자동으로 공유합니다.
+    /// 앱에 내장된 자체 llama.cpp 서버(Metal GPU, 127.0.0.1:18883)를 직접 사용합니다.
+    case managedLocal
+    /// 앱 번역 설정(자체 llama.cpp / 외부 LLM 서버 / 로컬 Ollama)을 자동으로 공유합니다.
     case inheritApp
     /// 편집 전용 OpenAI 호환 API(OpenAI · Gemini · OpenRouter · Ollama · LM Studio 등)를 직접 지정합니다.
     case customEndpoint
@@ -18,14 +20,17 @@ enum AIEditLLMMode: String, CaseIterable, Identifiable, Sendable {
 
     var title: String {
         switch self {
+        case .managedLocal: "자체 LLM 서버 (llama.cpp)"
         case .inheritApp: "앱 LLM 설정 자동 공유"
-        case .customEndpoint: "편집 전용 LLM 직접 지정"
+        case .customEndpoint: "외부 · 직접 지정 LLM"
         }
     }
 }
 
 struct AIEditLLMPreference: Sendable, Equatable {
     var mode: AIEditLLMMode
+    /// `.managedLocal` 모드에서 사용할 GGUF 모델 ID (비어 있으면 자체 서버의 현재 선택 모델 사용).
+    var managedModelID: String
     var customEndpoint: String
     var customModel: String
     var customAPIKey: String
@@ -35,6 +40,7 @@ struct AIEditLLMPreference: Sendable, Equatable {
         let mode = AIEditLLMMode(rawValue: defaults.string(forKey: "aiEdit.llmMode") ?? "") ?? .inheritApp
         return AIEditLLMPreference(
             mode: mode,
+            managedModelID: defaults.string(forKey: "aiEdit.managedModelID") ?? "",
             customEndpoint: defaults.string(forKey: "aiEdit.customEndpoint") ?? "https://api.openai.com/v1",
             customModel: defaults.string(forKey: "aiEdit.customModel") ?? "gpt-4o-mini",
             customAPIKey: defaults.string(forKey: "aiEdit.customAPIKey") ?? ""
@@ -44,6 +50,7 @@ struct AIEditLLMPreference: Sendable, Equatable {
     func save() {
         let defaults = UserDefaults.standard
         defaults.set(mode.rawValue, forKey: "aiEdit.llmMode")
+        defaults.set(managedModelID, forKey: "aiEdit.managedModelID")
         defaults.set(customEndpoint, forKey: "aiEdit.customEndpoint")
         defaults.set(customModel, forKey: "aiEdit.customModel")
         defaults.set(customAPIKey, forKey: "aiEdit.customAPIKey")
@@ -394,10 +401,95 @@ actor VideoEditSignalAnalyzer {
 struct ResolvedAIEditLLM: Sendable {
     let configuration: ExternalLLMClient.Configuration
     let displayLabel: String
+    let isManagedLocalServer: Bool
+    let maxOutputTokens: Int
+
+    init(
+        configuration: ExternalLLMClient.Configuration,
+        displayLabel: String,
+        isManagedLocalServer: Bool = false,
+        maxOutputTokens: Int = 4096
+    ) {
+        self.configuration = configuration
+        self.displayLabel = displayLabel
+        self.isManagedLocalServer = isManagedLocalServer
+        self.maxOutputTokens = maxOutputTokens
+    }
 }
 
 actor AIEditPlannerService {
     static let shared = AIEditPlannerService()
+
+    /// 앱 내장 자체 llama.cpp 서버(127.0.0.1:18883)를 준비하고 OpenAI 호환 클라이언트를 구성합니다.
+    @MainActor
+    private static func resolveManagedLocalLLM(
+        preferredModelID: String?,
+        requireExplicit: Bool
+    ) async throws -> ResolvedAIEditLLM? {
+        let manager = ManagedRuntimeManager.shared
+        manager.refreshInstalled()
+        let installedModels = manager.models(for: .translation).filter { manager.store.installed($0) }
+
+        let targetModel: ManagedRuntimeModel? = {
+            if let preferred = preferredModelID?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !preferred.isEmpty,
+               let matched = installedModels.first(where: { $0.id == preferred }) {
+                return matched
+            }
+            if let selected = manager.selected(.translation), manager.store.installed(selected) {
+                return selected
+            }
+            return installedModels.first
+        }()
+
+        guard let model = targetModel else {
+            if requireExplicit {
+                throw VideoLingoError.modelUnavailable(
+                    "자체 LLM 서버에 설치된 GGUF 모델이 없습니다. AI 편집 설정(⚙)의 '자체 모델 · 서버 관리…'에서 GGUF 모델을 먼저 설치해주세요."
+                )
+            }
+            return nil
+        }
+
+        if manager.selected(.translation)?.id != model.id {
+            await manager.select(model)
+        }
+        try await manager.ensureReady(.translation)
+        let auth = manager.authorization(for: .translation)
+        let endpoint = ManagedRuntimeRole.translation.baseURL.appending(path: "v1").absoluteString
+        guard let config = ExternalLLMClient.Configuration(
+            endpoint: endpoint,
+            model: model.name,
+            apiKey: auth
+        ) else {
+            if requireExplicit {
+                throw VideoLingoError.modelUnavailable("자체 llama.cpp 서버 주소를 구성하지 못했습니다.")
+            }
+            return nil
+        }
+        // 자체 llama-server는 메모리 보호를 위해 4096 컨텍스트로 동작하므로 출력 토큰 상한을 1536으로 안전 조정합니다.
+        return ResolvedAIEditLLM(
+            configuration: config,
+            displayLabel: "\(model.name) (자체 LLM)",
+            isManagedLocalServer: true,
+            maxOutputTokens: 1536
+        )
+    }
+
+    @MainActor
+    private static func resolveAppExternalLLM(appModel: AppModel) -> ResolvedAIEditLLM? {
+        let appEndpoint = appModel.externalServerEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        let appServerModel = appModel.externalServerModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !appEndpoint.isEmpty && !appServerModel.isEmpty else { return nil }
+        let keychainKey = APIKeyStore.read(.externalOpenAI)
+        let effectiveKey = keychainKey.isEmpty ? appModel.externalServerAPIKey : keychainKey
+        guard let config = ExternalLLMClient.Configuration(
+            endpoint: appEndpoint,
+            model: appServerModel,
+            apiKey: effectiveKey
+        ) else { return nil }
+        return ResolvedAIEditLLM(configuration: config, displayLabel: appServerModel)
+    }
 
     /// 현재 설정에 따라 편집에 사용할 LLM 클라이언트를 자동으로 결정합니다.
     @MainActor
@@ -405,58 +497,68 @@ actor AIEditPlannerService {
         preference: AIEditLLMPreference,
         appModel: AppModel
     ) async throws -> ResolvedAIEditLLM {
-        // 1) 편집 전용 LLM 직접 지정
-        if preference.mode == .customEndpoint {
+        switch preference.mode {
+        case .managedLocal:
+            if let local = try await resolveManagedLocalLLM(
+                preferredModelID: preference.managedModelID,
+                requireExplicit: true
+            ) {
+                return local
+            }
+            throw VideoLingoError.modelUnavailable("자체 LLM 서버를 시작할 수 없습니다.")
+
+        case .customEndpoint:
             guard let config = ExternalLLMClient.Configuration(
                 endpoint: preference.customEndpoint,
                 model: preference.customModel,
                 apiKey: preference.customAPIKey
             ) else {
-                throw VideoLingoError.modelUnavailable("편집 전용 LLM 설정에서 API 주소와 모델 이름을 모두 입력해주세요.")
+                throw VideoLingoError.modelUnavailable("외부·직접 지정 LLM 설정에서 API 주소와 모델 이름을 모두 입력해주세요.")
             }
-            return ResolvedAIEditLLM(configuration: config, displayLabel: preference.customModel)
-        }
+            let isLocalLlamaPort = preference.customEndpoint.contains(":\(ManagedRuntimeRole.translation.port)")
+            return ResolvedAIEditLLM(
+                configuration: config,
+                displayLabel: preference.customModel,
+                isManagedLocalServer: isLocalLlamaPort,
+                maxOutputTokens: isLocalLlamaPort ? 1536 : 4096
+            )
 
-        // 2) 앱 외부 LLM 서버 설정이 있으면 우선 사용 (Ollama / LM Studio / OpenAI 호환)
-        let appEndpoint = appModel.externalServerEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
-        let appServerModel = appModel.externalServerModel.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !appEndpoint.isEmpty && !appServerModel.isEmpty {
-            let keychainKey = APIKeyStore.read(.externalOpenAI)
-            let effectiveKey = keychainKey.isEmpty ? appModel.externalServerAPIKey : keychainKey
-            if let config = ExternalLLMClient.Configuration(
-                endpoint: appEndpoint,
-                model: appServerModel,
-                apiKey: effectiveKey
-            ) {
-                return ResolvedAIEditLLM(configuration: config, displayLabel: appServerModel)
+        case .inheritApp:
+            // 앱 번역 엔진이 '자체 llama.cpp'로 선택되어 있으면 자체 LLM 서버를 최우선 사용합니다.
+            if appModel.translationEngine == .managedLlama {
+                if let local = try await resolveManagedLocalLLM(preferredModelID: nil, requireExplicit: false) {
+                    return local
+                }
             }
-        }
 
-        // 3) 앱 내장 Managed llama-server에 설치된 모델이 있으면 자동 기동 후 사용
-        let manager = ManagedRuntimeManager.shared
-        if let selected = manager.selected(.translation), manager.store.installed(selected) {
-            try await manager.ensureReady(.translation)
-            let auth = manager.authorization(for: .translation)
-            let endpoint = ManagedRuntimeRole.translation.baseURL.appending(path: "v1").absoluteString
-            if let config = ExternalLLMClient.Configuration(
-                endpoint: endpoint,
-                model: selected.name,
-                apiKey: auth
-            ) {
-                return ResolvedAIEditLLM(configuration: config, displayLabel: "\(selected.name) (로컬)")
+            // 외부 LLM 서버가 설정되어 있으면 사용합니다.
+            if appModel.translationEngine == .externalOpenAI || appModel.translationEngine == .localAPI {
+                if let external = resolveAppExternalLLM(appModel: appModel) {
+                    return external
+                }
             }
-        }
 
-        // 4) 로컬 Ollama 자동 탐색 (http://127.0.0.1:11434)
-        if let models = try? await ExternalLLMClient.fetchAvailableModels(endpoint: "http://127.0.0.1:11434", apiKey: nil),
-           let firstModel = models.first,
-           let config = ExternalLLMClient.Configuration(endpoint: "http://127.0.0.1:11434", model: firstModel, apiKey: nil) {
-            return ResolvedAIEditLLM(configuration: config, displayLabel: "\(firstModel) (Ollama)")
-        }
+            // 설치된 자체 LLM 서버(GGUF)가 있으면 자동 기동 후 사용합니다.
+            if let local = try? await resolveManagedLocalLLM(preferredModelID: nil, requireExplicit: false) {
+                return local
+            }
 
-        throw VideoLingoError.modelUnavailable(
-            "AI 편집에 사용할 LLM이 아직 연결되지 않았습니다. 상단 설정(⚙)에서 OpenAI·Ollama·LM Studio 주소를 입력하거나, 자체 모델 관리에서 GGUF 모델을 설치해주세요. (참고: '무음·공백 자동 컷'은 LLM 없이 즉시 실행할 수 있습니다.)"
-        )
+            // 그 외 외부 LLM 서버 설정이 남아 있다면 사용합니다.
+            if let external = resolveAppExternalLLM(appModel: appModel) {
+                return external
+            }
+
+            // 마지막으로 로컬 Ollama 자동 탐색 (http://127.0.0.1:11434)
+            if let models = try? await ExternalLLMClient.fetchAvailableModels(endpoint: "http://127.0.0.1:11434", apiKey: nil),
+               let firstModel = models.first,
+               let config = ExternalLLMClient.Configuration(endpoint: "http://127.0.0.1:11434", model: firstModel, apiKey: nil) {
+                return ResolvedAIEditLLM(configuration: config, displayLabel: "\(firstModel) (Ollama)")
+            }
+
+            throw VideoLingoError.modelUnavailable(
+                "AI 편집에 사용할 LLM이 아직 연결되지 않았습니다. 상단 설정(⚙)에서 '자체 LLM 서버 (llama.cpp)' 모델을 설치하거나 외부 LLM(OpenAI·Ollama·LM Studio)을 연결해주세요. (참고: '무음·공백 자동 컷'은 LLM 없이 즉시 실행할 수 있습니다.)"
+            )
+        }
     }
 
     /// LLM에 타임라인·대본·오디오·비주얼·스타일 프로필 정보를 전달해 구조화된 `AIEditPlan`을 생성합니다.
@@ -477,11 +579,15 @@ actor AIEditPlannerService {
             targetDurationSeconds: targetDurationSeconds,
             styleProfile: styleProfile
         )
+        // 자체 llama-server(4096 ctx)에서는 긴 대본 프롬프트가 컨텍스트를 넘지 않도록 안전 상한으로 압축합니다.
+        let effectiveUserPrompt = llm.isManagedLocalServer && promptPair.user.count > 6500
+            ? String(promptPair.user.prefix(6500)) + "\n...(truncated for local context)"
+            : promptPair.user
         let client = ExternalLLMClient(configuration: llm.configuration, timeout: 180, maxAttempts: 2)
         let rawResponse = try await client.complete(
             instructions: promptPair.system,
-            prompt: promptPair.user,
-            maximumTokens: 4096
+            prompt: effectiveUserPrompt,
+            maximumTokens: llm.maxOutputTokens
         )
 
         do {
@@ -497,12 +603,12 @@ actor AIEditPlannerService {
             Your previous response could not be parsed as valid JSON.
             Return ONLY the corrected raw JSON object matching the exact schema, with no markdown fences and no extra text.
             Previous output:
-            \(rawResponse.prefix(3500))
+            \(rawResponse.prefix(llm.isManagedLocalServer ? 2200 : 3500))
             """
             let repairedResponse = try await client.complete(
                 instructions: promptPair.system,
                 prompt: repairPrompt,
-                maximumTokens: 4096
+                maximumTokens: llm.maxOutputTokens
             )
             return try AIEditPlanParser.parse(
                 rawOutput: repairedResponse,

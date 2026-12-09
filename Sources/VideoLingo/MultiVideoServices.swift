@@ -573,11 +573,14 @@ enum MultiClipAIAssemblerService {
             userPrompt: userPrompt,
             targetSeconds: targetSeconds
         )
+        let effectiveUser = llm.isManagedLocalServer && promptPair.user.count > 6500
+            ? String(promptPair.user.prefix(6500)) + "\n...(truncated for local context)"
+            : promptPair.user
         let client = ExternalLLMClient(configuration: llm.configuration, timeout: 180, maxAttempts: 2)
         let raw = try await client.complete(
             instructions: promptPair.system,
-            prompt: promptPair.user,
-            maximumTokens: 4096
+            prompt: effectiveUser,
+            maximumTokens: llm.maxOutputTokens
         )
 
         do {
@@ -587,12 +590,12 @@ enum MultiClipAIAssemblerService {
             let repair = """
             Fix the JSON so it strictly matches the required schema and uses only valid assetId UUIDs. Output raw JSON only.
             Previous output:
-            \(raw.prefix(3000))
+            \(raw.prefix(llm.isManagedLocalServer ? 2200 : 3000))
             """
             if let repaired = try? await client.complete(
                 instructions: promptPair.system,
                 prompt: repair,
-                maximumTokens: 4096
+                maximumTokens: llm.maxOutputTokens
             ), let parsed = try? MultiVideoEngine.parseMultiClipAssemblyPlan(rawText: repaired, assets: assets) {
                 return parsed
             }

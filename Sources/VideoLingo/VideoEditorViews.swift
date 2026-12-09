@@ -2436,28 +2436,76 @@ private struct AIEditAssistantSidebarView: View {
     }
 
     private var headerSection: some View {
-        HStack(alignment: .top, spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) {
-                Label("AI 자동 편집", systemImage: "sparkles")
-                    .font(.headline)
-                Text("LLM이 편집 계획을 제안하고, 검토 후 1클릭으로 비파괴 적용합니다.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+        let runtime = ManagedRuntimeManager.shared
+        let badgeText: String = {
+            switch editor.aiEditPreference.mode {
+            case .managedLocal:
+                let target = runtime.models(for: .translation).first { $0.id == editor.aiEditPreference.managedModelID }
+                    ?? runtime.selected(.translation)
+                let phase = runtime.servers[.translation]?.phase ?? .stopped
+                let stateTag = phase == .ready ? "실행 중" : (phase == .starting ? "로딩 중" : "자동 시작")
+                return "자체 LLM · \(target?.name ?? "모델 미설치") (\(stateTag))"
+            case .inheritApp:
+                if model.translationEngine == .managedLlama {
+                    return "앱 공유 · 자체 LLM (\(runtime.selected(.translation)?.name ?? "llama.cpp"))"
+                }
+                if !model.externalServerModel.isEmpty {
+                    return "앱 공유 · \(model.externalServerModel)"
+                }
+                return "앱 공유 · 자체 LLM / Ollama 자동"
+            case .customEndpoint:
+                let name = editor.aiEditPreference.customModel.trimmingCharacters(in: .whitespacesAndNewlines)
+                return "외부 LLM · \(name.isEmpty ? "미지정" : name)"
             }
-            Spacer(minLength: 4)
+        }()
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Label("AI 자동 편집", systemImage: "sparkles")
+                        .font(.headline)
+                    Text("LLM이 편집 계획을 제안하고, 검토 후 1클릭으로 비파괴 적용합니다.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 4)
+                Button {
+                    showLLMSettings.toggle()
+                } label: {
+                    Image(systemName: "gearshape")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("AI 편집에 사용할 LLM 연결 설정 (자체 llama.cpp 서버 / 외부 API)")
+                .popover(isPresented: $showLLMSettings, arrowEdge: .trailing) {
+                    AIEditLLMSettingsPopover()
+                        .environment(model)
+                }
+            }
+
             Button {
-                showLLMSettings.toggle()
+                showLLMSettings = true
             } label: {
-                Image(systemName: "gearshape")
+                HStack(spacing: 5) {
+                    Image(systemName: editor.aiEditPreference.mode == .managedLocal ? "cpu" : "server.rack")
+                        .font(.caption2)
+                        .foregroundStyle(Color.accentColor)
+                    Text(badgeText)
+                        .font(.caption2.weight(.medium))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 0)
+                    Text("변경")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .help("AI 편집에 사용할 LLM 연결 설정")
-            .popover(isPresented: $showLLMSettings, arrowEdge: .trailing) {
-                AIEditLLMSettingsPopover()
-                    .environment(model)
-            }
+            .buttonStyle(.plain)
+            .help("클릭하여 자체 LLM 서버(llama.cpp) 또는 외부 LLM으로 전환")
         }
     }
 
@@ -3331,9 +3379,15 @@ private struct AIEditAssistantSidebarView: View {
 
 private struct AIEditLLMSettingsPopover: View {
     @Environment(AppModel.self) private var model
+    @State private var runtime = ManagedRuntimeManager.shared
+    @State private var isShowingManagedModels = false
+    @State private var isTogglingServer = false
 
     var body: some View {
         @Bindable var editor = model.editor
+        let installedModels = runtime.models(for: .translation).filter { runtime.installed.contains($0.id) }
+        let serverStatus = runtime.servers[.translation] ?? ManagedRuntimeServerStatus()
+
         VStack(alignment: .leading, spacing: 12) {
             Text("AI 편집 LLM 설정")
                 .font(.headline)
@@ -3345,20 +3399,129 @@ private struct AIEditLLMSettingsPopover: View {
             }
             .pickerStyle(.radioGroup)
 
-            if editor.aiEditPreference.mode == .inheritApp {
-                Text("앱 설정의 외부 LLM 서버 → 자체 llama-server → 로컬 Ollama 순으로 자동 연결합니다.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else {
-                Form {
-                    TextField("API 주소", text: $editor.aiEditPreference.customEndpoint)
-                        .help("OpenAI(https://api.openai.com/v1), Gemini OpenAI 호환, Ollama(http://localhost:11434/v1) 등")
-                    TextField("모델 이름", text: $editor.aiEditPreference.customModel)
-                        .help("예: gpt-4o-mini, gemini-2.5-flash, qwen2.5:14b")
-                    SecureField("API 키 (로컬 서버는 비워둠)", text: $editor.aiEditPreference.customAPIKey)
+            switch editor.aiEditPreference.mode {
+            case .managedLocal:
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(serverStatusColor(serverStatus.phase))
+                            .frame(width: 8, height: 8)
+                        Text("자체 llama.cpp 서버 (127.0.0.1:\(ManagedRuntimeRole.translation.port))")
+                            .font(.caption.weight(.semibold))
+                        Spacer()
+                        Text(serverStatus.phase.rawValue)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    if installedModels.isEmpty {
+                        Text("설치된 GGUF 모델이 없습니다. 아래 '자체 모델 · 서버 관리…'에서 모델을 다운로드하면 인터넷 없이 로컬 Metal GPU로 AI 편집을 실행할 수 있습니다.")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        Picker("사용 모델", selection: Binding(
+                            get: {
+                                let current = editor.aiEditPreference.managedModelID
+                                if !current.isEmpty, installedModels.contains(where: { $0.id == current }) {
+                                    return current
+                                }
+                                return runtime.selected(.translation)?.id ?? installedModels[0].id
+                            },
+                            set: { newID in
+                                editor.aiEditPreference.managedModelID = newID
+                                if let chosen = installedModels.first(where: { $0.id == newID }) {
+                                    Task { await runtime.select(chosen) }
+                                }
+                            }
+                        )) {
+                            ForEach(installedModels) { m in
+                                Text("\(m.name) (\(ByteCountFormatter.string(fromByteCount: m.bytes, countStyle: .file)))").tag(m.id)
+                            }
+                        }
+                        .controlSize(.small)
+                    }
+
+                    HStack(spacing: 6) {
+                        Button(serverStatus.phase == .ready ? "서버 중지" : "서버 미리 시작") {
+                            isTogglingServer = true
+                            Task {
+                                if serverStatus.phase == .ready {
+                                    await runtime.stop(.translation)
+                                } else {
+                                    try? await runtime.ensureReady(.translation)
+                                }
+                                isTogglingServer = false
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(installedModels.isEmpty || isTogglingServer)
+
+                        Button("자체 모델 · 서버 관리…", systemImage: "cpu") {
+                            isShowingManagedModels = true
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+
+                    if let err = serverStatus.error, !err.isEmpty {
+                        Text(err)
+                            .font(.caption2)
+                            .foregroundStyle(.red)
+                    }
                 }
-                .formStyle(.grouped)
+                .padding(10)
+                .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
+
+            case .inheritApp:
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("앱의 현재 번역 엔진 설정을 우선 따릅니다. 자체 llama.cpp 서버가 설정되었거나 GGUF 모델이 설치되어 있으면 자동 기동해 사용하며, 없으면 외부 LLM 서버 → 로컬 Ollama 순으로 연결합니다.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    Button("자체 모델 · 서버 관리…", systemImage: "cpu") {
+                        isShowingManagedModels = true
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+
+            case .customEndpoint:
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 4) {
+                        Button("자체 llama") {
+                            editor.aiEditPreference.customEndpoint = "http://127.0.0.1:\(ManagedRuntimeRole.translation.port)/v1"
+                            editor.aiEditPreference.customModel = runtime.selected(.translation)?.name ?? "local-model"
+                            editor.aiEditPreference.customAPIKey = runtime.authorization(for: .translation)
+                        }
+                        Button("Ollama") {
+                            editor.aiEditPreference.customEndpoint = "http://localhost:11434/v1"
+                            editor.aiEditPreference.customModel = "qwen2.5:14b"
+                            editor.aiEditPreference.customAPIKey = ""
+                        }
+                        Button("LM Studio") {
+                            editor.aiEditPreference.customEndpoint = "http://localhost:1234/v1"
+                            editor.aiEditPreference.customAPIKey = ""
+                        }
+                        Button("OpenAI") {
+                            editor.aiEditPreference.customEndpoint = "https://api.openai.com/v1"
+                            editor.aiEditPreference.customModel = "gpt-4o-mini"
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+
+                    Form {
+                        TextField("API 주소", text: $editor.aiEditPreference.customEndpoint)
+                            .help("자체 llama.cpp, Ollama, LM Studio, OpenAI, Gemini OpenAI 호환 주소")
+                        TextField("모델 이름", text: $editor.aiEditPreference.customModel)
+                            .help("예: gemma3-4b, qwen2.5:14b, gpt-4o-mini")
+                        SecureField("API 키 (로컬 서버는 비워둠)", text: $editor.aiEditPreference.customAPIKey)
+                    }
+                    .formStyle(.grouped)
+                }
             }
 
             Divider()
@@ -3407,7 +3570,22 @@ private struct AIEditLLMSettingsPopover: View {
             }
         }
         .padding(16)
-        .frame(width: 380)
+        .frame(width: 400)
+        .onAppear {
+            runtime.refreshInstalled()
+        }
+        .sheet(isPresented: $isShowingManagedModels) {
+            ManagedRuntimeModelsSheet()
+        }
+    }
+
+    private func serverStatusColor(_ phase: ManagedRuntimeServerPhase) -> Color {
+        switch phase {
+        case .ready: .green
+        case .starting, .stopping: .orange
+        case .failed, .unresponsive: .red
+        case .stopped: .secondary
+        }
     }
 }
 
