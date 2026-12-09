@@ -328,6 +328,28 @@ final class AppModel {
         }
     }
 
+    static let playbackSpeedRange: ClosedRange<Double> = 0.1...3.0
+    static let playbackSpeedPresets: [Double] = [0.1, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0]
+
+    /// 영상 재생 속도 (0.1× ~ 3.0×, 기본 1.0×).
+    /// AVPlayer.defaultRate를 함께 갱신해 일시정지 후 재개·영상 전환·호환 스트림 전환에서도 선택한 속도가 유지됩니다.
+    var playbackRate: Double = 1.0 {
+        didSet {
+            let clamped = min(Self.playbackSpeedRange.upperBound, max(Self.playbackSpeedRange.lowerBound, playbackRate))
+            let rounded = (clamped * 100).rounded() / 100
+            if abs(playbackRate - rounded) > 0.0001 {
+                playbackRate = rounded
+                return
+            }
+            let rate = Float(rounded)
+            player.defaultRate = rate
+            player.currentItem?.audioTimePitchAlgorithm = .spectral
+            if player.timeControlStatus == .playing || player.rate > 0 {
+                player.rate = rate
+            }
+        }
+    }
+
     /// 플레이어 음량 (0.0 ~ 1.0). AVPlayer.volume은 @Observable이 아니므로
     /// 키보드·버튼·슬라이더 어디서 조절해도 UI가 즉시 1% 단위로 동기화되도록 상태로 보관합니다.
     var playerVolume: Double = 1.0 {
@@ -1249,8 +1271,10 @@ final class AppModel {
             let wasPlaying = player.timeControlStatus == .playing || isPlaying
             releaseCompatibilitySession()
             isUsingCompatibilityStream = false
-            let item = AVPlayerItem(url: mediaURL)
-            videoOutput = nil
+        let item = AVPlayerItem(url: mediaURL)
+        item.audioTimePitchAlgorithm = .spectral
+        player.defaultRate = Float(playbackRate)
+        videoOutput = nil
             player.replaceCurrentItem(with: item)
             configureVideoOutput()
             applyVideoAppearance()
@@ -1317,7 +1341,9 @@ final class AppModel {
             duration = assessment.info.duration
         }
         let item = AVPlayerItem(url: session.playlistURL)
+        item.audioTimePitchAlgorithm = .spectral
         item.preferredForwardBufferDuration = 12
+        player.defaultRate = Float(playbackRate)
         videoOutput = nil
         player.automaticallyWaitsToMinimizeStalling = true
         player.replaceCurrentItem(with: item)
@@ -1435,6 +1461,32 @@ final class AppModel {
     func adjustVolume(by amount: Double) {
         let next = ((playerVolume + amount) * 100).rounded() / 100
         playerVolume = min(1.0, max(0.0, next))
+    }
+
+    func setPlaybackRate(_ rate: Double) {
+        let clamped = min(Self.playbackSpeedRange.upperBound, max(Self.playbackSpeedRange.lowerBound, rate))
+        let rounded = (clamped * 100).rounded() / 100
+        if playerMode == .viewing && isViewingMultiView {
+            multiView.setPlaybackRateAll(Float(rounded))
+        }
+        playbackRate = rounded
+    }
+
+    func adjustPlaybackRate(by delta: Double) {
+        let next = ((playbackRate + delta) * 10).rounded() / 10
+        setPlaybackRate(next)
+    }
+
+    func resetPlaybackRate() {
+        setPlaybackRate(1.0)
+    }
+
+    static func formatPlaybackRate(_ rate: Double) -> String {
+        let roundedHundredths = (rate * 100).rounded()
+        if Int(roundedHundredths) % 10 != 0 {
+            return String(format: "%.2f×", rate)
+        }
+        return String(format: "%.1f×", rate)
     }
 
     func startOrResume() {
@@ -2455,6 +2507,8 @@ final class AppModel {
         if timeObserver == nil { setupPlayerObserver() }
 
         let item = AVPlayerItem(url: standardizedURL)
+        item.audioTimePitchAlgorithm = .spectral
+        player.defaultRate = Float(playbackRate)
         videoOutput = nil
         player.replaceCurrentItem(with: item)
         configureVideoOutput()
