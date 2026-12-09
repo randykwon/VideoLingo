@@ -5188,12 +5188,18 @@ struct BatchCompletedPreviewView: View {
             }
         }
         .navigationTitle(item?.url.lastPathComponent ?? String(localized: "번역 결과 검토"))
-        .onDisappear { model.player.pause() }
+        .onDisappear { model.pausePlayback() }
     }
 
     private func playerPane(_ item: BatchProcessor.Item) -> some View {
         VStack(spacing: 0) {
-            PlayerVideoSurface(player: model.player)
+            Group {
+                if model.isUsingMPVEngine, let mpv = model.mpvEngine {
+                    MPVPlayerSurface(engine: mpv)
+                } else {
+                    PlayerVideoSurface(player: model.player)
+                }
+            }
                 .background(.black)
                 .overlay(alignment: .bottom) {
                     if model.subtitlesEnabled, !model.activeSubtitle.isEmpty {
@@ -5271,11 +5277,7 @@ struct BatchCompletedPreviewView: View {
             } else {
                 List(model.transcript) { segment in
                     Button {
-                        model.player.seek(
-                            to: CMTime(seconds: segment.startTime, preferredTimescale: 600),
-                            toleranceBefore: .zero,
-                            toleranceAfter: .zero
-                        )
+                        model.seekVideo(to: segment.startTime, exact: true)
                     } label: {
                         VStack(alignment: .leading, spacing: 6) {
                             Text(timeText(segment.startTime))

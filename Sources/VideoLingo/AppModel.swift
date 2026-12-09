@@ -1275,9 +1275,38 @@ final class AppModel {
         MediaLibrary.shared.addFolders([folder])
     }
 
+    func setMPVEngineEnabled(_ enabled: Bool) {
+        guard let mediaURL, enabled != isUsingMPVEngine else { return }
+        if enabled {
+            guard MPVLibrary.isAvailable else { return }
+            _ = activateMPVEngine(for: mediaURL, using: compatibilityAssessment)
+        } else {
+            let resumeTime = currentTime
+            let wasPlaying = isPlaying
+            deactivateMPVEngine(shutdown: false)
+            let item = AVPlayerItem(url: mediaURL)
+            item.audioTimePitchAlgorithm = .spectral
+            player.defaultRate = Float(playbackRate)
+            videoOutput = nil
+            player.replaceCurrentItem(with: item)
+            configureVideoOutput()
+            applyVideoAppearance()
+            if resumeTime > 0.5 {
+                player.seek(to: CMTime(seconds: resumeTime, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+            }
+            if wasPlaying {
+                player.play()
+                isPlaying = true
+            }
+        }
+    }
+
     func setCompatibilityStreamEnabled(_ enabled: Bool) {
         guard let mediaURL, enabled != isUsingCompatibilityStream else { return }
         if enabled {
+            if isUsingMPVEngine {
+                deactivateMPVEngine(shutdown: false)
+            }
             if let existing = compatibilityAssessment {
                 activateCompatibilityStream(for: mediaURL, using: existing)
             } else {
@@ -1300,10 +1329,10 @@ final class AppModel {
             let wasPlaying = player.timeControlStatus == .playing || isPlaying
             releaseCompatibilitySession()
             isUsingCompatibilityStream = false
-        let item = AVPlayerItem(url: mediaURL)
-        item.audioTimePitchAlgorithm = .spectral
-        player.defaultRate = Float(playbackRate)
-        videoOutput = nil
+            let item = AVPlayerItem(url: mediaURL)
+            item.audioTimePitchAlgorithm = .spectral
+            player.defaultRate = Float(playbackRate)
+            videoOutput = nil
             player.replaceCurrentItem(with: item)
             configureVideoOutput()
             applyVideoAppearance()
@@ -1314,6 +1343,80 @@ final class AppModel {
         }
     }
 
+    @discardableResult
+    private func activateMPVEngine(
+        for url: URL,
+        using assessment: VideoCompatibilityAssessment?,
+        explicitStartTime: TimeInterval? = nil,
+        explicitAutoPlay: Bool? = nil
+    ) -> Bool {
+        guard !playerWindowClosed else { return false }
+        let engine: MPVPlayerEngine
+        if let existing = mpvEngine {
+            engine = existing
+        } else if let created = MPVPlayerEngine() {
+            mpvEngine = created
+            engine = created
+        } else {
+            return false
+        }
+
+        let resumeTime = explicitStartTime ?? currentTime
+        let wasPlaying = explicitAutoPlay ?? (isUsingMPVEngine ? isPlaying : (player.timeControlStatus != .paused || isPlaying))
+
+        releaseCompatibilitySession(cancelCheckTask: false)
+        isUsingCompatibilityStream = false
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        videoOutput = nil
+
+        if let assessment, duration <= 0, assessment.info.duration > 0 {
+            duration = assessment.info.duration
+        }
+
+        engine.onStateChange = { [weak self] time, dur, playing in
+            guard let self, !self.playerWindowClosed, self.isUsingMPVEngine else { return }
+            if time.isFinite, time >= 0, abs(self.currentTime - time) > 0.01 {
+                self.currentTime = time
+            }
+            if dur.isFinite, dur > 0, abs(self.duration - dur) > 0.05 {
+                self.duration = dur
+            }
+            if self.isPlaying != playing {
+                self.isPlaying = playing
+            }
+            self.savePlaybackPositionIfNeeded()
+        }
+
+        isUsingMPVEngine = true
+        isPlaying = wasPlaying
+        engine.setVideoAppearance(
+            enabled: videoAppearanceEnabled,
+            brightness: videoAppearance.brightness,
+            contrast: videoAppearance.contrast,
+            saturation: videoAppearance.saturation
+        )
+        engine.load(
+            url: url,
+            startTime: resumeTime,
+            autoPlay: wasPlaying,
+            volume: playerVolume,
+            speed: playbackRate
+        )
+        return true
+    }
+
+    private func deactivateMPVEngine(shutdown: Bool) {
+        if shutdown {
+            mpvEngine?.onStateChange = nil
+            mpvEngine?.shutdown()
+            mpvEngine = nil
+        } else {
+            mpvEngine?.stop()
+        }
+        isUsingMPVEngine = false
+    }
+
     private func scheduleCompatibilityInspection(for url: URL) {
         compatibilityCheckTask?.cancel()
         compatibilityCheckTask = Task { [weak self] in
@@ -1321,7 +1424,7 @@ final class AppModel {
             guard !Task.isCancelled else { return }
 
             // 추가 안전망: AVFoundation 자체가 비디오 트랙을 디코딩 불가(isDecodable == false, 예: hev1/특수 프로파일)로
-            // 판정한 경우에도 호환 프록시로 자동 전환해 검은 화면(소리만 재생)을 방지합니다.
+            // 판정한 경우에도 리얼 코덱(libmpv) 또는 호환 프록시로 자동 전환해 검은 화면(소리만 재생)을 방지합니다.
             let asset = AVURLAsset(url: url)
             if let videoTrack = try? await asset.loadTracks(withMediaType: .video).first {
                 let decodable = (try? await videoTrack.load(.isDecodable)) ?? true
@@ -1353,7 +1456,12 @@ final class AppModel {
             if self.duration <= 0 && assessment.info.duration > 0 {
                 self.duration = assessment.info.duration
             }
-            if assessment.needsCompatibilityProxy {
+            if assessment.needsCompatibilityProxy && !self.isUsingMPVEngine {
+                // 1순위: libmpv 리얼 코덱 (재인코딩 없이 원본 화질 + VideoToolbox 하드웨어 디코딩)
+                if MPVLibrary.isAvailable && self.activateMPVEngine(for: url, using: assessment) {
+                    return
+                }
+                // 2순위 폴백: 고화질 FFmpeg VideoToolbox 호환 스트림
                 self.activateCompatibilityStream(for: url, using: assessment)
             }
         }
@@ -1402,8 +1510,13 @@ final class AppModel {
         if mediaURL?.standardizedFileURL != url.standardizedFileURL {
             loadVideo(url.standardizedFileURL, remember: true)
         }
-        guard mediaURL?.standardizedFileURL == url.standardizedFileURL,
-              player.currentItem != nil else { return }
+        guard mediaURL?.standardizedFileURL == url.standardizedFileURL else { return }
+        if isUsingMPVEngine {
+            mpvEngine?.play()
+            isPlaying = true
+            return
+        }
+        guard player.currentItem != nil else { return }
         player.play()
         isPlaying = true
     }
@@ -1441,6 +1554,15 @@ final class AppModel {
             multiView.seekAll(by: seconds)
             return
         }
+        if isUsingMPVEngine {
+            var target = max(0, currentTime + seconds)
+            if duration.isFinite, duration > 0 {
+                target = min(target, duration)
+            }
+            currentTime = target
+            mpvEngine?.seek(to: target, exact: exact)
+            return
+        }
         guard player.currentItem != nil else { return }
         let current = player.currentTime().seconds
         guard current.isFinite else { return }
@@ -1460,6 +1582,13 @@ final class AppModel {
 
     /// 타임라인 스크러버에서 지정한 지점으로 바로 이동합니다.
     func seekVideo(to seconds: TimeInterval, exact: Bool = false) {
+        if isUsingMPVEngine {
+            var target = max(0, seconds)
+            if duration.isFinite, duration > 0 { target = min(target, duration) }
+            currentTime = target
+            mpvEngine?.seek(to: target, exact: exact)
+            return
+        }
         guard player.currentItem != nil else { return }
         let total = player.currentItem?.duration.seconds ?? 0
         var target = max(0, seconds)
@@ -1478,6 +1607,11 @@ final class AppModel {
             multiView.togglePlayPauseAll()
             return
         }
+        if isUsingMPVEngine {
+            mpvEngine?.togglePlayback()
+            isPlaying.toggle()
+            return
+        }
         guard player.currentItem != nil else { return }
         if player.timeControlStatus == .playing {
             player.pause()
@@ -1485,6 +1619,12 @@ final class AppModel {
             player.play()
         }
         isPlaying = player.timeControlStatus == .playing
+    }
+
+    func pausePlayback() {
+        player.pause()
+        mpvEngine?.pause()
+        isPlaying = false
     }
 
     func adjustVolume(by amount: Double) {
@@ -2453,7 +2593,7 @@ final class AppModel {
         let interval = CMTime(seconds: 0.2, preferredTimescale: 600)
         timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             MainActor.assumeIsolated {
-                guard let self, !self.playerWindowClosed else { return }
+                guard let self, !self.playerWindowClosed, !self.isUsingMPVEngine else { return }
                 let seconds = time.seconds.isFinite ? time.seconds : 0
                 if self.currentTime != seconds { self.currentTime = seconds }
                 let playing = self.player.timeControlStatus == .playing
@@ -2475,11 +2615,11 @@ final class AppModel {
             guard now - lastPositionSaveWallTime >= 10 else { return }
         }
         lastPositionSaveWallTime = now
-        let time = player.currentTime().seconds
+        let time = isUsingMPVEngine ? currentTime : player.currentTime().seconds
         guard time.isFinite, time > 1 else { return }
         let key = positionKey(for: url)
-        let duration = player.currentItem?.duration.seconds ?? 0
-        if duration.isFinite, duration > 0, time > duration - 5 {
+        let totalDuration = isUsingMPVEngine ? duration : (player.currentItem?.duration.seconds ?? duration)
+        if totalDuration.isFinite, totalDuration > 0, time > totalDuration - 5 {
             UserDefaults.standard.removeObject(forKey: key)   // 거의 끝까지 봤으면 다음엔 처음부터
         } else {
             UserDefaults.standard.set(time, forKey: key)
@@ -2535,24 +2675,52 @@ final class AppModel {
         mediaURL = standardizedURL
         if timeObserver == nil { setupPlayerObserver() }
 
-        let item = AVPlayerItem(url: standardizedURL)
-        item.audioTimePitchAlgorithm = .spectral
-        player.defaultRate = Float(playbackRate)
-        videoOutput = nil
-        player.replaceCurrentItem(with: item)
-        configureVideoOutput()
-        applyVideoAppearance()
-        scheduleCompatibilityInspection(for: standardizedURL)
-
+        // 이전 재생 위치가 있으면 그 시점부터 이어봅니다.
+        var initialTime: TimeInterval = 0
+        if rememberPlaybackPosition,
+           let saved = UserDefaults.standard.object(forKey: positionKey(for: standardizedURL)) as? Double,
+           saved > 1 {
+            initialTime = saved
+        }
         duration = 0
-        // 이미 생성된 item.asset을 재사용해 외장 디스크 중복 헤더 읽기를 피합니다.
-        let asset = item.asset
-        durationLoadTask = Task { [weak self] in
-            guard let loaded = try? await asset.load(.duration) else { return }
-            let seconds = loaded.seconds
-            guard seconds.isFinite, seconds > 0 else { return }
-            guard let self, !Task.isCancelled, self.player.currentItem === item, !self.playerWindowClosed else { return }
-            self.duration = seconds
+        isPlaying = false
+
+        if alwaysUseMPVEngine && MPVLibrary.isAvailable && activateMPVEngine(
+            for: standardizedURL,
+            using: nil,
+            explicitStartTime: initialTime,
+            explicitAutoPlay: false
+        ) {
+            // 모든 영상에 libmpv 리얼 코덱 기본 사용 모드
+        } else {
+            if isUsingMPVEngine {
+                deactivateMPVEngine(shutdown: false)
+            }
+            let item = AVPlayerItem(url: standardizedURL)
+            item.audioTimePitchAlgorithm = .spectral
+            player.defaultRate = Float(playbackRate)
+            videoOutput = nil
+            player.replaceCurrentItem(with: item)
+            configureVideoOutput()
+            applyVideoAppearance()
+            if initialTime > 1 {
+                player.seek(
+                    to: CMTime(seconds: initialTime, preferredTimescale: 600),
+                    toleranceBefore: .zero,
+                    toleranceAfter: CMTime(seconds: 0.5, preferredTimescale: 600)
+                )
+            }
+            scheduleCompatibilityInspection(for: standardizedURL)
+
+            // 이미 생성된 item.asset을 재사용해 외장 디스크 중복 헤더 읽기를 피합니다.
+            let asset = item.asset
+            durationLoadTask = Task { [weak self] in
+                guard let loaded = try? await asset.load(.duration) else { return }
+                let seconds = loaded.seconds
+                guard seconds.isFinite, seconds > 0 else { return }
+                guard let self, !Task.isCancelled, self.player.currentItem === item, !self.playerWindowClosed else { return }
+                self.duration = seconds
+            }
         }
 
         recognizedScreenText = nil
@@ -2573,18 +2741,6 @@ final class AppModel {
         activeTranslationSubtitle = nil
         suppressDerivedRebuilds = false
 
-        // 이전 재생 위치가 있으면 그 시점부터 이어봅니다.
-        var initialTime: TimeInterval = 0
-        if rememberPlaybackPosition,
-           let saved = UserDefaults.standard.object(forKey: positionKey(for: standardizedURL)) as? Double,
-           saved > 1 {
-            player.seek(
-                to: CMTime(seconds: saved, preferredTimescale: 600),
-                toleranceBefore: .zero,
-                toleranceAfter: CMTime(seconds: 0.5, preferredTimescale: 600)
-            )
-            initialTime = saved
-        }
         currentTime = initialTime
         processingChunkDuration = ProcessingOptions.defaultChunkDuration
         resultDirectoryURL = MediaSidecarStore.directoryURL(for: standardizedURL)

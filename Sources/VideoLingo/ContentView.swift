@@ -956,7 +956,13 @@ private struct PlayerPane: View {
                 Divider()
             }
 
-            PlayerVideoSurface(player: model.player)
+            Group {
+                if model.isUsingMPVEngine, let mpv = model.mpvEngine {
+                    MPVPlayerSurface(engine: mpv)
+                } else {
+                    PlayerVideoSurface(player: model.player)
+                }
+            }
                 .background(Color.black)
                 .overlay(alignment: .top) {
                     PlayerScreenTextOverlay()
@@ -987,7 +993,22 @@ private struct PlayerPane: View {
                     } else if model.mediaURL != nil {
                         let showTopButtons = isHoveringVideo || showVideoAppearance || showSubtitleAppearance
                         HStack(spacing: 8) {
-                            if model.isUsingCompatibilityStream {
+                            if model.isUsingMPVEngine {
+                                Button {
+                                    withAnimation(.snappy) {
+                                        model.setMPVEngineEnabled(false)
+                                    }
+                                } label: {
+                                    Label("리얼 코덱 (mpv)", systemImage: "cpu.fill")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.cyan)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(.regularMaterial, in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .help("libmpv 원본 화질 · VideoToolbox 하드웨어 디코딩 활성 (재인코딩 없음 · 클릭하여 기본 플레이어로 전환)")
+                            } else if model.isUsingCompatibilityStream {
                                 Button {
                                     withAnimation(.snappy) {
                                         model.setCompatibilityStreamEnabled(false)
@@ -1166,6 +1187,18 @@ private struct PlayerPane: View {
                         Label("자막 위치 (\(theme.subtitleVerticalZone == .top ? "상단" : "하단"))", systemImage: theme.subtitleVerticalZone.symbol)
                     }
                     .disabled(!model.subtitlesEnabled)
+                    Divider()
+                    Button {
+                        model.setMPVEngineEnabled(!model.isUsingMPVEngine)
+                    } label: {
+                        Label(
+                            !MPVLibrary.isAvailable
+                                ? "리얼 코덱 재생 (mpv 필요: brew install mpv)"
+                                : (model.isUsingMPVEngine ? "리얼 코덱 (mpv) 끄기 · 기본 플레이어로" : "리얼 코덱 (mpv) 원본 화질 재생"),
+                            systemImage: "cpu.fill"
+                        )
+                    }
+                    .disabled(model.mediaURL == nil || !MPVLibrary.isAvailable)
                     Button {
                         model.setCompatibilityStreamEnabled(!model.isUsingCompatibilityStream)
                     } label: {
@@ -1230,24 +1263,28 @@ private struct PlayerPane: View {
     }
 
     private func seekWithSwipe(by seconds: TimeInterval) {
-        guard let item = model.player.currentItem else { return }
-        let current = model.player.currentTime().seconds
-        guard current.isFinite else { return }
+        let current: TimeInterval
+        let totalDuration: TimeInterval
+        if model.isUsingMPVEngine {
+            current = model.currentTime
+            totalDuration = model.duration
+        } else {
+            guard let item = model.player.currentItem else { return }
+            let sec = model.player.currentTime().seconds
+            guard sec.isFinite else { return }
+            current = sec
+            totalDuration = item.duration.seconds
+        }
 
         let start = swipeSeekStart ?? current
         let previousTarget = swipeSeekTarget ?? current
         var target = max(0, previousTarget + seconds)
-        let duration = item.duration.seconds
-        if duration.isFinite, duration > 0 {
-            target = min(target, duration)
+        if totalDuration.isFinite, totalDuration > 0 {
+            target = min(target, totalDuration)
         }
         swipeSeekStart = start
         swipeSeekTarget = target
-        model.player.seek(
-            to: CMTime(seconds: target, preferredTimescale: 600),
-            toleranceBefore: CMTime(seconds: 0.1, preferredTimescale: 600),
-            toleranceAfter: CMTime(seconds: 0.1, preferredTimescale: 600)
-        )
+        model.seekVideo(to: target, exact: false)
 
         let feedbackID = UUID()
         swipeFeedbackID = feedbackID
@@ -1512,7 +1549,7 @@ private struct DemosaicSheet: View {
     }
 
     private var currentTimestampLabel: String {
-        let sec = max(0, model.player.currentTime().seconds)
+        let sec = max(0, model.isUsingMPVEngine ? model.currentTime : model.player.currentTime().seconds)
         guard sec.isFinite else { return "00:00" }
         let total = Int(sec.rounded(.down))
         return String(format: "%02d:%02d", total / 60, total % 60)
@@ -3492,7 +3529,7 @@ private struct TranscriptInspector: View {
         HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
                 Button {
-                    model.player.seek(to: CMTime(seconds: item.startTime, preferredTimescale: 600))
+                    model.seekVideo(to: item.startTime, exact: true)
                 } label: {
                     Text("\(time(item.startTime))–\(time(item.endTime))")
                         .font(.caption.monospacedDigit())
@@ -3565,14 +3602,14 @@ private struct TranscriptInspector: View {
             }
 
             Button("이동") {
-                model.player.seek(to: CMTime(seconds: item.startTime, preferredTimescale: 600))
+                model.seekVideo(to: item.startTime, exact: true)
             }
             .buttonStyle(.borderless)
         }
         .padding(.vertical, 4)
         .contextMenu {
             Button("이 문장으로 이동", systemImage: "arrow.right.circle") {
-                model.player.seek(to: CMTime(seconds: item.startTime, preferredTimescale: 600))
+                model.seekVideo(to: item.startTime, exact: true)
             }
             Button("원문·번역 복사", systemImage: "doc.on.doc") {
                 copySentence(item)
@@ -3657,14 +3694,14 @@ private struct TranscriptInspector: View {
             .help("이 문장 번역 재생성")
             .disabled(!model.canRegenerateSegment)
             Button("이동") {
-                model.player.seek(to: CMTime(seconds: segment.startTime, preferredTimescale: 600))
+                model.seekVideo(to: segment.startTime, exact: true)
             }
             .buttonStyle(.borderless)
         }
         .padding(.vertical, 5)
         .contextMenu {
             Button("이 구간으로 이동", systemImage: "arrow.right.circle") {
-                model.player.seek(to: CMTime(seconds: segment.startTime, preferredTimescale: 600))
+                model.seekVideo(to: segment.startTime, exact: true)
             }
             Divider()
             Button("이 구간 STT 재추출", systemImage: "waveform.badge.magnifyingglass") {
@@ -3948,6 +3985,20 @@ private struct GeneralSettingsView: View {
                 Toggle("앱 시작 시 무음", isOn: $model.startMuted)
                 Toggle("마지막 영상 자동 복원", isOn: $model.autoloadLastVideoPreference)
                 Toggle("이전 재생 위치 기억", isOn: $model.rememberPlaybackPosition)
+                Toggle("모든 영상에 리얼 코덱(mpv) 기본 사용", isOn: $model.alwaysUseMPVEngine)
+                    .disabled(!MPVLibrary.isAvailable)
+                    .help(
+                        MPVLibrary.isAvailable
+                            ? "모든 영상을 libmpv 원본 화질 + VideoToolbox 하드웨어 디코딩으로 재생합니다."
+                            : "libmpv를 찾을 수 없습니다 (brew install mpv)."
+                    )
+                Text(
+                    MPVLibrary.isAvailable
+                        ? "hev1 10-bit HEVC · MKV · VP9 · AV1 등 비호환 영상은 이 설정과 무관하게 자동으로 libmpv 원본 화질로 재생됩니다."
+                        : "libmpv가 설치되지 않아 비호환 영상은 FFmpeg 고화질 호환 스트림으로 재생됩니다."
+                )
+                .font(.caption2)
+                .foregroundStyle(.secondary)
                 Toggle("앱 재시작 후 대량 번역 자동 재개", isOn: $batchProcessor.automaticallyResumeOnLaunch)
                     .help("실행 중이던 파일만 저장된 STT·번역 지점부터 자동으로 계속합니다")
                 Picker("방향키 음량 조절 폭", selection: $model.volumeAdjustmentStep) {
