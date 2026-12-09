@@ -48,6 +48,22 @@ final class VideoEditorModel {
     var exportStatusMessage = ""
     var lastExportedURL: URL?
 
+    // AI 자동 편집 상태 (Phase 1 + Phase 2)
+    var aiEditPreference = AIEditLLMPreference.load() {
+        didSet { aiEditPreference.save() }
+    }
+    var aiSilenceThresholdDB: Double = -35
+    var aiMinSilenceDuration: TimeInterval = 0.7
+    var aiSummaryTargetSeconds: TimeInterval = 60
+    var aiIncludeHookIntro: Bool = true
+    var aiPromptText: String = ""
+    var isRunningAIEdit = false
+    var aiEditStatusMessage = ""
+    var aiEditErrorMessage: String?
+    var pendingAIPlan: AIEditPlan?
+    var lastSignalProfile: VideoEditSignalProfile?
+    @ObservationIgnored private var aiEditTask: Task<Void, Never>?
+
     // Undo / Redo
     private(set) var canUndo = false
     private(set) var canRedo = false
@@ -104,6 +120,13 @@ final class VideoEditorModel {
             return
         }
         primarySourceURL = mediaURL
+        aiEditTask?.cancel()
+        aiEditTask = nil
+        isRunningAIEdit = false
+        aiEditStatusMessage = ""
+        aiEditErrorMessage = nil
+        pendingAIPlan = nil
+        lastSignalProfile = nil
         undoStack.removeAll()
         redoStack.removeAll()
         updateUndoFlags()
@@ -275,6 +298,8 @@ final class VideoEditorModel {
         saveTask?.cancel()
         exportTask?.cancel()
         cueTranslationTask?.cancel()
+        aiEditTask?.cancel()
+        aiEditTask = nil
         for task in thumbnailTasks.values { task.cancel() }
         thumbnailTasks.removeAll()
         thumbnailKeys.removeAll()
@@ -1265,6 +1290,322 @@ final class VideoEditorModel {
                     try? data.write(to: fileURL, options: .atomic)
                 }
             }.value
+        }
+    }
+
+    // MARK: - LLM 기반 AI 자동 편집 (Phase 1 · Phase 2)
+
+    /// 원클릭 AI 자동 편집 레시피를 실행해 적용 전 미리보기 계획(`pendingAIPlan`)을 생성합니다.
+    func runAIEditRecipe(_ recipe: AIEditRecipe, appModel: AppModel) {
+        guard !isRunningAIEdit else { return }
+        guard let sourceURL = project.clips.first?.sourceURL ?? primarySourceURL else {
+            aiEditErrorMessage = "먼저 편집할 영상을 열어주세요."
+            return
+        }
+
+        // 대본이 필수인 레시피는 자막 존재 여부를 사전에 안내합니다.
+        let hasSubtitles = project.totalCueCount > 0
+        if recipe != .removeSilences && !hasSubtitles {
+            aiEditErrorMessage = "'\(recipe.title)'에는 자막 대본이 필요합니다. 번역 모드에서 STT를 실행하거나 SRT/VTT 자막을 불러온 뒤 시도해주세요."
+            return
+        }
+
+        aiEditTask?.cancel()
+        isRunningAIEdit = true
+        aiEditErrorMessage = nil
+        aiEditStatusMessage = "\(recipe.title) 준비 중…"
+        let snapshotProject = project
+        let noiseDB = aiSilenceThresholdDB
+        let minSilence = aiMinSilenceDuration
+        let targetDuration = aiSummaryTargetSeconds
+        let preference = aiEditPreference
+
+        aiEditTask = Task { [weak self] in
+            do {
+                let statusUpdater: @Sendable (String) -> Void = { [weak self] msg in
+                    Task { @MainActor [weak self] in
+                        self?.aiEditStatusMessage = msg
+                    }
+                }
+
+                // 1) 로컬 무음 자동 컷: LLM 없이 FFmpeg 분석만으로 즉시 결정론적 계획 생성
+                if recipe == .removeSilences {
+                    let profile = try await VideoEditSignalAnalyzer.shared.analyze(
+                        url: sourceURL,
+                        duration: max(1, snapshotProject.clips.first?.sourceDuration ?? snapshotProject.totalDuration),
+                        noiseDB: noiseDB,
+                        minSilenceDuration: minSilence,
+                        includeFaceFraming: false,
+                        onStatus: statusUpdater
+                    )
+                    try Task.checkCancellation()
+                    let plan = AIEditPlanBuilder.buildSilenceRemovalPlan(
+                        project: snapshotProject,
+                        silences: profile.silences,
+                        minSilenceDuration: minSilence
+                    )
+                    guard let self else { return }
+                    self.lastSignalProfile = profile
+                    self.pendingAIPlan = plan
+                    self.isRunningAIEdit = false
+                    self.aiEditStatusMessage = ""
+                    return
+                }
+
+                // 2) LLM 기반 레시피: 먼저 연결 가능한 LLM 확보
+                await MainActor.run { self?.aiEditStatusMessage = "AI 편집 LLM 연결 확인 중…" }
+                let resolvedLLM = try await AIEditPlannerService.resolveLLM(preference: preference, appModel: appModel)
+                try Task.checkCancellation()
+
+                // 오디오 무음 + (숏폼이면) Apple Vision 화자 얼굴 분석
+                var profile = await MainActor.run { self?.lastSignalProfile }
+                let needsFaceFraming = (recipe == .shortFormHighlights)
+                if profile == nil || (needsFaceFraming && profile?.detectedFaceFocusX == nil) {
+                    profile = try? await VideoEditSignalAnalyzer.shared.analyze(
+                        url: sourceURL,
+                        duration: max(1, snapshotProject.clips.first?.sourceDuration ?? snapshotProject.totalDuration),
+                        noiseDB: noiseDB,
+                        minSilenceDuration: 0.7,
+                        includeFaceFraming: needsFaceFraming,
+                        onStatus: statusUpdater
+                    )
+                }
+                try Task.checkCancellation()
+
+                await MainActor.run {
+                    self?.lastSignalProfile = profile
+                    self?.aiEditStatusMessage = "\(resolvedLLM.displayLabel)로 편집 계획을 생성하는 중…"
+                }
+
+                let plan = try await AIEditPlannerService.shared.generatePlan(
+                    project: snapshotProject,
+                    signals: profile,
+                    recipe: recipe,
+                    userInstruction: "",
+                    targetDurationSeconds: recipe == .summaryRoughCut ? targetDuration : nil,
+                    llm: resolvedLLM
+                )
+                try Task.checkCancellation()
+
+                guard let self else { return }
+                self.pendingAIPlan = plan
+                self.isRunningAIEdit = false
+                self.aiEditStatusMessage = ""
+            } catch is CancellationError {
+                guard let self else { return }
+                self.isRunningAIEdit = false
+                self.aiEditStatusMessage = ""
+            } catch {
+                guard let self else { return }
+                self.isRunningAIEdit = false
+                self.aiEditStatusMessage = ""
+                self.aiEditErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    /// 자연어 프롬프트로 AI 편집 계획을 생성합니다 (Descript Underlord 스타일).
+    func runCustomAIEditPrompt(_ instruction: String, appModel: AppModel) {
+        let trimmed = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isRunningAIEdit else { return }
+        guard let sourceURL = project.clips.first?.sourceURL ?? primarySourceURL else {
+            aiEditErrorMessage = "먼저 편집할 영상을 열어주세요."
+            return
+        }
+
+        aiEditTask?.cancel()
+        isRunningAIEdit = true
+        aiEditErrorMessage = nil
+        aiEditStatusMessage = "AI 편집 LLM 연결 확인 중…"
+
+        let snapshotProject = project
+        let noiseDB = aiSilenceThresholdDB
+        let preference = aiEditPreference
+        let mentionsShortForm = trimmed.contains("숏폼") || trimmed.contains("쇼츠") || trimmed.contains("9:16") || trimmed.contains("세로")
+
+        aiEditTask = Task { [weak self] in
+            do {
+                let statusUpdater: @Sendable (String) -> Void = { [weak self] msg in
+                    Task { @MainActor [weak self] in
+                        self?.aiEditStatusMessage = msg
+                    }
+                }
+                let resolvedLLM = try await AIEditPlannerService.resolveLLM(preference: preference, appModel: appModel)
+                try Task.checkCancellation()
+
+                var profile = await MainActor.run { self?.lastSignalProfile }
+                if profile == nil || (mentionsShortForm && profile?.detectedFaceFocusX == nil) {
+                    profile = try? await VideoEditSignalAnalyzer.shared.analyze(
+                        url: sourceURL,
+                        duration: max(1, snapshotProject.clips.first?.sourceDuration ?? snapshotProject.totalDuration),
+                        noiseDB: noiseDB,
+                        minSilenceDuration: 0.7,
+                        includeFaceFraming: mentionsShortForm,
+                        onStatus: statusUpdater
+                    )
+                }
+                try Task.checkCancellation()
+
+                await MainActor.run {
+                    self?.lastSignalProfile = profile
+                    self?.aiEditStatusMessage = "\(resolvedLLM.displayLabel)로 편집 계획을 생성하는 중…"
+                }
+
+                let plan = try await AIEditPlannerService.shared.generatePlan(
+                    project: snapshotProject,
+                    signals: profile,
+                    recipe: nil,
+                    userInstruction: trimmed,
+                    targetDurationSeconds: nil,
+                    llm: resolvedLLM
+                )
+                try Task.checkCancellation()
+
+                guard let self else { return }
+                self.pendingAIPlan = plan
+                self.isRunningAIEdit = false
+                self.aiEditStatusMessage = ""
+            } catch is CancellationError {
+                guard let self else { return }
+                self.isRunningAIEdit = false
+                self.aiEditStatusMessage = ""
+            } catch {
+                guard let self else { return }
+                self.isRunningAIEdit = false
+                self.aiEditStatusMessage = ""
+                self.aiEditErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    func cancelAIEdit() {
+        aiEditTask?.cancel()
+        aiEditTask = nil
+        isRunningAIEdit = false
+        aiEditStatusMessage = ""
+    }
+
+    func toggleAIOperation(id: UUID) {
+        guard var plan = pendingAIPlan,
+              let idx = plan.operations.firstIndex(where: { $0.id == id }) else { return }
+        plan.operations[idx].isEnabled.toggle()
+        pendingAIPlan = plan
+    }
+
+    func setAllAIOperationsEnabled(_ enabled: Bool) {
+        guard var plan = pendingAIPlan else { return }
+        for idx in plan.operations.indices {
+            plan.operations[idx].isEnabled = enabled
+        }
+        pendingAIPlan = plan
+    }
+
+    func estimatedPendingPlanDuration() -> TimeInterval {
+        guard let plan = pendingAIPlan else { return project.totalDuration }
+        return AIEditPlanExecutor.estimateResultDuration(for: plan, on: project)
+    }
+
+    /// 검토 완료된 AI 편집 계획을 단일 Undo 트랜잭션으로 타임라인에 적용합니다.
+    func applyPendingAIPlan() {
+        guard let plan = pendingAIPlan else { return }
+        let result = AIEditPlanExecutor.apply(plan, to: project, rippleSubtitles: rippleSubtitles)
+        guard result.appliedCount > 0 else {
+            aiEditErrorMessage = "적용할 활성 편집 항목이 없습니다."
+            return
+        }
+        let needsRebuild = needsPreviewRebuild(from: project, to: result.project)
+        commitProject(result.project, rebuildComposition: needsRebuild, targetTime: 0)
+        selectedClipID = project.clips.first?.id
+        selectedCueID = selectedTrack?.cues.first?.id
+        pendingAIPlan = nil
+        aiEditErrorMessage = nil
+        statusMessage = "AI 편집 적용 완료 (\(result.appliedCount)건 · ⌘Z로 즉시 되돌리기 가능)"
+    }
+
+    func discardPendingAIPlan() {
+        pendingAIPlan = nil
+        aiEditErrorMessage = nil
+    }
+
+    /// 제안된 숏폼 하이라이트 후보 중 하나를 선택해 Apple Vision 얼굴 프레이밍 후 타임라인에 즉시 적용합니다.
+    func applyHighlightCandidate(
+        _ candidate: AIHighlightCandidate,
+        aspectPreset: VideoEditAspectPreset = .shortForm9x16
+    ) {
+        guard !isRunningAIEdit else { return }
+        let includeHook = aiIncludeHookIntro
+        let sourceURL = project.clips.first?.sourceURL ?? primarySourceURL
+        let snapshotProject = project
+
+        aiEditTask?.cancel()
+        isRunningAIEdit = true
+        aiEditErrorMessage = nil
+        aiEditStatusMessage = aspectPreset == .shortForm9x16
+            ? "하이라이트 구간 화자 얼굴 자동 프레이밍 분석 중…"
+            : "하이라이트 구간을 타임라인에 적용하는 중…"
+
+        aiEditTask = Task { [weak self] in
+            var faceFocusX: Double? = nil
+            if aspectPreset == .shortForm9x16, let sourceURL {
+                faceFocusX = await VideoEditSignalAnalyzer.shared.detectFaceFocusX(
+                    url: sourceURL,
+                    range: candidate.start...max(candidate.start + 0.5, candidate.end)
+                )
+            }
+            guard !Task.isCancelled, let self else { return }
+            let plan = AIEditPlanBuilder.buildHighlightPlan(
+                candidate: candidate,
+                aspectPreset: aspectPreset,
+                faceFocusX: faceFocusX ?? self.lastSignalProfile?.detectedFaceFocusX,
+                includeHookIntro: includeHook
+            )
+            let result = AIEditPlanExecutor.apply(plan, to: snapshotProject, rippleSubtitles: self.rippleSubtitles)
+            self.isRunningAIEdit = false
+            self.aiEditStatusMessage = ""
+            guard result.appliedCount > 0 else { return }
+            let needsRebuild = self.needsPreviewRebuild(from: self.project, to: result.project)
+            self.commitProject(result.project, rebuildComposition: needsRebuild, targetTime: 0)
+            self.selectedClipID = self.project.clips.first?.id
+            self.selectedCueID = self.selectedTrack?.cues.first?.id
+            self.statusMessage = "하이라이트 '\(candidate.title)' 적용 완료 (⌘Z로 복원 가능)"
+        }
+    }
+
+    /// Diff 카드나 하이라이트 후보 클릭 시 해당 시점으로 즉시 이동해 프리뷰 재생합니다.
+    func previewTimeRange(start: TimeInterval) {
+        seek(to: start)
+        play()
+    }
+
+    /// Apple Vision으로 현재 타임라인 영상의 대표 화자 얼굴을 찾아 `cropFocusX`에 즉시 적용합니다.
+    func autoFrameFaceForCurrentProject() {
+        guard !isRunningAIEdit, let sourceURL = project.clips.first?.sourceURL ?? primarySourceURL else { return }
+        aiEditTask?.cancel()
+        isRunningAIEdit = true
+        aiEditErrorMessage = nil
+        aiEditStatusMessage = "Apple Vision으로 화자 얼굴 중심을 감지하는 중…"
+        let rangeEnd = max(1, project.clips.first?.sourceEnd ?? project.totalDuration)
+        let rangeStart = min(rangeEnd - 0.5, project.clips.first?.sourceStart ?? 0)
+
+        aiEditTask = Task { [weak self] in
+            let focusX = await VideoEditSignalAnalyzer.shared.detectFaceFocusX(
+                url: sourceURL,
+                range: max(0, rangeStart)...rangeEnd
+            )
+            guard !Task.isCancelled, let self else { return }
+            self.isRunningAIEdit = false
+            self.aiEditStatusMessage = ""
+            guard let focusX else {
+                self.aiEditErrorMessage = "영상에서 얼굴을 감지하지 못해 중앙(50%) 프레이밍을 유지합니다."
+                return
+            }
+            self.mutateProject(rebuildComposition: true) { proj in
+                if proj.aspectPreset == .original {
+                    proj.aspectPreset = .shortForm9x16
+                }
+                proj.cropFocusX = focusX
+            }
+            self.statusMessage = String(format: "화자 얼굴 중심(%.0f%%)으로 자동 프레이밍했습니다.", focusX * 100)
         }
     }
 
