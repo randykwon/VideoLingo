@@ -29,6 +29,25 @@ final class VideoEditorModel {
     @ObservationIgnored private var thumbnailKeys: [UUID: String] = [:]
     @ObservationIgnored private var thumbnailTasks: [UUID: Task<Void, Never>] = [:]
 
+    /// 기능 #2: 타임라인 클립 오디오 파형 피크 캐시 (clip.id -> [0...1] Float 배열).
+    private(set) var clipWaveforms: [UUID: [Float]] = [:]
+    @ObservationIgnored private var waveformKeys: [UUID: String] = [:]
+    @ObservationIgnored private var waveformTasks: [UUID: Task<Void, Never>] = [:]
+
+    /// 기능 #1: AI 다국어 더빙 합성 상태.
+    var isSynthesizingDubbing = false
+    var dubbingProgress: Double = 0
+    var dubbingStatusMessage = ""
+    var availableDubbingVoices: [SystemDubbingVoice] = []
+    var selectedDubbingVoice: String = ""
+    @ObservationIgnored private var dubbingTask: Task<Void, Never>?
+
+    /// 기능 #3: Apple Vision 프라이버시 블러/모자이크 추적 상태.
+    var isTrackingPrivacy = false
+    var privacyProgress: Double = 0
+    var privacyStatusMessage = ""
+    @ObservationIgnored private var privacyTask: Task<Void, Never>?
+
     // 인라인 AI 자막 번역 상태
     var isTranslatingCue = false
     var pendingAppleCueTranslation: PendingAppleCueTranslation?
@@ -131,6 +150,10 @@ final class VideoEditorModel {
 
     var activeCuesAtPlayhead: [(track: EditableSubtitleTrack, cue: EditableSubtitleCue)] {
         EditTimelineEngine.activeCues(in: project.subtitleTracks, at: currentTime)
+    }
+
+    var activePrivacyBoxesAtPlayhead: [TimedPrivacyBox] {
+        EditTimelineEngine.activePrivacyBoxes(in: project.privacyBlur, at: currentTime)
     }
 
     // MARK: - 프로젝트 로드 / 연동
@@ -352,10 +375,18 @@ final class VideoEditorModel {
         cueTranslationTask?.cancel()
         aiEditTask?.cancel()
         aiEditTask = nil
+        dubbingTask?.cancel()
+        dubbingTask = nil
+        privacyTask?.cancel()
+        privacyTask = nil
         for task in thumbnailTasks.values { task.cancel() }
         thumbnailTasks.removeAll()
         thumbnailKeys.removeAll()
         clipThumbnails.removeAll()
+        for task in waveformTasks.values { task.cancel() }
+        waveformTasks.removeAll()
+        waveformKeys.removeAll()
+        clipWaveforms.removeAll()
         if let timeObserver {
             player.removeTimeObserver(timeObserver)
             self.timeObserver = nil
@@ -475,6 +506,206 @@ final class VideoEditorModel {
             guard let self, !Task.isCancelled, self.thumbnailKeys[clipID] == key else { return }
             self.clipThumbnails[clipID] = cgImages.map { NSImage(cgImage: $0, size: NSSize(width: $0.width, height: $0.height)) }
         }
+    }
+
+    // MARK: - 기능 #2: 오디오 파형(Waveform) 추출 & 텍스트 기반 컷 편집
+
+    func ensureWaveform(for clip: VideoClipSegment, desiredBuckets: Int) {
+        let clamped = min(280, max(24, desiredBuckets))
+        let key = "\(clip.sourcePath)|\(Int((clip.sourceStart * 10).rounded()))|\(Int((clip.sourceEnd * 10).rounded()))|\(clamped)"
+        if waveformKeys[clip.id] == key { return }
+        waveformKeys[clip.id] = key
+        waveformTasks[clip.id]?.cancel()
+
+        let clipID = clip.id
+        waveformTasks[clipID] = Task { [weak self] in
+            let peaks = await EditorWaveformExtractor.shared.extractWaveform(for: clip, bucketCount: clamped)
+            guard let self, !Task.isCancelled, self.waveformKeys[clipID] == key else { return }
+            self.clipWaveforms[clipID] = peaks
+        }
+    }
+
+    /// Descript 스타일 텍스트 기반 컷 편집: 선택한 자막 문장에 해당하는 영상 구간을 잘라내고 뒤쪽을 자연스럽게 이어 붙입니다.
+    func cutVideoForCue(trackID: UUID, cueID: UUID) {
+        let updated = EditTimelineEngine.cutVideoForCue(
+            in: project,
+            trackID: trackID,
+            cueID: cueID,
+            rippleSubtitles: rippleSubtitles
+        )
+        guard updated.clips != project.clips else {
+            statusMessage = "이 문장 구간은 너무 짧거나 전체 영상과 같아 잘라낼 수 없습니다."
+            return
+        }
+        commitProject(updated, rebuildComposition: true)
+        selectedClipID = project.clips.first?.id
+        selectedCueID = selectedTrack?.cues.first?.id
+        statusMessage = "선택한 대사 구간의 영상을 잘라냈습니다 (⌘Z로 즉시 되돌리기)."
+    }
+
+    // MARK: - 기능 #1: AI 다국어 더빙 트랙 생성 및 관리
+
+    func loadAvailableDubbingVoices() {
+        guard availableDubbingVoices.isEmpty else { return }
+        Task { [weak self] in
+            let voices = await AIDubbingSynthesizer.shared.availableVoices()
+            guard let self else { return }
+            self.availableDubbingVoices = voices
+            if self.selectedDubbingVoice.isEmpty,
+               let lang = self.selectedTrack?.language,
+               let rec = await AIDubbingSynthesizer.shared.recommendedVoice(for: lang, voices: voices) {
+                self.selectedDubbingVoice = rec
+            }
+        }
+    }
+
+    func generateDubbingFromSelectedTrack() {
+        guard !isSynthesizingDubbing else { return }
+        guard let track = selectedTrack, !track.cues.isEmpty else {
+            errorMessage = "더빙할 자막 트랙이 비어 있습니다. 먼저 번역 자막을 생성하거나 불러오세요."
+            return
+        }
+        guard let mediaURL = primarySourceURL ?? project.clips.first?.sourceURL else {
+            errorMessage = "먼저 편집할 영상을 열어주세요."
+            return
+        }
+
+        let sidecarDir = MediaSidecarStore.existingResultsDirectoryURL(for: mediaURL)
+            ?? MediaSidecarStore.directoryURL(for: mediaURL)
+        let voice = selectedDubbingVoice.isEmpty ? nil : selectedDubbingVoice
+        let ducking = project.dubbingTrack?.originalAudioDuckingFactor ?? 0.15
+        let muteOrig = project.dubbingTrack?.muteOriginalDuringDub ?? false
+
+        dubbingTask?.cancel()
+        isSynthesizingDubbing = true
+        dubbingProgress = 0
+        dubbingStatusMessage = "AI 다국어 더빙 준비 중…"
+        errorMessage = nil
+
+        dubbingTask = Task { [weak self] in
+            do {
+                let dubTrack = try await AIDubbingSynthesizer.shared.synthesizeDubbingTrack(
+                    from: track,
+                    outputDirectory: sidecarDir,
+                    voiceName: voice,
+                    originalDuckingFactor: ducking,
+                    muteOriginalDuringDub: muteOrig
+                ) { [weak self] prog, msg in
+                    Task { @MainActor [weak self] in
+                        self?.dubbingProgress = prog
+                        self?.dubbingStatusMessage = msg
+                    }
+                }
+                guard let self, !Task.isCancelled else { return }
+                self.isSynthesizingDubbing = false
+                self.dubbingProgress = 1.0
+                self.dubbingStatusMessage = ""
+                self.mutateProject(rebuildComposition: true) { proj in
+                    proj.dubbingTrack = dubTrack
+                }
+                self.statusMessage = "\(dubTrack.name) (\(dubTrack.segments.count)문장) 생성 완료"
+            } catch is CancellationError {
+                guard let self else { return }
+                self.isSynthesizingDubbing = false
+                self.dubbingStatusMessage = ""
+            } catch {
+                guard let self else { return }
+                self.isSynthesizingDubbing = false
+                self.dubbingStatusMessage = ""
+                self.errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    func cancelDubbingSynthesis() {
+        dubbingTask?.cancel()
+        dubbingTask = nil
+        isSynthesizingDubbing = false
+        dubbingStatusMessage = ""
+    }
+
+    func removeDubbingTrack() {
+        guard project.dubbingTrack != nil else { return }
+        mutateProject(rebuildComposition: true) { proj in
+            proj.dubbingTrack = nil
+        }
+        statusMessage = "AI 더빙 트랙을 제거했습니다."
+    }
+
+    func updateDubbingTrack(_ transform: (inout AudioDubbingTrack) -> Void) {
+        guard project.dubbingTrack != nil else { return }
+        mutateProject(rebuildComposition: true) { proj in
+            if var dub = proj.dubbingTrack {
+                transform(&dub)
+                proj.dubbingTrack = dub
+            }
+        }
+    }
+
+    // MARK: - 기능 #3: Apple Vision 프라이버시 블러 / 모자이크 자동 추적
+
+    func updatePrivacyBlur(_ transform: (inout PrivacyBlurConfig) -> Void) {
+        mutateProject(rebuildComposition: !isUsingMPVEngine) { proj in
+            transform(&proj.privacyBlur)
+        }
+    }
+
+    func runPrivacyTracking() {
+        guard !isTrackingPrivacy, !project.clips.isEmpty else { return }
+        let snapshot = project
+        let blurFaces = snapshot.privacyBlur.blurFaces
+        let blurText = snapshot.privacyBlur.blurScreenText
+        let excludePrimary = snapshot.privacyBlur.excludePrimarySpeaker
+        guard blurFaces || blurText else {
+            errorMessage = "얼굴 가리기 또는 개인정보 텍스트 가리기 중 하나 이상을 선택해주세요."
+            return
+        }
+
+        privacyTask?.cancel()
+        isTrackingPrivacy = true
+        privacyProgress = 0
+        privacyStatusMessage = "Apple Vision 프라이버시 추적 시작…"
+        errorMessage = nil
+
+        privacyTask = Task { [weak self] in
+            let boxes = await VisionPrivacyTracker.shared.trackPrivacyRegions(
+                project: snapshot,
+                blurFaces: blurFaces,
+                blurScreenText: blurText,
+                excludePrimarySpeaker: excludePrimary
+            ) { [weak self] prog, msg in
+                Task { @MainActor [weak self] in
+                    self?.privacyProgress = prog
+                    self?.privacyStatusMessage = msg
+                }
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.isTrackingPrivacy = false
+            self.privacyProgress = 1.0
+            self.privacyStatusMessage = ""
+            self.mutateProject(rebuildComposition: !self.isUsingMPVEngine) { proj in
+                proj.privacyBlur.isEnabled = !boxes.isEmpty
+                proj.privacyBlur.boxes = boxes
+            }
+            self.statusMessage = boxes.isEmpty
+                ? "가릴 대상(행인 얼굴·민감 텍스트)이 감지되지 않았습니다."
+                : "프라이버시 영역 \(boxes.count)개 추적 및 마스킹 적용 완료"
+        }
+    }
+
+    func cancelPrivacyTracking() {
+        privacyTask?.cancel()
+        privacyTask = nil
+        isTrackingPrivacy = false
+        privacyStatusMessage = ""
+    }
+
+    func clearPrivacyBoxes() {
+        mutateProject(rebuildComposition: !isUsingMPVEngine) { proj in
+            proj.privacyBlur.boxes.removeAll()
+            proj.privacyBlur.isEnabled = false
+        }
+        statusMessage = "프라이버시 블러 영역을 초기화했습니다."
     }
 
     // MARK: - 선택 자막 즉시 AI 번역
@@ -1139,6 +1370,8 @@ final class VideoEditorModel {
     private func needsPreviewRebuild(from old: VideoEditProject, to new: VideoEditProject) -> Bool {
         old.clips != new.clips
             || old.bgmTrack != new.bgmTrack
+            || old.dubbingTrack != new.dubbingTrack
+            || old.privacyBlur != new.privacyBlur
             || old.colorEffect != new.colorEffect
             || old.aspectPreset != new.aspectPreset
             || abs(old.cropFocusX - new.cropFocusX) > 0.001

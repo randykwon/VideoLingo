@@ -230,6 +230,48 @@ enum VideoEditCompositionBuilder {
             }
         }
 
+        // 기능 #1: AI 다국어 더빙 오디오 트랙 삽입 + 원본 대사 자동 덕킹/음소거
+        if let dub = project.dubbingTrack,
+           !dub.isMuted,
+           dub.volume > 0.001,
+           !dub.segments.isEmpty,
+           totalDurationSec > 0.1,
+           let compDubTrack = composition.addMutableTrack(
+            withMediaType: .audio,
+            preferredTrackID: kCMPersistentTrackID_Invalid
+           ) {
+            var insertedDub = false
+            for seg in dub.segments where FileManager.default.fileExists(atPath: seg.audioPath) {
+                guard seg.timelineStart < totalDurationSec else { continue }
+                let segAsset = AVURLAsset(url: seg.audioURL)
+                guard let srcDubAudio = (try? await segAsset.loadTracks(withMediaType: .audio))?.first else { continue }
+                let assetDur = (try? await segAsset.load(.duration).seconds) ?? seg.duration
+                let safeLen = min(max(0.1, assetDur.isFinite ? assetDur : seg.duration), totalDurationSec - seg.timelineStart)
+                guard safeLen >= 0.08 else { continue }
+                let range = CMTimeRange(start: .zero, duration: CMTime(seconds: safeLen, preferredTimescale: 600))
+                let atTime = CMTime(seconds: seg.timelineStart, preferredTimescale: 600)
+                if (try? compDubTrack.insertTimeRange(range, of: srcDubAudio, at: atTime)) != nil {
+                    insertedDub = true
+                    if let origParams = audioParams, hasAnyAudio {
+                        let duckTarget: Float = dub.muteOriginalDuringDub ? 0.0 : Float(min(1.0, max(0.0, dub.originalAudioDuckingFactor)))
+                        let dStart = max(0, seg.timelineStart - 0.05)
+                        let dEnd = min(totalDurationSec, seg.timelineStart + safeLen + 0.08)
+                        if dEnd > dStart + 0.08 {
+                            origParams.setVolume(duckTarget, at: CMTime(seconds: dStart, preferredTimescale: 600))
+                            origParams.setVolume(1.0, at: CMTime(seconds: dEnd, preferredTimescale: 600))
+                        }
+                    }
+                }
+            }
+            if insertedDub {
+                let dubParams = AVMutableAudioMixInputParameters(track: compDubTrack)
+                dubParams.setVolume(Float(min(1.5, max(0, dub.volume))), at: .zero)
+                allInputParameters.append(dubParams)
+            } else {
+                composition.removeTrack(compDubTrack)
+            }
+        }
+
         var audioMix: AVAudioMix?
         if !allInputParameters.isEmpty {
             let mix = AVMutableAudioMix()
@@ -265,12 +307,14 @@ enum VideoEditCompositionBuilder {
         let hasVisibleCues = burnInSubtitles && project.subtitleTracks.contains { $0.isVisible && !$0.cues.isEmpty }
         let needsColor = project.colorEffect.isEnabled && !project.colorEffect.isIdentity
         let needsCropOrScale = project.aspectPreset != .original || project.resolutionPreset != .original
-        guard hasVisibleCues || needsColor || needsCropOrScale else { return nil }
+        let needsPrivacyBlur = project.privacyBlur.isEnabled && !project.privacyBlur.boxes.isEmpty
+        guard hasVisibleCues || needsColor || needsCropOrScale || needsPrivacyBlur else { return nil }
 
         let sourceSize = built.sourceSize
         let crop = built.cropGeometry
         let outputSize = built.outputRenderSize
         let color = project.colorEffect
+        let privacyBlur = project.privacyBlur
         let compositor = hasVisibleCues
             ? SubtitleBurnInCompositor(tracks: project.subtitleTracks, renderSize: outputSize)
             : nil
@@ -320,6 +364,39 @@ enum VideoEditCompositionBuilder {
                     ])
                 }
                 image = graded.cropped(to: extent)
+            }
+
+            // 기능 #3: Apple Vision 프라이버시 블러 / 모자이크 프레임 합성
+            if needsPrivacyBlur {
+                let activeBoxes = EditTimelineEngine.activePrivacyBoxes(in: privacyBlur, at: request.compositionTime.seconds)
+                if !activeBoxes.isEmpty {
+                    let fullExtent = image.extent
+                    let blurredBase: CIImage = {
+                        switch privacyBlur.style {
+                        case .mosaic:
+                            let pixelScale = max(8.0, min(42.0, Double(min(fullExtent.width, fullExtent.height)) * 0.028 * privacyBlur.intensity))
+                            return image.clampedToExtent()
+                                .applyingFilter("CIPixellate", parameters: [kCIInputScaleKey: pixelScale])
+                                .cropped(to: fullExtent)
+                        case .gaussianBlur:
+                            let radius = max(6.0, min(36.0, 28.0 * privacyBlur.intensity))
+                            return image.clampedToExtent()
+                                .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius])
+                                .cropped(to: fullExtent)
+                        }
+                    }()
+                    for box in activeBoxes {
+                        let r = box.rect
+                        let px = fullExtent.minX + CGFloat(r.x) * fullExtent.width
+                        let pw = CGFloat(r.width) * fullExtent.width
+                        let ph = CGFloat(r.height) * fullExtent.height
+                        // 좌상단 정규화 Y -> CoreImage 좌하단 Y
+                        let py = fullExtent.minY + (1.0 - CGFloat(r.y + r.height)) * fullExtent.height
+                        let region = CGRect(x: px, y: py, width: pw, height: ph).intersection(fullExtent)
+                        guard region.width >= 2, region.height >= 2 else { continue }
+                        image = blurredBase.cropped(to: region).composited(over: image)
+                    }
+                }
             }
 
             if let compositor, let overlay = compositor.overlayImage(at: request.compositionTime.seconds) {
@@ -564,6 +641,7 @@ actor VideoEditExporter {
             guard !project.clips.isEmpty else { throw VideoLingoError.invalidPayload }
             let canStreamCopy = FFmpegToolLocator.executable(named: "ffmpeg") != nil
                 && project.bgmTrack == nil
+                && project.dubbingTrack == nil
                 && !project.hasActiveVideoFilters
                 && project.clips.allSatisfy {
                     abs($0.playbackRate - 1.0) < 0.005
