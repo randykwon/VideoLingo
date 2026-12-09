@@ -6,6 +6,14 @@ public struct VideoEditProject: Codable, Sendable, Equatable, Identifiable {
     public var id: UUID
     public var title: String
     public var clips: [VideoClipSegment]
+    /// Phase A: 프로젝트에 등록된 멀티 영상/이미지 미디어 빈 목록입니다.
+    public var mediaBin: [MediaBinAsset]
+    /// Phase B: 메인 비디오(V1) 위에 얹히는 V2 오버레이(B-Roll · PiP · 분할 화면) 클립 목록입니다.
+    public var overlayClips: [VideoOverlayClip]
+    /// Phase C: 2~4대 카메라 멀티캠 자동 동기화 및 스위칭 세션입니다.
+    public var multicamSession: MulticamSession?
+    /// Phase A: 편집 프리뷰에서 720p 경량 프록시 파일이 있을 경우 우선 사용할지 여부 (내보내기는 항상 원본 사용).
+    public var useProxiesForPreview: Bool
     public var subtitleTracks: [EditableSubtitleTrack]
     public var bgmTrack: AudioBGMTrack?
     /// 기능 #1: 번역 자막 기반 AI 다국어 더빙 오디오 트랙입니다.
@@ -24,6 +32,10 @@ public struct VideoEditProject: Codable, Sendable, Equatable, Identifiable {
         id: UUID = UUID(),
         title: String = "새 편집 프로젝트",
         clips: [VideoClipSegment] = [],
+        mediaBin: [MediaBinAsset] = [],
+        overlayClips: [VideoOverlayClip] = [],
+        multicamSession: MulticamSession? = nil,
+        useProxiesForPreview: Bool = true,
         subtitleTracks: [EditableSubtitleTrack] = [],
         bgmTrack: AudioBGMTrack? = nil,
         dubbingTrack: AudioDubbingTrack? = nil,
@@ -38,6 +50,10 @@ public struct VideoEditProject: Codable, Sendable, Equatable, Identifiable {
         self.id = id
         self.title = title
         self.clips = clips
+        self.mediaBin = mediaBin
+        self.overlayClips = overlayClips
+        self.multicamSession = multicamSession
+        self.useProxiesForPreview = useProxiesForPreview
         self.subtitleTracks = subtitleTracks
         self.bgmTrack = bgmTrack
         self.dubbingTrack = dubbingTrack
@@ -51,7 +67,7 @@ public struct VideoEditProject: Codable, Sendable, Equatable, Identifiable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, clips, subtitleTracks, bgmTrack, dubbingTrack, privacyBlur, colorEffect, aspectPreset, cropFocusX, resolutionPreset, exportOptions, updatedAt
+        case id, title, clips, mediaBin, overlayClips, multicamSession, useProxiesForPreview, subtitleTracks, bgmTrack, dubbingTrack, privacyBlur, colorEffect, aspectPreset, cropFocusX, resolutionPreset, exportOptions, updatedAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -59,6 +75,10 @@ public struct VideoEditProject: Codable, Sendable, Equatable, Identifiable {
         id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
         title = try c.decodeIfPresent(String.self, forKey: .title) ?? "새 편집 프로젝트"
         clips = try c.decodeIfPresent([VideoClipSegment].self, forKey: .clips) ?? []
+        mediaBin = try c.decodeIfPresent([MediaBinAsset].self, forKey: .mediaBin) ?? []
+        overlayClips = try c.decodeIfPresent([VideoOverlayClip].self, forKey: .overlayClips) ?? []
+        multicamSession = try c.decodeIfPresent(MulticamSession.self, forKey: .multicamSession)
+        useProxiesForPreview = try c.decodeIfPresent(Bool.self, forKey: .useProxiesForPreview) ?? true
         subtitleTracks = try c.decodeIfPresent([EditableSubtitleTrack].self, forKey: .subtitleTracks) ?? []
         bgmTrack = try c.decodeIfPresent(AudioBGMTrack.self, forKey: .bgmTrack)
         dubbingTrack = try c.decodeIfPresent(AudioDubbingTrack.self, forKey: .dubbingTrack)
@@ -81,12 +101,13 @@ public struct VideoEditProject: Codable, Sendable, Equatable, Identifiable {
         subtitleTracks.reduce(0) { $0 + $1.cues.count }
     }
 
-    /// 프레임 재인코딩이 필요한 영상 효과(크롭·해상도·색감·프라이버시 블러)가 활성화되어 있는지 여부입니다.
+    /// 프레임 재인코딩이 필요한 영상 효과(크롭·해상도·색감·프라이버시 블러·V2 오버레이)가 활성화되어 있는지 여부입니다.
     public var hasActiveVideoFilters: Bool {
         aspectPreset != .original
             || resolutionPreset != .original
             || (colorEffect.isEnabled && !colorEffect.isIdentity)
             || (privacyBlur.isEnabled && !privacyBlur.boxes.isEmpty)
+            || !overlayClips.isEmpty
     }
 }
 
