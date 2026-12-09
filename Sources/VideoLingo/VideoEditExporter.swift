@@ -440,12 +440,14 @@ final class SubtitleBurnInCompositor: @unchecked Sendable {
         let active = EditTimelineEngine.activeCues(in: tracks, at: time)
         guard !active.isEmpty else { return nil }
 
-        let key = active.map { "\($0.track.id.uuidString):\($0.cue.id.uuidString):\($0.cue.text)" }.joined(separator: "|")
+        let hasAnimation = active.contains { $0.track.style.animation != .none }
+        let frameBucket = hasAnimation ? Int((time * 30.0).rounded()) : 0
+        let key = active.map { "\($0.track.id.uuidString):\($0.cue.id.uuidString):\($0.cue.text)" }.joined(separator: "|") + "#\(frameBucket)"
         if let hit = lock.withLock({ key == lastCacheKey ? cachedOverlay : nil }) {
             return hit
         }
 
-        let rendered = renderOverlayCIImage(active: active, size: renderSize)
+        let rendered = renderOverlayCIImage(active: active, at: time, size: renderSize)
         lock.withLock {
             lastCacheKey = key
             cachedOverlay = rendered
@@ -455,6 +457,7 @@ final class SubtitleBurnInCompositor: @unchecked Sendable {
 
     private func renderOverlayCIImage(
         active: [(track: EditableSubtitleTrack, cue: EditableSubtitleCue)],
+        at time: TimeInterval,
         size: CGSize
     ) -> CIImage? {
         let width = max(2, Int(size.width.rounded()))
@@ -488,13 +491,14 @@ final class SubtitleBurnInCompositor: @unchecked Sendable {
         var occupiedBands: [ClosedRange<CGFloat>] = []
 
         for entry in active {
-            let text = entry.cue.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else { continue }
             let style = entry.track.style
+            let frameState = SubtitleEffectEvaluator.evaluate(cue: entry.cue, style: style, at: time)
+            let text = frameState.displayText
+            guard !text.isEmpty, frameState.opacity > 0.01 else { continue }
 
             let fontSize = max(12, CGFloat(style.fontSize) * scaleFactor)
             let baseFont = NSFont(name: style.fontName, size: fontSize)
-                ?? NSFont.systemFont(ofSize: fontSize, weight: style.isBold ? .semibold : .medium)
+                ?? NSFont.systemFont(ofSize: fontSize, weight: style.isBold ? .bold : .medium)
             var traits: NSFontTraitMask = []
             if style.isBold { traits.insert(.boldFontMask) }
             if style.isItalic { traits.insert(.italicFontMask) }
@@ -517,50 +521,87 @@ final class SubtitleBurnInCompositor: @unchecked Sendable {
                 srgbRed: CGFloat(outRGB.r) / 255.0,
                 green: CGFloat(outRGB.g) / 255.0,
                 blue: CGFloat(outRGB.b) / 255.0,
-                alpha: 0.92
+                alpha: 0.95
+            )
+            let accentRGB = SubtitleRenderStyle.parseHexRGB(style.accentColorHex)
+            let accentColor = NSColor(
+                srgbRed: CGFloat(accentRGB.r) / 255.0,
+                green: CGFloat(accentRGB.g) / 255.0,
+                blue: CGFloat(accentRGB.b) / 255.0,
+                alpha: 1.0
             )
 
             let shadow = NSShadow()
-            shadow.shadowColor = outColor.withAlphaComponent(0.75)
-            shadow.shadowBlurRadius = max(2, CGFloat(style.outlineWidth) * scaleFactor * 1.5)
-            shadow.shadowOffset = NSSize(width: 0, height: -1)
+            if style.visualEffect == .neonGlow {
+                shadow.shadowColor = accentColor.withAlphaComponent(0.95)
+                shadow.shadowBlurRadius = max(8, fontSize * 0.45)
+                shadow.shadowOffset = .zero
+            } else {
+                shadow.shadowColor = outColor.withAlphaComponent(CGFloat(style.shadowIntensity) * 0.85)
+                shadow.shadowBlurRadius = max(2, CGFloat(style.outlineWidth) * scaleFactor * 1.5)
+                shadow.shadowOffset = NSSize(width: 0, height: -max(1, scaleFactor))
+            }
 
-            let strokeWidthPercent: CGFloat = style.outlineWidth > 0.05 ? -min(6, CGFloat(style.outlineWidth) * 1.8) : 0
+            let effectiveStrokeMultiplier: CGFloat = style.visualEffect == .youtubeOutline ? 2.4 : 1.8
+            let strokeWidthPercent: CGFloat = style.outlineWidth > 0.05 ? -min(9, CGFloat(style.outlineWidth) * effectiveStrokeMultiplier) : 0
             let attrs: [NSAttributedString.Key: Any] = [
                 .font: font,
                 .foregroundColor: fgColor,
-                .strokeColor: outColor,
+                .strokeColor: style.visualEffect == .neonGlow ? accentColor : outColor,
                 .strokeWidth: strokeWidthPercent,
                 .paragraphStyle: paragraph,
-                .shadow: shadow
+                .shadow: shadow,
+                .kern: CGFloat(style.letterSpacing) * scaleFactor
             ]
-            let attributed = NSMutableAttributedString(string: text, attributes: attrs)
-            if !entry.cue.highlightedKeywords.isEmpty {
-                let highlightFont = NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask)
-                let highlightColor = NSColor(srgbRed: 1.0, green: 0.84, blue: 0.04, alpha: 1.0)
-                let nsText = text as NSString
-                for kw in entry.cue.highlightedKeywords where kw.count >= 2 {
-                    let range = nsText.range(of: kw, options: [.caseInsensitive])
-                    if range.location != NSNotFound {
-                        attributed.addAttributes([
-                            .font: highlightFont,
-                            .foregroundColor: highlightColor
-                        ], range: range)
+
+            let attributed: NSMutableAttributedString
+            if let activeWordIdx = frameState.activeWordIndex, !frameState.words.isEmpty {
+                attributed = NSMutableAttributedString()
+                let boldFont = NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask)
+                for (wIdx, word) in frameState.words.enumerated() {
+                    if wIdx > 0 {
+                        attributed.append(NSAttributedString(string: " ", attributes: attrs))
+                    }
+                    var wordAttrs = attrs
+                    if wIdx == activeWordIdx {
+                        wordAttrs[.foregroundColor] = accentColor
+                        wordAttrs[.font] = boldFont
+                    } else if wIdx > activeWordIdx {
+                        wordAttrs[.foregroundColor] = fgColor.withAlphaComponent(0.65)
+                    }
+                    attributed.append(NSAttributedString(string: word, attributes: wordAttrs))
+                }
+            } else {
+                attributed = NSMutableAttributedString(string: text, attributes: attrs)
+                if !entry.cue.highlightedKeywords.isEmpty {
+                    let highlightFont = NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask)
+                    let nsText = text as NSString
+                    for kw in entry.cue.highlightedKeywords where kw.count >= 2 {
+                        let range = nsText.range(of: kw, options: [.caseInsensitive])
+                        if range.location != NSNotFound {
+                            attributed.addAttributes([
+                                .font: highlightFont,
+                                .foregroundColor: accentColor
+                            ], range: range)
+                        }
                     }
                 }
             }
+
             let measured = attributed.boundingRect(
                 with: NSSize(width: maxTextWidth, height: CGFloat(height) * 0.4),
                 options: [.usesLineFragmentOrigin, .usesFontLeading]
             ).integral
 
+            let stripeW: CGFloat = style.visualEffect == .broadcastBar ? max(6, fontSize * 0.22) : 0
             let padX = max(12, fontSize * 0.6)
             let padY = max(6, fontSize * 0.3)
-            let boxW = min(CGFloat(width) - 24, measured.width + padX * 2)
+            let boxW = min(CGFloat(width) - 24, measured.width + padX * 2 + stripeW)
             let boxH = measured.height + padY * 2
 
-            // positionY: 0.0=상단, 1.0=하단 -> CGContext(좌하단 원점)으로 변환
-            var centerY = CGFloat(height) * CGFloat(1.0 - style.positionY)
+            // positionY: 0.0=상단, 1.0=하단 -> CGContext(좌하단 원점)으로 변환 + 애니메이션 세로 오프셋
+            let animOffsetPx = CGFloat(frameState.offsetYFraction) * CGFloat(height)
+            var centerY = CGFloat(height) * CGFloat(1.0 - style.positionY) - animOffsetPx
             centerY = min(CGFloat(height) - boxH / 2 - 12, max(boxH / 2 + 12, centerY))
 
             var boxMinY = centerY - boxH / 2
@@ -582,27 +623,56 @@ final class SubtitleBurnInCompositor: @unchecked Sendable {
                 height: boxH
             )
 
-            if style.backgroundOpacity > 0.02 {
+            ctx.saveGState()
+            ctx.setAlpha(CGFloat(frameState.opacity))
+            if abs(frameState.scale - 1.0) > 0.002 {
+                let cx = boxRect.midX
+                let cy = boxRect.midY
+                ctx.translateBy(x: cx, y: cy)
+                ctx.scaleBy(x: CGFloat(frameState.scale), y: CGFloat(frameState.scale))
+                ctx.translateBy(x: -cx, y: -cy)
+            }
+
+            let radius = max(0, CGFloat(style.cornerRadius) * scaleFactor)
+            let drawBox = style.visualEffect != .cinemaLetterbox && (style.backgroundOpacity > 0.02 || style.visualEffect == .broadcastBar || style.visualEffect == .glassPill)
+            if drawBox {
                 let bgRGB = SubtitleRenderStyle.parseHexRGB(style.backgroundColorHex)
+                let effAlpha: CGFloat = style.visualEffect == .broadcastBar
+                    ? CGFloat(max(0.75, style.backgroundOpacity))
+                    : (style.visualEffect == .glassPill ? CGFloat(max(0.45, style.backgroundOpacity * 0.65)) : CGFloat(style.backgroundOpacity))
                 let bgColor = NSColor(
                     srgbRed: CGFloat(bgRGB.r) / 255.0,
                     green: CGFloat(bgRGB.g) / 255.0,
                     blue: CGFloat(bgRGB.b) / 255.0,
-                    alpha: CGFloat(style.backgroundOpacity)
+                    alpha: effAlpha
                 )
-                let radius = max(8, fontSize * 0.35)
                 let path = NSBezierPath(roundedRect: boxRect, xRadius: radius, yRadius: radius)
                 bgColor.setFill()
                 path.fill()
+
+                if style.visualEffect == .glassPill {
+                    NSColor.white.withAlphaComponent(0.32).setStroke()
+                    path.lineWidth = max(1, scaleFactor * 0.8)
+                    path.stroke()
+                } else if style.visualEffect == .neonGlow && style.backgroundOpacity > 0.05 {
+                    accentColor.withAlphaComponent(0.55).setStroke()
+                    path.lineWidth = max(1, scaleFactor)
+                    path.stroke()
+                } else if style.visualEffect == .broadcastBar {
+                    let stripeRect = CGRect(x: boxRect.minX, y: boxRect.minY, width: stripeW, height: boxRect.height)
+                    accentColor.setFill()
+                    NSBezierPath(rect: stripeRect).fill()
+                }
             }
 
             let textRect = CGRect(
-                x: boxRect.minX + padX,
+                x: boxRect.minX + stripeW + padX,
                 y: boxRect.minY + padY,
-                width: boxRect.width - padX * 2,
+                width: boxRect.width - stripeW - padX * 2,
                 height: boxRect.height - padY * 2
             )
             attributed.draw(with: textRect, options: [.usesLineFragmentOrigin, .usesFontLeading])
+            ctx.restoreGState()
         }
 
         guard let cgImage = ctx.makeImage() else { return nil }

@@ -806,76 +806,222 @@ struct EditorSubtitlePreviewOverlay: View {
 
                     ForEach(Array(active.enumerated()), id: \.element.cue.id) { idx, entry in
                         let style = entry.track.style
-                        let rgb = SubtitleRenderStyle.parseHexRGB(style.textColorHex)
-                        let fgColor = Color(.sRGB, red: Double(rgb.r) / 255, green: Double(rgb.g) / 255, blue: Double(rgb.b) / 255)
-                        let bgRGB = SubtitleRenderStyle.parseHexRGB(style.backgroundColorHex)
-                        let bgColor = Color(.sRGB, red: Double(bgRGB.r) / 255, green: Double(bgRGB.g) / 255, blue: Double(bgRGB.b) / 255)
+                        let frameState = SubtitleEffectEvaluator.evaluate(
+                            cue: entry.cue,
+                            style: style,
+                            at: editor.currentTime
+                        )
+                        let fgColor = Self.colorFromHex(style.textColorHex)
+                        let outColor = Self.colorFromHex(style.outlineColorHex)
+                        let bgColor = Self.colorFromHex(style.backgroundColorHex)
+                        let accentColor = Self.colorFromHex(style.accentColorHex)
                         let fontSize = max(11, CGFloat(style.fontSize) * scaleFactor)
                         let font: Font = {
                             let base = Font.custom(style.fontName, size: fontSize)
-                            let weighted = style.isBold ? base.weight(.semibold) : base.weight(.medium)
+                            let weighted = style.isBold ? base.weight(.bold) : base.weight(.medium)
                             return style.isItalic ? weighted.italic() : weighted
                         }()
                         let yOffset = CGFloat(idx) * (fontSize * 1.9)
-                        let yPos = min(geo.size.height - 20, max(20, geo.size.height * CGFloat(style.positionY) - yOffset))
+                        let animOffsetY = CGFloat(frameState.offsetYFraction) * geo.size.height
+                        let yPos = min(geo.size.height - 20, max(20, geo.size.height * CGFloat(style.positionY) - yOffset + animOffsetY))
                         let isDraggingThis = draggingTrackID == entry.track.id
+                        let cornerRadius = CGFloat(style.cornerRadius) * min(1.3, max(0.6, scaleFactor))
 
-                        highlightedPreviewText(entry.cue.text, keywords: entry.cue.highlightedKeywords, baseColor: fgColor)
-                            .font(font)
-                            .multilineTextAlignment(.center)
-                            .shadow(color: .black.opacity(0.85), radius: max(1.5, CGFloat(style.outlineWidth)))
-                            .padding(.horizontal, max(10, fontSize * 0.55))
-                            .padding(.vertical, max(4, fontSize * 0.25))
-                            .background(
-                                bgColor.opacity(style.backgroundOpacity),
-                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            )
-                            .overlay {
-                                if isDraggingThis {
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .strokeBorder(Color.accentColor, lineWidth: 1.5)
+                        let textView = styledPreviewText(
+                            frameState: frameState,
+                            keywords: entry.cue.highlightedKeywords,
+                            baseColor: fgColor,
+                            accentColor: accentColor
+                        )
+                        .font(font)
+                        .kerning(CGFloat(style.letterSpacing) * scaleFactor)
+                        .multilineTextAlignment(.center)
+
+                        styledSubtitleContainer(
+                            textView: textView,
+                            style: style,
+                            outColor: outColor,
+                            bgColor: bgColor,
+                            accentColor: accentColor,
+                            fontSize: fontSize,
+                            cornerRadius: cornerRadius,
+                            isDragging: isDraggingThis
+                        )
+                        .scaleEffect(CGFloat(frameState.scale))
+                        .opacity(frameState.opacity)
+                        .frame(maxWidth: max(120, geo.size.width * 0.88))
+                        .position(x: geo.size.width / 2, y: yPos)
+                        .help("위아래로 드래그해 자막 세로 위치를 직접 조절할 수 있습니다")
+                        .gesture(
+                            DragGesture(minimumDistance: 2)
+                                .onChanged { value in
+                                    if draggingTrackID != entry.track.id {
+                                        draggingTrackID = entry.track.id
+                                        dragOriginPositionY = style.positionY
+                                        editor.selectedTrackID = entry.track.id
+                                        editor.selectedCueID = entry.cue.id
+                                        editor.pushUndoSnapshotBeforeDrag()
+                                    }
+                                    let baseY = dragOriginPositionY ?? style.positionY
+                                    let deltaNormalized = Double(value.translation.height / max(1, geo.size.height))
+                                    let nextY = min(0.94, max(0.12, baseY + deltaNormalized))
+                                    editor.updateTrack(id: entry.track.id, recordUndo: false) { $0.style.positionY = nextY }
                                 }
-                            }
-                            .frame(maxWidth: max(120, geo.size.width * 0.88))
-                            .position(x: geo.size.width / 2, y: yPos)
-                            .help("위아래로 드래그해 자막 세로 위치를 직접 조절할 수 있습니다")
-                            .gesture(
-                                DragGesture(minimumDistance: 2)
-                                    .onChanged { value in
-                                        if draggingTrackID != entry.track.id {
-                                            draggingTrackID = entry.track.id
-                                            dragOriginPositionY = style.positionY
-                                            editor.selectedTrackID = entry.track.id
-                                            editor.selectedCueID = entry.cue.id
-                                            editor.pushUndoSnapshotBeforeDrag()
-                                        }
-                                        let baseY = dragOriginPositionY ?? style.positionY
-                                        let deltaNormalized = Double(value.translation.height / max(1, geo.size.height))
-                                        let nextY = min(0.94, max(0.12, baseY + deltaNormalized))
-                                        editor.updateTrack(id: entry.track.id, recordUndo: false) { $0.style.positionY = nextY }
-                                    }
-                                    .onEnded { _ in
-                                        draggingTrackID = nil
-                                        dragOriginPositionY = nil
-                                    }
-                            )
+                                .onEnded { _ in
+                                    draggingTrackID = nil
+                                    dragOriginPositionY = nil
+                                }
+                        )
                     }
                 }
             }
         }
     }
 
-    private func highlightedPreviewText(_ raw: String, keywords: [String], baseColor: Color) -> Text {
-        var attributed = AttributedString(raw)
+    @ViewBuilder
+    private func styledSubtitleContainer<T: View>(
+        textView: T,
+        style: SubtitleRenderStyle,
+        outColor: Color,
+        bgColor: Color,
+        accentColor: Color,
+        fontSize: CGFloat,
+        cornerRadius: CGFloat,
+        isDragging: Bool
+    ) -> some View {
+        let padX = max(10, fontSize * 0.55)
+        let padY = max(4, fontSize * 0.25)
+        let shadowAlpha = min(1.0, max(0.0, style.shadowIntensity))
+
+        Group {
+            switch style.visualEffect {
+            case .classic, .highlighterBox:
+                textView
+                    .shadow(color: outColor.opacity(shadowAlpha * 0.85), radius: max(1.0, CGFloat(style.outlineWidth)), x: 0, y: 1)
+                    .padding(.horizontal, padX)
+                    .padding(.vertical, padY)
+                    .background(
+                        bgColor.opacity(style.backgroundOpacity),
+                        in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    )
+
+            case .youtubeOutline:
+                // 4방향 고대비 외곽선 + 묵직한 드롭 섀도우
+                let w = max(1.0, CGFloat(style.outlineWidth) * 0.75)
+                textView
+                    .shadow(color: outColor.opacity(0.95), radius: 0.6, x: w, y: w)
+                    .shadow(color: outColor.opacity(0.95), radius: 0.6, x: -w, y: -w)
+                    .shadow(color: outColor.opacity(0.95), radius: 0.6, x: w, y: -w)
+                    .shadow(color: outColor.opacity(0.95), radius: 0.6, x: -w, y: w)
+                    .shadow(color: .black.opacity(shadowAlpha * 0.85), radius: max(3, w * 2.2), x: 0, y: max(2, w))
+                    .padding(.horizontal, padX)
+                    .padding(.vertical, padY)
+                    .background(
+                        bgColor.opacity(style.backgroundOpacity),
+                        in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    )
+
+            case .neonGlow:
+                textView
+                    .shadow(color: accentColor.opacity(0.95), radius: max(2, fontSize * 0.12))
+                    .shadow(color: accentColor.opacity(0.75), radius: max(6, fontSize * 0.35))
+                    .shadow(color: accentColor.opacity(0.45), radius: max(12, fontSize * 0.65))
+                    .padding(.horizontal, padX)
+                    .padding(.vertical, padY)
+                    .background(
+                        bgColor.opacity(style.backgroundOpacity),
+                        in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .strokeBorder(accentColor.opacity(style.backgroundOpacity > 0.05 ? 0.55 : 0), lineWidth: 1)
+                    )
+
+            case .glassPill:
+                textView
+                    .shadow(color: .black.opacity(shadowAlpha * 0.5), radius: 2, x: 0, y: 1)
+                    .padding(.horizontal, padX * 1.15)
+                    .padding(.vertical, padY * 1.1)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: max(12, cornerRadius), style: .continuous))
+                    .background(
+                        bgColor.opacity(style.backgroundOpacity * 0.45),
+                        in: RoundedRectangle(cornerRadius: max(12, cornerRadius), style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: max(12, cornerRadius), style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.28), lineWidth: 0.8)
+                    )
+
+            case .broadcastBar:
+                HStack(spacing: 0) {
+                    Rectangle()
+                        .fill(accentColor)
+                        .frame(width: max(4, fontSize * 0.2))
+                    textView
+                        .shadow(color: .black.opacity(shadowAlpha * 0.65), radius: 1.5, x: 0, y: 1)
+                        .padding(.horizontal, padX)
+                        .padding(.vertical, padY * 1.15)
+                }
+                .background(bgColor.opacity(max(0.75, style.backgroundOpacity)))
+                .clipShape(RoundedRectangle(cornerRadius: max(2, cornerRadius), style: .continuous))
+                .shadow(color: .black.opacity(0.45), radius: 6, x: 0, y: 3)
+
+            case .cinemaLetterbox:
+                textView
+                    .shadow(color: .black.opacity(shadowAlpha * 0.9), radius: 3, x: 0, y: 1.5)
+                    .padding(.horizontal, padX)
+                    .padding(.vertical, padY)
+            }
+        }
+        .overlay {
+            if isDragging {
+                RoundedRectangle(cornerRadius: max(4, cornerRadius), style: .continuous)
+                    .strokeBorder(Color.accentColor, lineWidth: 1.5)
+            }
+        }
+    }
+
+    private func styledPreviewText(
+        frameState: SubtitleFrameState,
+        keywords: [String],
+        baseColor: Color,
+        accentColor: Color
+    ) -> Text {
+        // 노래방 단어 강조 모드: 현재 진행 중인 단어를 강조 컬러로 실시간 하이라이트
+        if let activeWordIdx = frameState.activeWordIndex, !frameState.words.isEmpty {
+            var attributed = AttributedString()
+            for (idx, word) in frameState.words.enumerated() {
+                if idx > 0 {
+                    attributed.append(AttributedString(" "))
+                }
+                var part = AttributedString(word)
+                if idx == activeWordIdx {
+                    part.foregroundColor = accentColor
+                    part.inlinePresentationIntent = .stronglyEmphasized
+                } else if idx < activeWordIdx {
+                    part.foregroundColor = baseColor
+                } else {
+                    part.foregroundColor = baseColor.opacity(0.65)
+                }
+                attributed.append(part)
+            }
+            return Text(attributed)
+        }
+
+        var attributed = AttributedString(frameState.displayText)
         attributed.foregroundColor = baseColor
-        let highlightColor = Color(.sRGB, red: 1.0, green: 0.84, blue: 0.04)
         for kw in keywords where kw.count >= 2 {
             if let range = attributed.range(of: kw, options: [.caseInsensitive]) {
-                attributed[range].foregroundColor = highlightColor
+                attributed[range].foregroundColor = accentColor
                 attributed[range].inlinePresentationIntent = .stronglyEmphasized
             }
         }
         return Text(attributed)
+    }
+
+    private static func colorFromHex(_ hex: String) -> Color {
+        let rgb = SubtitleRenderStyle.parseHexRGB(hex)
+        return Color(.sRGB, red: Double(rgb.r) / 255, green: Double(rgb.g) / 255, blue: Double(rgb.b) / 255)
     }
 }
 
