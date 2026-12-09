@@ -690,6 +690,10 @@ final class MPVPlayerEngine: @unchecked Sendable {
 
 // MARK: - CAOpenGLLayer & SwiftUI Surface
 
+private struct WeakMPVLayerBox: @unchecked Sendable {
+    weak var layer: MPVOpenGLLayer?
+}
+
 final class MPVOpenGLLayer: CAOpenGLLayer, @unchecked Sendable {
     weak var engine: MPVPlayerEngine?
     private(set) var cglContextForCleanup: CGLContextObj?
@@ -721,10 +725,11 @@ final class MPVOpenGLLayer: CAOpenGLLayer, @unchecked Sendable {
             return true
         }
         guard shouldDispatch else { return }
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.drawFlagLock.withLock { self.drawScheduled = false }
-            self.setNeedsDisplay()
+        let box = WeakMPVLayerBox(layer: self)
+        DispatchQueue.main.async {
+            guard let layer = box.layer else { return }
+            layer.drawFlagLock.withLock { layer.drawScheduled = false }
+            layer.setNeedsDisplay()
         }
     }
 
