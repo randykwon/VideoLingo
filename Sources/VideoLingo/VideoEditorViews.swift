@@ -14,6 +14,7 @@ struct EditorSidebarView: View {
     private enum SidebarTab: String, CaseIterable, Identifiable {
         case subtitles = "자막"
         case clips = "클립"
+        case mediaBin = "미디어 빈"
         case aiEdit = "AI 편집"
         var id: Self { self }
     }
@@ -32,13 +33,33 @@ struct EditorSidebarView: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
 
-                Picker("편집 사이드바", selection: $sidebarTab) {
+                HStack(spacing: 2) {
                     ForEach(SidebarTab.allCases) { tab in
-                        Text(tab.rawValue).tag(tab)
+                        let isSelected = sidebarTab == tab
+                        Button {
+                            withAnimation(.snappy(duration: 0.16)) {
+                                sidebarTab = tab
+                            }
+                        } label: {
+                            Text(tab.rawValue)
+                                .font(.caption.weight(isSelected ? .semibold : .regular))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 5)
+                                .padding(.horizontal, 2)
+                                .foregroundStyle(isSelected ? Color.white : Color.primary)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .fill(isSelected ? Color.accentColor : Color.clear)
+                                )
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
+                .padding(3)
+                .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
             .padding(12)
 
@@ -49,6 +70,8 @@ struct EditorSidebarView: View {
                 subtitlesSidebarContent
             case .clips:
                 clipsSidebarContent
+            case .mediaBin:
+                MediaBinSidebarView()
             case .aiEdit:
                 AIEditAssistantSidebarView()
             }
@@ -455,6 +478,38 @@ struct VideoEditorWorkspaceView: View {
                 }
                 .help("타임라인 끝에 새 영상 클립 추가")
 
+                Menu("V2 추가", systemImage: "square.on.square") {
+                    Button("B-Roll 전체 덮기…", systemImage: "rectangle.inset.filled") {
+                        editor.addOverlayClipWithPanel(layout: .fullCutaway)
+                        inspectorTab = .clip
+                    }
+                    Button("PiP (우하단)…", systemImage: "pip.fill") {
+                        editor.addOverlayClipWithPanel(layout: .pipBottomRight)
+                        inspectorTab = .clip
+                    }
+                    Button("좌우 2분할…", systemImage: "rectangle.split.2x1") {
+                        editor.addOverlayClipWithPanel(layout: .splitLeftRight)
+                        inspectorTab = .clip
+                    }
+                    Button("상하 2분할…", systemImage: "rectangle.split.1x2") {
+                        editor.addOverlayClipWithPanel(layout: .splitTopBottom)
+                        inspectorTab = .clip
+                    }
+                }
+                .help("현재 위치에 V2 오버레이(B-Roll · PiP · 분할 화면) 추가")
+
+                Button {
+                    if editor.isMulticamMode {
+                        editor.closeMulticamMode()
+                    } else {
+                        editor.openOrCreateMulticamSession()
+                    }
+                } label: {
+                    Label("멀티캠", systemImage: "video.badge.checkmark")
+                }
+                .tint(editor.isMulticamMode ? .red : nil)
+                .help("2~4대 카메라 멀티캠 동기화 · 키보드 1~4 라이브 스위칭 · AI SmartSwitch")
+
                 Button("분할", systemImage: "scissors") {
                     editor.splitAtPlayhead()
                 }
@@ -583,58 +638,66 @@ struct VideoEditorWorkspaceView: View {
 
     private var editorPreviewArea: some View {
         VStack(spacing: 0) {
-            ZStack {
-                Color.black
-                if editor.isUsingMPVEngine, let mpv = editor.mpvEngine {
-                    MPVPlayerSurface(engine: mpv)
-                } else {
-                    PlayerVideoSurface(player: editor.player)
-                }
-                EditorPrivacyBlurPreviewOverlay(editor: editor)
-                EditorSubtitlePreviewOverlay(editor: editor)
-                if editor.isBuildingPreview {
-                    ProgressView("프리뷰 준비 중…")
-                        .padding(12)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
-                }
-            }
-            .overlay(alignment: .topTrailing) {
-                if editor.isUsingMPVEngine {
-                    Button {
-                        editor.setMPVEngineEnabled(false)
-                    } label: {
-                        Label("리얼 코덱 (mpv)", systemImage: "cpu.fill")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.cyan)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(.regularMaterial, in: Capsule())
+            if editor.isMulticamMode {
+                MulticamMonitorView(editor: editor)
+            } else {
+                ZStack {
+                    Color.black
+                    if editor.isUsingMPVEngine, let mpv = editor.mpvEngine {
+                        MPVPlayerSurface(engine: mpv)
+                    } else {
+                        PlayerVideoSurface(player: editor.player)
                     }
-                    .buttonStyle(.plain)
-                    .help("편집 프리뷰에 libmpv 원본 화질 · VideoToolbox 하드웨어 디코딩이 자동 적용되었습니다 (클릭하여 기본 프리뷰로 전환)")
-                    .padding(10)
+                    EditorOverlayPreviewLayer(editor: editor) { overlayID in
+                        editor.selectedOverlayID = overlayID
+                        inspectorTab = .clip
+                    }
+                    EditorPrivacyBlurPreviewOverlay(editor: editor)
+                    EditorSubtitlePreviewOverlay(editor: editor)
+                    if editor.isBuildingPreview {
+                        ProgressView("프리뷰 준비 중…")
+                            .padding(12)
+                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+                    }
                 }
-            }
-            .contextMenu {
-                Button {
-                    editor.setMPVEngineEnabled(!editor.isUsingMPVEngine)
-                } label: {
-                    Label(
-                        !MPVLibrary.isAvailable
-                            ? "리얼 코덱 프리뷰 (mpv 필요: brew install mpv)"
-                            : (editor.isUsingMPVEngine ? "리얼 코덱 (mpv) 프리뷰 끄기" : "리얼 코덱 (mpv) 원본 화질 프리뷰 켜기"),
-                        systemImage: "cpu.fill"
-                    )
+                .overlay(alignment: .topTrailing) {
+                    if editor.isUsingMPVEngine {
+                        Button {
+                            editor.setMPVEngineEnabled(false)
+                        } label: {
+                            Label("리얼 코덱 (mpv)", systemImage: "cpu.fill")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.cyan)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(.regularMaterial, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .help("편집 프리뷰에 libmpv 원본 화질 · VideoToolbox 하드웨어 디코딩이 자동 적용되었습니다 (클릭하여 기본 프리뷰로 전환)")
+                        .padding(10)
+                    }
                 }
-                .disabled(editor.project.clips.isEmpty || !MPVLibrary.isAvailable)
-                Divider()
-                Button("영상 포맷 변환…", systemImage: "arrow.triangle.2.circlepath") {
-                    model.isShowingFormatConverterSheet = true
+                .contextMenu {
+                    Button {
+                        editor.setMPVEngineEnabled(!editor.isUsingMPVEngine)
+                    } label: {
+                        Label(
+                            !MPVLibrary.isAvailable
+                                ? "리얼 코덱 프리뷰 (mpv 필요: brew install mpv)"
+                                : (editor.isUsingMPVEngine ? "리얼 코덱 (mpv) 프리뷰 끄기" : "리얼 코덱 (mpv) 원본 화질 프리뷰 켜기"),
+                            systemImage: "cpu.fill"
+                        )
+                    }
+                    .disabled(editor.project.clips.isEmpty || !MPVLibrary.isAvailable)
+                    Divider()
+                    Button("영상 포맷 변환…", systemImage: "arrow.triangle.2.circlepath") {
+                        model.isShowingFormatConverterSheet = true
+                    }
                 }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .onTapGesture(count: 2) {
-                editor.togglePlayback()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .onTapGesture(count: 2) {
+                    editor.togglePlayback()
+                }
             }
 
             Divider()
@@ -1186,9 +1249,17 @@ private struct EditorInspectorPane: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+
+                Divider()
+                EditorOverlayInspectorSection(editor: editor)
             }
         } else {
-            ContentUnavailableView("클립을 선택하세요", systemImage: "film", description: Text("타임라인에서 클립을 클릭하면 트림·배속·오디오를 조절할 수 있습니다."))
+            VStack(alignment: .leading, spacing: 14) {
+                EditorOverlayInspectorSection(editor: editor)
+                if editor.project.overlayClips.isEmpty {
+                    ContentUnavailableView("클립을 선택하세요", systemImage: "film", description: Text("타임라인에서 클립을 클릭하면 트림·배속·오디오를 조절할 수 있습니다."))
+                }
+            }
         }
     }
 
@@ -1757,10 +1828,23 @@ private struct EditorTimelineView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     Color.clear.frame(height: rulerHeight)
                     Divider()
+                    if !editor.project.overlayClips.isEmpty {
+                        HStack(spacing: 5) {
+                            Image(systemName: "square.on.square")
+                                .font(.caption2)
+                                .foregroundStyle(.teal)
+                            Text("V2")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.teal)
+                        }
+                        .padding(.horizontal, 10)
+                        .frame(width: trackHeaderWidth, height: 34, alignment: .leading)
+                        Divider()
+                    }
                     HStack(spacing: 5) {
                         Image(systemName: "film")
                             .foregroundStyle(.secondary)
-                        Text("영상")
+                        Text("V1 영상")
                             .font(.caption.weight(.medium))
                     }
                     .padding(.horizontal, 10)
@@ -1816,6 +1900,15 @@ private struct EditorTimelineView: View {
                         VStack(alignment: .leading, spacing: 0) {
                             timelineRuler(totalDuration: totalDuration, pps: effectivePPS, width: contentWidth)
                             Divider()
+                            if !editor.project.overlayClips.isEmpty {
+                                EditorOverlayTimelineLane(
+                                    editor: editor,
+                                    pixelsPerSecond: Double(effectivePPS),
+                                    contentWidth: contentWidth,
+                                    onSelectOverlay: { _ in onSelectClip() }
+                                )
+                                Divider()
+                            }
                             videoClipLane(pps: effectivePPS, width: contentWidth)
                             Divider()
                             ForEach(editor.project.subtitleTracks) { track in
