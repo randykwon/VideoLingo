@@ -7,12 +7,14 @@ import VideoLingoCore
 struct VideoFormatConvertSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    @State private var converter = VideoFormatConverterModel()
     @State private var isDropTargeted = false
 
     let initialURL: URL?
 
+    private var converter: VideoFormatConverterModel { VideoFormatConverterModel.shared }
+
     var body: some View {
+        @Bindable var converter = VideoFormatConverterModel.shared
         VStack(spacing: 0) {
             // 상단 헤더
             HStack(alignment: .center, spacing: 10) {
@@ -22,22 +24,20 @@ struct VideoFormatConvertSheet: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("영상 포맷 변환")
                         .font(.headline)
-                    Text("Apple VideoToolbox 하드웨어 가속 · 무손실 리먹스(hev1→hvc1) · 오디오 추출 지원")
+                    Text("Apple VideoToolbox 하드웨어 가속 · 무손실 리먹스(hev1→hvc1) · 백그라운드 실행 지원")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button {
-                    if converter.isConverting {
-                        converter.cancelConversion()
-                    }
+                    // 창을 닫아도 진행 중인 포맷 변환은 백그라운드에서 안전하게 계속 동작합니다.
                     dismiss()
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
-                .help("닫기")
+                .help(converter.isConverting ? "창 닫기 (백그라운드에서 변환 계속)" : "닫기")
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 14)
@@ -85,6 +85,12 @@ struct VideoFormatConvertSheet: View {
                 Spacer(minLength: 8)
 
                 if converter.isConverting {
+                    Button("백그라운드에서 계속") {
+                        dismiss()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .help("시트를 닫고 다른 영상을 보거나 편집하는 동안 백그라운드에서 계속 변환합니다")
+
                     Button("변환 취소", role: .destructive) {
                         converter.cancelConversion()
                     }
@@ -114,11 +120,8 @@ struct VideoFormatConvertSheet: View {
         }
         .frame(width: 660, height: 620)
         .onAppear {
-            converter.seed(with: initialURL)
-        }
-        .onDisappear {
-            if converter.isConverting {
-                converter.cancelConversion()
+            if !converter.isConverting {
+                converter.seed(with: initialURL)
             }
         }
     }
@@ -324,6 +327,7 @@ struct VideoFormatConvertSheet: View {
     // MARK: - 상세 변환 옵션 섹션
 
     private var conversionOptionsSection: some View {
+        @Bindable var converter = VideoFormatConverterModel.shared
         let containerBinding = Binding<VideoFormatContainer>(
             get: { converter.options.container },
             set: { newVal in

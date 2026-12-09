@@ -50,6 +50,9 @@ struct VideoFormatConvertJobItem: Identifiable, Equatable {
 @MainActor
 @Observable
 final class VideoFormatConverterModel {
+    /// 시트를 닫아도 백그라운드에서 계속 변환을 진행할 수 있도록 앱 전역 싱글톤으로 유지합니다.
+    static let shared = VideoFormatConverterModel()
+
     var items: [VideoFormatConvertJobItem] = []
     var options = VideoFormatConversionOptions()
     var outputDirectoryURL: URL?

@@ -487,6 +487,48 @@ struct ContentView: View {
                     .allowsHitTesting(false)
             }
         }
+        .overlay(alignment: .bottomTrailing) {
+            let formatConverter = VideoFormatConverterModel.shared
+            if formatConverter.isConverting && !model.isShowingFormatConverterSheet && !model.isMiniViewer {
+                HStack(spacing: 10) {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .foregroundStyle(Color.accentColor)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(formatConverter.statusMessage.isEmpty ? "포맷 변환 중…" : formatConverter.statusMessage)
+                            .font(.caption.weight(.medium))
+                            .lineLimit(1)
+                        ProgressView(value: formatConverter.overallProgress)
+                            .frame(width: 140)
+                    }
+                    Text("\(Int((formatConverter.overallProgress * 100).rounded()))%")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    Button("열기") {
+                        model.isShowingFormatConverterSheet = true
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    Button {
+                        formatConverter.cancelConversion()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("백그라운드 포맷 변환 취소")
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(.separator, lineWidth: 0.75)
+                )
+                .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+                .padding(14)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
     }
 }
 

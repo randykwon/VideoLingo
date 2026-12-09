@@ -515,12 +515,29 @@ struct VideoEditorWorkspaceView: View {
                     .controlSize(.small)
                 }
             } else {
-                Button("포맷 변환…", systemImage: "arrow.triangle.2.circlepath") {
-                    model.isShowingFormatConverterSheet = true
+                let formatConverter = VideoFormatConverterModel.shared
+                if formatConverter.isConverting {
+                    Button {
+                        model.isShowingFormatConverterSheet = true
+                    } label: {
+                        HStack(spacing: 6) {
+                            ProgressView(value: formatConverter.overallProgress)
+                                .frame(width: 48)
+                            Text("변환 \(Int((formatConverter.overallProgress * 100).rounded()))%")
+                                .font(.caption.monospacedDigit())
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("백그라운드 포맷 변환 진행 중 · 클릭해 상세 창 열기")
+                } else {
+                    Button("포맷 변환…", systemImage: "arrow.triangle.2.circlepath") {
+                        model.isShowingFormatConverterSheet = true
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("영상을 MP4·MOV·MKV·WebM·GIF·오디오로 변환하거나 hev1→hvc1 무손실 리먹스")
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help("영상을 MP4·MOV·MKV·WebM·GIF·오디오로 변환하거나 hev1→hvc1 무손실 리먹스")
 
                 Button("내보내기…", systemImage: "square.and.arrow.up") {
                     inspectorTab = .export
