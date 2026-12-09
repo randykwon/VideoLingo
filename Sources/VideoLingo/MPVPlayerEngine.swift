@@ -690,7 +690,7 @@ final class MPVPlayerEngine: @unchecked Sendable {
 
 // MARK: - CAOpenGLLayer & SwiftUI Surface
 
-final class MPVOpenGLLayer: CAOpenGLLayer {
+final class MPVOpenGLLayer: CAOpenGLLayer, @unchecked Sendable {
     weak var engine: MPVPlayerEngine?
     private(set) var cglContextForCleanup: CGLContextObj?
     private let drawFlagLock = NSLock()
@@ -756,7 +756,7 @@ final class MPVOpenGLLayer: CAOpenGLLayer {
 
     override func releaseCGLContext(_ ctx: CGLContextObj) {
         engine?.detachRenderContext(cglContext: ctx)
-        if cglContextForCleanup === ctx {
+        if cglContextForCleanup == ctx {
             cglContextForCleanup = nil
         }
         super.releaseCGLContext(ctx)
