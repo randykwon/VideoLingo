@@ -3,9 +3,9 @@ import Foundation
 import VideoLingoCore
 
 final class MediaPipeline: @unchecked Sendable {
-    private let stt = WhisperSTTEngine()
+    private let stt = WhisperSTTEngine.shared
     private let translator = FoundationTranslationEngine.shared
-    private let tts = LocalTTSEngine()
+    private let tts = LocalTTSEngine.shared
     private let onSnapshot: @Sendable (JobSnapshot) -> Void
     private let onLiveTranscript: @Sendable (UUID, Int, Int, String) -> Void
     private let onLiveTranslation: @Sendable (UUID, Int, Int, String, String) -> Void
@@ -36,6 +36,7 @@ final class MediaPipeline: @unchecked Sendable {
             try FileManager.default.createDirectory(at: request.workspaceURL, withIntermediateDirectories: true)
             let chunksFolder = request.workspaceURL.appending(path: "AudioChunks", directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: chunksFolder, withIntermediateDirectories: true)
+            defer { discardAudioChunks(at: chunksFolder) }
             let speechFolder = request.workspaceURL.appending(path: "TranslatedSpeech", directoryHint: .isDirectory)
             if request.options.synthesizeSpeech {
                 try FileManager.default.createDirectory(at: speechFolder, withIntermediateDirectories: true)
@@ -420,6 +421,7 @@ final class MediaPipeline: @unchecked Sendable {
                 if !FileManager.default.fileExists(atPath: audioURL.path) {
                     try await exportAudio(asset: asset, start: extractionStart, duration: extractionEnd - extractionStart, to: audioURL)
                 }
+                defer { try? FileManager.default.removeItem(at: audioURL) }
 
                 try await coordinator.markStatus(.transcribing, index: index, message: "STT \(index + 1)/\(total) 처리 중")
                 let sttOutput = try await transcribeAudioChunk(
@@ -715,6 +717,7 @@ final class MediaPipeline: @unchecked Sendable {
                     if !FileManager.default.fileExists(atPath: audioURL.path) {
                         try await exportAudio(asset: asset, start: extractionStart, duration: extractionEnd - extractionStart, to: audioURL)
                     }
+                    defer { try? FileManager.default.removeItem(at: audioURL) }
                     let output = try await transcribeAudioChunk(
                         audioURL: audioURL,
                         options: request.options,

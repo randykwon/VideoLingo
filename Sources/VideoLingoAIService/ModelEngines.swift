@@ -1,6 +1,7 @@
 import Foundation
 import FoundationModels
 import Hub
+import MLX
 import MLXLLM
 import MLXLMCommon
 import SpeakerKit
@@ -8,7 +9,26 @@ import TTSKit
 import WhisperKit
 import VideoLingoCore
 
-final class WhisperSTTEngine: @unchecked Sendable {
+/// MLX 통합 메모리(Metal 버퍼 캐시)가 24GB Mac에서 18GB+까지 무제한 팽창해 Jetsam OOM 크래시를 유발하는 문제를 차단합니다.
+enum MLXMemoryGuard {
+    static func applyConservativeLimits() {
+        let physicalBytes = Int(ProcessInfo.processInfo.physicalMemory)
+        // GPU 중간 버퍼 캐시는 256MB로 제한해 수백 청크 반복 추론 시 단편화·누적을 방지합니다.
+        Memory.cacheLimit = 256 * 1024 * 1024
+        // 전체 MLX 메모리 상한은 물리 RAM의 35% (최대 6GB)로 제한해 macOS·AVPlayer·llama-server 여유를 확보합니다.
+        let maxTotal = min(6 * 1024 * 1024 * 1024, max(2 * 1024 * 1024 * 1024, Int(Double(physicalBytes) * 0.35)))
+        Memory.memoryLimit = maxTotal
+    }
+
+    static func clearCache() {
+        Memory.clearCache()
+    }
+}
+
+actor WhisperSTTEngine {
+    /// 모든 파이프라인과 직접 STT 요청이 단일 WhisperKit/SpeakerKit 인스턴스를 공유해
+    /// 동시/연속 작업 시 수 GB CoreML 모델이 중복 적재되어 OOM으로 죽는 문제를 방지합니다.
+    static let shared = WhisperSTTEngine()
     struct Output: Sendable {
         let text: String
         let language: String?
@@ -31,6 +51,12 @@ final class WhisperSTTEngine: @unchecked Sendable {
     private var pipe: WhisperKit?
     private var loadedModel: String?
     private var speakerKit: SpeakerKit?
+
+    func releaseIdleModels() {
+        pipe = nil
+        loadedModel = nil
+        speakerKit = nil
+    }
 
     func transcribe(
         audioURL: URL,
@@ -323,7 +349,14 @@ actor FoundationTranslationEngine {
     }
 
     private var mlxContainers: [String: ModelContainer] = [:]
+    private var mlxInferenceCounter = 0
     private var translationFailureStreaks: [UUID: Int] = [:]
+
+    func releaseIdleModels() {
+        mlxContainers.removeAll()
+        mlxInferenceCounter = 0
+        MLXMemoryGuard.clearCache()
+    }
 
     func resolveSpeakerNames(
         in transcripts: [TranscriptSegment],
@@ -968,6 +1001,11 @@ actor FoundationTranslationEngine {
             let cleaned = TranslationTextSanitizer.cleanLLMOutput(response, source: text)
             if !cleaned.isEmpty { onPartialText(cleaned) }
         }
+        mlxInferenceCounter += 1
+        if mlxInferenceCounter >= 6 {
+            mlxInferenceCounter = 0
+            MLXMemoryGuard.clearCache()
+        }
         return TranslationTextSanitizer.cleanLLMOutput(response, source: text)
     }
 
@@ -976,7 +1014,13 @@ actor FoundationTranslationEngine {
     }
 
     private func mlxContainer(modelID: String, modelsURL: URL) async throws -> ModelContainer {
+        MLXMemoryGuard.applyConservativeLimits()
         if let loaded = mlxContainers[modelID] { return loaded }
+        // 모델을 바꿀 때는 이전 MLX 모델 컨테이너와 Metal 캐시를 먼저 해제해 최대 1개 모델만 메모리에 상주시킵니다.
+        if !mlxContainers.isEmpty {
+            mlxContainers.removeAll()
+            MLXMemoryGuard.clearCache()
+        }
         let hub = HubApi(downloadBase: modelsURL)
         let configuration = ModelConfiguration(id: modelID)
         let loaded = try await LLMModelFactory.shared.loadContainer(hub: hub, configuration: configuration)
@@ -1212,8 +1256,13 @@ actor FoundationTranslationEngine {
     }
 }
 
-final class LocalTTSEngine: @unchecked Sendable {
+actor LocalTTSEngine {
+    static let shared = LocalTTSEngine()
     private var kit: TTSKit?
+
+    func releaseIdleModels() {
+        kit = nil
+    }
 
     func synthesize(_ text: String, languageCode: String, outputURL: URL, modelsURL: URL) async throws {
         if kit == nil {

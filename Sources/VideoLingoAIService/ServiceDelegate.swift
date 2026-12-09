@@ -23,9 +23,15 @@ final class VideoLingoAIService: NSObject, VideoLingoAIServiceProtocol, @uncheck
     private var snapshots: [UUID: JobSnapshot] = [:]
     private var modelDownloadTasks: [String: Task<Void, Never>] = [:]
     private var modelRecords: [String: ManagedModelRecord] = [:]
+    private var idleCleanupTask: Task<Void, Never>?
     private let startedAt = Date.now
-    private let directSTT = WhisperSTTEngine()
+    private let directSTT = WhisperSTTEngine.shared
     private let directTranslator = FoundationTranslationEngine.shared
+
+    override init() {
+        super.init()
+        MLXMemoryGuard.applyConservativeLimits()
+    }
 
     func transcribeDirect(_ payload: Data, withReply reply: @escaping @Sendable (Data?, String?) -> Void) {
         Task(priority: .utility) { [directSTT] in
@@ -264,13 +270,40 @@ final class VideoLingoAIService: NSObject, VideoLingoAIServiceProtocol, @uncheck
     private func installTaskIfAbsent(for id: UUID, operation: @escaping @Sendable () async -> Void) -> Bool {
         lock.withLock {
             guard tasks[id] == nil else { return false }
+            idleCleanupTask?.cancel()
+            idleCleanupTask = nil
             tasks[id] = Task(priority: .utility) { await operation() }
             return true
         }
     }
 
     private func removeTask(_ id: UUID) {
-        lock.withLock { tasks[id] = nil }
+        let shouldScheduleCleanup = lock.withLock { () -> Bool in
+            tasks[id] = nil
+            return tasks.isEmpty
+        }
+        if shouldScheduleCleanup {
+            scheduleIdleMemoryCleanup()
+        }
+    }
+
+    /// 모든 작업이 끝나고 일정 시간(20초) 동안 유휴 상태가 유지되면 상주 AI 모델과 MLX GPU 캐시를 해제해
+    /// 백그라운드 XPC 프로세스가 수 GB~18GB RAM을 점유한 채 Jetsam OOM을 유발하는 문제를 막습니다.
+    private func scheduleIdleMemoryCleanup() {
+        let cleanup = Task(priority: .utility) { [weak self] in
+            try? await Task.sleep(for: .seconds(20))
+            guard let self, !Task.isCancelled else { return }
+            let stillIdle = self.lock.withLock { self.tasks.isEmpty }
+            guard stillIdle else { return }
+            await FoundationTranslationEngine.shared.releaseIdleModels()
+            await WhisperSTTEngine.shared.releaseIdleModels()
+            await LocalTTSEngine.shared.releaseIdleModels()
+            MLXMemoryGuard.clearCache()
+        }
+        lock.withLock {
+            idleCleanupTask?.cancel()
+            idleCleanupTask = cleanup
+        }
     }
 
     private func setSnapshot(_ snapshot: JobSnapshot) {
