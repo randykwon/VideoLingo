@@ -1707,7 +1707,7 @@ private struct EditorInspectorPane: View {
         if let track = editor.selectedTrack {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    Label("트랙 스타일", systemImage: "textformat")
+                    Label("자막 스타일 · 효과", systemImage: "textformat")
                         .font(.headline)
                     Spacer()
                     Toggle("표시", isOn: Binding(
@@ -1719,103 +1719,307 @@ private struct EditorInspectorPane: View {
                     .labelsHidden()
                 }
 
-                TextField("트랙 이름", text: Binding(
-                    get: { track.name },
-                    set: { name in editor.updateTrack(id: track.id) { $0.name = name } }
-                ))
-                .textFieldStyle(.roundedBorder)
-                .controlSize(.small)
-
-                Picker("폰트", selection: Binding(
-                    get: { track.style.fontName },
-                    set: { font in editor.updateTrack(id: track.id) { $0.style.fontName = font } }
-                )) {
-                    Text("Apple SD Gothic Neo").tag("Apple SD Gothic Neo")
-                    Text("Helvetica Neue").tag("Helvetica Neue")
-                    Text("Hiragino Sans").tag("Hiragino Sans")
-                    Text("Menlo").tag("Menlo")
-                }
-                .controlSize(.small)
-
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Text("글자 크기")
-                        Spacer()
-                        Text("\(Int(track.style.fontSize.rounded())) pt")
-                            .monospacedDigit().foregroundStyle(.secondary)
+                // 1) 원클릭 자막 효과 프리셋 8종
+                GroupBox("원클릭 자막 효과 프리셋") {
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
+                        ForEach(SubtitleStylePreset.allCases) { preset in
+                            let ps = preset.style
+                            let isCurrent = track.style.visualEffect == ps.visualEffect
+                                && track.style.animation == ps.animation
+                                && track.style.textColorHex.caseInsensitiveCompare(ps.textColorHex) == .orderedSame
+                            Button {
+                                editor.updateTrack(id: track.id) {
+                                    var next = ps
+                                    next.positionY = $0.style.positionY
+                                    $0.style = next
+                                }
+                            } label: {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 4) {
+                                        Circle()
+                                            .fill(Self.previewHexColor(ps.accentColorHex))
+                                            .frame(width: 7, height: 7)
+                                        Text(preset.title)
+                                            .font(.caption2.weight(.semibold))
+                                            .lineLimit(1)
+                                    }
+                                    Text(preset.subtitle)
+                                        .font(.system(size: 9))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 5)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .fill(isCurrent ? Color.accentColor.opacity(0.18) : Color(nsColor: .textBackgroundColor).opacity(0.6))
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .strokeBorder(isCurrent ? Color.accentColor : Color.secondary.opacity(0.22), lineWidth: isCurrent ? 1.4 : 0.8)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
-                    .font(.caption)
-                    Slider(
-                        value: Binding(
-                            get: { track.style.fontSize },
-                            set: { size in editor.updateTrack(id: track.id) { $0.style.fontSize = size } }
-                        ),
-                        in: 12...56,
-                        step: 1
-                    )
-                    .controlSize(.small)
+                    .padding(.vertical, 4)
                 }
 
-                HStack(spacing: 12) {
-                    Toggle("굵게", isOn: Binding(
-                        get: { track.style.isBold },
-                        set: { b in editor.updateTrack(id: track.id) { $0.style.isBold = b } }
-                    ))
-                    Toggle("기울임", isOn: Binding(
-                        get: { track.style.isItalic },
-                        set: { i in editor.updateTrack(id: track.id) { $0.style.isItalic = i } }
-                    ))
-                }
-                .controlSize(.small)
+                // 2) 등장 · 진행 애니메이션 효과
+                GroupBox("등장 · 진행 애니메이션") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Picker("애니메이션", selection: Binding(
+                            get: { track.style.animation },
+                            set: { anim in editor.updateTrack(id: track.id) { $0.style.animation = anim } }
+                        )) {
+                            ForEach(SubtitleAnimationEffect.allCases) { anim in
+                                Label(anim.title, systemImage: anim.symbol).tag(anim)
+                            }
+                        }
+                        .controlSize(.small)
 
-                HStack(spacing: 12) {
-                    ColorPicker("글자색", selection: hexColorBinding(
-                        get: { track.style.textColorHex },
-                        set: { hex in editor.updateTrack(id: track.id) { $0.style.textColorHex = hex } }
-                    ), supportsOpacity: false)
-                    ColorPicker("배경색", selection: hexColorBinding(
-                        get: { track.style.backgroundColorHex },
-                        set: { hex in editor.updateTrack(id: track.id) { $0.style.backgroundColorHex = hex } }
-                    ), supportsOpacity: false)
-                }
-                .font(.caption)
+                        if track.style.animation != .none {
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack {
+                                    Text("전환 속도")
+                                    Spacer()
+                                    Text(String(format: "%.2fs", track.style.animationDuration))
+                                        .monospacedDigit().foregroundStyle(.secondary)
+                                }
+                                .font(.caption)
+                                Slider(
+                                    value: Binding(
+                                        get: { track.style.animationDuration },
+                                        set: { v in editor.updateTrack(id: track.id) { $0.style.animationDuration = v } }
+                                    ),
+                                    in: 0.08...0.80,
+                                    step: 0.02
+                                )
+                                .controlSize(.mini)
+                            }
 
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Text("배경 불투명도")
-                        Spacer()
-                        Text("\(Int((track.style.backgroundOpacity * 100).rounded()))%")
-                            .monospacedDigit().foregroundStyle(.secondary)
+                            Button("현재 자막에서 애니메이션 재생", systemImage: "play.circle") {
+                                if let cue = editor.selectedCue ?? track.cues.first {
+                                    editor.seek(to: max(0, cue.startTime - 0.05))
+                                    editor.play()
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        }
                     }
-                    .font(.caption)
-                    Slider(
-                        value: Binding(
-                            get: { track.style.backgroundOpacity },
-                            set: { op in editor.updateTrack(id: track.id) { $0.style.backgroundOpacity = op } }
-                        ),
-                        in: 0...1,
-                        step: 0.05
-                    )
-                    .controlSize(.small)
+                    .padding(.vertical, 4)
                 }
 
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Text("세로 위치")
-                        Spacer()
-                        Text("\(Int((track.style.positionY * 100).rounded()))%")
-                            .monospacedDigit().foregroundStyle(.secondary)
+                // 3) 비주얼 스타일 & 장식 효과
+                GroupBox("비주얼 스타일 · 장식") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Picker("비주얼 효과", selection: Binding(
+                            get: { track.style.visualEffect },
+                            set: { vis in editor.updateTrack(id: track.id) { $0.style.visualEffect = vis } }
+                        )) {
+                            ForEach(SubtitleVisualEffect.allCases) { vis in
+                                Label(vis.title, systemImage: vis.symbol).tag(vis)
+                            }
+                        }
+                        .controlSize(.small)
+
+                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                            ColorPicker("글자색", selection: hexColorBinding(
+                                get: { track.style.textColorHex },
+                                set: { hex in editor.updateTrack(id: track.id) { $0.style.textColorHex = hex } }
+                            ), supportsOpacity: false)
+
+                            ColorPicker("외곽선", selection: hexColorBinding(
+                                get: { track.style.outlineColorHex },
+                                set: { hex in editor.updateTrack(id: track.id) { $0.style.outlineColorHex = hex } }
+                            ), supportsOpacity: false)
+
+                            ColorPicker("강조·네온", selection: hexColorBinding(
+                                get: { track.style.accentColorHex },
+                                set: { hex in editor.updateTrack(id: track.id) { $0.style.accentColorHex = hex } }
+                            ), supportsOpacity: false)
+
+                            ColorPicker("배경색", selection: hexColorBinding(
+                                get: { track.style.backgroundColorHex },
+                                set: { hex in editor.updateTrack(id: track.id) { $0.style.backgroundColorHex = hex } }
+                            ), supportsOpacity: false)
+                        }
+                        .font(.caption)
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack {
+                                Text("외곽선 두께")
+                                Spacer()
+                                Text(String(format: "%.1f pt", track.style.outlineWidth))
+                                    .monospacedDigit().foregroundStyle(.secondary)
+                            }
+                            .font(.caption)
+                            Slider(
+                                value: Binding(
+                                    get: { track.style.outlineWidth },
+                                    set: { v in editor.updateTrack(id: track.id) { $0.style.outlineWidth = v } }
+                                ),
+                                in: 0...6,
+                                step: 0.25
+                            )
+                            .controlSize(.mini)
+                        }
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack {
+                                Text("그림자 강도")
+                                Spacer()
+                                Text("\(Int((track.style.shadowIntensity * 100).rounded()))%")
+                                    .monospacedDigit().foregroundStyle(.secondary)
+                            }
+                            .font(.caption)
+                            Slider(
+                                value: Binding(
+                                    get: { track.style.shadowIntensity },
+                                    set: { v in editor.updateTrack(id: track.id) { $0.style.shadowIntensity = v } }
+                                ),
+                                in: 0...1,
+                                step: 0.05
+                            )
+                            .controlSize(.mini)
+                        }
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack {
+                                Text("배경 불투명도")
+                                Spacer()
+                                Text("\(Int((track.style.backgroundOpacity * 100).rounded()))%")
+                                    .monospacedDigit().foregroundStyle(.secondary)
+                            }
+                            .font(.caption)
+                            Slider(
+                                value: Binding(
+                                    get: { track.style.backgroundOpacity },
+                                    set: { op in editor.updateTrack(id: track.id) { $0.style.backgroundOpacity = op } }
+                                ),
+                                in: 0...1,
+                                step: 0.05
+                            )
+                            .controlSize(.mini)
+                        }
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack {
+                                Text("자간 (글자 간격)")
+                                Spacer()
+                                Text(String(format: "%.1f pt", track.style.letterSpacing))
+                                    .monospacedDigit().foregroundStyle(.secondary)
+                            }
+                            .font(.caption)
+                            Slider(
+                                value: Binding(
+                                    get: { track.style.letterSpacing },
+                                    set: { v in editor.updateTrack(id: track.id) { $0.style.letterSpacing = v } }
+                                ),
+                                in: -1...6,
+                                step: 0.2
+                            )
+                            .controlSize(.mini)
+                        }
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack {
+                                Text("모서리 둥글기")
+                                Spacer()
+                                Text("\(Int(track.style.cornerRadius.rounded())) pt")
+                                    .monospacedDigit().foregroundStyle(.secondary)
+                            }
+                            .font(.caption)
+                            Slider(
+                                value: Binding(
+                                    get: { track.style.cornerRadius },
+                                    set: { v in editor.updateTrack(id: track.id) { $0.style.cornerRadius = v } }
+                                ),
+                                in: 0...28,
+                                step: 1
+                            )
+                            .controlSize(.mini)
+                        }
                     }
-                    .font(.caption)
-                    Slider(
-                        value: Binding(
-                            get: { track.style.positionY },
-                            set: { pos in editor.updateTrack(id: track.id) { $0.style.positionY = pos } }
-                        ),
-                        in: 0.12...0.94,
-                        step: 0.01
-                    )
-                    .controlSize(.small)
+                    .padding(.vertical, 4)
+                }
+
+                // 4) 폰트 · 크기 · 위치
+                GroupBox("폰트 · 크기 · 위치") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        TextField("트랙 이름", text: Binding(
+                            get: { track.name },
+                            set: { name in editor.updateTrack(id: track.id) { $0.name = name } }
+                        ))
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.small)
+
+                        Picker("폰트", selection: Binding(
+                            get: { track.style.fontName },
+                            set: { font in editor.updateTrack(id: track.id) { $0.style.fontName = font } }
+                        )) {
+                            Text("Apple SD Gothic Neo").tag("Apple SD Gothic Neo")
+                            Text("AppleMyungjo").tag("AppleMyungjo")
+                            Text("Helvetica Neue").tag("Helvetica Neue")
+                            Text("Avenir Next").tag("Avenir Next")
+                            Text("Hiragino Sans").tag("Hiragino Sans")
+                            Text("Menlo").tag("Menlo")
+                        }
+                        .controlSize(.small)
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack {
+                                Text("글자 크기")
+                                Spacer()
+                                Text("\(Int(track.style.fontSize.rounded())) pt")
+                                    .monospacedDigit().foregroundStyle(.secondary)
+                            }
+                            .font(.caption)
+                            Slider(
+                                value: Binding(
+                                    get: { track.style.fontSize },
+                                    set: { size in editor.updateTrack(id: track.id) { $0.style.fontSize = size } }
+                                ),
+                                in: 12...64,
+                                step: 1
+                            )
+                            .controlSize(.mini)
+                        }
+
+                        HStack(spacing: 12) {
+                            Toggle("굵게", isOn: Binding(
+                                get: { track.style.isBold },
+                                set: { b in editor.updateTrack(id: track.id) { $0.style.isBold = b } }
+                            ))
+                            Toggle("기울임", isOn: Binding(
+                                get: { track.style.isItalic },
+                                set: { i in editor.updateTrack(id: track.id) { $0.style.isItalic = i } }
+                            ))
+                        }
+                        .controlSize(.small)
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack {
+                                Text("세로 위치")
+                                Spacer()
+                                Text("\(Int((track.style.positionY * 100).rounded()))%")
+                                    .monospacedDigit().foregroundStyle(.secondary)
+                            }
+                            .font(.caption)
+                            Slider(
+                                value: Binding(
+                                    get: { track.style.positionY },
+                                    set: { pos in editor.updateTrack(id: track.id) { $0.style.positionY = pos } }
+                                ),
+                                in: 0.12...0.94,
+                                step: 0.01
+                            )
+                            .controlSize(.mini)
+                        }
+                    }
+                    .padding(.vertical, 4)
                 }
 
                 HStack(spacing: 8) {
@@ -1835,6 +2039,11 @@ private struct EditorInspectorPane: View {
         } else {
             ContentUnavailableView("자막 트랙 없음", systemImage: "textformat")
         }
+    }
+
+    private static func previewHexColor(_ hex: String) -> Color {
+        let rgb = SubtitleRenderStyle.parseHexRGB(hex)
+        return Color(.sRGB, red: Double(rgb.r) / 255, green: Double(rgb.g) / 255, blue: Double(rgb.b) / 255)
     }
 
     private var exportInspector: some View {
