@@ -161,7 +161,7 @@ actor VideoEditSignalAnalyzer {
         noiseDB: Double,
         minDuration: TimeInterval
     ) async throws -> [DetectedSilenceRange] {
-        guard let ffmpegURL = FFmpegToolLocator.ffmpegURL() else {
+        guard let ffmpegURL = FFmpegToolLocator.executable(named: "ffmpeg") else {
             throw VideoLingoError.modelUnavailable("무음 분석에 FFmpeg가 필요합니다 (`brew install ffmpeg`).")
         }
 
@@ -192,6 +192,23 @@ actor VideoEditSignalAnalyzer {
         }
     }
 
+    private final class DataBufferBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var data = Data()
+
+        func append(_ chunk: Data) {
+            guard !chunk.isEmpty else { return }
+            lock.withLock { data.append(chunk) }
+        }
+
+        func snapshot(appending remaining: Data) -> Data {
+            lock.withLock {
+                if !remaining.isEmpty { data.append(remaining) }
+                return data
+            }
+        }
+    }
+
     private func runProcessCaptureStderr(executable: URL, arguments: [String]) async throws -> String {
         let holder = ProcessBox()
         return try await withTaskCancellationHandler {
@@ -204,21 +221,15 @@ actor VideoEditSignalAnalyzer {
                 process.standardError = stderrPipe
                 holder.set(process)
 
-                let bufferLock = NSLock()
-                var collected = Data()
+                let buffer = DataBufferBox()
                 stderrPipe.fileHandleForReading.readabilityHandler = { handle in
-                    let chunk = handle.availableData
-                    guard !chunk.isEmpty else { return }
-                    bufferLock.withLock { collected.append(chunk) }
+                    buffer.append(handle.availableData)
                 }
 
                 process.terminationHandler = { proc in
                     stderrPipe.fileHandleForReading.readabilityHandler = nil
                     let remaining = stderrPipe.fileHandleForReading.readDataToEndOfFile()
-                    let fullData: Data = bufferLock.withLock {
-                        if !remaining.isEmpty { collected.append(remaining) }
-                        return collected
-                    }
+                    let fullData = buffer.snapshot(appending: remaining)
                     let text = String(data: fullData, encoding: .utf8) ?? ""
                     if proc.terminationReason == .uncaughtSignal || Task.isCancelled {
                         continuation.resume(throwing: CancellationError())
