@@ -538,7 +538,11 @@ final class LocalCodecStreamProxy: @unchecked Sendable {
         defer { try? FileManager.default.removeItem(at: tempFile) }
 
         let filterChain = VideoCodecCompatibilityAdvisor.videoFilterChain(for: assessment)
-        let targetBitrateK = max(2000, min(14000, assessment.info.bitRate / 1000))
+        // HEVC/AV1/VP9 등 고효율 코덱을 B-프레임 없는 H.264로 변환할 때 기존 저비트레이트 ABR은
+        // 디테일이 크게 뭉개지므로 VideoToolbox 고품질 VBR(-q:v 85) + High 프로파일 + BT.709 색공간 보존을 적용합니다.
+        let sourceBitrateK = max(2500, assessment.info.bitRate / 1000)
+        let isHighEfficiencySource = ["hevc", "av1", "vp9"].contains(assessment.info.codecName.lowercased())
+        let maxBitrateK = max(12000, min(28000, Int(Double(sourceBitrateK) * (isHighEfficiencySource ? 2.6 : 1.6))))
 
         var args: [String] = [
             "-y",
@@ -549,15 +553,21 @@ final class LocalCodecStreamProxy: @unchecked Sendable {
             "-map", "0:v:0",
             "-vf", filterChain,
             "-c:v", "h264_videotoolbox",
-            "-b:v", "\(targetBitrateK)k",
+            "-q:v", "85",
+            "-maxrate", "\(maxBitrateK)k",
+            "-bufsize", "\(maxBitrateK * 2)k",
+            "-profile:v", "high",
+            "-color_primaries", "bt709",
+            "-color_trc", "bt709",
+            "-colorspace", "bt709",
             "-bf", "0",
             "-allow_sw", "1"
         ]
         if assessment.info.hasAudio {
             args += [
                 "-map", "0:a:0?",
-                "-c:a", "aac",
-                "-b:a", "192k",
+                "-c:a", "aac_at",
+                "-b:a", "256k",
                 "-af", "aresample=async=1:first_pts=0"
             ]
         } else {
