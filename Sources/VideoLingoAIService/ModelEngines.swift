@@ -48,12 +48,16 @@ actor WhisperSTTEngine {
         let usedRelaxedFilter: Bool
     }
 
-    private var pipe: WhisperKit?
+    private struct WhisperKitBox: @unchecked Sendable {
+        let value: WhisperKit
+    }
+
+    private var pipeBox: WhisperKitBox?
     private var loadedModel: String?
     private var speakerKit: SpeakerKit?
 
     func releaseIdleModels() {
-        pipe = nil
+        pipeBox = nil
         loadedModel = nil
         speakerKit = nil
     }
@@ -66,14 +70,15 @@ actor WhisperSTTEngine {
         qualityMode: ProcessingQualityMode,
         onPartialText: @escaping @Sendable (String) -> Void
     ) async throws -> Output {
-        if pipe == nil || loadedModel != model {
-            pipe = try await WhisperKit(model: model, downloadBase: modelsURL)
+        if pipeBox == nil || loadedModel != model {
+            let created = try await WhisperKit(model: model, downloadBase: modelsURL)
+            pipeBox = WhisperKitBox(value: created)
             loadedModel = model
-            if let folder = pipe?.modelFolder {
+            if let folder = created.modelFolder {
                 ModelManifestWriter.save(kind: .stt, modelID: model, folder: folder, modelsURL: modelsURL)
             }
         }
-        guard let pipe else { throw VideoLingoError.modelUnavailable("WhisperKit 초기화 실패") }
+        guard let pipeBox else { throw VideoLingoError.modelUnavailable("WhisperKit 초기화 실패") }
         var options = DecodingOptions(
             task: .transcribe,
             language: language,
@@ -84,7 +89,7 @@ actor WhisperSTTEngine {
             chunkingStrategy: .vad
         )
         options.temperatureFallbackCount = qualityMode == .fast ? 2 : (qualityMode == .maximum ? 6 : 4)
-        var results = try await pipe.transcribe(
+        var results = try await pipeBox.value.transcribe(
             audioPath: audioURL.path,
             decodeOptions: options,
             callback: { progress in
@@ -117,7 +122,7 @@ actor WhisperSTTEngine {
             retryOptions.temperature = 0.0
             retryOptions.temperatureFallbackCount = qualityMode == .maximum ? 8 : 6
             retryOptions.logProbThreshold = -1.2
-            let retryResults = try await pipe.transcribe(
+            let retryResults = try await pipeBox.value.transcribe(
                 audioPath: audioURL.path,
                 decodeOptions: retryOptions,
                 callback: { progress in
