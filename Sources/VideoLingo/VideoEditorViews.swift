@@ -1794,7 +1794,11 @@ private struct EditorTimelineView: View {
             DragGesture(minimumDistance: 0)
                 .onChanged { value in
                     let target = max(0, Double(value.location.x / pps))
-                    editor.seek(to: target)
+                    editor.seek(to: target, exact: false)
+                }
+                .onEnded { value in
+                    let target = max(0, Double(value.location.x / pps))
+                    editor.seek(to: target, exact: true)
                 }
         )
     }
