@@ -51,14 +51,19 @@ public enum ASSSubtitleExporter {
             let st = track.style
             let scaledFontSize = Int((st.fontSize * fontScale).rounded())
             let primary = assColor(hex: st.textColorHex, alpha: 1.0)
-            let outline = assColor(hex: st.outlineColorHex, alpha: 1.0)
+            let secondary = assColor(hex: st.accentColorHex, alpha: 1.0)
+            let outlineHex = st.visualEffect == .neonGlow ? st.accentColorHex : st.outlineColorHex
+            let outline = assColor(hex: outlineHex, alpha: 1.0)
             let back = assColor(hex: st.backgroundColorHex, alpha: st.backgroundOpacity)
             let bold = st.isBold ? -1 : 0
             let italic = st.isItalic ? -1 : 0
-            let borderStyle = st.backgroundOpacity > 0.05 ? 3 : 1
-            let outlineWidth = String(format: "%.1f", st.backgroundOpacity > 0.05 ? max(4.0, st.outlineWidth * 3.0) : st.outlineWidth)
+            let useOpaqueBox = st.backgroundOpacity > 0.05 && st.visualEffect != .youtubeOutline && st.visualEffect != .cinemaLetterbox && st.visualEffect != .neonGlow
+            let borderStyle = useOpaqueBox ? 3 : 1
+            let outlineWidth = String(format: "%.1f", useOpaqueBox ? max(4.0, st.outlineWidth * 3.0) : max(0.5, st.outlineWidth * 1.4))
+            let shadowVal = String(format: "%.1f", st.shadowIntensity * 3.0)
+            let spacingVal = String(format: "%.1f", st.letterSpacing * fontScale * 0.6)
             let marginV = max(12, Int((Double(safeH) * (1.0 - st.positionY)).rounded()))
-            lines.append("Style: \(styleName),\(st.fontName),\(scaledFontSize),\(primary),\(primary),\(outline),\(back),\(bold),\(italic),0,0,100,100,0,0,\(borderStyle),\(outlineWidth),0,2,48,48,\(marginV),1")
+            lines.append("Style: \(styleName),\(st.fontName),\(scaledFontSize),\(primary),\(secondary),\(outline),\(back),\(bold),\(italic),0,0,100,100,\(spacingVal),0,\(borderStyle),\(outlineWidth),\(shadowVal),2,48,48,\(marginV),1")
         }
 
         lines.append("")
@@ -76,10 +81,17 @@ public enum ASSSubtitleExporter {
         var events: [EventRow] = []
         for (layerIndex, track) in visibleTracks.enumerated() {
             let styleName = styleNamesByTrackID[track.id] ?? "Track1"
+            let st = track.style
             for cue in track.cues {
                 let escaped = escapeASSText(cue.text)
                 guard !escaped.isEmpty else { continue }
-                let styledText = applyKeywordHighlights(to: escaped, keywords: cue.highlightedKeywords)
+                let styledText = formatEffectText(
+                    escapedText: escaped,
+                    cue: cue,
+                    style: st,
+                    playResX: safeW,
+                    playResY: safeH
+                )
                 events.append(EventRow(
                     layer: layerIndex,
                     start: cue.startTime,
@@ -156,6 +168,76 @@ public enum ASSSubtitleExporter {
             result.replaceSubrange(range, with: replacement)
         }
         return result
+    }
+
+    /// 자막 애니메이션(페이드·팝·슬라이드·타자기·노래방) 및 비주얼 효과(네온 블러 등)의 ASS 오버라이드 태그를 조립합니다.
+    public static func formatEffectText(
+        escapedText: String,
+        cue: EditableSubtitleCue,
+        style: SubtitleRenderStyle,
+        playResX: Int,
+        playResY: Int
+    ) -> String {
+        var tags: [String] = []
+        let durMs = max(100, Int((cue.duration * 1000).rounded()))
+        let animMs = min(durMs / 2, max(80, Int((style.animationDuration * 1000).rounded())))
+
+        if style.visualEffect == .neonGlow {
+            tags.append("\\blur4")
+        }
+
+        switch style.animation {
+        case .none:
+            break
+        case .fade:
+            tags.append("\\fad(\(animMs),\(Int(Double(animMs) * 0.75)))")
+        case .pop:
+            let peakMs = max(50, Int(Double(animMs) * 0.65))
+            tags.append("\\fscx72\\fscy72\\t(0,\(peakMs),\\fscx108\\fscy108)\\t(\(peakMs),\(animMs),\\fscx100\\fscy100)\\fad(80,100)")
+        case .slideUp:
+            let cx = playResX / 2
+            let endY = Int((Double(playResY) * style.positionY).rounded())
+            let startY = min(playResY - 10, endY + Int(Double(playResY) * 0.045))
+            tags.append("\\move(\(cx),\(startY),\(cx),\(endY),0,\(animMs))\\fad(\(animMs),120)")
+        case .slideDown:
+            let cx = playResX / 2
+            let endY = Int((Double(playResY) * style.positionY).rounded())
+            let startY = max(10, endY - Int(Double(playResY) * 0.045))
+            tags.append("\\move(\(cx),\(startY),\(cx),\(endY),0,\(animMs))\\fad(\(animMs),120)")
+        case .typewriter:
+            let chars = Array(escapedText)
+            if !chars.isEmpty {
+                let totalCS = max(10, Int((cue.duration * 78.0).rounded()))
+                let perCharCS = max(1, totalCS / chars.count)
+                let prefix = tags.isEmpty ? "" : "{\(tags.joined())}"
+                var out = prefix
+                var idx = 0
+                while idx < chars.count {
+                    // \N 개행 시퀀스는 하나의 단위로 유지
+                    if chars[idx] == "\\" && idx + 1 < chars.count && (chars[idx + 1] == "N" || chars[idx + 1] == "{" || chars[idx + 1] == "}" || chars[idx + 1] == "\\") {
+                        out += String(chars[idx]) + String(chars[idx + 1])
+                        idx += 2
+                    } else {
+                        out += "{\\k\(perCharCS)}\(chars[idx])"
+                        idx += 1
+                    }
+                }
+                return out
+            }
+        case .karaokeWord:
+            let words = escapedText.split(separator: " ", omittingEmptySubsequences: false).map(String.init)
+            if !words.isEmpty {
+                let totalCS = max(10, Int((cue.duration * 100.0).rounded()))
+                let perWordCS = max(5, totalCS / words.count)
+                let prefix = tags.isEmpty ? "" : "{\(tags.joined())}"
+                let joined = words.map { "{\\kf\(perWordCS)}\($0)" }.joined(separator: " ")
+                return prefix + joined
+            }
+        }
+
+        let highlighted = applyKeywordHighlights(to: escapedText, keywords: cue.highlightedKeywords, accentHex: style.accentColorHex)
+        guard !tags.isEmpty else { return highlighted }
+        return "{\(tags.joined())}\(highlighted)"
     }
 
     private static func visibleSortedCues(from tracks: [EditableSubtitleTrack]) -> [EditableSubtitleCue] {

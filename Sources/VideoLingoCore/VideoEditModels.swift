@@ -598,6 +598,20 @@ public struct SubtitleRenderStyle: Codable, Sendable, Equatable, Hashable {
     public var backgroundOpacity: Double
     /// 세로 위치 (0.08 상단 ~ 0.94 하단, 기본 0.88).
     public var positionY: Double
+    /// 자막 등장·진행 애니메이션 효과.
+    public var animation: SubtitleAnimationEffect
+    /// 애니메이션 전환 속도(초, 0.08 ~ 1.0, 기본 0.25).
+    public var animationDuration: Double
+    /// 자막 외형·장식 비주얼 스타일 효과.
+    public var visualEffect: SubtitleVisualEffect
+    /// 노래방 단어 강조 · 네온 글로우 · 방송 바 포인트에 쓰이는 강조 색상("#RRGGBB").
+    public var accentColorHex: String
+    /// 그림자 강도 (0.0 ~ 1.0, 기본 0.65).
+    public var shadowIntensity: Double
+    /// 글자 자간(pt, -1.0 ~ 6.0, 기본 0.0).
+    public var letterSpacing: Double
+    /// 배경 박스 모서리 둥글기(pt, 0 ~ 28, 기본 8).
+    public var cornerRadius: Double
 
     public init(
         fontName: String = "Apple SD Gothic Neo",
@@ -609,7 +623,14 @@ public struct SubtitleRenderStyle: Codable, Sendable, Equatable, Hashable {
         outlineWidth: Double = 1.5,
         backgroundColorHex: String = "#000000",
         backgroundOpacity: Double = 0.55,
-        positionY: Double = 0.88
+        positionY: Double = 0.88,
+        animation: SubtitleAnimationEffect = .none,
+        animationDuration: Double = 0.25,
+        visualEffect: SubtitleVisualEffect = .classic,
+        accentColorHex: String = "#FFD60A",
+        shadowIntensity: Double = 0.65,
+        letterSpacing: Double = 0.0,
+        cornerRadius: Double = 8.0
     ) {
         self.fontName = fontName
         self.fontSize = min(64, max(12, fontSize.isFinite ? fontSize : 24))
@@ -621,6 +642,59 @@ public struct SubtitleRenderStyle: Codable, Sendable, Equatable, Hashable {
         self.backgroundColorHex = backgroundColorHex
         self.backgroundOpacity = min(1, max(0, backgroundOpacity.isFinite ? backgroundOpacity : 0.55))
         self.positionY = min(0.95, max(0.08, positionY.isFinite ? positionY : 0.88))
+        self.animation = animation
+        self.animationDuration = min(1.0, max(0.08, animationDuration.isFinite ? animationDuration : 0.25))
+        self.visualEffect = visualEffect
+        self.accentColorHex = accentColorHex
+        self.shadowIntensity = min(1.0, max(0.0, shadowIntensity.isFinite ? shadowIntensity : 0.65))
+        self.letterSpacing = min(6.0, max(-1.0, letterSpacing.isFinite ? letterSpacing : 0.0))
+        self.cornerRadius = min(28.0, max(0.0, cornerRadius.isFinite ? cornerRadius : 8.0))
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case fontName, fontSize, isBold, isItalic, textColorHex, outlineColorHex, outlineWidth,
+             backgroundColorHex, backgroundOpacity, positionY,
+             animation, animationDuration, visualEffect, accentColorHex, shadowIntensity, letterSpacing, cornerRadius
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let fName = try c.decodeIfPresent(String.self, forKey: .fontName) ?? "Apple SD Gothic Neo"
+        let fSize = try c.decodeIfPresent(Double.self, forKey: .fontSize) ?? 24
+        let bold = try c.decodeIfPresent(Bool.self, forKey: .isBold) ?? true
+        let italic = try c.decodeIfPresent(Bool.self, forKey: .isItalic) ?? false
+        let textHex = try c.decodeIfPresent(String.self, forKey: .textColorHex) ?? "#FFFFFF"
+        let outHex = try c.decodeIfPresent(String.self, forKey: .outlineColorHex) ?? "#000000"
+        let outW = try c.decodeIfPresent(Double.self, forKey: .outlineWidth) ?? 1.5
+        let bgHex = try c.decodeIfPresent(String.self, forKey: .backgroundColorHex) ?? "#000000"
+        let bgOp = try c.decodeIfPresent(Double.self, forKey: .backgroundOpacity) ?? 0.55
+        let posY = try c.decodeIfPresent(Double.self, forKey: .positionY) ?? 0.88
+        let anim = try c.decodeIfPresent(SubtitleAnimationEffect.self, forKey: .animation) ?? .none
+        let animDur = try c.decodeIfPresent(Double.self, forKey: .animationDuration) ?? 0.25
+        let vis = try c.decodeIfPresent(SubtitleVisualEffect.self, forKey: .visualEffect) ?? .classic
+        let accent = try c.decodeIfPresent(String.self, forKey: .accentColorHex) ?? "#FFD60A"
+        let shadow = try c.decodeIfPresent(Double.self, forKey: .shadowIntensity) ?? 0.65
+        let spacing = try c.decodeIfPresent(Double.self, forKey: .letterSpacing) ?? 0.0
+        let radius = try c.decodeIfPresent(Double.self, forKey: .cornerRadius) ?? 8.0
+        self.init(
+            fontName: fName,
+            fontSize: fSize,
+            isBold: bold,
+            isItalic: italic,
+            textColorHex: textHex,
+            outlineColorHex: outHex,
+            outlineWidth: outW,
+            backgroundColorHex: bgHex,
+            backgroundOpacity: bgOp,
+            positionY: posY,
+            animation: anim,
+            animationDuration: animDur,
+            visualEffect: vis,
+            accentColorHex: accent,
+            shadowIntensity: shadow,
+            letterSpacing: spacing,
+            cornerRadius: radius
+        )
     }
 
     /// 원문 보조 자막용 기본 스타일입니다.
