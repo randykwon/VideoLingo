@@ -45,7 +45,11 @@ final class VideoEditorModel {
     @ObservationIgnored private var mpvForcedPreference: Bool?
     @ObservationIgnored private var activeMPVClipIndex: Int = 0
     @ObservationIgnored private var activeMPVLoadedPath: String?
+    @ObservationIgnored private var activeMPVAppliedVolume: Double = -1
+    @ObservationIgnored private var activeMPVAppliedSpeed: Double = -1
+    @ObservationIgnored private var activeMPVAppliedColor: VideoEditColorEffect?
     @ObservationIgnored private var activeMPVTransitioningClip = false
+    @ObservationIgnored private var mpvRequirementCache: [String: Bool] = [:]
     var statusMessage = ""
     var errorMessage: String?
 
@@ -312,17 +316,18 @@ final class VideoEditorModel {
         isPlaying = false
     }
 
-    func seek(to time: TimeInterval) {
+    func seek(to time: TimeInterval, exact: Bool = true) {
         let clamped = duration > 0 ? min(duration, max(0, time)) : max(0, time)
         currentTime = clamped
         if isUsingMPVEngine {
-            positionMPV(atTimelineTime: clamped, autoPlay: isPlaying)
+            positionMPV(atTimelineTime: clamped, autoPlay: isPlaying, exactSeek: exact, updatePlayState: false)
             return
         }
+        let tol = exact ? CMTime.zero : CMTime(seconds: 0.12, preferredTimescale: 600)
         player.seek(
             to: CMTime(seconds: clamped, preferredTimescale: 600),
-            toleranceBefore: .zero,
-            toleranceAfter: .zero
+            toleranceBefore: tol,
+            toleranceAfter: tol
         )
     }
 
@@ -458,6 +463,10 @@ final class VideoEditorModel {
                     let t = CMTime(seconds: start + span * fraction, preferredTimescale: 600)
                     if let result = try? await generator.image(at: t) {
                         frames.append(result.image)
+                    } else if idx == 0 {
+                        // AVFoundation 미지원 코덱(hev1·MKV 등)은 첫 프레임 실패 시 반복 디코딩 시도를 즉시 중단해
+                        // libmpv VideoToolbox 하드웨어 디코더와의 경합·버벅임을 방지합니다.
+                        return []
                     }
                 }
                 return frames
@@ -1042,6 +1051,20 @@ final class VideoEditorModel {
     }
 
     func updateColorEffect(_ transform: (inout VideoEditColorEffect) -> Void) {
+        if isUsingMPVEngine {
+            mutateProject(rebuildComposition: false) { proj in
+                transform(&proj.colorEffect)
+            }
+            let effect = project.colorEffect
+            activeMPVAppliedColor = effect
+            mpvEngine?.setVideoAppearance(
+                enabled: effect.isEnabled,
+                brightness: effect.brightness,
+                contrast: effect.contrast,
+                saturation: effect.saturation
+            )
+            return
+        }
         mutateProject(rebuildComposition: true) { proj in
             transform(&proj.colorEffect)
         }
@@ -1246,6 +1269,7 @@ final class VideoEditorModel {
         let globalAlwaysMPV = UserDefaults.standard.bool(forKey: "alwaysUseMPVEngine")
 
         compositionBuildTask = Task { [weak self] in
+            guard let self else { return }
             // 1) 리얼 코덱(libmpv) 자동 판정: hev1 10-bit HEVC · MKV · WebM · VP9 · AV1 · 손상 B-프레임 등
             var useMPV = false
             if MPVLibrary.isAvailable {
@@ -1254,10 +1278,10 @@ final class VideoEditorModel {
                 } else if globalAlwaysMPV {
                     useMPV = true
                 } else {
-                    useMPV = await Self.clipsRequireMPVEngine(snapshotProject.clips)
+                    useMPV = await self.clipsRequireMPVEngineCached(snapshotProject.clips)
                 }
             }
-            guard let self, !Task.isCancelled else { return }
+            guard !Task.isCancelled else { return }
 
             if useMPV, self.activateMPVPreview(for: snapshotProject, resumeAt: time, autoPlay: autoPlay) {
                 self.isBuildingPreview = false
@@ -1309,24 +1333,31 @@ final class VideoEditorModel {
         }
     }
 
-    private static func clipsRequireMPVEngine(_ clips: [VideoClipSegment]) async -> Bool {
+    private func clipsRequireMPVEngineCached(_ clips: [VideoClipSegment]) async -> Bool {
         var seen = Set<String>()
         for clip in clips {
             let path = clip.sourcePath
             guard seen.insert(path).inserted else { continue }
+            if let cached = mpvRequirementCache[path] {
+                if cached { return true }
+                continue
+            }
             let url = clip.sourceURL
+            var needs = false
             if let assessment = await VideoCompatibilityInspector.shared.inspect(url: url),
                assessment.needsCompatibilityProxy {
-                return true
+                needs = true
+            } else {
+                let asset = AVURLAsset(url: url)
+                if let videoTrack = try? await asset.loadTracks(withMediaType: .video).first {
+                    let decodable = (try? await videoTrack.load(.isDecodable)) ?? false
+                    needs = !decodable
+                } else {
+                    needs = true
+                }
             }
-            let asset = AVURLAsset(url: url)
-            guard let videoTrack = try? await asset.loadTracks(withMediaType: .video).first else {
-                return true
-            }
-            let decodable = (try? await videoTrack.load(.isDecodable)) ?? false
-            if !decodable {
-                return true
-            }
+            mpvRequirementCache[path] = needs
+            if needs { return true }
         }
         return false
     }
@@ -1398,7 +1429,12 @@ final class VideoEditorModel {
         }
     }
 
-    private func positionMPV(atTimelineTime timelineTime: TimeInterval, autoPlay: Bool) {
+    private func positionMPV(
+        atTimelineTime timelineTime: TimeInterval,
+        autoPlay: Bool,
+        exactSeek: Bool = true,
+        updatePlayState: Bool = true
+    ) {
         guard let engine = mpvEngine else { return }
         guard let located = EditTimelineEngine.locate(timelineTime: timelineTime, in: project.clips) else { return }
         let placement = located.placement
@@ -1406,26 +1442,40 @@ final class VideoEditorModel {
         activeMPVClipIndex = placement.clipIndex
 
         let effect = project.colorEffect
-        engine.setVideoAppearance(
-            enabled: effect.isEnabled,
-            brightness: effect.brightness,
-            contrast: effect.contrast,
-            saturation: effect.saturation
-        )
+        if activeMPVAppliedColor != effect {
+            activeMPVAppliedColor = effect
+            engine.setVideoAppearance(
+                enabled: effect.isEnabled,
+                brightness: effect.brightness,
+                contrast: effect.contrast,
+                saturation: effect.saturation
+            )
+        }
         let clipVolume = placement.clip.isMuted ? 0.0 : min(1.0, max(0.0, placement.clip.volume))
         let clipSpeed = min(3.0, max(0.1, placement.clip.playbackRate))
 
         if activeMPVLoadedPath == placement.clip.sourcePath {
-            engine.setVolume(clipVolume)
-            engine.setSpeed(clipSpeed)
-            engine.seek(to: sourceTime, exact: true)
-            if autoPlay {
-                engine.play()
-            } else {
-                engine.pause()
+            if abs(activeMPVAppliedVolume - clipVolume) > 0.005 {
+                activeMPVAppliedVolume = clipVolume
+                engine.setVolume(clipVolume)
+            }
+            if abs(activeMPVAppliedSpeed - clipSpeed) > 0.005 {
+                activeMPVAppliedSpeed = clipSpeed
+                engine.setSpeed(clipSpeed)
+            }
+            engine.seek(to: sourceTime, exact: exactSeek)
+            if updatePlayState {
+                if autoPlay {
+                    engine.play()
+                } else {
+                    engine.pause()
+                }
+                isPlaying = autoPlay
             }
         } else {
             activeMPVLoadedPath = placement.clip.sourcePath
+            activeMPVAppliedVolume = clipVolume
+            activeMPVAppliedSpeed = clipSpeed
             engine.load(
                 url: placement.clip.sourceURL,
                 startTime: sourceTime,
@@ -1433,8 +1483,8 @@ final class VideoEditorModel {
                 volume: clipVolume,
                 speed: clipSpeed
             )
+            isPlaying = autoPlay
         }
-        isPlaying = autoPlay
     }
 
     private func setupTimeObserver() {

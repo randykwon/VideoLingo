@@ -200,12 +200,14 @@ final class MPVPlayerEngine: @unchecked Sendable {
     private let lib: MPVLibrary
     private let stateLock = NSLock()
     private let eventQueue = DispatchQueue(label: "com.vvv.VideoLingo.MPVEventQueue", qos: .userInteractive)
+    private let commandQueue = DispatchQueue(label: "com.vvv.VideoLingo.MPVCommandQueue", qos: .userInteractive)
 
     private var handle: MPVLibrary.MPVHandle?
     private var renderContext: MPVLibrary.MPVRenderContext?
     private weak var attachedLayer: MPVOpenGLLayer?
 
     private var isShuttingDown = false
+    private var pendingSeekVersion: UInt64 = 0
     private var pendingURL: URL?
     private var pendingStartTime: TimeInterval = 0
     private var pendingAutoPlay: Bool = true
@@ -240,14 +242,17 @@ final class MPVPlayerEngine: @unchecked Sendable {
             ("vo", "libmpv"),
             ("hwdec", "auto-safe"),
             ("hwdec-codecs", "all"),
+            ("vd-lavc-dr", "yes"),
+            ("opengl-pbo", "yes"),
+            ("video-timing-offset", "0"),
             ("video-sync", "audio"),
-            ("scale", "spline36"),
-            ("cscale", "spline36"),
-            ("dscale", "mitchell"),
+            ("scale", "bilinear"),
+            ("cscale", "bilinear"),
+            ("dscale", "bilinear"),
             ("dither-depth", "auto"),
             ("deinterlace", "auto"),
             ("hr-seek", "yes"),
-            ("hr-seek-framedrop", "no"),
+            ("hr-seek-framedrop", "yes"),
             ("audio-pitch-correction", "yes"),
             ("audio-client-name", "VAutoLang"),
             ("keep-open", "yes"),
@@ -337,9 +342,19 @@ final class MPVPlayerEngine: @unchecked Sendable {
 
     func seek(to seconds: TimeInterval, exact: Bool) {
         let clamped = max(0, seconds)
-        stateLock.withLock { lastObservedTime = clamped }
-        let mode = exact ? "absolute+exact" : "absolute+keyframes"
-        runCommandAsync(["seek", String(format: "%.3f", clamped), mode])
+        let version: UInt64 = stateLock.withLock {
+            lastObservedTime = clamped
+            pendingSeekVersion &+= 1
+            return pendingSeekVersion
+        }
+        // 메인 스레드를 막지 않고 최신 스크럽 위치만 코얼레싱(coalesce)하여 부드럽게 탐색합니다.
+        commandQueue.async { [weak self] in
+            guard let self else { return }
+            let latest = self.stateLock.withLock { self.pendingSeekVersion }
+            if !exact && version != latest { return }
+            let mode = exact ? "absolute+exact" : "absolute+keyframes"
+            self.runCommandAsync(["seek", String(format: "%.3f", clamped), mode])
+        }
     }
 
     func seek(by delta: TimeInterval, exact: Bool) {
@@ -636,40 +651,48 @@ final class MPVPlayerEngine: @unchecked Sendable {
     }
 
     private func setStringProperty(_ name: String, value: String) {
-        guard let h = stateLock.withLock({ isShuttingDown ? nil : handle }) else { return }
-        _ = name.withCString { n in
-            value.withCString { v in
-                lib.mpv_set_property_string(h, n, v)
+        commandQueue.async { [weak self] in
+            guard let self, let h = self.stateLock.withLock({ self.isShuttingDown ? nil : self.handle }) else { return }
+            _ = name.withCString { n in
+                value.withCString { v in
+                    self.lib.mpv_set_property_string(h, n, v)
+                }
             }
         }
     }
 
     private func setDoubleProperty(_ name: String, value: Double) {
-        guard let h = stateLock.withLock({ isShuttingDown ? nil : handle }) else { return }
-        var mutable = value
-        _ = name.withCString { n in
-            withUnsafeMutablePointer(to: &mutable) { ptr in
-                lib.mpv_set_property(h, n, MPVLibrary.formatDouble, ptr)
+        commandQueue.async { [weak self] in
+            guard let self, let h = self.stateLock.withLock({ self.isShuttingDown ? nil : self.handle }) else { return }
+            var mutable = value
+            _ = name.withCString { n in
+                withUnsafeMutablePointer(to: &mutable) { ptr in
+                    self.lib.mpv_set_property(h, n, MPVLibrary.formatDouble, ptr)
+                }
             }
         }
     }
 
     private func setInt64Property(_ name: String, value: Int64) {
-        guard let h = stateLock.withLock({ isShuttingDown ? nil : handle }) else { return }
-        var mutable = value
-        _ = name.withCString { n in
-            withUnsafeMutablePointer(to: &mutable) { ptr in
-                lib.mpv_set_property(h, n, MPVLibrary.formatInt64, ptr)
+        commandQueue.async { [weak self] in
+            guard let self, let h = self.stateLock.withLock({ self.isShuttingDown ? nil : self.handle }) else { return }
+            var mutable = value
+            _ = name.withCString { n in
+                withUnsafeMutablePointer(to: &mutable) { ptr in
+                    self.lib.mpv_set_property(h, n, MPVLibrary.formatInt64, ptr)
+                }
             }
         }
     }
 
     private func setFlagProperty(_ name: String, value: Bool) {
-        guard let h = stateLock.withLock({ isShuttingDown ? nil : handle }) else { return }
-        var flag: Int32 = value ? 1 : 0
-        _ = name.withCString { n in
-            withUnsafeMutablePointer(to: &flag) { ptr in
-                lib.mpv_set_property(h, n, MPVLibrary.formatFlag, ptr)
+        commandQueue.async { [weak self] in
+            guard let self, let h = self.stateLock.withLock({ self.isShuttingDown ? nil : self.handle }) else { return }
+            var flag: Int32 = value ? 1 : 0
+            _ = name.withCString { n in
+                withUnsafeMutablePointer(to: &flag) { ptr in
+                    self.lib.mpv_set_property(h, n, MPVLibrary.formatFlag, ptr)
+                }
             }
         }
     }
@@ -703,6 +726,7 @@ final class MPVOpenGLLayer: CAOpenGLLayer, @unchecked Sendable {
     override init() {
         super.init()
         isAsynchronous = false
+        drawsAsynchronously = true
         isOpaque = true
         backgroundColor = NSColor.black.cgColor
     }
@@ -753,7 +777,9 @@ final class MPVOpenGLLayer: CAOpenGLLayer, @unchecked Sendable {
     override func copyCGLContext(forPixelFormat pf: CGLPixelFormatObj) -> CGLContextObj {
         let ctx = super.copyCGLContext(forPixelFormat: pf)
         cglContextForCleanup = ctx
-        var swapInterval: GLint = 1
+        // swapInterval = 0: CoreAnimation이 디스플레이 VSync에 맞춰 합성하므로
+        // CGLFlushDrawable이 메인/CA 스레드를 블로킹하지 않아 편집 타임라인 UI와 동시에 60fps로 부드럽게 동작합니다.
+        var swapInterval: GLint = 0
         CGLSetParameter(ctx, kCGLCPSwapInterval, &swapInterval)
         engine?.attachRenderContext(cglContext: ctx, layer: self)
         return ctx
