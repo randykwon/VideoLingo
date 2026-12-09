@@ -381,6 +381,9 @@ private struct MediaBinAssetCard: View {
             Button("V1 현재 위치에 끼워넣기", systemImage: "arrow.down.to.line", action: onInsertV1)
             Button("V2 B-Roll로 얹기", systemImage: "rectangle.inset.filled") { onAddV2(.fullCutaway) }
             Button("V2 PiP(우하단)로 얹기", systemImage: "pip.fill") { onAddV2(.pipBottomRight) }
+            Button("영상뱅크에 영구 보관", systemImage: "archivebox") {
+                EditorAssetBankManager.shared.registerVideoAsset(asset)
+            }
             if !asset.isImage {
                 Button("멀티캠 앵글 추가", systemImage: "video.badge.checkmark", action: onAddMulticam)
                 Button("720p 경량 프록시 생성", systemImage: "bolt.horizontal", action: onGenerateProxy)

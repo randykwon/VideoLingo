@@ -14,9 +14,20 @@ struct EditorSidebarView: View {
     private enum SidebarTab: String, CaseIterable, Identifiable {
         case subtitles = "자막"
         case clips = "클립"
-        case mediaBin = "미디어 빈"
-        case aiEdit = "AI 편집"
+        case mediaBin = "빈"
+        case assetBank = "뱅크"
+        case aiEdit = "AI"
         var id: Self { self }
+
+        var symbol: String {
+            switch self {
+            case .subtitles: "captions.bubble"
+            case .clips: "film"
+            case .mediaBin: "tray.full"
+            case .assetBank: "archivebox"
+            case .aiEdit: "sparkles"
+            }
+        }
     }
 
     private var editor: VideoEditorModel { model.editor }
@@ -41,19 +52,23 @@ struct EditorSidebarView: View {
                                 sidebarTab = tab
                             }
                         } label: {
-                            Text(tab.rawValue)
-                                .font(.caption.weight(isSelected ? .semibold : .regular))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.85)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 5)
-                                .padding(.horizontal, 2)
-                                .foregroundStyle(isSelected ? Color.white : Color.primary)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .fill(isSelected ? Color.accentColor : Color.clear)
-                                )
-                                .contentShape(Rectangle())
+                            VStack(spacing: 2) {
+                                Image(systemName: tab.symbol)
+                                    .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
+                                Text(tab.rawValue)
+                                    .font(.caption2.weight(isSelected ? .semibold : .regular))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 4)
+                            .padding(.horizontal, 2)
+                            .foregroundStyle(isSelected ? Color.white : Color.primary)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(isSelected ? Color.accentColor : Color.clear)
+                            )
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     }
@@ -72,6 +87,8 @@ struct EditorSidebarView: View {
                 clipsSidebarContent
             case .mediaBin:
                 MediaBinSidebarView()
+            case .assetBank:
+                EditorAssetBankSidebarView()
             case .aiEdit:
                 AIEditAssistantSidebarView()
             }
@@ -933,6 +950,7 @@ private struct EditorInspectorPane: View {
     let editor: VideoEditorModel
     let appModel: AppModel
     @Binding var selectedTab: VideoEditorWorkspaceView.InspectorTab
+    @State private var showBGMBankPopover = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1472,20 +1490,51 @@ private struct EditorInspectorPane: View {
                             }
                         }
 
-                        Button("다른 BGM으로 교체…", systemImage: "music.note.list") {
-                            editor.chooseBGMTrackWithPanel()
+                        HStack(spacing: 6) {
+                            Button("BGM 뱅크…", systemImage: "archivebox") {
+                                showBGMBankPopover.toggle()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.purple)
+                            .controlSize(.small)
+                            .popover(isPresented: $showBGMBankPopover, arrowEdge: .leading) {
+                                BGMBankQuickPickerPopover(editor: editor)
+                            }
+
+                            Button("파일 교체…", systemImage: "folder") {
+                                editor.chooseBGMTrackWithPanel()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+
+                            Button("뱅크 보관", systemImage: "star.badge.plus") {
+                                EditorAssetBankManager.shared.registerBGMTrack(bgm)
+                                editor.statusMessage = "'\(bgm.displayName)'을(를) BGM 뱅크에 영구 보관했습니다."
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
                     } else {
                         Text("MP3, M4A, WAV 배경 음악을 추가하면 페이드·자동 반복·자막 구간 오디오 덕킹까지 한 번에 적용됩니다.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        Button("BGM 오디오 추가…", systemImage: "music.note.list") {
-                            editor.chooseBGMTrackWithPanel()
+                        HStack(spacing: 6) {
+                            Button("BGM 뱅크에서 선택…", systemImage: "archivebox") {
+                                showBGMBankPopover.toggle()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.purple)
+                            .controlSize(.small)
+                            .popover(isPresented: $showBGMBankPopover, arrowEdge: .leading) {
+                                BGMBankQuickPickerPopover(editor: editor)
+                            }
+
+                            Button("파일 추가…", systemImage: "music.note.list") {
+                                editor.chooseBGMTrackWithPanel()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
                     }
                 }
                 .padding(.vertical, 4)

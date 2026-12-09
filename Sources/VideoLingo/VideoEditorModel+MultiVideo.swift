@@ -777,4 +777,104 @@ extension VideoEditorModel {
         fitTimelineToView()
         statusMessage = "AI 멀티클립 스토리 적용 완료: V1 \(project.clips.count)클립 + V2 \(project.overlayClips.count)오버레이 (⌘Z 복구)"
     }
+
+    // MARK: - 영상뱅크 · BGM 뱅크 영구 소재 적용
+
+    enum VideoBankInsertMode {
+        case prependIntro
+        case appendV1
+        case insertAtPlayhead
+        case overlayV2(VideoOverlayLayout)
+        case copyToMediaBin
+    }
+
+    func applyVideoBankItem(_ item: EditorBankItem, mode: VideoBankInsertMode) {
+        guard FileManager.default.fileExists(atPath: item.sourcePath) else {
+            errorMessage = "영상뱅크 원본 파일을 찾을 수 없습니다: \(item.displayName)"
+            return
+        }
+        let binAsset = MediaBinAsset(
+            sourcePath: item.sourcePath,
+            displayName: item.displayName,
+            role: item.isImage ? .graphic : .bRoll,
+            duration: item.duration,
+            width: item.width,
+            height: item.height,
+            codecName: item.codecName,
+            isImage: item.isImage,
+            visualTags: item.tags
+        )
+
+        switch mode {
+        case .prependIntro:
+            guard !item.isImage else {
+                addBinAssetToV2Overlay(binAsset, layout: .fullCutaway)
+                break
+            }
+            let introClip = VideoClipSegment(
+                sourcePath: item.sourcePath,
+                displayName: item.displayName,
+                sourceDuration: item.duration
+            )
+            let shift = introClip.effectiveDuration
+            mutateProject(rebuildComposition: true) { proj in
+                proj.clips.insert(introClip, at: 0)
+                if rippleSubtitles {
+                    for tIdx in proj.subtitleTracks.indices {
+                        for cIdx in proj.subtitleTracks[tIdx].cues.indices {
+                            proj.subtitleTracks[tIdx].cues[cIdx].startTime += shift
+                            proj.subtitleTracks[tIdx].cues[cIdx].endTime += shift
+                        }
+                    }
+                    for oIdx in proj.overlayClips.indices {
+                        proj.overlayClips[oIdx].timelineStart += shift
+                    }
+                }
+            }
+            selectedClipID = introClip.id
+            statusMessage = "영상뱅크 '\(item.displayName)'을(를) 타임라인 맨 앞(인트로)에 추가했습니다."
+
+        case .appendV1:
+            appendBinAssetToV1(binAsset)
+
+        case .insertAtPlayhead:
+            insertBinAssetAtPlayheadV1(binAsset)
+
+        case .overlayV2(let layout):
+            addBinAssetToV2Overlay(binAsset, layout: layout)
+
+        case .copyToMediaBin:
+            if !project.mediaBin.contains(where: { $0.sourcePath == binAsset.sourcePath }) {
+                mutateProject(rebuildComposition: false) { proj in
+                    proj.mediaBin.append(binAsset)
+                }
+            }
+            syncMultiViewSlots()
+            statusMessage = "'\(item.displayName)'을(를) 현재 프로젝트 미디어 빈으로 가져왔습니다."
+        }
+        EditorAssetBankManager.shared.markUsed(id: item.id)
+    }
+
+    func applyBGMBankItem(_ item: EditorBankItem) {
+        guard item.kind == .bgm, FileManager.default.fileExists(atPath: item.sourcePath) else {
+            errorMessage = "BGM 파일을 찾을 수 없습니다: \(item.displayName)"
+            return
+        }
+        EditorAssetBankManager.shared.stopPreview()
+        let track = AudioBGMTrack(
+            sourcePath: item.sourcePath,
+            displayName: item.displayName,
+            sourceDuration: item.duration,
+            volume: project.bgmTrack?.volume ?? 0.30,
+            isLooping: true,
+            fadeInDuration: 1.0,
+            fadeOutDuration: 1.5,
+            duckDuringSubtitles: true
+        )
+        mutateProject(rebuildComposition: true) { proj in
+            proj.bgmTrack = track
+        }
+        EditorAssetBankManager.shared.markUsed(id: item.id)
+        statusMessage = "BGM 뱅크 '\(item.displayName)' 적용 완료 (자동 반복 · 자막 구간 덕킹 활성)"
+    }
 }

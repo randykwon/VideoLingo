@@ -2059,3 +2059,34 @@ import Testing
     #expect(heuristic.v1Clips.count == 1)
     #expect(heuristic.v2Overlays.count == 1)
 }
+
+@Test func editorAssetBankEngineInfersCategoriesDeduplicatesFiltersAndRoundTripsJSON() throws {
+    #expect(EditorAssetBankEngine.inferCategory(for: "channel_intro_4k.mp4", kind: .video) == VideoBankCategory.intro.rawValue)
+    #expect(EditorAssetBankEngine.inferCategory(for: "subscribe_logo.png", kind: .video, isImage: true) == VideoBankCategory.overlay.rawValue)
+    #expect(EditorAssetBankEngine.inferCategory(for: "warm_lofi_chill.mp3", kind: .bgm) == BGMBankCategory.chill.rawValue)
+    #expect(EditorAssetBankEngine.inferCategory(for: "whoosh_sfx.wav", kind: .bgm) == BGMBankCategory.sfx.rawValue)
+
+    let v1 = EditorBankItem(kind: .video, sourcePath: "/tmp/intro.mp4", categoryRaw: VideoBankCategory.intro.rawValue, isFavorite: false, duration: 4.0, width: 3840, height: 2160, useCount: 1)
+    let v2 = EditorBankItem(kind: .video, sourcePath: "/tmp/broll.mp4", categoryRaw: VideoBankCategory.bRoll.rawValue, tags: ["cafe"], isFavorite: true, duration: 8.0, width: 1920, height: 1080, useCount: 5)
+    let v2Dup = EditorBankItem(kind: .video, sourcePath: "/tmp/broll.mp4", duration: 8.0)
+    let b1 = EditorBankItem(kind: .bgm, sourcePath: "/tmp/lofi.m4a", categoryRaw: BGMBankCategory.chill.rawValue, isFavorite: true, duration: 20.0)
+
+    let merged = EditorAssetBankEngine.merge(existing: [v1, v2], incoming: [v2Dup, b1])
+    #expect(merged.count == 3)
+
+    let videos = EditorAssetBankEngine.filter(items: merged, kind: .video)
+    #expect(videos.count == 2)
+    #expect(videos[0].id == v2.id) // 즐겨찾기 + 사용 빈도 우선 정렬
+    #expect(v1.resolutionBadge == "4K")
+
+    let searchHit = EditorAssetBankEngine.filter(items: merged, kind: .video, searchQuery: "cafe")
+    #expect(searchHit.count == 1 && searchHit[0].id == v2.id)
+
+    let bgms = EditorAssetBankEngine.filter(items: merged, kind: .bgm, categoryRaw: BGMBankCategory.chill.rawValue, favoritesOnly: true)
+    #expect(bgms.count == 1 && bgms[0].id == b1.id)
+
+    let snapshot = EditorAssetBankSnapshot(items: merged)
+    let encoded = try JSONEncoder().encode(snapshot)
+    let decoded = try JSONDecoder().decode(EditorAssetBankSnapshot.self, from: encoded)
+    #expect(decoded.items == merged)
+}
