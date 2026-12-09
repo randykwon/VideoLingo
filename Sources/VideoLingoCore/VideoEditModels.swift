@@ -8,6 +8,10 @@ public struct VideoEditProject: Codable, Sendable, Equatable, Identifiable {
     public var clips: [VideoClipSegment]
     public var subtitleTracks: [EditableSubtitleTrack]
     public var bgmTrack: AudioBGMTrack?
+    /// 기능 #1: 번역 자막 기반 AI 다국어 더빙 오디오 트랙입니다.
+    public var dubbingTrack: AudioDubbingTrack?
+    /// 기능 #3: Apple Vision 기반 얼굴·화면 개인정보 프라이버시 블러/모자이크 설정입니다.
+    public var privacyBlur: PrivacyBlurConfig
     public var colorEffect: VideoEditColorEffect
     public var aspectPreset: VideoEditAspectPreset
     /// 9:16 또는 1:1 크롭 시 가로 기준점 (0.0 왼쪽 ~ 0.5 중앙 ~ 1.0 오른쪽).
@@ -22,6 +26,8 @@ public struct VideoEditProject: Codable, Sendable, Equatable, Identifiable {
         clips: [VideoClipSegment] = [],
         subtitleTracks: [EditableSubtitleTrack] = [],
         bgmTrack: AudioBGMTrack? = nil,
+        dubbingTrack: AudioDubbingTrack? = nil,
+        privacyBlur: PrivacyBlurConfig = PrivacyBlurConfig(),
         colorEffect: VideoEditColorEffect = VideoEditColorEffect(),
         aspectPreset: VideoEditAspectPreset = .original,
         cropFocusX: Double = 0.5,
@@ -34,6 +40,8 @@ public struct VideoEditProject: Codable, Sendable, Equatable, Identifiable {
         self.clips = clips
         self.subtitleTracks = subtitleTracks
         self.bgmTrack = bgmTrack
+        self.dubbingTrack = dubbingTrack
+        self.privacyBlur = privacyBlur
         self.colorEffect = colorEffect
         self.aspectPreset = aspectPreset
         self.cropFocusX = min(1, max(0, cropFocusX.isFinite ? cropFocusX : 0.5))
@@ -43,7 +51,7 @@ public struct VideoEditProject: Codable, Sendable, Equatable, Identifiable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, clips, subtitleTracks, bgmTrack, colorEffect, aspectPreset, cropFocusX, resolutionPreset, exportOptions, updatedAt
+        case id, title, clips, subtitleTracks, bgmTrack, dubbingTrack, privacyBlur, colorEffect, aspectPreset, cropFocusX, resolutionPreset, exportOptions, updatedAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -53,6 +61,8 @@ public struct VideoEditProject: Codable, Sendable, Equatable, Identifiable {
         clips = try c.decodeIfPresent([VideoClipSegment].self, forKey: .clips) ?? []
         subtitleTracks = try c.decodeIfPresent([EditableSubtitleTrack].self, forKey: .subtitleTracks) ?? []
         bgmTrack = try c.decodeIfPresent(AudioBGMTrack.self, forKey: .bgmTrack)
+        dubbingTrack = try c.decodeIfPresent(AudioDubbingTrack.self, forKey: .dubbingTrack)
+        privacyBlur = try c.decodeIfPresent(PrivacyBlurConfig.self, forKey: .privacyBlur) ?? PrivacyBlurConfig()
         colorEffect = try c.decodeIfPresent(VideoEditColorEffect.self, forKey: .colorEffect) ?? VideoEditColorEffect()
         aspectPreset = try c.decodeIfPresent(VideoEditAspectPreset.self, forKey: .aspectPreset) ?? .original
         let rawFocus = try c.decodeIfPresent(Double.self, forKey: .cropFocusX) ?? 0.5
@@ -71,11 +81,173 @@ public struct VideoEditProject: Codable, Sendable, Equatable, Identifiable {
         subtitleTracks.reduce(0) { $0 + $1.cues.count }
     }
 
-    /// 프레임 재인코딩이 필요한 영상 효과(크롭·해상도·색감)가 활성화되어 있는지 여부입니다.
+    /// 프레임 재인코딩이 필요한 영상 효과(크롭·해상도·색감·프라이버시 블러)가 활성화되어 있는지 여부입니다.
     public var hasActiveVideoFilters: Bool {
         aspectPreset != .original
             || resolutionPreset != .original
             || (colorEffect.isEnabled && !colorEffect.isIdentity)
+            || (privacyBlur.isEnabled && !privacyBlur.boxes.isEmpty)
+    }
+}
+
+// MARK: - 기능 #1: AI 다국어 더빙 오디오 트랙 모델
+
+public struct DubbingSegment: Codable, Sendable, Equatable, Identifiable {
+    public var id: UUID
+    public var sourceCueID: UUID?
+    public var audioPath: String
+    public var timelineStart: TimeInterval
+    public var duration: TimeInterval
+    public var text: String
+
+    public init(
+        id: UUID = UUID(),
+        sourceCueID: UUID? = nil,
+        audioPath: String,
+        timelineStart: TimeInterval,
+        duration: TimeInterval,
+        text: String
+    ) {
+        self.id = id
+        self.sourceCueID = sourceCueID
+        self.audioPath = audioPath
+        self.timelineStart = max(0, timelineStart.isFinite ? timelineStart : 0)
+        self.duration = max(0.1, duration.isFinite ? duration : 0.5)
+        self.text = text
+    }
+
+    public var audioURL: URL { URL(fileURLWithPath: audioPath) }
+    public var timelineEnd: TimeInterval { timelineStart + duration }
+}
+
+public struct AudioDubbingTrack: Codable, Sendable, Equatable, Identifiable {
+    public var id: UUID
+    public var name: String
+    public var language: String
+    public var voiceName: String
+    public var volume: Double
+    /// 더빙 대사 구간에서 원본 영상 음성을 낮추는 배율 (0.0 음소거 ~ 0.6).
+    public var originalAudioDuckingFactor: Double
+    public var muteOriginalDuringDub: Bool
+    public var isMuted: Bool
+    public var segments: [DubbingSegment]
+
+    public init(
+        id: UUID = UUID(),
+        name: String = "AI 다국어 더빙",
+        language: String = "ko",
+        voiceName: String = "자동",
+        volume: Double = 1.0,
+        originalAudioDuckingFactor: Double = 0.15,
+        muteOriginalDuringDub: Bool = false,
+        isMuted: Bool = false,
+        segments: [DubbingSegment] = []
+    ) {
+        self.id = id
+        self.name = name
+        self.language = language
+        self.voiceName = voiceName
+        self.volume = min(1.5, max(0, volume.isFinite ? volume : 1.0))
+        self.originalAudioDuckingFactor = min(1.0, max(0, originalAudioDuckingFactor.isFinite ? originalAudioDuckingFactor : 0.15))
+        self.muteOriginalDuringDub = muteOriginalDuringDub
+        self.isMuted = isMuted
+        self.segments = segments.sorted { $0.timelineStart < $1.timelineStart }
+    }
+}
+
+// MARK: - 기능 #3: Vision 기반 AI 자동 프라이버시 블러/모자이크 추적 모델
+
+public enum PrivacyBlurStyle: String, Codable, Sendable, CaseIterable, Identifiable {
+    case mosaic
+    case gaussianBlur
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .mosaic: "픽셀 모자이크"
+        case .gaussianBlur: "가우시안 블러"
+        }
+    }
+}
+
+/// 좌상단 원점 기준 정규화(0.0 ~ 1.0) 사각형 영역입니다.
+public struct NormalizedPrivacyRect: Codable, Sendable, Equatable, Hashable {
+    public var x: Double
+    public var y: Double
+    public var width: Double
+    public var height: Double
+
+    public init(x: Double, y: Double, width: Double, height: Double) {
+        let cx = min(0.98, max(0, x.isFinite ? x : 0))
+        let cy = min(0.98, max(0, y.isFinite ? y : 0))
+        let cw = min(1.0 - cx, max(0.02, width.isFinite ? width : 0.1))
+        let ch = min(1.0 - cy, max(0.02, height.isFinite ? height : 0.1))
+        self.x = cx
+        self.y = cy
+        self.width = cw
+        self.height = ch
+    }
+}
+
+public struct TimedPrivacyBox: Codable, Sendable, Equatable, Identifiable {
+    public enum Kind: String, Codable, Sendable {
+        case face
+        case text
+        case manual
+    }
+
+    public var id: UUID
+    public var startTime: TimeInterval
+    public var endTime: TimeInterval
+    public var rect: NormalizedPrivacyRect
+    public var kind: Kind
+    public var label: String
+
+    public init(
+        id: UUID = UUID(),
+        startTime: TimeInterval,
+        endTime: TimeInterval,
+        rect: NormalizedPrivacyRect,
+        kind: Kind = .face,
+        label: String = ""
+    ) {
+        self.id = id
+        self.startTime = max(0, startTime.isFinite ? startTime : 0)
+        self.endTime = max(self.startTime + 0.1, endTime.isFinite ? endTime : self.startTime + 1.0)
+        self.rect = rect
+        self.kind = kind
+        self.label = label
+    }
+}
+
+public struct PrivacyBlurConfig: Codable, Sendable, Equatable {
+    public var isEnabled: Bool
+    public var blurFaces: Bool
+    public var blurScreenText: Bool
+    /// 켜면 가장 크고 중앙에 있는 대표 화자 1명은 선명하게 유지하고 나머지 행인/배경 얼굴만 가립니다.
+    public var excludePrimarySpeaker: Bool
+    public var style: PrivacyBlurStyle
+    /// 블러/모자이크 강도 (0.2 ~ 1.0, 기본 0.65).
+    public var intensity: Double
+    public var boxes: [TimedPrivacyBox]
+
+    public init(
+        isEnabled: Bool = false,
+        blurFaces: Bool = true,
+        blurScreenText: Bool = false,
+        excludePrimarySpeaker: Bool = true,
+        style: PrivacyBlurStyle = .mosaic,
+        intensity: Double = 0.65,
+        boxes: [TimedPrivacyBox] = []
+    ) {
+        self.isEnabled = isEnabled
+        self.blurFaces = blurFaces
+        self.blurScreenText = blurScreenText
+        self.excludePrimarySpeaker = excludePrimarySpeaker
+        self.style = style
+        self.intensity = min(1.0, max(0.2, intensity.isFinite ? intensity : 0.65))
+        self.boxes = boxes.sorted { $0.startTime < $1.startTime }
     }
 }
 

@@ -614,4 +614,70 @@ public enum EditTimelineEngine {
         let mid = max(1, chars.count / 2)
         return (String(chars[..<mid]), String(chars[mid...]))
     }
+
+    // MARK: - 기능 #2: 텍스트 기반 영상 컷 편집 & 오디오 파형 다운샘플링
+
+    /// Descript 스타일 텍스트 기반 컷 편집: 선택한 자막 문장 구간에 해당하는 실제 영상 타임라인 구간을 잘라내고
+    /// 뒤쪽 클립과 자막을 자연스럽게 이어 붙입니다.
+    public static func cutVideoForCue(
+        in project: VideoEditProject,
+        trackID: UUID,
+        cueID: UUID,
+        rippleSubtitles: Bool = true
+    ) -> VideoEditProject {
+        guard let track = project.subtitleTracks.first(where: { $0.id == trackID }),
+              let cue = track.cues.first(where: { $0.id == cueID }) else {
+            return project
+        }
+        let plan = AIEditPlan(
+            summary: "텍스트 문장 구간 컷",
+            operations: [
+                AIEditOperation(kind: .cutRange(start: cue.startTime, end: cue.endTime), reason: "텍스트 기반 컷 삭제")
+            ]
+        )
+        return AIEditPlanExecutor.apply(plan, to: project, rippleSubtitles: rippleSubtitles).project
+    }
+
+    /// 16-bit Signed Mono PCM 원시 바이트 배열을 타임라인 파형 그리기용 `[0.0...1.0]` 피크 버킷 배열로 다운샘플링합니다.
+    public static func downsamplePCM16ToWaveform(_ pcmData: Data, bucketCount: Int) -> [Float] {
+        let sampleCount = pcmData.count / 2
+        let targetBuckets = max(1, min(bucketCount, sampleCount))
+        guard sampleCount > 0 else { return [] }
+
+        var peaks = [Float](repeating: 0, count: targetBuckets)
+        pcmData.withUnsafeBytes { rawBuffer in
+            guard let samples = rawBuffer.bindMemory(to: Int16.self).baseAddress else { return }
+            let samplesPerBucket = Double(sampleCount) / Double(targetBuckets)
+            for b in 0..<targetBuckets {
+                let startIdx = Int(Double(b) * samplesPerBucket)
+                let endIdx = min(sampleCount, max(startIdx + 1, Int(Double(b + 1) * samplesPerBucket)))
+                var maxAbs: Int32 = 0
+                for i in startIdx..<endIdx {
+                    let v = abs(Int32(samples[i]))
+                    if v > maxAbs { maxAbs = v }
+                }
+                peaks[b] = min(1.0, Float(maxAbs) / 32768.0)
+            }
+        }
+        // 전체 피크 정규화(너무 작은 소리도 시각적으로 구분되게 보정하되 무음은 0 유지)
+        let globalMax = peaks.max() ?? 0
+        if globalMax > 0.05 && globalMax < 0.85 {
+            let gain = 0.92 / globalMax
+            for i in peaks.indices {
+                peaks[i] = min(1.0, peaks[i] * gain)
+            }
+        }
+        return peaks
+    }
+
+    // MARK: - 기능 #3: 프라이버시 블러/모자이크 활성 영역 조회
+
+    /// 지정한 타임라인 시각에 표시되어야 하는 프라이버시 블러/모자이크 박스 목록을 반환합니다.
+    public static func activePrivacyBoxes(
+        in config: PrivacyBlurConfig,
+        at timelineTime: TimeInterval
+    ) -> [TimedPrivacyBox] {
+        guard config.isEnabled, !config.boxes.isEmpty else { return [] }
+        return config.boxes.filter { timelineTime >= $0.startTime && timelineTime <= $0.endTime }
+    }
 }
