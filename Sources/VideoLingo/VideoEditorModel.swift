@@ -39,6 +39,13 @@ final class VideoEditorModel {
     var duration: TimeInterval = 0
     var isPlaying = false
     var isBuildingPreview = false
+    /// 편집 프리뷰에서 libmpv 리얼 코덱 엔진(VideoToolbox 원본 하드웨어 디코딩)을 사용 중인지 여부입니다.
+    private(set) var isUsingMPVEngine = false
+    private(set) var mpvEngine: MPVPlayerEngine?
+    @ObservationIgnored private var mpvForcedPreference: Bool?
+    @ObservationIgnored private var activeMPVClipIndex: Int = 0
+    @ObservationIgnored private var activeMPVLoadedPath: String?
+    @ObservationIgnored private var activeMPVTransitioningClip = false
     var statusMessage = ""
     var errorMessage: String?
 
@@ -120,6 +127,9 @@ final class VideoEditorModel {
             return
         }
         primarySourceURL = mediaURL
+        mpvForcedPreference = nil
+        activeMPVLoadedPath = nil
+        activeMPVClipIndex = 0
         aiEditTask?.cancel()
         aiEditTask = nil
         isRunningAIEdit = false
@@ -165,21 +175,28 @@ final class VideoEditorModel {
             ? "영상을 편집 타임라인에 불러왔습니다."
             : "영상과 자막 \(project.totalCueCount)개를 불러왔습니다."
 
-        // 실제 정확한 영상 길이를 비동기로 확정해 클립에 반영합니다.
+        // 실제 정확한 영상 길이를 비동기로 확정해 클립에 반영합니다. (MKV/WebM 등은 ffprobe 폴백)
         Task { [weak self] in
+            var resolvedDuration: TimeInterval?
             let asset = AVURLAsset(url: mediaURL)
             if let loaded = try? await asset.load(.duration), loaded.seconds.isFinite, loaded.seconds > 0.2 {
+                resolvedDuration = loaded.seconds
+            } else if let inspected = await VideoCompatibilityInspector.shared.inspect(url: mediaURL),
+                      inspected.info.duration.isFinite, inspected.info.duration > 0.2 {
+                resolvedDuration = inspected.info.duration
+            }
+            if let resolvedDuration {
                 guard let self, self.primarySourceURL == mediaURL else { return }
                 if self.project.clips.count == 1,
                    self.project.clips[0].sourceURL.standardizedFileURL == mediaURL,
-                   abs(self.project.clips[0].sourceDuration - loaded.seconds) > 0.1 {
+                   abs(self.project.clips[0].sourceDuration - resolvedDuration) > 0.1 {
                     var updated = self.project
                     updated.clips[0] = VideoClipSegment(
                         id: updated.clips[0].id,
                         sourcePath: mediaURL.path(percentEncoded: false),
-                        sourceDuration: loaded.seconds,
+                        sourceDuration: resolvedDuration,
                         sourceStart: 0,
-                        sourceEnd: loaded.seconds
+                        sourceEnd: resolvedDuration
                     )
                     self.project = updated
                     self.duration = updated.totalDuration
@@ -267,23 +284,40 @@ final class VideoEditorModel {
         if duration > 0 && currentTime >= duration - 0.05 {
             seek(to: 0)
         }
+        if isUsingMPVEngine {
+            mpvEngine?.play()
+            isPlaying = true
+            return
+        }
         player.play()
         isPlaying = true
     }
 
     func pause() {
         player.pause()
+        mpvEngine?.pause()
         isPlaying = false
     }
 
     func seek(to time: TimeInterval) {
         let clamped = duration > 0 ? min(duration, max(0, time)) : max(0, time)
         currentTime = clamped
+        if isUsingMPVEngine {
+            positionMPV(atTimelineTime: clamped, autoPlay: isPlaying)
+            return
+        }
         player.seek(
             to: CMTime(seconds: clamped, preferredTimescale: 600),
             toleranceBefore: .zero,
             toleranceAfter: .zero
         )
+    }
+
+    /// 편집 프리뷰에서 libmpv 리얼 코덱 엔진을 수동으로 켜거나 끕니다.
+    func setMPVEngineEnabled(_ enabled: Bool) {
+        guard MPVLibrary.isAvailable || !enabled else { return }
+        mpvForcedPreference = enabled
+        rebuildPreviewComposition(resumeAt: currentTime, autoPlay: isPlaying)
     }
 
     func stepFrame(forward: Bool) {
@@ -313,6 +347,11 @@ final class VideoEditorModel {
             self.endObserver = nil
         }
         player.replaceCurrentItem(with: nil)
+        mpvEngine?.onStateChange = nil
+        mpvEngine?.shutdown()
+        mpvEngine = nil
+        isUsingMPVEngine = false
+        activeMPVLoadedPath = nil
     }
 
     func zoomTimeline(byFactor factor: Double) {
@@ -1182,15 +1221,41 @@ final class VideoEditorModel {
         guard !snapshotProject.clips.isEmpty else {
             player.pause()
             player.replaceCurrentItem(with: nil)
+            mpvEngine?.stop()
+            activeMPVLoadedPath = nil
+            isUsingMPVEngine = false
             isPlaying = false
             duration = 0
             return
         }
         isBuildingPreview = true
+        let forcedPref = mpvForcedPreference
+        let globalAlwaysMPV = UserDefaults.standard.bool(forKey: "alwaysUseMPVEngine")
+
         compositionBuildTask = Task { [weak self] in
+            // 1) 리얼 코덱(libmpv) 자동 판정: hev1 10-bit HEVC · MKV · WebM · VP9 · AV1 · 손상 B-프레임 등
+            var useMPV = false
+            if MPVLibrary.isAvailable {
+                if let forcedPref {
+                    useMPV = forcedPref
+                } else if globalAlwaysMPV {
+                    useMPV = true
+                } else {
+                    useMPV = await Self.clipsRequireMPVEngine(snapshotProject.clips)
+                }
+            }
+            guard let self, !Task.isCancelled else { return }
+
+            if useMPV, self.activateMPVPreview(for: snapshotProject, resumeAt: time, autoPlay: autoPlay) {
+                self.isBuildingPreview = false
+                return
+            }
+
+            // 2) 네이티브 AVMutableComposition 프리뷰
+            self.deactivateMPVPreview()
             do {
                 let built = try await VideoEditCompositionBuilder.build(project: snapshotProject)
-                guard let self, !Task.isCancelled else { return }
+                guard !Task.isCancelled else { return }
                 let item = AVPlayerItem(asset: built.composition)
                 item.audioMix = built.audioMix
                 item.videoComposition = VideoEditCompositionBuilder.makeVideoComposition(
@@ -1220,17 +1285,150 @@ final class VideoEditorModel {
             } catch is CancellationError {
                 return
             } catch {
-                self?.errorMessage = "프리뷰 구성 실패: \(error.localizedDescription)"
+                // AVFoundation 구성 실패 시 libmpv가 있으면 자동 폴백합니다.
+                if MPVLibrary.isAvailable && forcedPref != false && self.activateMPVPreview(for: snapshotProject, resumeAt: time, autoPlay: autoPlay) {
+                    self.errorMessage = nil
+                } else {
+                    self.errorMessage = "프리뷰 구성 실패: \(error.localizedDescription)"
+                }
             }
-            self?.isBuildingPreview = false
+            self.isBuildingPreview = false
         }
+    }
+
+    private static func clipsRequireMPVEngine(_ clips: [VideoClipSegment]) async -> Bool {
+        var seen = Set<String>()
+        for clip in clips {
+            let path = clip.sourcePath
+            guard seen.insert(path).inserted else { continue }
+            let url = clip.sourceURL
+            if let assessment = await VideoCompatibilityInspector.shared.inspect(url: url),
+               assessment.needsCompatibilityProxy {
+                return true
+            }
+            let asset = AVURLAsset(url: url)
+            guard let videoTrack = try? await asset.loadTracks(withMediaType: .video).first else {
+                return true
+            }
+            let decodable = (try? await videoTrack.load(.isDecodable)) ?? false
+            if !decodable {
+                return true
+            }
+        }
+        return false
+    }
+
+    @discardableResult
+    private func activateMPVPreview(for snapshotProject: VideoEditProject, resumeAt time: TimeInterval, autoPlay: Bool) -> Bool {
+        let engine: MPVPlayerEngine
+        if let existing = mpvEngine {
+            engine = existing
+        } else if let created = MPVPlayerEngine() {
+            mpvEngine = created
+            engine = created
+        } else {
+            return false
+        }
+
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        isUsingMPVEngine = true
+        duration = snapshotProject.totalDuration
+        errorMessage = nil
+
+        engine.onStateChange = { [weak self] sourceTime, _, playing in
+            guard let self, self.isUsingMPVEngine, !self.activeMPVTransitioningClip else { return }
+            let placements = self.clipPlacements
+            guard placements.indices.contains(self.activeMPVClipIndex) else { return }
+            let placement = placements[self.activeMPVClipIndex]
+
+            if playing && sourceTime >= placement.clip.sourceEnd - 0.04 {
+                if self.activeMPVClipIndex + 1 < placements.count {
+                    self.activeMPVTransitioningClip = true
+                    let nextPlacement = placements[self.activeMPVClipIndex + 1]
+                    self.positionMPV(atTimelineTime: nextPlacement.timelineStart, autoPlay: true)
+                    Task { @MainActor [weak self] in
+                        try? await Task.sleep(for: .milliseconds(90))
+                        self?.activeMPVTransitioningClip = false
+                    }
+                } else {
+                    self.mpvEngine?.pause()
+                    self.isPlaying = false
+                    self.currentTime = self.duration
+                }
+                return
+            }
+
+            if sourceTime.isFinite, sourceTime >= placement.clip.sourceStart - 0.5 {
+                let offset = max(0, sourceTime - placement.clip.sourceStart) / max(0.1, placement.clip.playbackRate)
+                let mapped = min(self.duration, max(0, placement.timelineStart + offset))
+                if abs(self.currentTime - mapped) > 0.01 {
+                    self.currentTime = mapped
+                }
+            }
+            if self.isPlaying != playing {
+                self.isPlaying = playing
+            }
+        }
+
+        let clamped = min(max(0, time), max(0, duration))
+        currentTime = clamped
+        positionMPV(atTimelineTime: clamped, autoPlay: autoPlay)
+        return true
+    }
+
+    private func deactivateMPVPreview() {
+        if isUsingMPVEngine {
+            mpvEngine?.stop()
+            activeMPVLoadedPath = nil
+            isUsingMPVEngine = false
+        }
+    }
+
+    private func positionMPV(atTimelineTime timelineTime: TimeInterval, autoPlay: Bool) {
+        guard let engine = mpvEngine else { return }
+        guard let located = EditTimelineEngine.locate(timelineTime: timelineTime, in: project.clips) else { return }
+        let placement = located.placement
+        let sourceTime = located.sourceTime
+        activeMPVClipIndex = placement.clipIndex
+
+        let effect = project.colorEffect
+        engine.setVideoAppearance(
+            enabled: effect.isEnabled,
+            brightness: effect.brightness,
+            contrast: effect.contrast,
+            saturation: effect.saturation
+        )
+        let clipVolume = placement.clip.isMuted ? 0.0 : min(1.0, max(0.0, placement.clip.volume))
+        let clipSpeed = min(3.0, max(0.1, placement.clip.playbackRate))
+
+        if activeMPVLoadedPath == placement.clip.sourcePath {
+            engine.setVolume(clipVolume)
+            engine.setSpeed(clipSpeed)
+            engine.seek(to: sourceTime, exact: true)
+            if autoPlay {
+                engine.play()
+            } else {
+                engine.pause()
+            }
+        } else {
+            activeMPVLoadedPath = placement.clip.sourcePath
+            engine.load(
+                url: placement.clip.sourceURL,
+                startTime: sourceTime,
+                autoPlay: autoPlay,
+                volume: clipVolume,
+                speed: clipSpeed
+            )
+        }
+        isPlaying = autoPlay
     }
 
     private func setupTimeObserver() {
         let interval = CMTime(seconds: 0.05, preferredTimescale: 600)
         timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             MainActor.assumeIsolated {
-                guard let self else { return }
+                guard let self, !self.isUsingMPVEngine else { return }
                 let sec = time.seconds
                 if sec.isFinite {
                     let clamped = max(0, sec)

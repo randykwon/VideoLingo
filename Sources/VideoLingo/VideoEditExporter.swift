@@ -654,6 +654,19 @@ actor VideoEditExporter {
         progressScale: Double = 1.0,
         onProgress: @escaping @Sendable (Double, String) -> Void
     ) async throws {
+        // hev1 10-bit HEVC · MKV · WebM · AV1 등 AVFoundation 미지원 소스가 포함된 경우 FFmpeg 리얼 코덱 파이프라인으로 자동 전환합니다.
+        if await clipsRequireFFmpegExport(project.clips),
+           FFmpegToolLocator.executable(named: "ffmpeg") != nil {
+            try await exportWithFFmpegRealCodec(
+                project: project,
+                to: destinationURL,
+                burnInSubtitles: burnInSubtitles,
+                progressScale: progressScale,
+                onProgress: onProgress
+            )
+            return
+        }
+
         onProgress(0.02, "타임라인 컴포지션 준비 중…")
         let built = try await VideoEditCompositionBuilder.build(project: project)
         try checkNotCancelled()
@@ -710,9 +723,163 @@ actor VideoEditExporter {
         }
         if session.status != .completed {
             try? FileManager.default.removeItem(at: destinationURL)
+            // AVAssetExportSession 실패 시 FFmpeg 리얼 코덱 폴백을 자동 시도합니다.
+            if FFmpegToolLocator.executable(named: "ffmpeg") != nil {
+                try await exportWithFFmpegRealCodec(
+                    project: project,
+                    to: destinationURL,
+                    burnInSubtitles: burnInSubtitles,
+                    progressScale: progressScale,
+                    onProgress: onProgress
+                )
+                return
+            }
             let detail = session.error?.localizedDescription ?? "알 수 없는 오류(\(session.status.rawValue))"
             throw VideoLingoError.modelUnavailable("영상 내보내기 실패: \(detail)")
         }
+    }
+
+    // MARK: - FFmpeg 리얼 코덱(hev1·MKV·WebM·AV1) VideoToolbox 편집 내보내기
+
+    private func clipsRequireFFmpegExport(_ clips: [VideoClipSegment]) async -> Bool {
+        var seen = Set<String>()
+        for clip in clips {
+            guard seen.insert(clip.sourcePath).inserted else { continue }
+            if let assessment = await VideoCompatibilityInspector.shared.inspect(url: clip.sourceURL),
+               assessment.needsCompatibilityProxy {
+                return true
+            }
+            let asset = AVURLAsset(url: clip.sourceURL)
+            guard let track = try? await asset.loadTracks(withMediaType: .video).first else { return true }
+            let decodable = (try? await track.load(.isDecodable)) ?? false
+            if !decodable { return true }
+        }
+        return false
+    }
+
+    private func exportWithFFmpegRealCodec(
+        project: VideoEditProject,
+        to destinationURL: URL,
+        burnInSubtitles: Bool,
+        progressScale: Double = 1.0,
+        onProgress: @escaping @Sendable (Double, String) -> Void
+    ) async throws {
+        guard let ffmpeg = FFmpegToolLocator.executable(named: "ffmpeg") else {
+            throw VideoLingoError.modelUnavailable("FFmpeg가 필요합니다 (`brew install ffmpeg`).")
+        }
+        try checkNotCancelled()
+        try? FileManager.default.removeItem(at: destinationURL)
+
+        let workDir = FileManager.default.temporaryDirectory
+            .appending(path: "vl-edit-ffmpeg-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: workDir) }
+
+        let useHEVC = project.exportOptions.codec == .hevc
+        let videoCodec = useHEVC ? "hevc_videotoolbox" : "h264_videotoolbox"
+        let hasVisibleCues = burnInSubtitles && project.subtitleTracks.contains { $0.isVisible && !$0.cues.isEmpty }
+
+        // 1) 클립별 정확한 트리밍 · 배속 · 음량 처리 후 임시 MP4(VideoToolbox 고화질) 생성
+        var partURLs: [URL] = []
+        let totalClips = max(1, project.clips.count)
+        for (idx, clip) in project.clips.enumerated() {
+            try checkNotCancelled()
+            let baseProgress = 0.05 + 0.60 * (Double(idx) / Double(totalClips))
+            onProgress(baseProgress * progressScale, "리얼 코덱 클립 \(idx + 1)/\(totalClips) 처리 중…")
+
+            let partURL = workDir.appending(path: String(format: "clip_%03d.mp4", idx))
+            var args: [String] = [
+                "-y", "-v", "error",
+                "-ss", String(format: "%.6f", clip.sourceStart),
+                "-to", String(format: "%.6f", clip.sourceEnd),
+                "-i", clip.sourcePath,
+                "-map", "0:v:0",
+                "-map", "0:a:0?"
+            ]
+            if abs(clip.playbackRate - 1.0) > 0.005 {
+                let pts = 1.0 / max(0.1, min(3.0, clip.playbackRate))
+                args += ["-vf", String(format: "setpts=%.5f*PTS", pts)]
+                let clampedAudioSpeed = max(0.5, min(2.0, clip.playbackRate))
+                args += ["-af", String(format: "atempo=%.4f", clampedAudioSpeed)]
+            }
+            if clip.isMuted {
+                args += ["-an"]
+            } else {
+                args += ["-c:a", "aac_at", "-b:a", "256k"]
+            }
+            args += ["-c:v", videoCodec, "-q:v", "80"]
+            if useHEVC {
+                args += ["-tag:v", "hvc1"]
+            }
+            args += ["-movflags", "+faststart", partURL.path]
+            try await runFFmpeg(executable: ffmpeg, arguments: args)
+            partURLs.append(partURL)
+        }
+
+        try checkNotCancelled()
+        let mergedURL: URL
+        if partURLs.count == 1 {
+            mergedURL = partURLs[0]
+        } else {
+            onProgress(0.70 * progressScale, "클립 병합 중…")
+            let listURL = workDir.appending(path: "concat.txt")
+            let listText = partURLs.map { "file '\($0.path.replacingOccurrences(of: "'", with: "'\\''"))'" }.joined(separator: "\n") + "\n"
+            try listText.write(to: listURL, atomically: true, encoding: .utf8)
+            mergedURL = workDir.appending(path: "merged.mp4")
+            try await runFFmpeg(
+                executable: ffmpeg,
+                arguments: ["-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", listURL.path, "-c", "copy", mergedURL.path]
+            )
+        }
+
+        // 2) 화면 비율 크롭 · 해상도 · 색감 · 하드섭 ASS 번인 필터 구성
+        var vfFilters: [String] = []
+        if let targetRatio = project.aspectPreset.targetAspectRatio {
+            let ratioStr = String(format: "%.6f", targetRatio)
+            let focus = min(1, max(0, project.cropFocusX))
+            vfFilters.append(String(format: "crop='if(gt(iw/ih,%@),ih*%@,iw)':'if(gt(iw/ih,%@),ih,iw/%@)':'(iw-out_w)*%.4f':'(ih-out_h)/2'", ratioStr, ratioStr, ratioStr, ratioStr, focus))
+        }
+        if let maxLong = project.resolutionPreset.maxLongEdge {
+            vfFilters.append("scale='if(gte(iw,ih),min(iw,\(maxLong)),-2)':'if(gte(iw,ih),-2,min(ih,\(maxLong)))'")
+        }
+        if project.colorEffect.isEnabled && !project.colorEffect.isIdentity {
+            vfFilters.append(String(
+                format: "eq=brightness=%.3f:contrast=%.3f:saturation=%.3f",
+                project.colorEffect.brightness,
+                project.colorEffect.contrast,
+                project.colorEffect.saturation
+            ))
+        }
+        if hasVisibleCues {
+            let assURL = workDir.appending(path: "subtitles.ass")
+            let assContent = ASSSubtitleExporter.ass(tracks: project.subtitleTracks)
+            try assContent.write(to: assURL, atomically: true, encoding: .utf8)
+            let escapedPath = assURL.path
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: ":", with: "\\:")
+                .replacingOccurrences(of: "'", with: "\\'")
+            vfFilters.append("ass='\(escapedPath)'")
+        }
+
+        try checkNotCancelled()
+        if vfFilters.isEmpty {
+            onProgress(0.92 * progressScale, "최종 파일 저장 중…")
+            try FileManager.default.moveItem(at: mergedURL, to: destinationURL)
+            return
+        }
+
+        onProgress(0.78 * progressScale, hasVisibleCues ? "리얼 코덱 자막 번인 · VideoToolbox 인코딩 중…" : "화면 효과 · VideoToolbox 인코딩 중…")
+        var finalArgs: [String] = [
+            "-y", "-v", "error",
+            "-i", mergedURL.path,
+            "-vf", vfFilters.joined(separator: ","),
+            "-c:v", videoCodec, "-q:v", "80"
+        ]
+        if useHEVC {
+            finalArgs += ["-tag:v", "hvc1"]
+        }
+        finalArgs += ["-c:a", "copy", "-movflags", "+faststart", destinationURL.path]
+        try await runFFmpeg(executable: ffmpeg, arguments: finalArgs)
     }
 
     // MARK: - FFmpeg 무손실 빠른 컷·병합
