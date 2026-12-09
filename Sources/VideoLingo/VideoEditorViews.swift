@@ -755,7 +755,7 @@ struct VideoEditorWorkspaceView: View {
 
 // MARK: - 격리된 실시간 자막 프리뷰 & 트랜스포트 바 (20Hz 틱 격리)
 
-private struct EditorSubtitlePreviewOverlay: View {
+struct EditorSubtitlePreviewOverlay: View {
     let editor: VideoEditorModel
     @State private var draggingTrackID: UUID?
     @State private var dragOriginPositionY: Double?
@@ -3747,7 +3747,7 @@ private struct EditorClipSilenceShadingOverlay: View {
 
 // MARK: - 기능 #3: 프라이버시 블러 · 모자이크 실시간 프리뷰 오버레이 (AVPlayer · libmpv 공용)
 
-private struct EditorPrivacyBlurPreviewOverlay: View {
+struct EditorPrivacyBlurPreviewOverlay: View {
     let editor: VideoEditorModel
 
     var body: some View {
