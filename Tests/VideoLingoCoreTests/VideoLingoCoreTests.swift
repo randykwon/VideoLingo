@@ -1604,3 +1604,147 @@ import Testing
     ))
     #expect(!hvc1.needsCompatibilityProxy)
 }
+
+@Test func aiEditSignalParserParsesSilencesAndSceneCutsAndBuildsSafeRemovalPlan() {
+    let stderr = """
+    [silencedetect @ 0x1] silence_start: 2.000
+    [silencedetect @ 0x1] silence_end: 4.500 | silence_duration: 2.500
+    [silencedetect @ 0x1] silence_start: 10.000
+    [silencedetect @ 0x1] silence_end: 10.400 | silence_duration: 0.400
+    [silencedetect @ 0x1] silence_start: 28.000
+    [Parsed_scdet_0 @ 0x2] lavfi.scd.score: 52.300, lavfi.scd.time: 12.400
+    """
+    let silences = VideoEditSignalParser.parseSilences(from: stderr, totalDuration: 30.0)
+    #expect(silences.count == 3)
+    #expect(abs(silences[0].start - 2.0) < 0.001)
+    #expect(abs(silences[0].end - 4.5) < 0.001)
+    #expect(abs(silences[2].end - 30.0) < 0.001)
+
+    let cuts = VideoEditSignalParser.parseSceneCuts(from: stderr)
+    #expect(cuts.count == 1)
+    #expect(abs(cuts[0].time - 12.4) < 0.001)
+
+    let clip = VideoClipSegment(sourcePath: "/tmp/sample.mp4", sourceDuration: 30.0)
+    let project = VideoEditProject(title: "Sample", clips: [clip])
+    let plan = AIEditPlanBuilder.buildSilenceRemovalPlan(
+        project: project,
+        silences: silences,
+        minSilenceDuration: 0.7,
+        keepPadding: 0.14
+    )
+    // 0.4s 무음은 무시되고, 2.5s 및 2.0s 무음 2건만 안전 패딩(±0.14s)을 적용해 포함되어야 합니다.
+    #expect(plan.operations.count == 2)
+    if case .cutRange(let s, let e) = plan.operations[0].kind {
+        #expect(abs(s - 2.14) < 0.001)
+        #expect(abs(e - 4.36) < 0.001)
+    } else {
+        Issue.record("Expected cutRange for first silence")
+    }
+}
+
+@Test func aiEditPlanParserHandlesThinkTagsFencesTrailingCommasAndResolvesCues() throws {
+    let cue1 = EditableSubtitleCue(startTime: 1.0, endTime: 4.0, text: "안뇽하세요 테스트입니다")
+    let cue2 = EditableSubtitleCue(startTime: 6.0, endTime: 12.0, text: "핵심 설명 구간입니다")
+    let track = EditableSubtitleTrack(name: "KO", language: "ko", isVisible: true, cues: [cue1, cue2])
+    let clip = VideoClipSegment(sourcePath: "/tmp/demo.mp4", sourceDuration: 60.0)
+    let project = VideoEditProject(title: "Demo", clips: [clip], subtitleTracks: [track])
+
+    let rawLLM = """
+    <think>분석 중... JSON만 출력하자.</think>
+    ```json
+    {
+      "summary": "자막 교정 및 숏폼 하이라이트 추출",
+      "operations": [
+        { "type": "refineSubtitle", "cueIndex": 1, "newText": "안녕하세요, 테스트입니다.", "reason": "오타 교정" },
+        { "type": "cutRange", "start": 4.2, "end": 5.8, "reason": "긴 공백 제거" },
+        { "type": "setAspectAndCrop", "preset": "shortForm9x16", "reason": "쇼츠 세로 전환" },
+        { "type": "setColorEffect", "preset": "cinema", "reason": "시네마 톤", },
+      ],
+      "highlights": [
+        { "title": "두 번째 후보", "start": 20.0, "end": 45.0, "hookScore": 78, "reason": "보조 설명" },
+        { "title": "최고 하이라이트", "start": 5.0, "end": 35.0, "hookScore": 94, "reason": "강력한 후킹", "hookIntro": { "start": 25.0, "end": 28.0 } },
+      ],
+    }
+    ```
+    """
+
+    let plan = try AIEditPlanParser.parse(rawOutput: rawLLM, project: project, detectedFaceFocusX: 0.62, engineLabel: "TestLLM")
+    #expect(plan.operations.count == 4)
+    #expect(plan.highlights.count == 2)
+    // hookScore 내림차순 정렬 확인
+    #expect(plan.highlights[0].hookScore == 94)
+    #expect(plan.highlights[0].hookIntroRange != nil)
+
+    if case .refineSubtitle(let id, _, let newText) = plan.operations[0].kind {
+        #expect(id == cue1.id)
+        #expect(newText == "안녕하세요, 테스트입니다.")
+    } else {
+        Issue.record("Expected refineSubtitle resolved to cue1.id")
+    }
+    if case .setAspectAndCrop(let preset, let focusX) = plan.operations[2].kind {
+        #expect(preset == .shortForm9x16)
+        #expect(abs((focusX ?? 0) - 0.62) < 0.001)
+    } else {
+        Issue.record("Expected setAspectAndCrop with detectedFaceFocusX")
+    }
+}
+
+@Test func aiEditPlanExecutorAppliesCutsKeepRangesHookIntroAndRipplesSubtitles() {
+    let cue1 = EditableSubtitleCue(startTime: 1.0, endTime: 3.0, text: "첫 문장")
+    let cue2 = EditableSubtitleCue(startTime: 10.0, endTime: 14.0, text: "중간 핵심 문장")
+    let cue3 = EditableSubtitleCue(startTime: 22.0, endTime: 26.0, text: "마무리 문장")
+    let track = EditableSubtitleTrack(name: "KO", language: "ko", isVisible: true, cues: [cue1, cue2, cue3])
+    let bgm = AudioBGMTrack(sourcePath: "/tmp/bgm.mp3", sourceDuration: 60.0, volume: 0.5, duckDuringSubtitles: false)
+    let clip = VideoClipSegment(sourcePath: "/tmp/video.mp4", sourceDuration: 30.0)
+    let project = VideoEditProject(title: "Test", clips: [clip], subtitleTracks: [track], bgmTrack: bgm)
+
+    // 1) cutRange + disabled op 스킵 + BGM/Color 적용 + 예상 길이 시뮬레이션
+    let cutPlan = AIEditPlan(
+        summary: "테스트 컷",
+        operations: [
+            AIEditOperation(isEnabled: true, kind: .cutRange(start: 4.0, end: 8.0), reason: "무음 삭제"),
+            AIEditOperation(isEnabled: false, kind: .cutRange(start: 15.0, end: 20.0), reason: "비활성 테스트"),
+            AIEditOperation(isEnabled: true, kind: .setColorEffect(presetName: "vivid"), reason: "선명하게"),
+            AIEditOperation(isEnabled: true, kind: .configureBGM(ducking: true, volume: 0.25), reason: "BGM 덕킹")
+        ]
+    )
+    let estimated = AIEditPlanExecutor.estimateResultDuration(for: cutPlan, on: project)
+    #expect(abs(estimated - 26.0) < 0.05)
+
+    let appliedCut = AIEditPlanExecutor.apply(cutPlan, to: project, rippleSubtitles: true)
+    #expect(appliedCut.appliedCount == 3)
+    #expect(abs(appliedCut.project.totalDuration - 26.0) < 0.05)
+    #expect(appliedCut.project.colorEffect == .vivid)
+    #expect(appliedCut.project.bgmTrack?.duckDuringSubtitles == true)
+    #expect(abs((appliedCut.project.bgmTrack?.volume ?? 0) - 0.25) < 0.001)
+    // 4~8초(4초) 제거 후 cue2(10~14초)는 6~10초로 앞당겨져야 합니다.
+    let shiftedCue2 = appliedCut.project.subtitleTracks[0].cues.first { $0.text == "중간 핵심 문장" }
+    #expect(shiftedCue2 != nil)
+    #expect(abs((shiftedCue2?.startTime ?? 0) - 6.0) < 0.05)
+
+    // 2) 하이라이트 + 후킹 오프닝(비순차 keepRanges) + 9:16 + 얼굴 중심 프레이밍
+    let candidate = AIHighlightCandidate(
+        title: "핵심 숏폼",
+        start: 10.0,
+        end: 20.0,
+        hookScore: 95,
+        reason: "최고 구간",
+        hookIntroRange: AITimeRange(start: 22.0, end: 25.0)
+    )
+    let highlightPlan = AIEditPlanBuilder.buildHighlightPlan(
+        candidate: candidate,
+        aspectPreset: .shortForm9x16,
+        faceFocusX: 0.35,
+        includeHookIntro: true
+    )
+    let appliedShort = AIEditPlanExecutor.apply(highlightPlan, to: project, rippleSubtitles: true)
+    // 후킹 3초(22~25) + 본편 10초(10~20) = 총 13초
+    #expect(abs(appliedShort.project.totalDuration - 13.0) < 0.05)
+    #expect(appliedShort.project.aspectPreset == .shortForm9x16)
+    #expect(abs(appliedShort.project.cropFocusX - 0.35) < 0.001)
+    #expect(appliedShort.project.clips.count == 2)
+    // 후킹 오프닝의 자막("마무리 문장")이 0~3초에 리매핑되어야 합니다.
+    let hookCue = appliedShort.project.subtitleTracks[0].cues.first { $0.text == "마무리 문장" }
+    #expect(hookCue != nil)
+    #expect(abs((hookCue?.startTime ?? -1) - 0.0) < 0.05)
+}

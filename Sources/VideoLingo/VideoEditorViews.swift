@@ -14,6 +14,7 @@ struct EditorSidebarView: View {
     private enum SidebarTab: String, CaseIterable, Identifiable {
         case subtitles = "자막"
         case clips = "클립"
+        case aiEdit = "AI 편집"
         var id: Self { self }
     }
 
@@ -43,10 +44,13 @@ struct EditorSidebarView: View {
 
             Divider()
 
-            if sidebarTab == .subtitles {
+            switch sidebarTab {
+            case .subtitles:
                 subtitlesSidebarContent
-            } else {
+            case .clips:
                 clipsSidebarContent
+            case .aiEdit:
+                AIEditAssistantSidebarView()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -2043,5 +2047,571 @@ private struct EditorPlayheadOverlay: View {
             .frame(maxHeight: .infinity)
             .offset(x: x)
             .allowsHitTesting(false)
+    }
+}
+
+// MARK: - AI 자동 편집 사이드바 (Descript Underlord · OpusClip 스타일 Co-Editor)
+
+private struct AIEditAssistantSidebarView: View {
+    @Environment(AppModel.self) private var model
+    @State private var showLLMSettings = false
+    @State private var showSilenceOptions = false
+
+    private var editor: VideoEditorModel { model.editor }
+
+    var body: some View {
+        @Bindable var editor = model.editor
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                headerSection
+                promptComposerSection
+
+                if editor.isRunningAIEdit {
+                    runningProgressCard
+                }
+
+                if let error = editor.aiEditErrorMessage, !error.isEmpty {
+                    errorBanner(error)
+                }
+
+                if let plan = editor.pendingAIPlan {
+                    pendingPlanDiffSection(plan)
+                }
+
+                Divider()
+                recipesSection
+                Divider()
+                autoFramingQuickSection
+            }
+            .padding(12)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private var headerSection: some View {
+        HStack(alignment: .top, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Label("AI 자동 편집", systemImage: "sparkles")
+                    .font(.headline)
+                Text("LLM이 편집 계획을 제안하고, 검토 후 1클릭으로 비파괴 적용합니다.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 4)
+            Button {
+                showLLMSettings.toggle()
+            } label: {
+                Image(systemName: "gearshape")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help("AI 편집에 사용할 LLM 연결 설정")
+            .popover(isPresented: $showLLMSettings, arrowEdge: .trailing) {
+                AIEditLLMSettingsPopover()
+                    .environment(model)
+            }
+        }
+    }
+
+    private var promptComposerSection: some View {
+        @Bindable var editor = model.editor
+        return VStack(alignment: .leading, spacing: 8) {
+            TextField(
+                "예: 앞 잡담 자르고 핵심만 60초 9:16 숏폼으로 만들어줘",
+                text: $editor.aiPromptText,
+                axis: .vertical
+            )
+            .textFieldStyle(.roundedBorder)
+            .lineLimit(2...5)
+            .disabled(editor.isRunningAIEdit || editor.project.clips.isEmpty)
+            .onSubmit {
+                submitCustomPrompt()
+            }
+
+            HStack(spacing: 8) {
+                if editor.project.totalCueCount == 0 {
+                    Label("자막 없음 · 무음 컷 가능", systemImage: "info.circle")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Label("대본 \(editor.project.totalCueCount)문장 연동", systemImage: "checkmark.circle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.green)
+                }
+                Spacer()
+                Button {
+                    submitCustomPrompt()
+                } label: {
+                    Label("계획 생성", systemImage: "wand.and.stars")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(
+                    editor.isRunningAIEdit
+                        || editor.project.clips.isEmpty
+                        || editor.aiPromptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                )
+            }
+        }
+    }
+
+    private func submitCustomPrompt() {
+        let trimmed = editor.aiPromptText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !editor.isRunningAIEdit else { return }
+        editor.runCustomAIEditPrompt(trimmed, appModel: model)
+    }
+
+    private var runningProgressCard: some View {
+        HStack(spacing: 10) {
+            ProgressView()
+                .controlSize(.small)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(editor.aiEditStatusMessage.isEmpty ? "AI 편집 계획을 생성하는 중…" : editor.aiEditStatusMessage)
+                    .font(.caption.weight(.medium))
+                    .lineLimit(2)
+                Text("작업 중에도 타임라인을 탐색할 수 있습니다.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 4)
+            Button("취소") {
+                editor.cancelAIEdit()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+        .padding(10)
+        .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func errorBanner(_ message: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            Button {
+                editor.aiEditErrorMessage = nil
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption2)
+            }
+            .buttonStyle(.borderless)
+            .help("오류 닫기")
+        }
+        .padding(10)
+        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    // MARK: - 적용 전 Diff 미리보기 & 하이라이트 카드
+
+    private func pendingPlanDiffSection(_ plan: AIEditPlan) -> some View {
+        let beforeDur = editor.project.totalDuration
+        let afterDur = editor.estimatedPendingPlanDuration()
+        let delta = afterDur - beforeDur
+        let pct = beforeDur > 0 ? Int(((delta / beforeDur) * 100).rounded()) : 0
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 6) {
+                Label("편집 계획 미리보기", systemImage: "checklist")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Text(plan.engineLabel)
+                    .font(.caption2.weight(.medium))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(.quaternary, in: Capsule())
+                    .foregroundStyle(.secondary)
+            }
+
+            Text(plan.summary)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            // 전/후 길이 변화 요약
+            HStack(spacing: 6) {
+                Text(VideoEditorModel.formatTimestamp(beforeDur))
+                    .foregroundStyle(.secondary)
+                Image(systemName: "arrow.right")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                Text(VideoEditorModel.formatTimestamp(afterDur))
+                    .fontWeight(.semibold)
+                    .foregroundStyle(abs(delta) > 0.2 ? Color.accentColor : .primary)
+                if abs(delta) > 0.2 {
+                    Text(String(format: "(%+d%%)", pct))
+                        .foregroundStyle(delta < 0 ? .green : .orange)
+                }
+                Spacer()
+            }
+            .font(.caption.monospacedDigit())
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
+
+            // 숏폼 / 하이라이트 후보 카드 (Phase 2: OpusClip 스타일)
+            if !plan.highlights.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("하이라이트 후보 (\(plan.highlights.count))")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Toggle("후킹 오프닝", isOn: Bindable(editor).aiIncludeHookIntro)
+                            .toggleStyle(.checkbox)
+                            .controlSize(.mini)
+                            .font(.caption2)
+                            .help("가장 강한 2~4초 구간을 영상 맨 앞에 티저로 선배치합니다")
+                    }
+
+                    ForEach(plan.highlights) { candidate in
+                        highlightCandidateCard(candidate)
+                    }
+                }
+            }
+
+            // 개별 편집 연산 체크리스트
+            if !plan.operations.isEmpty {
+                HStack {
+                    Text("제안 작업 (\(plan.enabledOperationCount)/\(plan.operations.count))")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button(plan.enabledOperationCount == plan.operations.count ? "모두 해제" : "모두 선택") {
+                        editor.setAllAIOperationsEnabled(plan.enabledOperationCount != plan.operations.count)
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.caption2)
+                }
+
+                VStack(spacing: 6) {
+                    ForEach(plan.operations) { op in
+                        operationRow(op)
+                    }
+                }
+            }
+
+            // 적용 / 폐기 버튼
+            HStack(spacing: 8) {
+                Button {
+                    editor.applyPendingAIPlan()
+                } label: {
+                    Label("타임라인에 적용 (\(plan.enabledOperationCount))", systemImage: "checkmark")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(plan.enabledOperationCount == 0 || editor.isRunningAIEdit)
+
+                Button("폐기") {
+                    editor.discardPendingAIPlan()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+
+            Text("단일 실행으로 반영되며 ⌘Z로 한 번에 되돌릴 수 있습니다.")
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+        }
+        .padding(10)
+        .background(.background, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 1)
+        )
+    }
+
+    private func highlightCandidateCard(_ candidate: AIHighlightCandidate) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("\(candidate.hookScore)점")
+                    .font(.caption2.weight(.bold).monospacedDigit())
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(
+                        (candidate.hookScore >= 85 ? Color.green : Color.accentColor).opacity(0.18),
+                        in: Capsule()
+                    )
+                    .foregroundStyle(candidate.hookScore >= 85 ? .green : Color.accentColor)
+
+                Text(candidate.title)
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(2)
+                Spacer(minLength: 0)
+            }
+
+            HStack(spacing: 6) {
+                Text("\(VideoEditorModel.formatTimestamp(candidate.start))–\(VideoEditorModel.formatTimestamp(candidate.end))")
+                Text("(\(Int(candidate.duration.rounded()))초)")
+                    .foregroundStyle(.secondary)
+            }
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(.secondary)
+
+            Text(candidate.reason)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+
+            HStack(spacing: 6) {
+                Button {
+                    editor.previewTimeRange(start: candidate.start)
+                } label: {
+                    Label("미리보기", systemImage: "play.fill")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+
+                Button {
+                    editor.applyHighlightCandidate(candidate, aspectPreset: .shortForm9x16)
+                } label: {
+                    Label("9:16 숏폼", systemImage: "rectangle.portrait")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.mini)
+                .disabled(editor.isRunningAIEdit)
+
+                Button("원본 비율") {
+                    editor.applyHighlightCandidate(candidate, aspectPreset: .original)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .disabled(editor.isRunningAIEdit)
+            }
+        }
+        .padding(8)
+        .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func operationRow(_ op: AIEditOperation) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Toggle(isOn: Binding(
+                get: { op.isEnabled },
+                set: { _ in editor.toggleAIOperation(id: op.id) }
+            )) {
+                EmptyView()
+            }
+            .toggleStyle(.checkbox)
+            .labelsHidden()
+            .padding(.top, 1)
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 4) {
+                    Image(systemName: op.symbol)
+                        .font(.caption2)
+                        .foregroundStyle(op.isEnabled ? Color.accentColor : .secondary)
+                    Text(op.badgeTitle)
+                        .font(.caption2.weight(.semibold))
+                    if let rangeText = operationRangeLabel(op) {
+                        Text(rangeText)
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Text(op.reason)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+            .opacity(op.isEnabled ? 1 : 0.45)
+
+            Spacer(minLength: 4)
+
+            if let t = op.previewTime {
+                Button {
+                    editor.previewTimeRange(start: t)
+                } label: {
+                    Image(systemName: "play.circle")
+                        .font(.callout)
+                }
+                .buttonStyle(.borderless)
+                .help("이 구간으로 이동해 미리보기 재생")
+            }
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 5)
+        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 6))
+    }
+
+    private func operationRangeLabel(_ op: AIEditOperation) -> String? {
+        switch op.kind {
+        case .cutRange(let s, let e):
+            return "\(VideoEditorModel.formatTimestamp(s))–\(VideoEditorModel.formatTimestamp(e))"
+        case .keepRanges(let ranges):
+            let total = ranges.reduce(0) { $0 + $1.duration }
+            return "\(ranges.count)개 구간 · \(Int(total.rounded()))초"
+        case .setSpeed(let s, let e, _):
+            return "\(VideoEditorModel.formatTimestamp(s))–\(VideoEditorModel.formatTimestamp(e))"
+        case .refineSubtitle(_, _, let newText):
+            return "→ \(newText.prefix(18))"
+        case .splitLongSubtitles(let maxChars):
+            return "\(maxChars)자 기준"
+        case .setAspectAndCrop(_, let focusX):
+            return focusX.map { String(format: "중심 %.0f%%", $0 * 100) }
+        case .setColorEffect, .configureBGM:
+            return nil
+        }
+    }
+
+    // MARK: - 원클릭 AI 레시피
+
+    private var recipesSection: some View {
+        @Bindable var editor = model.editor
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("원클릭 자동 편집 레시피")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            ForEach(AIEditRecipe.allCases) { recipe in
+                VStack(alignment: .leading, spacing: 6) {
+                    Button {
+                        editor.runAIEditRecipe(recipe, appModel: model)
+                    } label: {
+                        HStack(alignment: .center, spacing: 8) {
+                            Image(systemName: recipe.symbol)
+                                .frame(width: 18)
+                                .foregroundStyle(Color.accentColor)
+                            VStack(alignment: .leading, spacing: 1) {
+                                HStack(spacing: 5) {
+                                    Text(recipe.title)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                    if !recipe.requiresLLM {
+                                        Text("로컬 즉시")
+                                            .font(.caption2)
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1)
+                                            .background(Color.green.opacity(0.16), in: Capsule())
+                                            .foregroundStyle(.green)
+                                    }
+                                }
+                                Text(recipe.subtitle)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.leading)
+                            }
+                            Spacer(minLength: 4)
+                            Image(systemName: "chevron.right")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                        }
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(editor.isRunningAIEdit || editor.project.clips.isEmpty)
+
+                    if recipe == .removeSilences {
+                        DisclosureGroup("무음 감지 세부 기준", isExpanded: $showSilenceOptions) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    Text("최소 무음 길이")
+                                    Spacer()
+                                    Text(String(format: "%.1f초", editor.aiMinSilenceDuration))
+                                        .monospacedDigit()
+                                        .foregroundStyle(.secondary)
+                                }
+                                Slider(value: $editor.aiMinSilenceDuration, in: 0.4...3.0, step: 0.1)
+
+                                HStack {
+                                    Text("무음 음량 기준")
+                                    Spacer()
+                                    Text(String(format: "%.0f dB", editor.aiSilenceThresholdDB))
+                                        .monospacedDigit()
+                                        .foregroundStyle(.secondary)
+                                }
+                                Slider(value: $editor.aiSilenceThresholdDB, in: -50...(-20), step: 1)
+                            }
+                            .font(.caption2)
+                            .padding(.top, 4)
+                        }
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 4)
+                    } else if recipe == .summaryRoughCut {
+                        HStack(spacing: 4) {
+                            Text("목표 길이")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            ForEach([30.0, 60.0, 180.0], id: \.self) { sec in
+                                Button(sec < 60 ? "\(Int(sec))초" : "\(Int(sec / 60))분") {
+                                    editor.aiSummaryTargetSeconds = sec
+                                }
+                                .buttonStyle(.bordered)
+                                .tint(abs(editor.aiSummaryTargetSeconds - sec) < 1 ? .accentColor : nil)
+                                .controlSize(.mini)
+                            }
+                        }
+                        .padding(.horizontal, 4)
+                    }
+                }
+            }
+        }
+    }
+
+    private var autoFramingQuickSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("스마트 숏폼 도구")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            Button {
+                editor.autoFrameFaceForCurrentProject()
+            } label: {
+                Label("화자 얼굴 중심 9:16 자동 프레이밍 (Vision)", systemImage: "face.dashed")
+                    .font(.caption.weight(.medium))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(editor.isRunningAIEdit || editor.project.clips.isEmpty)
+            .help("Apple Vision 얼굴 인식으로 화자가 9:16 세로 화면 중앙에 오도록 크롭 중심점을 자동 설정합니다")
+        }
+    }
+}
+
+private struct AIEditLLMSettingsPopover: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var editor = model.editor
+        VStack(alignment: .leading, spacing: 12) {
+            Text("AI 편집 LLM 설정")
+                .font(.headline)
+
+            Picker("연결 방식", selection: $editor.aiEditPreference.mode) {
+                ForEach(AIEditLLMMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            .pickerStyle(.radioGroup)
+
+            if editor.aiEditPreference.mode == .inheritApp {
+                Text("앱 설정의 외부 LLM 서버 → 자체 llama-server → 로컬 Ollama 순으로 자동 연결합니다.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Form {
+                    TextField("API 주소", text: $editor.aiEditPreference.customEndpoint)
+                        .help("OpenAI(https://api.openai.com/v1), Gemini OpenAI 호환, Ollama(http://localhost:11434/v1) 등")
+                    TextField("모델 이름", text: $editor.aiEditPreference.customModel)
+                        .help("예: gpt-4o-mini, gemini-2.5-flash, qwen2.5:14b")
+                    SecureField("API 키 (로컬 서버는 비워둠)", text: $editor.aiEditPreference.customAPIKey)
+                }
+                .formStyle(.grouped)
+            }
+        }
+        .padding(16)
+        .frame(width: 360)
     }
 }
