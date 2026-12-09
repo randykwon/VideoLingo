@@ -1940,6 +1940,7 @@ private struct PanelResizeHandle: View {
     @Environment(ThemeManager.self) private var theme
     @Binding var height: Double
     @State private var startHeight: Double?
+    @State private var cursorPushed = false
     private let minHeight: Double = 160
     private let maxHeight: Double = 700
 
@@ -1962,7 +1963,19 @@ private struct PanelResizeHandle: View {
         }
         .contentShape(Rectangle())
         .onHover { inside in
-            if inside { NSCursor.resizeUpDown.push() } else { NSCursor.pop() }
+            if inside && !cursorPushed {
+                NSCursor.resizeUpDown.push()
+                cursorPushed = true
+            } else if !inside && cursorPushed {
+                NSCursor.pop()
+                cursorPushed = false
+            }
+        }
+        .onDisappear {
+            if cursorPushed {
+                NSCursor.pop()
+                cursorPushed = false
+            }
         }
         .gesture(
             DragGesture()

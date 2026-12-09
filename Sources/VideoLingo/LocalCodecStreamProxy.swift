@@ -55,6 +55,9 @@ actor VideoCompatibilityInspector {
 
         guard let info = await Self.probeVideo(url: std, ffprobe: ffprobe) else { return nil }
         let assessment = VideoCodecCompatibilityAdvisor.assess(info)
+        if cache.count >= 200 {
+            cache.removeAll(keepingCapacity: true)
+        }
         cache[key] = assessment
         return assessment
     }
@@ -65,7 +68,7 @@ actor VideoCompatibilityInspector {
             executable: ffprobe,
             arguments: [
                 "-v", "error",
-                "-show_entries", "format=duration:stream=codec_type,codec_name,pix_fmt,field_order,width,height,r_frame_rate,avg_frame_rate,bit_rate,duration",
+                "-show_entries", "format=duration:stream=codec_type,codec_name,codec_tag_string,pix_fmt,field_order,width,height,r_frame_rate,avg_frame_rate,bit_rate,duration",
                 "-of", "json",
                 url.path
             ]
@@ -80,6 +83,7 @@ actor VideoCompatibilityInspector {
         let formatDict = root["format"] as? [String: Any]
         let duration = parseDouble(formatDict?["duration"]) ?? parseDouble(video["duration"]) ?? 0
         let codecName = (video["codec_name"] as? String ?? "").lowercased()
+        let codecTagString = (video["codec_tag_string"] as? String ?? "").lowercased()
         let pixFmt = (video["pix_fmt"] as? String ?? "yuv420p").lowercased()
         let fieldOrder = (video["field_order"] as? String ?? "progressive").lowercased()
         let width = (video["width"] as? Int) ?? 1920
@@ -126,6 +130,7 @@ actor VideoCompatibilityInspector {
         return VideoStreamProbeInfo(
             fileExtension: url.pathExtension.lowercased(),
             codecName: codecName,
+            codecTagString: codecTagString,
             pixelFormat: pixFmt,
             fieldOrder: fieldOrder,
             width: width,
@@ -715,13 +720,18 @@ final class LocalCodecStreamProxy: @unchecked Sendable {
         let header = headerLines.joined(separator: "\r\n") + "\r\n\r\n"
         var payload = Data(header.utf8)
         payload.append(body)
-        // connection.cancel()은 TCP RST를 보내 대용량 .ts 세그먼트 수신 중 AVPlayer가 멈출 수 있으므로
-        // 반드시 .finalMessage + isComplete: true로 정상 TCP FIN을 전송합니다.
+        // connection.cancel()을 즉시 호출하면 TCP RST가 날아가 대용량 .ts 수신 중 AVPlayer가 멈출 수 있으므로
+        // .finalMessage로 정상 TCP FIN을 보낸 뒤 짧은 유예 후 소켓 파일 디스크립터를 확실히 회수합니다.
+        let cleanupQueue = queue
         connection.send(
             content: payload,
             contentContext: .finalMessage,
             isComplete: true,
-            completion: .contentProcessed { _ in }
+            completion: .contentProcessed { _ in
+                cleanupQueue.asyncAfter(deadline: .now() + 0.08) {
+                    connection.cancel()
+                }
+            }
         )
     }
 }

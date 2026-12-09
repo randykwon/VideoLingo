@@ -359,9 +359,10 @@ final class ManagedRuntimeManager {
 
     nonisolated static func arguments(role: ManagedRuntimeRole, model: URL) -> [String] {
         let common = ["-m", model.path, "--host", "127.0.0.1", "--port", String(role.port)]
+        // 자막 청크 번역에는 4096 컨텍스트면 충분하며, 8192 대비 KV 캐시 메모리 점유를 절반으로 줄여 Jetsam OOM을 방지합니다.
         return role == .stt
             ? common + ["-l", "auto", "-t", "4"]
-            : common + ["-c", "8192", "-ngl", "99", "-t", "4", "--parallel", "1", "--reasoning", "off"]
+            : common + ["-c", "4096", "-ngl", "99", "-t", "4", "--parallel", "1", "--reasoning", "off"]
     }
 
     func stop(_ role: ManagedRuntimeRole) async {

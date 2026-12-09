@@ -11,6 +11,7 @@ public enum VideoCompatibilityIssue: String, Codable, Sendable, Equatable, Hasha
 public struct VideoStreamProbeInfo: Codable, Sendable, Equatable {
     public let fileExtension: String
     public let codecName: String
+    public let codecTagString: String
     public let pixelFormat: String
     public let fieldOrder: String
     public let width: Int
@@ -27,6 +28,7 @@ public struct VideoStreamProbeInfo: Codable, Sendable, Equatable {
     public init(
         fileExtension: String,
         codecName: String,
+        codecTagString: String = "",
         pixelFormat: String = "yuv420p",
         fieldOrder: String = "progressive",
         width: Int = 1920,
@@ -42,6 +44,7 @@ public struct VideoStreamProbeInfo: Codable, Sendable, Equatable {
     ) {
         self.fileExtension = fileExtension
         self.codecName = codecName
+        self.codecTagString = codecTagString
         self.pixelFormat = pixelFormat
         self.fieldOrder = fieldOrder
         self.width = width
@@ -82,7 +85,9 @@ public struct VideoCompatibilityAssessment: Sendable, Equatable {
             case .brokenFrameOrder: "B-프레임 PTS 역전(\(info.backwardsPTSCount)/\(max(1, info.sampledFrames)))"
             case .interlaced: "인터레이스(\(info.fieldOrder))"
             case .unsupportedContainer: "컨테이너(.\(info.fileExtension))"
-            case .unsupportedCodec: "코덱(\(info.codecName)/\(info.pixelFormat))"
+            case .unsupportedCodec:
+                let tagSuffix = info.codecTagString.isEmpty ? "" : "/\(info.codecTagString)"
+                return "코덱(\(info.codecName)\(tagSuffix)/\(info.pixelFormat))"
             }
         }
         return labels.joined(separator: " · ")
@@ -104,10 +109,18 @@ public enum VideoCodecCompatibilityAdvisor {
         }
 
         let codec = info.codecName.lowercased()
+        let tag = info.codecTagString.lowercased()
         let pix = info.pixelFormat.lowercased()
         // H.264 10-bit(Hi10P)나 VP8/VP9/AV1/MPEG-2/WMV 등은 macOS AVPlayer에서 깨지거나 재생 불가
         let is10BitH264 = codec == "h264" && (pix.contains("10") || pix.contains("422") || pix.contains("444"))
-        if (!codec.isEmpty && !nativeVideoCodecs.contains(codec)) || is10BitH264 {
+        // Apple AVFoundation은 MP4/MOV 컨테이너의 HEVC에서 `hvc1` 태그만 디코딩합니다.
+        // `hev1` 태그(NVENC/FFmpeg 기본값)는 소리만 나오고 영상이 검은 화면으로 출력됩니다.
+        let isIncompatibleHEVC = codec == "hevc" && (
+            ["hev1", "hvc2", "dvhe", "dvh1"].contains(tag)
+            || pix.contains("422")
+            || pix.contains("444")
+        )
+        if (!codec.isEmpty && !nativeVideoCodecs.contains(codec)) || is10BitH264 || isIncompatibleHEVC {
             issues.append(.unsupportedCodec)
         }
 

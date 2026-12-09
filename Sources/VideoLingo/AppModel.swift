@@ -1264,8 +1264,37 @@ final class AppModel {
     private func scheduleCompatibilityInspection(for url: URL) {
         compatibilityCheckTask?.cancel()
         compatibilityCheckTask = Task { [weak self] in
-            guard let assessment = await VideoCompatibilityInspector.shared.inspect(url: url),
-                  !Task.isCancelled else { return }
+            var assessment = await VideoCompatibilityInspector.shared.inspect(url: url)
+            guard !Task.isCancelled else { return }
+
+            // 추가 안전망: AVFoundation 자체가 비디오 트랙을 디코딩 불가(isDecodable == false, 예: hev1/특수 프로파일)로
+            // 판정한 경우에도 호환 프록시로 자동 전환해 검은 화면(소리만 재생)을 방지합니다.
+            let asset = AVURLAsset(url: url)
+            if let videoTrack = try? await asset.loadTracks(withMediaType: .video).first {
+                let decodable = (try? await videoTrack.load(.isDecodable)) ?? true
+                if !decodable {
+                    if let existing = assessment {
+                        if !existing.issues.contains(.unsupportedCodec) {
+                            assessment = VideoCompatibilityAssessment(
+                                info: existing.info,
+                                issues: existing.issues + [.unsupportedCodec]
+                            )
+                        }
+                    } else {
+                        let dur = (try? await asset.load(.duration).seconds) ?? 0
+                        assessment = VideoCompatibilityAssessment(
+                            info: VideoStreamProbeInfo(
+                                fileExtension: url.pathExtension.lowercased(),
+                                codecName: "unknown",
+                                duration: dur.isFinite ? max(0, dur) : 0
+                            ),
+                            issues: [.unsupportedCodec]
+                        )
+                    }
+                }
+            }
+
+            guard let assessment, !Task.isCancelled else { return }
             guard let self, self.mediaURL?.standardizedFileURL == url.standardizedFileURL, !self.playerWindowClosed else { return }
             self.compatibilityAssessment = assessment
             if self.duration <= 0 && assessment.info.duration > 0 {

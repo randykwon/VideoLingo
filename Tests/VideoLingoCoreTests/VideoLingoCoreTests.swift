@@ -1578,3 +1578,29 @@ import Testing
     #expect(unsnapped.snappedTo == nil)
     #expect(abs(unsnapped.time - 7.4) < 0.0001)
 }
+
+@Test func videoCodecCompatibilityAdvisorFlagsHEV1TagAsIncompatibleAndAllowsHVC1() {
+    let hev1 = VideoCodecCompatibilityAdvisor.assess(VideoStreamProbeInfo(
+        fileExtension: "mp4",
+        codecName: "hevc",
+        codecTagString: "hev1",
+        pixelFormat: "yuv420p10le",
+        fieldOrder: "progressive",
+        frameRate: 30000.0 / 1001.0,
+        duration: 9028.0
+    ))
+    #expect(hev1.needsCompatibilityProxy)
+    #expect(hev1.issues.contains(.unsupportedCodec))
+    #expect(hev1.summary.contains("hev1"))
+
+    let hvc1 = VideoCodecCompatibilityAdvisor.assess(VideoStreamProbeInfo(
+        fileExtension: "mp4",
+        codecName: "hevc",
+        codecTagString: "hvc1",
+        pixelFormat: "yuv420p10le",
+        fieldOrder: "progressive",
+        frameRate: 30000.0 / 1001.0,
+        duration: 120.0
+    ))
+    #expect(!hvc1.needsCompatibilityProxy)
+}
