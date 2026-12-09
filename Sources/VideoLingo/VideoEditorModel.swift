@@ -55,7 +55,7 @@ final class VideoEditorModel {
     var exportStatusMessage = ""
     var lastExportedURL: URL?
 
-    // AI 자동 편집 상태 (Phase 1 + Phase 2)
+    // AI 자동 편집 상태 (Phase 1 · 2 · 3 · 4)
     var aiEditPreference = AIEditLLMPreference.load() {
         didSet { aiEditPreference.save() }
     }
@@ -69,6 +69,17 @@ final class VideoEditorModel {
     var aiEditErrorMessage: String?
     var pendingAIPlan: AIEditPlan?
     var lastSignalProfile: VideoEditSignalProfile?
+    /// Phase 2: 메인 타임라인을 덮어쓰지 않고 보관·전환하는 편집 변형 목록입니다.
+    var savedVariants: [VideoEditVariant] = []
+    /// Phase 3: 시맨틱 비주얼 장면 검색어입니다.
+    var visualSceneSearchQuery: String = ""
+    /// Phase 4: 사용자가 직접 만든 커스텀 편집 스타일 프로필 목록입니다.
+    var customStyleProfiles: [AIEditStyleProfile] = VideoEditorModel.loadCustomStyleProfiles() {
+        didSet { VideoEditorModel.saveCustomStyleProfiles(customStyleProfiles) }
+    }
+    var selectedStyleProfileID: UUID = VideoEditorModel.loadSelectedStyleProfileID() {
+        didSet { UserDefaults.standard.set(selectedStyleProfileID.uuidString, forKey: "aiEdit.selectedStyleProfileID") }
+    }
     @ObservationIgnored private var aiEditTask: Task<Void, Never>?
 
     // Undo / Redo
@@ -137,6 +148,8 @@ final class VideoEditorModel {
         aiEditErrorMessage = nil
         pendingAIPlan = nil
         lastSignalProfile = nil
+        savedVariants = loadSavedVariants(for: mediaURL)
+        visualSceneSearchQuery = ""
         undoStack.removeAll()
         redoStack.removeAll()
         updateUndoFlags()
@@ -1503,7 +1516,7 @@ final class VideoEditorModel {
 
         // 대본이 필수인 레시피는 자막 존재 여부를 사전에 안내합니다.
         let hasSubtitles = project.totalCueCount > 0
-        if recipe != .removeSilences && !hasSubtitles {
+        if recipe != .removeSilences && recipe != .audioMastering && !hasSubtitles {
             aiEditErrorMessage = "'\(recipe.title)'에는 자막 대본이 필요합니다. 번역 모드에서 STT를 실행하거나 SRT/VTT 자막을 불러온 뒤 시도해주세요."
             return
         }
@@ -1517,6 +1530,7 @@ final class VideoEditorModel {
         let minSilence = aiMinSilenceDuration
         let targetDuration = aiSummaryTargetSeconds
         let preference = aiEditPreference
+        let styleProfile = selectedStyleProfile
 
         aiEditTask = Task { [weak self] in
             do {
@@ -1544,6 +1558,17 @@ final class VideoEditorModel {
                     )
                     guard let self else { return }
                     self.lastSignalProfile = profile
+                    self.pendingAIPlan = plan
+                    self.isRunningAIEdit = false
+                    self.aiEditStatusMessage = ""
+                    return
+                }
+
+                // 1-b) Phase 3: AI 오디오 마스터링 (-16 LUFS + 대사 밀도 기반 BGM 덕킹) 로컬 즉시 생성
+                if recipe == .audioMastering {
+                    let existingProfile = await MainActor.run { self?.lastSignalProfile }
+                    let plan = AIEditAudioAdvisor.buildMasteringPlan(project: snapshotProject, signals: existingProfile)
+                    guard let self else { return }
                     self.pendingAIPlan = plan
                     self.isRunningAIEdit = false
                     self.aiEditStatusMessage = ""
@@ -1581,6 +1606,7 @@ final class VideoEditorModel {
                     recipe: recipe,
                     userInstruction: "",
                     targetDurationSeconds: recipe == .summaryRoughCut ? targetDuration : nil,
+                    styleProfile: styleProfile,
                     llm: resolvedLLM
                 )
                 try Task.checkCancellation()
@@ -1619,6 +1645,7 @@ final class VideoEditorModel {
         let snapshotProject = project
         let noiseDB = aiSilenceThresholdDB
         let preference = aiEditPreference
+        let styleProfile = selectedStyleProfile
         let mentionsShortForm = trimmed.contains("숏폼") || trimmed.contains("쇼츠") || trimmed.contains("9:16") || trimmed.contains("세로")
 
         aiEditTask = Task { [weak self] in
@@ -1655,6 +1682,7 @@ final class VideoEditorModel {
                     recipe: nil,
                     userInstruction: trimmed,
                     targetDurationSeconds: nil,
+                    styleProfile: styleProfile,
                     llm: resolvedLLM
                 )
                 try Task.checkCancellation()
@@ -1805,6 +1833,328 @@ final class VideoEditorModel {
             }
             self.statusMessage = String(format: "화자 얼굴 중심(%.0f%%)으로 자동 프레이밍했습니다.", focusX * 100)
         }
+    }
+
+    // MARK: - Phase 2: 숏폼 변형 프로젝트 관리 & 하이라이트 일괄 내보내기
+
+    func saveCurrentAsVariant(name: String? = nil) {
+        let trimmed = (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = trimmed.isEmpty ? "변형 #\(savedVariants.count + 1) (\(project.aspectPreset.title))" : trimmed
+        let variant = VideoEditVariant(name: title, project: project)
+        savedVariants.insert(variant, at: 0)
+        persistVariants()
+        statusMessage = "편집 변형 '\(title)'을(를) 저장했습니다."
+    }
+
+    /// 메인 타임라인을 덮어쓰지 않고 선택한 하이라이트 후보를 독립된 변형 프로젝트로 복제 저장합니다.
+    func saveHighlightAsVariant(
+        _ candidate: AIHighlightCandidate,
+        aspectPreset: VideoEditAspectPreset = .shortForm9x16
+    ) {
+        guard !isRunningAIEdit else { return }
+        let includeHook = aiIncludeHookIntro
+        let sourceURL = project.clips.first?.sourceURL ?? primarySourceURL
+        let snapshotProject = project
+
+        aiEditTask?.cancel()
+        isRunningAIEdit = true
+        aiEditErrorMessage = nil
+        aiEditStatusMessage = "하이라이트 변형 생성 중 (얼굴 프레이밍 분석)…"
+
+        aiEditTask = Task { [weak self] in
+            var faceFocusX: Double? = nil
+            if aspectPreset == .shortForm9x16, let sourceURL {
+                faceFocusX = await VideoEditSignalAnalyzer.shared.detectFaceFocusX(
+                    url: sourceURL,
+                    range: candidate.start...max(candidate.start + 0.5, candidate.end)
+                )
+            }
+            guard !Task.isCancelled, let self else { return }
+            let plan = AIEditPlanBuilder.buildHighlightPlan(
+                candidate: candidate,
+                aspectPreset: aspectPreset,
+                faceFocusX: faceFocusX ?? self.lastSignalProfile?.detectedFaceFocusX,
+                includeHookIntro: includeHook
+            )
+            var variantProj = AIEditPlanExecutor.apply(plan, to: snapshotProject, rippleSubtitles: self.rippleSubtitles).project
+            variantProj.title = candidate.title
+            let variant = VideoEditVariant(
+                name: candidate.title,
+                hookScore: candidate.hookScore,
+                project: variantProj
+            )
+            self.savedVariants.insert(variant, at: 0)
+            self.persistVariants()
+            self.isRunningAIEdit = false
+            self.aiEditStatusMessage = ""
+            self.statusMessage = "숏폼 변형 '\(candidate.title)'을(를) 별도 저장했습니다."
+        }
+    }
+
+    func loadVariant(_ variant: VideoEditVariant) {
+        let needsRebuild = needsPreviewRebuild(from: project, to: variant.project)
+        commitProject(variant.project, rebuildComposition: needsRebuild, targetTime: 0)
+        selectedClipID = project.clips.first?.id
+        selectedTrackID = project.subtitleTracks.first?.id
+        selectedCueID = selectedTrack?.cues.first?.id
+        statusMessage = "변형 '\(variant.name)'을(를) 불러왔습니다 (⌘Z로 직전 타임라인 복귀)."
+    }
+
+    func deleteVariant(id: UUID) {
+        savedVariants.removeAll { $0.id == id }
+        persistVariants()
+    }
+
+    /// 제안된 모든 하이라이트 후보를 선택한 폴더에 9:16 숏폼 MP4(+번인 자막)로 일괄 배치 내보내기합니다.
+    func batchExportHighlights(
+        _ candidates: [AIHighlightCandidate],
+        aspectPreset: VideoEditAspectPreset = .shortForm9x16
+    ) {
+        guard !isExporting, !candidates.isEmpty else { return }
+        let panel = NSOpenPanel()
+        panel.title = "숏폼 하이라이트 \(candidates.count)개를 저장할 폴더를 선택하세요"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let folderURL = panel.url else { return }
+
+        let snapshotProject = project
+        let includeHook = aiIncludeHookIntro
+        let sourceURL = project.clips.first?.sourceURL ?? primarySourceURL
+        let ripple = rippleSubtitles
+        let exporter = VideoEditExporter()
+        activeExporter = exporter
+        isExporting = true
+        exportProgress = 0
+        exportStatusMessage = "숏폼 일괄 내보내기 준비 중…"
+        errorMessage = nil
+        lastExportedURL = nil
+
+        exportTask = Task { [weak self] in
+            var exportedCount = 0
+            var lastURL: URL?
+            let total = Double(candidates.count)
+
+            do {
+                for (idx, candidate) in candidates.enumerated() {
+                    try Task.checkCancellation()
+                    await MainActor.run {
+                        self?.exportStatusMessage = "숏폼 \(idx + 1)/\(candidates.count) 화자 프레이밍: \(candidate.title)"
+                    }
+                    var faceX: Double? = nil
+                    if aspectPreset == .shortForm9x16, let sourceURL {
+                        faceX = await VideoEditSignalAnalyzer.shared.detectFaceFocusX(
+                            url: sourceURL,
+                            range: candidate.start...max(candidate.start + 0.5, candidate.end)
+                        )
+                    }
+                    let plan = AIEditPlanBuilder.buildHighlightPlan(
+                        candidate: candidate,
+                        aspectPreset: aspectPreset,
+                        faceFocusX: faceX ?? self?.lastSignalProfile?.detectedFaceFocusX,
+                        includeHookIntro: includeHook
+                    )
+                    var shortProj = AIEditPlanExecutor.apply(plan, to: snapshotProject, rippleSubtitles: ripple).project
+                    shortProj.exportOptions.mode = .burnInMP4
+
+                    let sanitizedName = candidate.title
+                        .replacingOccurrences(of: "/", with: "-")
+                        .replacingOccurrences(of: ":", with: "-")
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    let fileName = String(format: "%02d_%@.mp4", idx + 1, sanitizedName.isEmpty ? "short" : sanitizedName)
+                    let destURL = folderURL.appending(path: fileName)
+
+                    let out = try await exporter.export(project: shortProj, to: destURL) { [weak self] prog, msg in
+                        Task { @MainActor [weak self] in
+                            self?.exportProgress = (Double(idx) + prog) / total
+                            self?.exportStatusMessage = "숏폼 \(idx + 1)/\(candidates.count): \(msg)"
+                        }
+                    }
+                    exportedCount += 1
+                    lastURL = out
+                }
+
+                guard let self else { return }
+                self.isExporting = false
+                self.exportProgress = 1.0
+                self.lastExportedURL = lastURL
+                self.exportStatusMessage = "숏폼 \(exportedCount)개 일괄 내보내기 완료"
+                self.statusMessage = "숏폼 \(exportedCount)개 저장 완료"
+            } catch is CancellationError {
+                guard let self else { return }
+                self.isExporting = false
+                self.exportStatusMessage = "숏폼 일괄 내보내기를 취소했습니다 (\(exportedCount)개 완료)."
+            } catch {
+                guard let self else { return }
+                self.isExporting = false
+                self.exportStatusMessage = ""
+                self.errorMessage = error.localizedDescription
+            }
+            self?.activeExporter = nil
+        }
+    }
+
+    // MARK: - Phase 3: 시맨틱 비주얼 장면 인덱싱 (Premiere Media Intelligence 스타일)
+
+    var visualScenes: [VisualSceneIndexEntry] {
+        lastSignalProfile?.visualScenes ?? []
+    }
+
+    var filteredVisualScenes: [VisualSceneIndexEntry] {
+        AIEditVisualSearch.search(visualSceneSearchQuery, in: visualScenes)
+    }
+
+    func runVisualSceneIndexing() {
+        guard !isRunningAIEdit, let sourceURL = project.clips.first?.sourceURL ?? primarySourceURL else { return }
+        aiEditTask?.cancel()
+        isRunningAIEdit = true
+        aiEditErrorMessage = nil
+        aiEditStatusMessage = "Apple Vision 시맨틱 장면 인덱싱 준비 중…"
+        let dur = max(1, project.clips.first?.sourceDuration ?? project.totalDuration)
+        let existing = lastSignalProfile
+
+        aiEditTask = Task { [weak self] in
+            let scenes = await VideoEditSignalAnalyzer.shared.indexVisualScenes(
+                url: sourceURL,
+                duration: dur,
+                maxSamples: 16
+            ) { [weak self] msg in
+                Task { @MainActor [weak self] in
+                    self?.aiEditStatusMessage = msg
+                }
+            }
+            guard !Task.isCancelled, let self else { return }
+            var updatedProfile = existing ?? VideoEditSignalProfile(
+                sourcePath: sourceURL.path(percentEncoded: false),
+                duration: dur
+            )
+            updatedProfile.visualScenes = scenes
+            self.lastSignalProfile = updatedProfile
+            self.isRunningAIEdit = false
+            self.aiEditStatusMessage = ""
+            self.statusMessage = "시맨틱 장면 \(scenes.count)개 인덱싱 완료 (자연어 편집·장면 검색에 자동 반영)"
+        }
+    }
+
+    // MARK: - Phase 4: 커스텀 편집 스타일 프로필 & 외부 MCP/REST API 연동
+
+    var allStyleProfiles: [AIEditStyleProfile] {
+        AIEditStyleProfile.builtInProfiles + customStyleProfiles
+    }
+
+    var selectedStyleProfile: AIEditStyleProfile {
+        allStyleProfiles.first(where: { $0.id == selectedStyleProfileID }) ?? AIEditStyleProfile.builtInProfiles[0]
+    }
+
+    func addCustomStyleProfile(
+        name: String,
+        instructions: String,
+        preferredAspect: VideoEditAspectPreset,
+        preferredColorPreset: String,
+        maxCharsPerLine: Int,
+        normalizeLoudness: Bool
+    ) {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedInst = instructions.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty, !trimmedInst.isEmpty else { return }
+        let profile = AIEditStyleProfile(
+            name: trimmedName,
+            instructions: trimmedInst,
+            preferredAspect: preferredAspect,
+            preferredColorPreset: preferredColorPreset,
+            maxCharsPerLine: maxCharsPerLine,
+            normalizeLoudness: normalizeLoudness,
+            isBuiltIn: false
+        )
+        customStyleProfiles.append(profile)
+        selectedStyleProfileID = profile.id
+        statusMessage = "편집 스타일 '\(profile.name)'을(를) 저장했습니다."
+    }
+
+    func deleteCustomStyleProfile(id: UUID) {
+        customStyleProfiles.removeAll { $0.id == id }
+        if selectedStyleProfileID == id {
+            selectedStyleProfileID = AIEditStyleProfile.builtInProfiles[0].id
+        }
+    }
+
+    /// 외부 REST/MCP 클라이언트가 보낸 JSON 편집 계획을 검증·적용합니다 (단일 Undo 기록).
+    func applyExternalPlanJSON(_ data: Data) throws -> (appliedCount: Int, totalDuration: TimeInterval) {
+        let rawText = String(data: data, encoding: .utf8) ?? ""
+        let plan: AIEditPlan
+        if let direct = try? JSONDecoder().decode(AIEditPlan.self, from: data),
+           (!direct.operations.isEmpty || !direct.highlights.isEmpty) {
+            plan = direct
+        } else {
+            plan = try AIEditPlanParser.parse(
+                rawOutput: rawText,
+                project: project,
+                detectedFaceFocusX: lastSignalProfile?.detectedFaceFocusX,
+                engineLabel: "MCP/API"
+            )
+        }
+        let result = AIEditPlanExecutor.apply(plan, to: project, rippleSubtitles: rippleSubtitles)
+        guard result.appliedCount > 0 else {
+            throw VideoLingoError.invalidPayload
+        }
+        let needsRebuild = needsPreviewRebuild(from: project, to: result.project)
+        commitProject(result.project, rebuildComposition: needsRebuild, targetTime: 0)
+        selectedClipID = project.clips.first?.id
+        selectedCueID = selectedTrack?.cues.first?.id
+        statusMessage = "외부 에이전트(MCP/API) 편집 적용 완료 (\(result.appliedCount)건)"
+        return (result.appliedCount, project.totalDuration)
+    }
+
+    private func variantsFileURL(for mediaURL: URL) -> URL {
+        let dir = MediaSidecarStore.existingResultsDirectoryURL(for: mediaURL)
+            ?? MediaSidecarStore.directoryURL(for: mediaURL)
+        return dir.appending(path: "edit-variants.json")
+    }
+
+    private func loadSavedVariants(for mediaURL: URL) -> [VideoEditVariant] {
+        let url = variantsFileURL(for: mediaURL)
+        guard let data = try? Data(contentsOf: url),
+              let decoded = try? JSONDecoder().decode([VideoEditVariant].self, from: data) else {
+            return []
+        }
+        return decoded
+    }
+
+    private func persistVariants() {
+        guard let mediaURL = primarySourceURL else { return }
+        let fileURL = variantsFileURL(for: mediaURL)
+        let snapshot = savedVariants
+        Task.detached(priority: .utility) {
+            let dir = fileURL.deletingLastPathComponent()
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            if let data = try? encoder.encode(snapshot) {
+                try? data.write(to: fileURL, options: .atomic)
+            }
+        }
+    }
+
+    private static func loadCustomStyleProfiles() -> [AIEditStyleProfile] {
+        guard let data = UserDefaults.standard.data(forKey: "aiEdit.customStyleProfiles"),
+              let decoded = try? JSONDecoder().decode([AIEditStyleProfile].self, from: data) else {
+            return []
+        }
+        return decoded
+    }
+
+    private static func saveCustomStyleProfiles(_ profiles: [AIEditStyleProfile]) {
+        if let data = try? JSONEncoder().encode(profiles) {
+            UserDefaults.standard.set(data, forKey: "aiEdit.customStyleProfiles")
+        }
+    }
+
+    private static func loadSelectedStyleProfileID() -> UUID {
+        if let raw = UserDefaults.standard.string(forKey: "aiEdit.selectedStyleProfileID"),
+           let id = UUID(uuidString: raw) {
+            return id
+        }
+        return AIEditStyleProfile.builtInProfiles[0].id
     }
 
     static func formatTimestamp(_ seconds: TimeInterval) -> String {

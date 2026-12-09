@@ -36,7 +36,12 @@ final class EmbeddedAPIServer {
         APIEndpoint(path: "/health", title: "상태 확인", method: "GET"),
         APIEndpoint(path: "/v1/system", title: "시스템 정보", method: "GET"),
         APIEndpoint(path: "/v1/audio/transcriptions", title: "STT 음성 인식", method: "POST"),
-        APIEndpoint(path: "/v1/translate", title: "LLM 번역", method: "POST")
+        APIEndpoint(path: "/v1/translate", title: "LLM 번역", method: "POST"),
+        APIEndpoint(path: "/v1/editor/state", title: "편집 타임라인 조회", method: "GET"),
+        APIEndpoint(path: "/v1/editor/plan", title: "AI 편집 계획 적용", method: "POST"),
+        APIEndpoint(path: "/v1/editor/undo", title: "편집 실행 취소", method: "POST"),
+        APIEndpoint(path: "/v1/editor/redo", title: "편집 다시 실행", method: "POST"),
+        APIEndpoint(path: "/mcp", title: "MCP 에이전트 JSON-RPC", method: "POST")
     ]
 
     var isEnabled: Bool {
@@ -214,6 +219,34 @@ final class EmbeddedAPIServer {
                 let model = UserDefaults.standard.string(forKey: "translationModel") ?? "mlx-community/Qwen3-8B-4bit"
                 let result = try await directTranslation(DirectTranslationRequest(texts: texts, sourceLanguage: json?["source_lang"] as? String, targetLanguage: target, modelID: model, modelsURL: paths.models))
                 sendJSON(["translations": result.translations.map { ["text": $0] }, "processing_seconds": result.processingSeconds], connection: connection)
+            case ("GET", "/v1/editor/state"):
+                let payload = try editorStatePayload()
+                sendJSON(payload, connection: connection)
+            case ("POST", "/v1/editor/plan"):
+                guard let model = AppModel.firstPlayerModelWithMedia() else {
+                    throw APIError.badRequest("열려 있는 영상 편집 세션이 없습니다.")
+                }
+                let result = try model.editor.applyExternalPlanJSON(request.body)
+                sendJSON([
+                    "ok": true,
+                    "applied_count": result.appliedCount,
+                    "total_duration": result.totalDuration
+                ], connection: connection)
+            case ("POST", "/v1/editor/undo"):
+                guard let model = AppModel.firstPlayerModelWithMedia() else {
+                    throw APIError.badRequest("열려 있는 영상 편집 세션이 없습니다.")
+                }
+                model.editor.undo()
+                sendJSON(["ok": true, "total_duration": model.editor.project.totalDuration], connection: connection)
+            case ("POST", "/v1/editor/redo"):
+                guard let model = AppModel.firstPlayerModelWithMedia() else {
+                    throw APIError.badRequest("열려 있는 영상 편집 세션이 없습니다.")
+                }
+                model.editor.redo()
+                sendJSON(["ok": true, "total_duration": model.editor.project.totalDuration], connection: connection)
+            case ("POST", "/mcp"):
+                let reply = try handleMCPRequest(body: request.body)
+                sendJSON(reply, connection: connection)
             default:
                 responseStatus = 404
                 sendJSON(["error": ["message": "지원하지 않는 API 경로입니다."]], status: 404, connection: connection)
@@ -222,6 +255,155 @@ final class EmbeddedAPIServer {
             responseStatus = error is APIError ? 400 : 500
             lastError = error.localizedDescription
             sendJSON(["error": ["message": error.localizedDescription]], status: responseStatus, connection: connection)
+        }
+    }
+
+    // MARK: - Phase 4: 편집 타임라인 REST & MCP(JSON-RPC 2.0) 핸들러
+
+    private func editorStatePayload() throws -> [String: Any] {
+        guard let model = AppModel.firstPlayerModelWithMedia() else {
+            throw APIError.badRequest("열려 있는 영상 편집 세션이 없습니다.")
+        }
+        let editor = model.editor
+        let projData = try JSONEncoder().encode(editor.project)
+        let projObj = (try? JSONSerialization.jsonObject(with: projData)) ?? [:]
+        let styles = editor.allStyleProfiles.map { ["id": $0.id.uuidString, "name": $0.name, "instructions": $0.instructions] }
+        let variants = editor.savedVariants.map { ["id": $0.id.uuidString, "name": $0.name, "duration": $0.project.totalDuration] }
+        return [
+            "project": projObj,
+            "total_duration": editor.project.totalDuration,
+            "can_undo": editor.canUndo,
+            "can_redo": editor.canRedo,
+            "selected_style": editor.selectedStyleProfile.name,
+            "styles": styles,
+            "variants": variants,
+            "visual_scene_count": editor.visualScenes.count
+        ]
+    }
+
+    private func handleMCPRequest(body: Data) throws -> [String: Any] {
+        guard let rpc = try JSONSerialization.jsonObject(with: body) as? [String: Any],
+              let method = rpc["method"] as? String else {
+            throw APIError.badRequest("유효한 JSON-RPC 2.0 MCP 요청이 아닙니다.")
+        }
+        let reqID: Any = rpc["id"] ?? NSNull()
+
+        func mcpResult(_ result: Any) -> [String: Any] {
+            ["jsonrpc": "2.0", "id": reqID, "result": result]
+        }
+
+        switch method {
+        case "initialize":
+            return mcpResult([
+                "protocolVersion": "2024-11-05",
+                "serverInfo": ["name": "VAutoLang-Editor-MCP", "version": Self.appVersionString],
+                "capabilities": ["tools": ["listChanged": false]]
+            ])
+
+        case "tools/list":
+            let tools: [[String: Any]] = [
+                [
+                    "name": "editor_get_state",
+                    "description": "Get the active VAutoLang non-destructive video editing timeline JSON, subtitles, variants, and styles.",
+                    "inputSchema": ["type": "object", "properties": [:]]
+                ],
+                [
+                    "name": "editor_apply_plan",
+                    "description": "Apply a structured AIEditPlan JSON (cutRange, keepRanges, setSpeed, refineSubtitle, highlightKeywords, setAspectAndCrop, setColorEffect, configureAudio) non-destructively with single Undo.",
+                    "inputSchema": [
+                        "type": "object",
+                        "properties": [
+                            "plan_json": ["type": "string", "description": "JSON string matching AIEditPlan schema"]
+                        ],
+                        "required": ["plan_json"]
+                    ]
+                ],
+                [
+                    "name": "editor_undo",
+                    "description": "Undo the last timeline edit in VAutoLang.",
+                    "inputSchema": ["type": "object", "properties": [:]]
+                ],
+                [
+                    "name": "editor_redo",
+                    "description": "Redo the last undone timeline edit in VAutoLang.",
+                    "inputSchema": ["type": "object", "properties": [:]]
+                ],
+                [
+                    "name": "editor_save_variant",
+                    "description": "Save the current timeline as a named variant project without overwriting other variants.",
+                    "inputSchema": [
+                        "type": "object",
+                        "properties": [
+                            "name": ["type": "string", "description": "Variant title"]
+                        ]
+                    ]
+                ]
+            ]
+            return mcpResult(["tools": tools])
+
+        case "tools/call":
+            let params = rpc["params"] as? [String: Any] ?? [:]
+            let toolName = params["name"] as? String ?? ""
+            let args = params["arguments"] as? [String: Any] ?? [:]
+
+            func textContent(_ obj: Any) -> [String: Any] {
+                let text: String
+                if let str = obj as? String {
+                    text = str
+                } else if let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]),
+                          let str = String(data: data, encoding: .utf8) {
+                    text = str
+                } else {
+                    text = "{}"
+                }
+                return mcpResult(["content": [["type": "text", "text": text]]])
+            }
+
+            switch toolName {
+            case "editor_get_state":
+                return textContent(try editorStatePayload())
+            case "editor_apply_plan":
+                guard let model = AppModel.firstPlayerModelWithMedia() else {
+                    throw APIError.badRequest("열려 있는 영상 편집 세션이 없습니다.")
+                }
+                let planData: Data
+                if let planStr = args["plan_json"] as? String, let d = planStr.data(using: .utf8) {
+                    planData = d
+                } else if let planObj = args["plan"] {
+                    planData = try JSONSerialization.data(withJSONObject: planObj)
+                } else {
+                    throw APIError.badRequest("plan_json 또는 plan 파라미터가 필요합니다.")
+                }
+                let applied = try model.editor.applyExternalPlanJSON(planData)
+                return textContent(["ok": true, "applied_count": applied.appliedCount, "total_duration": applied.totalDuration])
+            case "editor_undo":
+                guard let model = AppModel.firstPlayerModelWithMedia() else {
+                    throw APIError.badRequest("열려 있는 영상 편집 세션이 없습니다.")
+                }
+                model.editor.undo()
+                return textContent(["ok": true, "total_duration": model.editor.project.totalDuration])
+            case "editor_redo":
+                guard let model = AppModel.firstPlayerModelWithMedia() else {
+                    throw APIError.badRequest("열려 있는 영상 편집 세션이 없습니다.")
+                }
+                model.editor.redo()
+                return textContent(["ok": true, "total_duration": model.editor.project.totalDuration])
+            case "editor_save_variant":
+                guard let model = AppModel.firstPlayerModelWithMedia() else {
+                    throw APIError.badRequest("열려 있는 영상 편집 세션이 없습니다.")
+                }
+                model.editor.saveCurrentAsVariant(name: args["name"] as? String)
+                return textContent(["ok": true, "variant_count": model.editor.savedVariants.count])
+            default:
+                throw APIError.badRequest("알 수 없는 MCP 도구입니다: \(toolName)")
+            }
+
+        default:
+            return [
+                "jsonrpc": "2.0",
+                "id": reqID,
+                "error": ["code": -32601, "message": "Method not found: \(method)"]
+            ]
         }
     }
 
