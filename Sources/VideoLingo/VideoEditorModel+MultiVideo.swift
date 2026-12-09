@@ -1,0 +1,746 @@
+import AppKit
+import AVFoundation
+import Foundation
+import UniformTypeIdentifiers
+import VideoLingoCore
+
+// MARK: - 멀티 영상 편집 기능 (Phase A: 미디어 빈·프록시 / Phase B: V2 오버레이 / Phase C: 멀티캠 / Phase D: AI 스토리 조립)
+
+extension VideoEditorModel {
+
+    // MARK: - 파생 속성
+
+    var selectedOverlay: VideoOverlayClip? {
+        guard let id = selectedOverlayID else { return nil }
+        return project.overlayClips.first { $0.id == id }
+    }
+
+    var selectedMediaBinAsset: MediaBinAsset? {
+        guard let id = selectedMediaBinAssetID else { return project.mediaBin.first }
+        return project.mediaBin.first { $0.id == id } ?? project.mediaBin.first
+    }
+
+    var activeOverlaysAtPlayhead: [VideoOverlayClip] {
+        MultiVideoEngine.activeOverlays(in: project.overlayClips, at: currentTime)
+    }
+
+    var activeMulticamAngleIndex: Int {
+        project.multicamSession?.activeAngleIndex(at: currentTime) ?? 0
+    }
+
+    // MARK: - Phase A: 미디어 빈(Media Bin) 관리 & 자동 720p 프록시
+
+    func ensurePrimaryClipInMediaBin() {
+        let existingPaths = Set(project.mediaBin.map(\.sourcePath))
+        var missingURLs: [URL] = []
+        for clip in project.clips where !existingPaths.contains(clip.sourcePath) {
+            missingURLs.append(clip.sourceURL)
+        }
+        if !missingURLs.isEmpty {
+            importURLsToMediaBin(missingURLs, preferredRole: .aRoll)
+        }
+        // 이미 빈에 있는 항목들의 썸네일이 비어있으면 백그라운드에서 채웁니다.
+        for asset in project.mediaBin where mediaBinThumbnails[asset.id] == nil {
+            loadThumbnailForBinAsset(asset)
+        }
+    }
+
+    /// 파일 선택 패널로 여러 영상·이미지·폴더를 미디어 빈에 일괄 가져옵니다.
+    func importToMediaBinWithPanel() {
+        let panel = NSOpenPanel()
+        panel.title = "미디어 빈에 영상·이미지·폴더 가져오기"
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = true
+        panel.allowedContentTypes = [.movie, .video, .mpeg4Movie, .quickTimeMovie, .image, .png, .jpeg]
+        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
+        importURLsToMediaBin(panel.urls)
+    }
+
+    /// 드래그 앤 드롭 또는 패널에서 받은 URL(폴더 포함)을 스캔해 미디어 빈에 추가합니다.
+    func importURLsToMediaBin(_ rawURLs: [URL], preferredRole: MediaBinAssetRole? = nil) {
+        let supportedExts: Set<String> = [
+            "mp4", "mov", "m4v", "mkv", "webm", "avi", "ts", "m2ts", "wmv",
+            "png", "jpg", "jpeg", "webp", "heic"
+        ]
+        var expanded: [URL] = []
+        let fm = FileManager.default
+        for url in rawURLs {
+            var isDir: ObjCBool = false
+            if fm.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
+                if let items = try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
+                    let mediaItems = items
+                        .filter { supportedExts.contains($0.pathExtension.lowercased()) }
+                        .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+                    expanded.append(contentsOf: mediaItems)
+                }
+            } else if supportedExts.contains(url.pathExtension.lowercased()) {
+                expanded.append(url)
+            }
+        }
+        guard !expanded.isEmpty else { return }
+
+        let existingPaths = Set(project.mediaBin.map(\.sourcePath))
+        let newURLs = expanded.map(\.standardizedFileURL).filter { !existingPaths.contains($0.path(percentEncoded: false)) }
+        guard !newURLs.isEmpty else {
+            mediaBinStatusMessage = "이미 미디어 빈에 등록된 파일입니다."
+            return
+        }
+
+        mediaBinStatusMessage = "미디어 \(newURLs.count)개 분석 중…"
+        Task { [weak self] in
+            var inspectedAssets: [MediaBinAsset] = []
+            for url in newURLs {
+                let asset = await MediaBinIndexerService.inspectAsset(url: url, preferredRole: preferredRole)
+                inspectedAssets.append(asset)
+            }
+            guard let self, !inspectedAssets.isEmpty else { return }
+            self.mutateProject(rebuildComposition: false) { proj in
+                proj.mediaBin.append(contentsOf: inspectedAssets)
+            }
+            if self.selectedMediaBinAssetID == nil {
+                self.selectedMediaBinAssetID = inspectedAssets.first?.id
+            }
+            self.mediaBinStatusMessage = "미디어 \(inspectedAssets.count)개를 빈에 추가했습니다."
+            for asset in inspectedAssets {
+                self.loadThumbnailForBinAsset(asset)
+            }
+        }
+    }
+
+    private func loadThumbnailForBinAsset(_ asset: MediaBinAsset) {
+        Task { [weak self] in
+            let thumb = await MediaBinIndexerService.generateThumbnail(for: asset)
+            guard let self, let thumb else { return }
+            self.mediaBinThumbnails[asset.id] = thumb
+        }
+    }
+
+    func updateMediaBinAsset(id: UUID, _ mutate: (inout MediaBinAsset) -> Void) {
+        guard let idx = project.mediaBin.firstIndex(where: { $0.id == id }) else { return }
+        mutateProject(rebuildComposition: false) { proj in
+            mutate(&proj.mediaBin[idx])
+        }
+    }
+
+    func removeMediaBinAsset(id: UUID) {
+        mutateProject(rebuildComposition: false) { proj in
+            proj.mediaBin.removeAll { $0.id == id }
+        }
+        mediaBinThumbnails.removeValue(forKey: id)
+        if selectedMediaBinAssetID == id {
+            selectedMediaBinAssetID = project.mediaBin.first?.id
+        }
+    }
+
+    /// 미디어 빈 에셋의 인/아웃(In/Out) 선택 구간을 메인 타임라인(V1) 끝에 이어 붙입니다.
+    func appendBinAssetToV1(_ asset: MediaBinAsset) {
+        guard !asset.isImage else {
+            addBinAssetToV2Overlay(asset, layout: .pipTopRight)
+            return
+        }
+        let clip = VideoClipSegment(
+            sourcePath: asset.sourcePath,
+            displayName: asset.displayName,
+            sourceDuration: asset.duration,
+            sourceStart: asset.inPoint,
+            sourceEnd: asset.outPoint
+        )
+        mutateProject(rebuildComposition: true) { proj in
+            proj.clips.append(clip)
+        }
+        selectedClipID = clip.id
+        statusMessage = "'\(asset.displayName)' (\(String(format: "%.1fs", clip.effectiveDuration)))를 V1 타임라인에 추가했습니다."
+    }
+
+    /// 미디어 빈 에셋의 인/아웃 구간을 현재 플레이헤드 위치에 V1 클립으로 끼워 넣습니다(Insert).
+    func insertBinAssetAtPlayheadV1(_ asset: MediaBinAsset) {
+        guard !asset.isImage else {
+            addBinAssetToV2Overlay(asset, layout: .fullCutaway)
+            return
+        }
+        let newClip = VideoClipSegment(
+            sourcePath: asset.sourcePath,
+            displayName: asset.displayName,
+            sourceDuration: asset.duration,
+            sourceStart: asset.inPoint,
+            sourceEnd: asset.outPoint
+        )
+        mutateProject(rebuildComposition: true) { proj in
+            let placements = EditTimelineEngine.clipPlacements(in: proj.clips)
+            if let hit = placements.first(where: { currentTime > $0.timelineStart + 0.15 && currentTime < $0.timelineEnd - 0.15 }) {
+                // 현재 클립을 플레이헤드에서 분할하고 가운데에 삽입
+                let splitRes = EditTimelineEngine.splitClip(in: proj.clips, atTimelineTime: currentTime)
+                proj.clips = splitRes.clips
+                let insertIdx = min(proj.clips.count, hit.clipIndex + 1)
+                proj.clips.insert(newClip, at: insertIdx)
+            } else {
+                let insertIdx = placements.firstIndex(where: { $0.timelineStart >= currentTime }) ?? proj.clips.count
+                proj.clips.insert(newClip, at: insertIdx)
+            }
+        }
+        selectedClipID = newClip.id
+        statusMessage = "'\(asset.displayName)'를 현재 위치(\(VideoEditorModel.formatTimestamp(currentTime)))에 삽입했습니다."
+    }
+
+    /// 4K / 비표준 코덱 미디어 빈 에셋에 대해 백그라운드 720p H.264 경량 프록시를 생성합니다.
+    func generateProxyForAsset(id: UUID) {
+        guard let asset = project.mediaBin.first(where: { $0.id == id }), !asset.isImage else { return }
+        guard proxyProgressByAssetID[id] == nil else { return }
+
+        proxyProgressByAssetID[id] = 0.02
+        mediaBinStatusMessage = "'\(asset.displayName)' 720p 경량 프록시 생성 중…"
+
+        Task { [weak self] in
+            do {
+                let proxyURL = try await EditorProxyManager.shared.generateProxy(
+                    for: asset.sourceURL,
+                    duration: asset.duration,
+                    onProgress: { [weak self] p in
+                        Task { @MainActor [weak self] in
+                            self?.proxyProgressByAssetID[id] = p
+                        }
+                    }
+                )
+                guard let self else { return }
+                self.proxyProgressByAssetID.removeValue(forKey: id)
+                if let idx = self.project.mediaBin.firstIndex(where: { $0.id == id }) {
+                    self.project.mediaBin[idx].proxyPath = proxyURL.path(percentEncoded: false)
+                    self.scheduleAutoSave()
+                }
+                self.mediaBinStatusMessage = "'\(asset.displayName)' 720p 프록시 준비 완료 (내보내기는 원본 화질 사용)"
+                if self.project.useProxiesForPreview {
+                    self.rebuildPreviewComposition(resumeAt: self.currentTime, autoPlay: self.isPlaying)
+                }
+            } catch {
+                guard let self else { return }
+                self.proxyProgressByAssetID.removeValue(forKey: id)
+                self.mediaBinStatusMessage = "프록시 생성 실패: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    /// 프록시가 권장되는 모든 미디어 빈 에셋에 대해 일괄 백그라운드 720p 프록시를 생성합니다.
+    func generateRecommendedProxiesInBackground() {
+        let targets = project.mediaBin.filter { !$0.isImage && $0.proxyPath == nil }
+        guard !targets.isEmpty else {
+            mediaBinStatusMessage = "모든 영상의 경량 프록시가 이미 준비되어 있습니다."
+            return
+        }
+        proxyBatchTask?.cancel()
+        mediaBinStatusMessage = "영상 \(targets.count)개 720p 경량 프록시 일괄 생성 중…"
+        proxyBatchTask = Task { [weak self] in
+            for asset in targets {
+                guard !Task.isCancelled, let self else { break }
+                self.proxyProgressByAssetID[asset.id] = 0.02
+                if let proxyURL = try? await EditorProxyManager.shared.generateProxy(
+                    for: asset.sourceURL,
+                    duration: asset.duration,
+                    onProgress: { [weak self] p in
+                        Task { @MainActor [weak self] in
+                            self?.proxyProgressByAssetID[asset.id] = p
+                        }
+                    }
+                ) {
+                    if let idx = self.project.mediaBin.firstIndex(where: { $0.id == asset.id }) {
+                        self.project.mediaBin[idx].proxyPath = proxyURL.path(percentEncoded: false)
+                    }
+                }
+                self.proxyProgressByAssetID.removeValue(forKey: asset.id)
+            }
+            guard let self else { return }
+            self.scheduleAutoSave()
+            self.mediaBinStatusMessage = "720p 프록시 일괄 생성 완료 (내보내기는 원본 4K 자동 사용)"
+            if self.project.useProxiesForPreview {
+                self.rebuildPreviewComposition(resumeAt: self.currentTime, autoPlay: self.isPlaying)
+            }
+        }
+    }
+
+    func toggleProxyPreviewMode(_ enabled: Bool) {
+        mutateProject(rebuildComposition: true) { proj in
+            proj.useProxiesForPreview = enabled
+        }
+        statusMessage = enabled
+            ? "프리뷰 프록시 모드 켜짐 (720p 부드러운 편집 · 내보내기는 원본)"
+            : "프리뷰 원본 화질 모드 켜짐"
+    }
+
+    // MARK: - Phase B: V2 멀티 비디오 오버레이 (B-Roll · PiP · 분할 화면)
+
+    /// 파일 선택 패널로 V2 오버레이(B-Roll 영상 또는 PNG/JPG 이미지)를 현재 재생 위치에 즉시 추가합니다.
+    func addOverlayClipWithPanel(layout: VideoOverlayLayout = .pipTopRight) {
+        let panel = NSOpenPanel()
+        panel.title = "V2 오버레이 영상 또는 이미지 추가"
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.allowedContentTypes = [.movie, .video, .mpeg4Movie, .quickTimeMovie, .image, .png, .jpeg]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        Task { [weak self] in
+            let asset = await MediaBinIndexerService.inspectAsset(url: url, preferredRole: .bRoll)
+            guard let self else { return }
+            if !self.project.mediaBin.contains(where: { $0.sourcePath == asset.sourcePath }) {
+                self.project.mediaBin.append(asset)
+                self.loadThumbnailForBinAsset(asset)
+            }
+            self.addBinAssetToV2Overlay(asset, layout: layout)
+        }
+    }
+
+    /// 미디어 빈 에셋을 현재 플레이헤드 위치의 V2 오버레이 트랙에 추가합니다.
+    func addBinAssetToV2Overlay(_ asset: MediaBinAsset, layout: VideoOverlayLayout = .fullCutaway) {
+        let defaultLen = asset.isImage ? 5.0 : min(asset.selectedDuration, max(3.0, min(10.0, asset.selectedDuration)))
+        let overlay = VideoOverlayClip(
+            sourcePath: asset.sourcePath,
+            displayName: asset.displayName,
+            isImage: asset.isImage,
+            sourceDuration: asset.duration,
+            sourceStart: asset.inPoint,
+            sourceEnd: min(asset.duration, asset.inPoint + defaultLen),
+            timelineStart: max(0, currentTime),
+            layout: layout,
+            pipScale: asset.isImage ? 0.22 : 0.32,
+            cornerRadius: layout == .fullCutaway || layout == .splitLeftRight || layout == .splitTopBottom ? 0 : 12,
+            isMuted: true,
+            layerOrder: project.overlayClips.count
+        )
+        mutateProject(rebuildComposition: false) { proj in
+            proj.overlayClips.append(overlay)
+        }
+        selectedOverlayID = overlay.id
+        refreshOverlayPlayerPool()
+        syncSecondaryPlayers(playing: isPlaying, at: currentTime, forceSeek: true)
+        statusMessage = "V2 트랙에 '\(asset.displayName)' (\(layout.shortTitle))를 추가했습니다."
+    }
+
+    func updateOverlay(id: UUID, _ mutate: (inout VideoOverlayClip) -> Void) {
+        guard let idx = project.overlayClips.firstIndex(where: { $0.id == id }) else { return }
+        mutateProject(rebuildComposition: false) { proj in
+            mutate(&proj.overlayClips[idx])
+        }
+        syncSecondaryPlayers(playing: isPlaying, at: currentTime, forceSeek: true)
+    }
+
+    func deleteOverlay(id: UUID) {
+        mutateProject(rebuildComposition: false) { proj in
+            proj.overlayClips.removeAll { $0.id == id }
+        }
+        if let p = overlayPlayers.removeValue(forKey: id) {
+            p.pause()
+        }
+        if selectedOverlayID == id {
+            selectedOverlayID = project.overlayClips.first?.id
+        }
+        statusMessage = "V2 오버레이 클립을 삭제했습니다."
+    }
+
+    func refreshOverlayPlayerPool() {
+        let validIDs = Set(project.overlayClips.map(\.id))
+        for (id, player) in overlayPlayers where !validIDs.contains(id) {
+            player.pause()
+            overlayPlayers.removeValue(forKey: id)
+        }
+
+        let proxyMap: [String: String] = project.useProxiesForPreview
+            ? Dictionary(
+                project.mediaBin.compactMap { asset in
+                    guard let p = asset.proxyPath, FileManager.default.fileExists(atPath: p) else { return nil }
+                    return (asset.sourcePath, p)
+                },
+                uniquingKeysWith: { first, _ in first }
+            )
+            : [:]
+
+        for ov in project.overlayClips {
+            if ov.isImage {
+                if overlayImageCache[ov.sourcePath] == nil,
+                   let img = NSImage(contentsOf: ov.sourceURL) {
+                    overlayImageCache[ov.sourcePath] = img
+                }
+            } else if overlayPlayers[ov.id] == nil {
+                let targetURL = proxyMap[ov.sourcePath].map { URL(fileURLWithPath: $0) } ?? ov.sourceURL
+                let p = AVPlayer(url: targetURL)
+                p.isMuted = ov.isMuted
+                p.volume = Float(ov.volume)
+                overlayPlayers[ov.id] = p
+            }
+        }
+    }
+
+    func cachedOverlayImage(for overlay: VideoOverlayClip) -> NSImage? {
+        if let hit = overlayImageCache[overlay.sourcePath] { return hit }
+        if let loaded = NSImage(contentsOf: overlay.sourceURL) {
+            overlayImageCache[overlay.sourcePath] = loaded
+            return loaded
+        }
+        return nil
+    }
+
+    /// 메인 플레이헤드(`time`)에 맞춰 활성 V2 오버레이 플레이어와 멀티캠 4대 플레이어를 부드럽게 동기화합니다.
+    func syncSecondaryPlayers(playing: Bool, at time: TimeInterval, forceSeek: Bool) {
+        if !forceSeek && abs(time - lastOverlaySyncTime) < 0.08 {
+            // 재생 중 과도한 빈도의 싱크 호출을 12Hz 이하로 제한
+            return
+        }
+        lastOverlaySyncTime = time
+
+        // 1) V2 오버레이 플레이어 동기화
+        if !project.overlayClips.isEmpty {
+            if overlayPlayers.count < project.overlayClips.filter({ !$0.isImage }).count {
+                refreshOverlayPlayerPool()
+            }
+            for ov in project.overlayClips where !ov.isImage {
+                guard let p = overlayPlayers[ov.id] else { continue }
+                p.isMuted = ov.isMuted
+                p.volume = Float(ov.volume)
+                let isActive = time >= ov.timelineStart - 0.02 && time < ov.timelineEnd
+                if isActive {
+                    let targetSourceTime = min(ov.sourceEnd, max(ov.sourceStart, ov.sourceStart + (time - ov.timelineStart)))
+                    let currentSec = p.currentTime().seconds
+                    let drift = currentSec.isFinite ? abs(currentSec - targetSourceTime) : 99
+                    if forceSeek || drift > 0.25 {
+                        let tol = forceSeek ? CMTime.zero : CMTime(seconds: 0.1, preferredTimescale: 600)
+                        p.seek(to: CMTime(seconds: targetSourceTime, preferredTimescale: 600), toleranceBefore: tol, toleranceAfter: tol)
+                    }
+                    if playing && p.timeControlStatus != .playing {
+                        p.play()
+                    } else if !playing && p.timeControlStatus == .playing {
+                        p.pause()
+                    }
+                } else if p.timeControlStatus == .playing {
+                    p.pause()
+                }
+            }
+        }
+
+        // 2) 멀티캠 4분할 모니터 플레이어 동기화
+        if isMulticamMode, let session = project.multicamSession {
+            if multicamPlayers.count != session.angles.count {
+                rebuildMulticamPlayers(for: session)
+            }
+            for (idx, angle) in session.angles.enumerated() where multicamPlayers.indices.contains(idx) {
+                let p = multicamPlayers[idx]
+                p.isMuted = true // 멀티캠 모니터 오디오는 메인/마스터 플레이어가 담당해 에코 방지
+                let targetSrc = angle.sourceTime(at: time)
+                let currentSec = p.currentTime().seconds
+                let drift = currentSec.isFinite ? abs(currentSec - targetSrc) : 99
+                if forceSeek || drift > 0.28 {
+                    let tol = forceSeek ? CMTime.zero : CMTime(seconds: 0.12, preferredTimescale: 600)
+                    p.seek(to: CMTime(seconds: targetSrc, preferredTimescale: 600), toleranceBefore: tol, toleranceAfter: tol)
+                }
+                let inRange = time >= angle.audioOffsetSeconds - 0.05 && targetSrc < angle.duration - 0.05
+                if playing && inRange && p.timeControlStatus != .playing {
+                    p.play()
+                } else if (!playing || !inRange) && p.timeControlStatus == .playing {
+                    p.pause()
+                }
+            }
+        }
+    }
+
+    // MARK: - Phase C: 멀티캠 자동 동기화 · 라이브 스위칭(1~4) · AI SmartSwitch
+
+    /// 미디어 빈의 영상들(최대 4대)로 멀티캠 세션을 생성하거나 엽니다.
+    func openOrCreateMulticamSession() {
+        if project.multicamSession == nil {
+            let videoAssets = project.mediaBin.filter { !$0.isImage }
+            let seedAssets = Array(videoAssets.prefix(4))
+            let angles = seedAssets.enumerated().map { idx, asset in
+                MulticamAngle(
+                    label: "CAM \(idx + 1)",
+                    sourcePath: asset.sourcePath,
+                    duration: asset.duration,
+                    isAudioMaster: idx == 0
+                )
+            }
+            let initialCuts = angles.isEmpty ? [] : [MulticamCutEvent(timelineTime: 0, angleIndex: 0, reason: "시작 앵글")]
+            mutateProject(rebuildComposition: false) { proj in
+                proj.multicamSession = MulticamSession(
+                    name: "\(proj.title) 멀티캠",
+                    angles: angles,
+                    cuts: initialCuts
+                )
+            }
+        }
+        isMulticamMode = true
+        if let session = project.multicamSession {
+            rebuildMulticamPlayers(for: session)
+            syncSecondaryPlayers(playing: isPlaying, at: currentTime, forceSeek: true)
+        }
+    }
+
+    func closeMulticamMode() {
+        isMulticamMode = false
+        for p in multicamPlayers { p.pause() }
+    }
+
+    /// 미디어 빈 에셋을 멀티캠 앵글(최대 4대)에 추가합니다.
+    func addBinAssetToMulticam(_ asset: MediaBinAsset) {
+        guard !asset.isImage else { return }
+        mutateProject(rebuildComposition: false) { proj in
+            var session = proj.multicamSession ?? MulticamSession(name: "\(proj.title) 멀티캠")
+            guard session.angles.count < 4 else { return }
+            guard !session.angles.contains(where: { $0.sourcePath == asset.sourcePath }) else { return }
+            let idx = session.angles.count
+            session.angles.append(MulticamAngle(
+                label: "CAM \(idx + 1)",
+                sourcePath: asset.sourcePath,
+                duration: asset.duration,
+                isAudioMaster: idx == 0
+            ))
+            if session.cuts.isEmpty {
+                session.cuts = [MulticamCutEvent(timelineTime: 0, angleIndex: 0, reason: "시작 앵글")]
+            }
+            proj.multicamSession = session
+        }
+        if let session = project.multicamSession {
+            isMulticamMode = true
+            rebuildMulticamPlayers(for: session)
+            syncSecondaryPlayers(playing: isPlaying, at: currentTime, forceSeek: true)
+            multicamStatusMessage = "CAM \(session.angles.count) ('\(asset.displayName)') 추가됨"
+        }
+    }
+
+    func removeMulticamAngle(id: UUID) {
+        mutateProject(rebuildComposition: false) { proj in
+            guard var session = proj.multicamSession else { return }
+            session.angles.removeAll { $0.id == id }
+            for i in session.angles.indices {
+                session.angles[i].label = "CAM \(i + 1)"
+            }
+            session.cuts = session.cuts.filter { $0.angleIndex < session.angles.count }
+            proj.multicamSession = session
+        }
+        if let session = project.multicamSession {
+            rebuildMulticamPlayers(for: session)
+        }
+    }
+
+    private func rebuildMulticamPlayers(for session: MulticamSession) {
+        for p in multicamPlayers { p.pause() }
+        let proxyMap: [String: String] = project.useProxiesForPreview
+            ? Dictionary(
+                project.mediaBin.compactMap { asset in
+                    guard let p = asset.proxyPath, FileManager.default.fileExists(atPath: p) else { return nil }
+                    return (asset.sourcePath, p)
+                },
+                uniquingKeysWith: { first, _ in first }
+            )
+            : [:]
+
+        multicamPlayers = session.angles.map { angle in
+            let url = proxyMap[angle.sourcePath].map { URL(fileURLWithPath: $0) } ?? angle.sourceURL
+            let p = AVPlayer(url: url)
+            p.isMuted = true
+            return p
+        }
+    }
+
+    /// 현재 재생 위치에서 카메라 앵글(1~4, 0-based index)을 라이브 스위칭(컷 포인트 기록)합니다.
+    func switchMulticamAngle(to angleIndex: Int) {
+        guard let session = project.multicamSession,
+              session.angles.indices.contains(angleIndex) else { return }
+        let t = max(0, currentTime)
+        let label = session.angles[angleIndex].label
+        mutateProject(rebuildComposition: false) { proj in
+            guard var s = proj.multicamSession else { return }
+            // 0.2초 이내 기존 컷이 있으면 교체, 아니면 새로 기록
+            if let nearIdx = s.cuts.firstIndex(where: { abs($0.timelineTime - t) < 0.20 }) {
+                s.cuts[nearIdx].angleIndex = angleIndex
+                s.cuts[nearIdx].reason = "라이브 전환 (\(label))"
+            } else {
+                s.cuts.append(MulticamCutEvent(timelineTime: t, angleIndex: angleIndex, reason: "라이브 전환 (\(label))"))
+                s.cuts.sort { $0.timelineTime < $1.timelineTime }
+            }
+            proj.multicamSession = s
+        }
+        multicamStatusMessage = "\(VideoEditorModel.formatTimestamp(t)) → \(label) 전환 기록됨"
+    }
+
+    /// Phase C: 오디오 파형 교차 상관(Cross-Correlation)으로 멀티캠 앵글 오프셋을 자동 동기화합니다.
+    func runMulticamAudioSync() {
+        guard let session = project.multicamSession, session.angles.count >= 2 else {
+            multicamStatusMessage = "멀티캠 앵글을 2개 이상 추가해 주세요."
+            return
+        }
+        guard !isSyncingMulticam else { return }
+        multicamSyncTask?.cancel()
+        isSyncingMulticam = true
+        multicamSyncProgress = 0.05
+        multicamStatusMessage = "오디오 파형 추출 및 동기화 준비 중…"
+        let anglesSnapshot = session.angles
+
+        multicamSyncTask = Task { [weak self] in
+            do {
+                let res = try await MulticamSyncService.syncAndAnalyze(angles: anglesSnapshot) { [weak self] p, msg in
+                    Task { @MainActor [weak self] in
+                        self?.multicamSyncProgress = p
+                        self?.multicamStatusMessage = msg
+                    }
+                }
+                guard let self else { return }
+                self.mutateProject(rebuildComposition: false) { proj in
+                    proj.multicamSession?.angles = res.angles
+                    proj.multicamSession?.isAudioSynced = true
+                }
+                self.isSyncingMulticam = false
+                self.multicamSyncProgress = 1.0
+                self.multicamStatusMessage = res.syncSummary
+                self.syncSecondaryPlayers(playing: self.isPlaying, at: self.currentTime, forceSeek: true)
+            } catch {
+                guard let self else { return }
+                self.isSyncingMulticam = false
+                self.multicamStatusMessage = "오디오 동기화 오류: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    /// Phase C: DaVinci Resolve 20 스타일 AI SmartSwitch — 발화 에너지 기반으로 1클릭 자동 앵글 전환 컷을 생성합니다.
+    func runMulticamAISmartSwitch() {
+        guard let session = project.multicamSession, session.angles.count >= 2 else {
+            multicamStatusMessage = "AI SmartSwitch를 사용하려면 2개 이상의 카메라 앵글이 필요합니다."
+            return
+        }
+        // 아직 에너지 엔벨로프가 추출되지 않았다면 먼저 오디오 분석·동기화를 실행한 뒤 SmartSwitch 적용
+        let needsAnalysis = session.angles.contains { $0.energyEnvelope.isEmpty }
+        if needsAnalysis {
+            guard !isSyncingMulticam else { return }
+            multicamSyncTask?.cancel()
+            isSyncingMulticam = true
+            multicamSyncProgress = 0.05
+            multicamStatusMessage = "AI SmartSwitch용 오디오 에너지 분석 중…"
+            let snapshot = session.angles
+            multicamSyncTask = Task { [weak self] in
+                do {
+                    let res = try await MulticamSyncService.syncAndAnalyze(angles: snapshot) { [weak self] p, msg in
+                        Task { @MainActor [weak self] in
+                            self?.multicamSyncProgress = p
+                            self?.multicamStatusMessage = msg
+                        }
+                    }
+                    guard let self else { return }
+                    let cuts = MultiVideoEngine.generateSmartSwitchCuts(angles: res.angles)
+                    self.mutateProject(rebuildComposition: false) { proj in
+                        proj.multicamSession?.angles = res.angles
+                        proj.multicamSession?.isAudioSynced = true
+                        proj.multicamSession?.cuts = cuts
+                    }
+                    self.isSyncingMulticam = false
+                    self.multicamSyncProgress = 1.0
+                    self.multicamStatusMessage = "AI SmartSwitch 완료: 앵글 전환 \(cuts.count)회 자동 생성!"
+                } catch {
+                    guard let self else { return }
+                    self.isSyncingMulticam = false
+                    self.multicamStatusMessage = "SmartSwitch 실패: \(error.localizedDescription)"
+                }
+            }
+            return
+        }
+
+        let cuts = MultiVideoEngine.generateSmartSwitchCuts(angles: session.angles)
+        mutateProject(rebuildComposition: false) { proj in
+            proj.multicamSession?.cuts = cuts
+        }
+        multicamStatusMessage = "AI SmartSwitch 완료: 앵글 전환 \(cuts.count)회 자동 생성!"
+    }
+
+    /// 멀티캠 세션의 전환 컷들을 실제 V1 타임라인 클립으로 반영(실체화)합니다 (⌘Z로 복구 가능).
+    func applyMulticamToV1Timeline() {
+        guard let session = project.multicamSession else { return }
+        let clips = MultiVideoEngine.materializeMulticamClips(session: session)
+        guard !clips.isEmpty else {
+            multicamStatusMessage = "V1으로 반영할 유효한 멀티캠 구간이 없습니다."
+            return
+        }
+        mutateProject(rebuildComposition: true) { proj in
+            proj.clips = clips
+        }
+        selectedClipID = clips.first?.id
+        fitTimelineToView()
+        statusMessage = "멀티캠 컷 \(clips.count)개를 V1 타임라인에 반영했습니다 (⌘Z로 복구 가능)."
+        multicamStatusMessage = "V1 타임라인 반영 완료 (\(clips.count)클립)"
+    }
+
+    // MARK: - Phase D: 미디어 빈 Apple Vision 일괄 인덱싱 & LLM 멀티클립 자동 조립
+
+    /// 미디어 빈의 모든 영상/이미지를 Apple Vision으로 태깅하고 A-Roll / B-Roll을 자동 분류합니다.
+    func indexMediaBinWithVision() {
+        guard !project.mediaBin.isEmpty, !isIndexingMediaBin else { return }
+        binIndexTask?.cancel()
+        isIndexingMediaBin = true
+        mediaBinStatusMessage = "Apple Vision으로 미디어 빈 장면 태깅 중…"
+        let snapshot = project.mediaBin
+
+        binIndexTask = Task { [weak self] in
+            var updated = snapshot
+            for (idx, asset) in snapshot.enumerated() {
+                guard !Task.isCancelled else { break }
+                await MainActor.run { [weak self] in
+                    self?.mediaBinStatusMessage = "Vision 태깅 (\(idx + 1)/\(snapshot.count)): \(asset.displayName)"
+                }
+                let result = await MediaBinIndexerService.indexAssetWithVision(asset)
+                updated[idx].visualTags = result.tags
+                updated[idx].role = result.suggestedRole
+            }
+            guard let self else { return }
+            self.mutateProject(rebuildComposition: false) { proj in
+                proj.mediaBin = updated
+            }
+            self.isIndexingMediaBin = false
+            self.mediaBinStatusMessage = "미디어 \(updated.count)개 Apple Vision 태깅 & A/B-Roll 분류 완료!"
+        }
+    }
+
+    /// LLM(또는 미설정 시 스마트 휴리스틱)으로 미디어 빈의 다중 영상 A-Roll + B-Roll 스토리 조립 계획을 생성합니다.
+    func runLLMMultiClipAssembly(appModel: AppModel) {
+        guard !project.mediaBin.isEmpty, !isRunningMultiClipAssembly else { return }
+        multiClipTask?.cancel()
+        isRunningMultiClipAssembly = true
+        multiClipErrorMessage = nil
+        pendingMultiClipPlan = nil
+
+        let prompt = multiClipPromptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "A-Roll 메인 영상들을 자연스러운 스토리 흐름으로 엮고, 설명 구간에 어울리는 B-Roll을 V2 오버레이로 자동 배치해줘"
+            : multiClipPromptText
+        let targetSec = multiClipTargetSeconds
+        let snapshotAssets = project.mediaBin
+        let preference = aiEditPreference
+
+        multiClipTask = Task { [weak self] in
+            do {
+                let resolvedLLM = try? await AIEditPlannerService.resolveLLM(preference: preference, appModel: appModel)
+                let plan = try await MultiClipAIAssemblerService.assemble(
+                    assets: snapshotAssets,
+                    userPrompt: prompt,
+                    targetSeconds: targetSec,
+                    llm: resolvedLLM
+                )
+                guard let self else { return }
+                self.pendingMultiClipPlan = plan
+                self.isRunningMultiClipAssembly = false
+            } catch is CancellationError {
+                guard let self else { return }
+                self.isRunningMultiClipAssembly = false
+            } catch {
+                guard let self else { return }
+                self.isRunningMultiClipAssembly = false
+                self.multiClipErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    /// 검토한 LLM 멀티클립 조립 계획을 V1 + V2 타임라인에 1클릭 비파괴 적용합니다 (⌘Z 지원).
+    func applyPendingMultiClipPlan() {
+        guard let plan = pendingMultiClipPlan else { return }
+        mutateProject(rebuildComposition: true) { proj in
+            MultiVideoEngine.applyMultiClipPlan(plan, to: &proj)
+        }
+        selectedClipID = project.clips.first?.id
+        selectedOverlayID = project.overlayClips.first?.id
+        pendingMultiClipPlan = nil
+        refreshOverlayPlayerPool()
+        fitTimelineToView()
+        statusMessage = "AI 멀티클립 스토리 적용 완료: V1 \(project.clips.count)클립 + V2 \(project.overlayClips.count)오버레이 (⌘Z 복구)"
+    }
+}

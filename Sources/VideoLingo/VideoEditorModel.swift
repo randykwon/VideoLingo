@@ -57,7 +57,7 @@ final class VideoEditorModel {
     // MARK: - 멀티 영상 편집 상태 (Phase A: 미디어 빈·프록시 / Phase B: V2 오버레이 / Phase C: 멀티캠 / Phase D: AI 스토리 조립)
     var selectedOverlayID: UUID?
     var selectedMediaBinAssetID: UUID?
-    private(set) var mediaBinThumbnails: [UUID: NSImage] = [:]
+    var mediaBinThumbnails: [UUID: NSImage] = [:]
     var proxyProgressByAssetID: [UUID: Double] = [:]
     var isIndexingMediaBin = false
     var mediaBinStatusMessage = ""
@@ -250,6 +250,8 @@ final class VideoEditorModel {
             fitTimelineToView()
             currentTime = 0
             statusMessage = "저장된 편집 프로젝트를 불러왔습니다."
+            ensurePrimaryClipInMediaBin()
+            refreshOverlayPlayerPool()
             rebuildPreviewComposition(resumeAt: 0, autoPlay: false)
             return
         }
@@ -261,12 +263,21 @@ final class VideoEditorModel {
             sourceDuration: initialDuration
         )
         let tracks = buildInitialSubtitleTracks(from: appModel)
+        let transcriptPreview = tracks.first?.cues.prefix(20).map(\.text).joined(separator: " ") ?? ""
+        let initialBinAsset = MediaBinAsset(
+            sourcePath: mediaURL.path(percentEncoded: false),
+            role: .aRoll,
+            duration: initialDuration,
+            transcriptSummary: String(transcriptPreview.prefix(400))
+        )
         project = VideoEditProject(
             title: mediaURL.deletingPathExtension().lastPathComponent,
             clips: [clip],
+            mediaBin: [initialBinAsset],
             subtitleTracks: tracks
         )
         selectedClipID = clip.id
+        selectedMediaBinAssetID = initialBinAsset.id
         selectedTrackID = tracks.first?.id
         selectedCueID = tracks.first?.cues.first?.id
         duration = clip.effectiveDuration
@@ -275,6 +286,8 @@ final class VideoEditorModel {
         statusMessage = tracks.flatMap(\.cues).isEmpty
             ? "영상을 편집 타임라인에 불러왔습니다."
             : "영상과 자막 \(project.totalCueCount)개를 불러왔습니다."
+        ensurePrimaryClipInMediaBin()
+        refreshOverlayPlayerPool()
 
         // 실제 정확한 영상 길이를 비동기로 확정해 클립에 반영합니다. (MKV/WebM 등은 ffprobe 폴백)
         Task { [weak self] in
@@ -1552,7 +1565,7 @@ final class VideoEditorModel {
         canRedo = !redoStack.isEmpty
     }
 
-    private func rebuildPreviewComposition(resumeAt time: TimeInterval, autoPlay: Bool) {
+    func rebuildPreviewComposition(resumeAt time: TimeInterval, autoPlay: Bool) {
         compositionBuildTask?.cancel()
         let snapshotProject = project
         guard !snapshotProject.clips.isEmpty else {
@@ -1837,7 +1850,7 @@ final class VideoEditorModel {
         return try? JSONDecoder().decode(VideoEditProject.self, from: data)
     }
 
-    private func scheduleAutoSave() {
+    func scheduleAutoSave() {
         saveTask?.cancel()
         guard let mediaURL = primarySourceURL else { return }
         let snapshot = project
