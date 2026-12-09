@@ -39,6 +39,7 @@
 		5B587B4492F8F7AB42842A21 /* VideoLingoPackage.swift in Sources */ = {isa = PBXBuildFile; fileRef = D90D29C25E10A1B9B2BB883D /* VideoLingoPackage.swift */; };
 		6335F9C03EEF8359F2DA986F /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 5E326C207F6A06E6237E456B /* Security.framework */; };
 		66B4E95470361214F3F3B6BA /* TranscriptCoverage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8622B216D379DB3EFB80BE0B /* TranscriptCoverage.swift */; };
+		686924097E7224F86B88F8D0 /* EditorProServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5B06E6CB72384291BADC440 /* EditorProServices.swift */; };
 		708B27CAFF2001C1650D2E40 /* MediaDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = A4B7964BF779A1D49A28B618 /* MediaDiagnostics.swift */; };
 		71AF96C00DB31CB885B81BB7 /* VideoLingoCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 0E827E047831CF98D776646F /* VideoLingoCore.framework */; };
 		71CA479FF422A0D6A92A495E /* EmbeddedAPIServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46546950666544E955B03C39 /* EmbeddedAPIServer.swift */; };
@@ -247,6 +248,7 @@
 		A9330574CAEDAD64EBA366D5 /* VideoLingoMobile.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = VideoLingoMobile.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		AF19A8EA6074F776A8208B37 /* TranslationQuality.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranslationQuality.swift; sourceTree = "<group>"; };
 		B2DFEFF209476E48A4EF8139 /* ManagedRuntimeManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ManagedRuntimeManager.swift; sourceTree = "<group>"; };
+		B5B06E6CB72384291BADC440 /* EditorProServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorProServices.swift; sourceTree = "<group>"; };
 		B6D9A04CC36771C743BB21CF /* MediaFilenameDeduplicator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaFilenameDeduplicator.swift; sourceTree = "<group>"; };
 		B7CD60344D8EAC5BD9D96EC7 /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
 		B82771FDDF473EB30F7A0514 /* video-enhancer */ = {isa = PBXFileReference; lastKnownFileType = folder; name = "video-enhancer"; path = "tools/video-enhancer"; sourceTree = SOURCE_ROOT; };
@@ -349,6 +351,7 @@
 				34EDE4FA74ABF2A414FC146C /* BatchLiveMonitorView.swift */,
 				709523048B431CBC0307F264 /* BatchProcessor.swift */,
 				D4733F909A2286563C9BA2E3 /* ContentView.swift */,
+				B5B06E6CB72384291BADC440 /* EditorProServices.swift */,
 				46546950666544E955B03C39 /* EmbeddedAPIServer.swift */,
 				06DE0FDEAB3FF7BDD7ACC311 /* EngineAndRuntimeViews.swift */,
 				C57EADFA1E673C871BB0BC1E /* Info.plist */,
@@ -775,6 +778,7 @@
 				40F30F46A32B49D468ACC408 /* BatchLiveMonitorView.swift in Sources */,
 				9ED15EC1D94252A1C51E13B0 /* BatchProcessor.swift in Sources */,
 				8D6CA2AE2A754C6BF84565DE /* ContentView.swift in Sources */,
+				686924097E7224F86B88F8D0 /* EditorProServices.swift in Sources */,
 				71CA479FF422A0D6A92A495E /* EmbeddedAPIServer.swift in Sources */,
 				C073CA919D90111692956BCF /* EngineAndRuntimeViews.swift in Sources */,
 				FD622FF84922BCF6A0AF6D4F /* KeyboardShortcuts.swift in Sources */,

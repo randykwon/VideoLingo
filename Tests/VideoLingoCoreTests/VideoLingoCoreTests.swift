@@ -1899,3 +1899,38 @@ import Testing
     #expect(prompt.user.contains("VISUAL SCENE INDEX"))
     #expect(prompt.user.contains("야외 · 산책"))
 }
+
+@Test func textBasedCueCutWaveformDownsampleAndPrivacyBoxesWorkCorrectly() throws {
+    // 1) 텍스트 기반 컷 편집: 대사 구간 삭제 및 후속 자막 리플 확인
+    let cue1 = EditableSubtitleCue(startTime: 1.0, endTime: 4.0, text: "인트로")
+    let cue2 = EditableSubtitleCue(startTime: 5.0, endTime: 10.0, text: "삭제할 NG 대사")
+    let cue3 = EditableSubtitleCue(startTime: 12.0, endTime: 15.0, text: "본론 설명")
+    let track = EditableSubtitleTrack(name: "KO", language: "ko", isVisible: true, cues: [cue1, cue2, cue3])
+    let clip = VideoClipSegment(sourcePath: "/tmp/t.mp4", sourceDuration: 20.0)
+    let project = VideoEditProject(title: "TextCut", clips: [clip], subtitleTracks: [track])
+
+    let cut = EditTimelineEngine.cutVideoForCue(in: project, trackID: track.id, cueID: cue2.id, rippleSubtitles: true)
+    #expect(abs(cut.totalDuration - 15.0) < 0.05)
+    let shiftedCue3 = cut.subtitleTracks[0].cues.first { $0.text == "본론 설명" }
+    #expect(shiftedCue3 != nil)
+    #expect(abs((shiftedCue3?.startTime ?? 0) - 7.0) < 0.05)
+
+    // 2) PCM16 오디오 파형 다운샘플링 (무음 구간 0, 피크 구간 ~1)
+    var samples: [Int16] = Array(repeating: 0, count: 100) + Array(repeating: 16384, count: 100)
+    let pcm = Data(bytes: &samples, count: samples.count * MemoryLayout<Int16>.size)
+    let peaks = EditTimelineEngine.downsamplePCM16ToWaveform(pcm, bucketCount: 4)
+    #expect(peaks.count == 4)
+    #expect(peaks[0] == 0)
+    #expect(peaks[2] > 0.8)
+
+    // 3) 프라이버시 블러 활성 박스 필터링 + 레거시 프로젝트 JSON 하위 호환
+    let box = TimedPrivacyBox(startTime: 2.0, endTime: 4.0, rect: NormalizedPrivacyRect(x: 0.2, y: 0.2, width: 0.3, height: 0.3), kind: .face)
+    let cfg = PrivacyBlurConfig(isEnabled: true, style: .mosaic, intensity: 0.7, boxes: [box])
+    #expect(EditTimelineEngine.activePrivacyBoxes(in: cfg, at: 3.0).count == 1)
+    #expect(EditTimelineEngine.activePrivacyBoxes(in: cfg, at: 5.0).isEmpty)
+
+    let legacyProjectJSON = #"{"title":"Legacy","clips":[],"subtitleTracks":[]}"#
+    let decodedProj = try JSONDecoder().decode(VideoEditProject.self, from: Data(legacyProjectJSON.utf8))
+    #expect(decodedProj.dubbingTrack == nil)
+    #expect(decodedProj.privacyBlur.isEnabled == false)
+}

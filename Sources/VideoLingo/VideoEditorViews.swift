@@ -3308,3 +3308,117 @@ private struct AIEditStyleManagerPopover: View {
         .frame(width: 400, height: 460)
     }
 }
+
+// MARK: - 기능 #2: 클립 내 오디오 파형(Waveform) & 무음 음영 오버레이
+
+private struct EditorClipWaveformOverlay: View {
+    let peaks: [Float]
+
+    var body: some View {
+        Canvas { context, size in
+            guard !peaks.isEmpty, size.width > 4, size.height > 8 else { return }
+            let barCount = peaks.count
+            let stepX = size.width / CGFloat(barCount)
+            let barWidth = max(1.0, stepX * 0.65)
+            let maxBarHeight = size.height * 0.44
+            let baselineY = size.height - 2
+
+            var path = Path()
+            for (idx, peak) in peaks.enumerated() {
+                let h = max(1.5, CGFloat(peak) * maxBarHeight)
+                let x = CGFloat(idx) * stepX
+                path.addRoundedRect(
+                    in: CGRect(x: x, y: baselineY - h, width: barWidth, height: h),
+                    cornerSize: CGSize(width: 0.75, height: 0.75)
+                )
+            }
+            context.fill(path, with: .color(.white.opacity(0.68)))
+        }
+    }
+}
+
+private struct EditorClipSilenceShadingOverlay: View {
+    let clip: VideoClipSegment
+    let silences: [DetectedSilenceRange]
+
+    var body: some View {
+        Canvas { context, size in
+            let span = clip.trimmedSourceDuration
+            guard span > 0.1, size.width > 4 else { return }
+            for silence in silences where silence.duration >= 0.7 {
+                let overlapStart = max(clip.sourceStart, silence.start)
+                let overlapEnd = min(clip.sourceEnd, silence.end)
+                guard overlapEnd > overlapStart else { continue }
+                let x = CGFloat((overlapStart - clip.sourceStart) / span) * size.width
+                let w = max(2, CGFloat((overlapEnd - overlapStart) / span) * size.width)
+                let rect = CGRect(x: x, y: 0, width: w, height: size.height)
+                context.fill(Path(rect), with: .color(.red.opacity(0.24)))
+            }
+        }
+    }
+}
+
+// MARK: - 기능 #3: 프라이버시 블러 · 모자이크 실시간 프리뷰 오버레이 (AVPlayer · libmpv 공용)
+
+private struct EditorPrivacyBlurPreviewOverlay: View {
+    let editor: VideoEditorModel
+
+    var body: some View {
+        let cfg = editor.project.privacyBlur
+        let boxes = editor.activePrivacyBoxesAtPlayhead
+        if cfg.isEnabled && !boxes.isEmpty {
+            GeometryReader { geo in
+                ZStack {
+                    ForEach(boxes) { box in
+                        let r = box.rect
+                        let w = max(16, CGFloat(r.width) * geo.size.width)
+                        let h = max(16, CGFloat(r.height) * geo.size.height)
+                        let cx = (CGFloat(r.x) + CGFloat(r.width) * 0.5) * geo.size.width
+                        let cy = (CGFloat(r.y) + CGFloat(r.height) * 0.5) * geo.size.height
+
+                        Group {
+                            if cfg.style == .mosaic {
+                                ZStack {
+                                    Rectangle()
+                                        .fill(.ultraThinMaterial)
+                                    Canvas { ctx, sz in
+                                        let cell = max(6, CGFloat(14.0 * cfg.intensity))
+                                        var row = 0
+                                        var y: CGFloat = 0
+                                        while y < sz.height {
+                                            var col = 0
+                                            var x: CGFloat = 0
+                                            while x < sz.width {
+                                                let dark = (row + col).isMultiple(of: 2)
+                                                ctx.fill(
+                                                    Path(CGRect(x: x, y: y, width: cell, height: cell)),
+                                                    with: .color(dark ? .black.opacity(0.35) : .white.opacity(0.22))
+                                                )
+                                                x += cell
+                                                col += 1
+                                            }
+                                            y += cell
+                                            row += 1
+                                        }
+                                    }
+                                }
+                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            } else {
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(.regularMaterial)
+                                    .opacity(min(0.98, 0.72 + cfg.intensity * 0.26))
+                            }
+                        }
+                        .overlay(
+                            RoundedRectangle(cornerRadius: cfg.style == .mosaic ? 6 : 10, style: .continuous)
+                                .strokeBorder(Color.yellow.opacity(0.55), lineWidth: 1)
+                        )
+                        .frame(width: w, height: h)
+                        .position(x: cx, y: cy)
+                    }
+                }
+            }
+            .allowsHitTesting(false)
+        }
+    }
+}
