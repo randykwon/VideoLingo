@@ -28,7 +28,27 @@ public struct DetectedSceneCut: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
-/// 영상의 오디오 무음·장면 전환·얼굴 프레이밍 분석 결과 캐시 모델입니다.
+/// 비주얼 키프레임 분석(Apple Vision 분류 또는 VLM 설명)으로 색인된 시맨틱 장면 항목입니다.
+public struct VisualSceneIndexEntry: Codable, Sendable, Equatable, Identifiable {
+    public var id: UUID
+    public var time: TimeInterval
+    public var description: String
+    public var tags: [String]
+
+    public init(
+        id: UUID = UUID(),
+        time: TimeInterval,
+        description: String,
+        tags: [String] = []
+    ) {
+        self.id = id
+        self.time = max(0, time.isFinite ? time : 0)
+        self.description = description
+        self.tags = tags
+    }
+}
+
+/// 영상의 오디오 무음·장면 전환·얼굴 프레이밍·비주얼 시맨틱 색인 캐시 모델입니다.
 public struct VideoEditSignalProfile: Codable, Sendable, Equatable {
     public var sourcePath: String
     public var duration: TimeInterval
@@ -36,6 +56,10 @@ public struct VideoEditSignalProfile: Codable, Sendable, Equatable {
     public var sceneCuts: [DetectedSceneCut]
     /// Apple Vision 얼굴 추적으로 계산된 권장 가로 크롭 중심점 (0.0 왼쪽 ~ 0.5 중앙 ~ 1.0 오른쪽).
     public var detectedFaceFocusX: Double?
+    /// Phase 3: 키프레임 시맨틱 장면 인덱스 (Premiere Media Intelligence 스타일).
+    public var visualScenes: [VisualSceneIndexEntry]
+    /// Phase 3: 오디오 에너지 피크 / 비트 타임스탬프(초).
+    public var audioBeats: [TimeInterval]
     public var analyzedAt: Date
 
     public init(
@@ -44,6 +68,8 @@ public struct VideoEditSignalProfile: Codable, Sendable, Equatable {
         silences: [DetectedSilenceRange] = [],
         sceneCuts: [DetectedSceneCut] = [],
         detectedFaceFocusX: Double? = nil,
+        visualScenes: [VisualSceneIndexEntry] = [],
+        audioBeats: [TimeInterval] = [],
         analyzedAt: Date = .now
     ) {
         self.sourcePath = sourcePath
@@ -51,8 +77,250 @@ public struct VideoEditSignalProfile: Codable, Sendable, Equatable {
         self.silences = silences
         self.sceneCuts = sceneCuts
         self.detectedFaceFocusX = detectedFaceFocusX.map { min(1, max(0, $0)) }
+        self.visualScenes = visualScenes
+        self.audioBeats = audioBeats
         self.analyzedAt = analyzedAt
     }
+
+    private enum CodingKeys: String, CodingKey {
+        case sourcePath, duration, silences, sceneCuts, detectedFaceFocusX, visualScenes, audioBeats, analyzedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sourcePath = try c.decodeIfPresent(String.self, forKey: .sourcePath) ?? ""
+        duration = max(0, try c.decodeIfPresent(TimeInterval.self, forKey: .duration) ?? 0)
+        silences = try c.decodeIfPresent([DetectedSilenceRange].self, forKey: .silences) ?? []
+        sceneCuts = try c.decodeIfPresent([DetectedSceneCut].self, forKey: .sceneCuts) ?? []
+        detectedFaceFocusX = try c.decodeIfPresent(Double.self, forKey: .detectedFaceFocusX)
+        visualScenes = try c.decodeIfPresent([VisualSceneIndexEntry].self, forKey: .visualScenes) ?? []
+        audioBeats = try c.decodeIfPresent([TimeInterval].self, forKey: .audioBeats) ?? []
+        analyzedAt = try c.decodeIfPresent(Date.self, forKey: .analyzedAt) ?? .now
+    }
+}
+
+// MARK: - Phase 2: 숏폼/편집 변형 프로젝트 모델
+
+/// 메인 타임라인을 덮어쓰지 않고 별도로 보관·전환하는 편집 변형(숏폼·요약본 등)입니다.
+public struct VideoEditVariant: Codable, Sendable, Equatable, Identifiable {
+    public var id: UUID
+    public var name: String
+    public var createdAt: Date
+    public var hookScore: Int?
+    public var project: VideoEditProject
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        createdAt: Date = .now,
+        hookScore: Int? = nil,
+        project: VideoEditProject
+    ) {
+        self.id = id
+        self.name = name
+        self.createdAt = createdAt
+        self.hookScore = hookScore
+        self.project = project
+    }
+}
+
+// MARK: - Phase 3: 시맨틱 장면 검색 & AI 오디오 어시스턴트
+
+public enum AIEditVisualSearch {
+    /// 자연어 키워드로 비주얼 장면 인덱스를 검색합니다. (AND/부분 일치 점수순 정렬)
+    public static func search(_ query: String, in scenes: [VisualSceneIndexEntry]) -> [VisualSceneIndexEntry] {
+        let tokens = query
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .split(whereSeparator: { $0.isWhitespace || $0 == "," })
+            .map(String.init)
+            .filter { !$0.isEmpty }
+        guard !tokens.isEmpty else { return scenes }
+
+        return scenes.compactMap { scene -> (VisualSceneIndexEntry, Int)? in
+            let haystack = (scene.description + " " + scene.tags.joined(separator: " ")).lowercased()
+            var score = 0
+            for token in tokens {
+                if haystack.contains(token) { score += 1 }
+            }
+            return score > 0 ? (scene, score) : nil
+        }
+        .sorted { lhs, rhs in
+            if lhs.1 != rhs.1 { return lhs.1 > rhs.1 }
+            return lhs.0.time < rhs.0.time
+        }
+        .map(\.0)
+    }
+}
+
+/// DaVinci Resolve AI Audio Assistant 스타일의 자동 오디오 마스터링 권장안입니다.
+public struct AudioMasteringRecommendation: Codable, Sendable, Equatable {
+    public var normalizeLoudness: Bool
+    public var recommendedBGMVolume: Double
+    public var recommendedDuckingFactor: Double
+    public var dialogueDensityRatio: Double
+    public var summary: String
+
+    public init(
+        normalizeLoudness: Bool,
+        recommendedBGMVolume: Double,
+        recommendedDuckingFactor: Double,
+        dialogueDensityRatio: Double,
+        summary: String
+    ) {
+        self.normalizeLoudness = normalizeLoudness
+        self.recommendedBGMVolume = min(1.5, max(0, recommendedBGMVolume))
+        self.recommendedDuckingFactor = min(0.85, max(0.15, recommendedDuckingFactor))
+        self.dialogueDensityRatio = min(1, max(0, dialogueDensityRatio))
+        self.summary = summary
+    }
+}
+
+public enum AIEditAudioAdvisor {
+    /// 타임라인의 대사 밀도와 무음 비율을 분석해 최적의 라우드니스(-16 LUFS) 및 BGM 덕킹 파라미터를 계산합니다.
+    public static func recommendMastering(
+        project: VideoEditProject,
+        signals: VideoEditSignalProfile?
+    ) -> AudioMasteringRecommendation {
+        let total = max(1.0, project.totalDuration)
+        let primaryCues = (project.subtitleTracks.first(where: \.isVisible) ?? project.subtitleTracks.first)?.cues ?? []
+        let speechDuration: TimeInterval = {
+            if !primaryCues.isEmpty {
+                return min(total, primaryCues.reduce(0) { $0 + $1.duration })
+            }
+            if let silences = signals?.silences, !silences.isEmpty {
+                let silent = silences.reduce(0) { $0 + $1.duration }
+                return max(0, total - silent)
+            }
+            return total * 0.65
+        }()
+
+        let density = min(1.0, max(0.0, speechDuration / total))
+        // 대사가 빽빽할수록 BGM 음량과 덕킹 배율을 더 낮춰 대사 명료도를 높입니다.
+        let bgmVol: Double
+        let duckFactor: Double
+        if density >= 0.72 {
+            bgmVol = 0.22
+            duckFactor = 0.28
+        } else if density >= 0.45 {
+            bgmVol = 0.28
+            duckFactor = 0.35
+        } else {
+            bgmVol = 0.36
+            duckFactor = 0.45
+        }
+
+        let pct = Int((density * 100).rounded())
+        let summary = project.bgmTrack != nil
+            ? "대사 밀도 \(pct)% 분석 → -16 LUFS 라우드니스 정규화 활성 · BGM \(Int((bgmVol * 100).rounded()))% · 덕킹 \(Int((duckFactor * 100).rounded()))% 자동 튜닝"
+            : "대사 밀도 \(pct)% 분석 → 방송/유튜브 표준 -16 LUFS 대사 라우드니스 자동 정규화 활성"
+
+        return AudioMasteringRecommendation(
+            normalizeLoudness: true,
+            recommendedBGMVolume: bgmVol,
+            recommendedDuckingFactor: duckFactor,
+            dialogueDensityRatio: density,
+            summary: summary
+        )
+    }
+
+    /// 오디오 마스터링 권장안을 즉시 검토·적용 가능한 `AIEditPlan`으로 변환합니다.
+    public static func buildMasteringPlan(
+        project: VideoEditProject,
+        signals: VideoEditSignalProfile?
+    ) -> AIEditPlan {
+        let rec = recommendMastering(project: project, signals: signals)
+        let op = AIEditOperation(
+            kind: .configureAudio(
+                normalizeLoudness: rec.normalizeLoudness,
+                bgmDucking: true,
+                bgmVolume: rec.recommendedBGMVolume,
+                duckingFactor: rec.recommendedDuckingFactor
+            ),
+            reason: rec.summary
+        )
+        return AIEditPlan(
+            summary: rec.summary,
+            operations: [op],
+            engineLabel: "AI 오디오 어시스턴트"
+        )
+    }
+}
+
+// MARK: - Phase 4: 커스텀 편집 스타일 프로필 (Underlord Custom Instructions)
+
+public struct AIEditStyleProfile: Codable, Sendable, Equatable, Identifiable {
+    public var id: UUID
+    public var name: String
+    public var instructions: String
+    public var preferredAspect: VideoEditAspectPreset
+    public var preferredColorPreset: String
+    public var maxCharsPerLine: Int
+    public var normalizeLoudness: Bool
+    public var isBuiltIn: Bool
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        instructions: String,
+        preferredAspect: VideoEditAspectPreset = .original,
+        preferredColorPreset: String = "original",
+        maxCharsPerLine: Int = 22,
+        normalizeLoudness: Bool = true,
+        isBuiltIn: Bool = false
+    ) {
+        self.id = id
+        self.name = name
+        self.instructions = instructions
+        self.preferredAspect = preferredAspect
+        self.preferredColorPreset = preferredColorPreset
+        self.maxCharsPerLine = min(40, max(10, maxCharsPerLine))
+        self.normalizeLoudness = normalizeLoudness
+        self.isBuiltIn = isBuiltIn
+    }
+
+    public static let builtInProfiles: [AIEditStyleProfile] = [
+        AIEditStyleProfile(
+            id: UUID(uuidString: "11111111-1111-1111-1111-111111111101")!,
+            name: "균형 표준",
+            instructions: "자연스러운 호흡을 유지하면서 불필요한 침묵과 반복만 정리합니다. 원본 맥락과 정보 정확성을 최우선으로 합니다.",
+            preferredAspect: .original,
+            preferredColorPreset: "original",
+            maxCharsPerLine: 24,
+            normalizeLoudness: true,
+            isBuiltIn: true
+        ),
+        AIEditStyleProfile(
+            id: UUID(uuidString: "11111111-1111-1111-1111-111111111102")!,
+            name: "빠른 템포 쇼츠",
+            instructions: "첫 3초 안에 강한 후킹 문장을 배치하고, 0.5초 이상 공백은 과감하게 제거합니다. 짧고 임팩트 있는 9:16 세로 포맷과 핵심 키워드 강조 자막을 선호합니다.",
+            preferredAspect: .shortForm9x16,
+            preferredColorPreset: "vivid",
+            maxCharsPerLine: 15,
+            normalizeLoudness: true,
+            isBuiltIn: true
+        ),
+        AIEditStyleProfile(
+            id: UUID(uuidString: "11111111-1111-1111-1111-111111111103")!,
+            name: "차분한 강의·세미나 요약",
+            instructions: "핵심 개념 정의, 예시, 결론 순으로 논리 흐름이 끊기지 않게 구성합니다. 문장 끝 여유를 넉넉히 두고 과도한 점프컷은 피합니다.",
+            preferredAspect: .landscape16x9,
+            preferredColorPreset: "original",
+            maxCharsPerLine: 28,
+            normalizeLoudness: true,
+            isBuiltIn: true
+        ),
+        AIEditStyleProfile(
+            id: UUID(uuidString: "11111111-1111-1111-1111-111111111104")!,
+            name: "예능식 컷편집",
+            instructions: "웃음·리액션·반전 구간을 살리고 지루한 설명은 1.5~2.0배속 또는 컷으로 처리합니다. 핵심 단어에 강조 자막을 적극 활용합니다.",
+            preferredAspect: .original,
+            preferredColorPreset: "warm",
+            maxCharsPerLine: 18,
+            normalizeLoudness: true,
+            isBuiltIn: true
+        )
+    ]
 }
 
 // MARK: - FFmpeg 신호 로그 파서
@@ -138,6 +406,8 @@ public enum AIEditRecipe: String, Codable, Sendable, CaseIterable, Identifiable 
     case summaryRoughCut
     case shortFormHighlights
     case polishSubtitles
+    case highlightKeywords
+    case audioMastering
 
     public var id: String { rawValue }
 
@@ -148,6 +418,8 @@ public enum AIEditRecipe: String, Codable, Sendable, CaseIterable, Identifiable 
         case .summaryRoughCut: "핵심 요약 러프컷"
         case .shortFormHighlights: "숏폼(9:16) 하이라이트"
         case .polishSubtitles: "자막 가독성 다듬기"
+        case .highlightKeywords: "키워드 강조 다이내믹 자막"
+        case .audioMastering: "AI 오디오 마스터링 (-16 LUFS)"
         }
     }
 
@@ -158,6 +430,8 @@ public enum AIEditRecipe: String, Codable, Sendable, CaseIterable, Identifiable 
         case .summaryRoughCut: "핵심 내용만 남겨 목표 길이로 압축한 러프컷 생성"
         case .shortFormHighlights: "몰입도 높은 30~60초 쇼츠 후보 추출 + 9:16 화자 프레이밍"
         case .polishSubtitles: "어색한 자막 문구 다듬기 및 긴 자막 2줄 분할"
+        case .highlightKeywords: "숏폼·릴스용 핵심 단어 자동 추출 및 컬러 볼드 강조 태그 적용"
+        case .audioMastering: "대사 밀도 분석 후 -16 LUFS 정규화 및 BGM 덕킹 자동 최적화"
         }
     }
 
@@ -168,14 +442,16 @@ public enum AIEditRecipe: String, Codable, Sendable, CaseIterable, Identifiable 
         case .summaryRoughCut: "text.redaction"
         case .shortFormHighlights: "rectangle.portrait.and.arrow.right"
         case .polishSubtitles: "captions.bubble"
+        case .highlightKeywords: "highlighter"
+        case .audioMastering: "slider.vertical.3"
         }
     }
 
     /// LLM 없이 로컬 분석만으로 결정론적 실행이 가능한지 여부입니다.
     public var requiresLLM: Bool {
         switch self {
-        case .removeSilences: false
-        case .removeFillersAndRetakes, .summaryRoughCut, .shortFormHighlights, .polishSubtitles: true
+        case .removeSilences, .audioMastering: false
+        case .removeFillersAndRetakes, .summaryRoughCut, .shortFormHighlights, .polishSubtitles, .highlightKeywords: true
         }
     }
 }
@@ -200,10 +476,12 @@ public struct AIEditOperation: Codable, Sendable, Equatable, Identifiable {
         case keepRanges([AITimeRange])
         case setSpeed(start: TimeInterval, end: TimeInterval, rate: Double)
         case refineSubtitle(cueID: UUID, originalText: String, newText: String)
+        case highlightKeywords(cueID: UUID, keywords: [String])
         case splitLongSubtitles(maxCharsPerLine: Int)
         case setAspectAndCrop(preset: VideoEditAspectPreset, focusX: Double?)
         case setColorEffect(presetName: String)
         case configureBGM(ducking: Bool, volume: Double?)
+        case configureAudio(normalizeLoudness: Bool, bgmDucking: Bool, bgmVolume: Double?, duckingFactor: Double?)
     }
 
     public var id: UUID
@@ -229,7 +507,7 @@ public struct AIEditOperation: Codable, Sendable, Equatable, Identifiable {
         case .cutRange(let start, _): start
         case .keepRanges(let ranges): ranges.first?.start
         case .setSpeed(let start, _, _): start
-        case .refineSubtitle, .splitLongSubtitles, .setAspectAndCrop, .setColorEffect, .configureBGM: nil
+        case .refineSubtitle, .highlightKeywords, .splitLongSubtitles, .setAspectAndCrop, .setColorEffect, .configureBGM, .configureAudio: nil
         }
     }
 
@@ -239,10 +517,12 @@ public struct AIEditOperation: Codable, Sendable, Equatable, Identifiable {
         case .keepRanges: "핵심 유지"
         case .setSpeed(_, _, let rate): String(format: "%.2g× 배속", rate)
         case .refineSubtitle: "자막 교정"
+        case .highlightKeywords: "키워드 강조"
         case .splitLongSubtitles: "자막 분할"
         case .setAspectAndCrop(let preset, _): preset.title
         case .setColorEffect(let name): "색감 · \(name)"
         case .configureBGM: "BGM 믹싱"
+        case .configureAudio(let norm, _, _, _): norm ? "오디오 -16 LUFS" : "오디오 믹싱"
         }
     }
 
@@ -252,9 +532,11 @@ public struct AIEditOperation: Codable, Sendable, Equatable, Identifiable {
         case .keepRanges: "sparkles.rectangle.stack"
         case .setSpeed: "gauge.with.dots.needle.67percent"
         case .refineSubtitle, .splitLongSubtitles: "captions.bubble"
+        case .highlightKeywords: "highlighter"
         case .setAspectAndCrop: "crop"
         case .setColorEffect: "camera.filters"
         case .configureBGM: "music.note"
+        case .configureAudio: "slider.vertical.3"
         }
     }
 }
@@ -408,13 +690,14 @@ public enum AIEditPlanBuilder {
 // MARK: - LLM 프롬프트 빌더 & JSON 파서
 
 public enum AIEditPromptBuilder {
-    /// 프로젝트 대본·무음·장면 전환 정보를 컴팩트하게 직렬화해 LLM 편집 프롬프트를 생성합니다.
+    /// 프로젝트 대본·무음·장면 전환·비주얼 인덱스·스타일 프로필을 직렬화해 LLM 편집 프롬프트를 생성합니다.
     public static func buildPrompt(
         project: VideoEditProject,
         signals: VideoEditSignalProfile?,
         recipe: AIEditRecipe?,
         userInstruction: String,
         targetDurationSeconds: TimeInterval? = nil,
+        styleProfile: AIEditStyleProfile? = nil,
         maxTranscriptChars: Int = 12_000
     ) -> (system: String, user: String) {
         let totalDur = project.totalDuration
@@ -422,8 +705,8 @@ public enum AIEditPromptBuilder {
         let cues = primaryTrack?.cues ?? []
 
         let system = """
-        You are VAutoLang AI Video Editor (like Descript Underlord & OpusClip).
-        Analyze the video timeline transcript and audio/scene metadata, then output ONLY a valid JSON object matching this exact schema (no markdown fences, no commentary outside JSON):
+        You are VAutoLang AI Video Editor (like Descript Underlord, Premiere Media Intelligence & OpusClip).
+        Analyze the video timeline transcript, visual scene index, and audio metadata, then output ONLY a valid JSON object matching this exact schema (no markdown fences, no commentary outside JSON):
         {
           "summary": "Korean 1-2 sentence summary of the edit plan",
           "operations": [
@@ -431,10 +714,11 @@ public enum AIEditPromptBuilder {
             { "type": "keepRanges", "ranges": [{"start": 10.0, "end": 55.0}], "reason": "Korean reason" },
             { "type": "setSpeed", "start": 60.0, "end": 90.0, "rate": 1.5, "reason": "Korean reason" },
             { "type": "refineSubtitle", "cueIndex": 1, "newText": "Improved Korean text", "reason": "Korean reason" },
+            { "type": "highlightKeywords", "cueIndex": 1, "keywords": ["핵심어"], "reason": "Korean reason" },
             { "type": "splitLongSubtitles", "maxCharsPerLine": 22, "reason": "Korean reason" },
             { "type": "setAspectAndCrop", "preset": "shortForm9x16", "reason": "Korean reason" },
             { "type": "setColorEffect", "preset": "cinema", "reason": "Korean reason" },
-            { "type": "configureBGM", "ducking": true, "volume": 0.28, "reason": "Korean reason" }
+            { "type": "configureAudio", "normalizeLoudness": true, "ducking": true, "volume": 0.26, "duckingFactor": 0.32, "reason": "Korean reason" }
           ],
           "highlights": [
             {
@@ -463,6 +747,12 @@ public enum AIEditPromptBuilder {
         lines.append(String(format: "Timeline Duration: %.2f sec (%@)", totalDur, formatTimestamp(totalDur)))
         lines.append("Clips: \(project.clips.count), Current Aspect: \(project.aspectPreset.rawValue), Has BGM: \(project.bgmTrack != nil)")
 
+        if let styleProfile {
+            lines.append("\n=== EDITING STYLE PROFILE: \(styleProfile.name) ===")
+            lines.append("Style Guidelines: \(styleProfile.instructions)")
+            lines.append("Preferred Aspect: \(styleProfile.preferredAspect.rawValue), Color: \(styleProfile.preferredColorPreset), MaxLineChars: \(styleProfile.maxCharsPerLine), NormalizeLoudness: \(styleProfile.normalizeLoudness)")
+        }
+
         if let signals {
             let significantSilences = signals.silences.filter { $0.duration >= 0.7 }.prefix(40)
             if !significantSilences.isEmpty {
@@ -478,11 +768,18 @@ public enum AIEditPromptBuilder {
             if let faceX = signals.detectedFaceFocusX {
                 lines.append(String(format: "DetectedFaceFocusX: %.2f", faceX))
             }
+            if !signals.visualScenes.isEmpty {
+                lines.append("\n=== VISUAL SCENE INDEX ===")
+                for scene in signals.visualScenes.prefix(40) {
+                    let tags = scene.tags.isEmpty ? "" : " [\(scene.tags.prefix(5).joined(separator: ", "))]"
+                    lines.append(String(format: "[@%.1fs] %@%@", scene.time, scene.description, tags))
+                }
+            }
         }
 
         lines.append("\n=== TRANSCRIPT (1-based cueIndex, timeline seconds) ===")
         if cues.isEmpty {
-            lines.append("(No subtitle transcript available. Rely on duration, silences, and scene cuts.)")
+            lines.append("(No subtitle transcript available. Rely on duration, silences, visual scenes, and scene cuts.)")
         } else {
             let formattedCues = buildCompactTranscript(cues: cues, maxChars: maxTranscriptChars)
             lines.append(formattedCues)
@@ -502,6 +799,10 @@ public enum AIEditPromptBuilder {
                 lines.append("Task: Extract 3 to 5 viral short-form highlight candidates (each 25 to 60 seconds long) into the `highlights` array with catchy Korean titles, hookScore (0-100), and optional 2-4s hookIntro. Also put the #1 best highlight into `operations` with keepRanges + setAspectAndCrop(shortForm9x16).")
             case .polishSubtitles:
                 lines.append("Task: Fix obvious STT typos/awkward phrasing via `refineSubtitle` (referencing 1-based cueIndex) for cues that actually need improvement, and add `splitLongSubtitles` if lines are overly long. Do NOT cut video clips.")
+            case .highlightKeywords:
+                lines.append("Task: For important subtitle cues, select 1 to 2 punchy keywords (exact substrings from the cue text) via `highlightKeywords` (using 1-based cueIndex) to create CapCut/OpusClip-style dynamic highlighted captions. Do NOT cut video clips.")
+            case .audioMastering:
+                lines.append("Task: Propose `configureAudio` with normalizeLoudness=true and balanced BGM ducking.")
             }
         }
 
@@ -565,11 +866,14 @@ public enum AIEditPlanParser {
         let rate: Double?
         let cueIndex: Int?
         let newText: String?
+        let keywords: [String]?
         let maxCharsPerLine: Int?
         let preset: String?
         let focusX: Double?
+        let normalizeLoudness: Bool?
         let ducking: Bool?
         let volume: Double?
+        let duckingFactor: Double?
         let reason: String?
     }
 
@@ -663,6 +967,18 @@ public enum AIEditPlanParser {
                     reason: reason.isEmpty ? "자막 문구 다듬기 (#\(oneBased))" : reason
                 ))
 
+            case "highlightKeywords", "highlightSubtitle":
+                guard let oneBased = rawOp.cueIndex, oneBased >= 1, oneBased <= cues.count else { continue }
+                let cue = cues[oneBased - 1]
+                let kws = (rawOp.keywords ?? [])
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { $0.count >= 2 && cue.text.localizedCaseInsensitiveContains($0) }
+                guard !kws.isEmpty else { continue }
+                operations.append(AIEditOperation(
+                    kind: .highlightKeywords(cueID: cue.id, keywords: kws),
+                    reason: reason.isEmpty ? "핵심어 강조: \(kws.joined(separator: ", "))" : reason
+                ))
+
             case "splitLongSubtitles":
                 let limit = min(40, max(10, rawOp.maxCharsPerLine ?? 22))
                 operations.append(AIEditOperation(
@@ -691,6 +1007,16 @@ public enum AIEditPlanParser {
                 operations.append(AIEditOperation(
                     kind: .configureBGM(ducking: duck, volume: vol),
                     reason: reason.isEmpty ? "BGM 오디오 밸런스 조정" : reason
+                ))
+
+            case "configureAudio", "audioMastering":
+                let norm = rawOp.normalizeLoudness ?? true
+                let duck = rawOp.ducking ?? true
+                let vol = rawOp.volume.map { min(1.5, max(0, $0)) }
+                let factor = rawOp.duckingFactor.map { min(0.85, max(0.15, $0)) }
+                operations.append(AIEditOperation(
+                    kind: .configureAudio(normalizeLoudness: norm, bgmDucking: duck, bgmVolume: vol, duckingFactor: factor),
+                    reason: reason.isEmpty ? "오디오 마스터링(-16 LUFS) 및 BGM 밸런스 최적화" : reason
                 ))
 
             default:
@@ -808,9 +1134,10 @@ public enum AIEditPlanExecutor {
         var updated = project
         var appliedCount = 0
 
-        // 1) 자막 텍스트 교정 (타임라인 컷 전, 기존 cueID 기준)
+        // 1) 자막 텍스트 교정 & 핵심 키워드 강조 (타임라인 컷 전, 기존 cueID 기준)
         for op in enabledOps {
-            if case .refineSubtitle(let cueID, _, let newText) = op.kind {
+            switch op.kind {
+            case .refineSubtitle(let cueID, _, let newText):
                 for trackIndex in updated.subtitleTracks.indices {
                     if let cueIndex = updated.subtitleTracks[trackIndex].cues.firstIndex(where: { $0.id == cueID }) {
                         updated.subtitleTracks[trackIndex].cues[cueIndex].text = newText
@@ -818,6 +1145,16 @@ public enum AIEditPlanExecutor {
                         break
                     }
                 }
+            case .highlightKeywords(let cueID, let keywords):
+                for trackIndex in updated.subtitleTracks.indices {
+                    if let cueIndex = updated.subtitleTracks[trackIndex].cues.firstIndex(where: { $0.id == cueID }) {
+                        updated.subtitleTracks[trackIndex].cues[cueIndex].highlightedKeywords = keywords
+                        appliedCount += 1
+                        break
+                    }
+                }
+            default:
+                break
             }
         }
 
@@ -901,15 +1238,27 @@ public enum AIEditPlanExecutor {
             }
         }
 
-        // 8) BGM 오디오 믹싱/덕킹
+        // 8) BGM 오디오 믹싱/덕킹 & -16 LUFS 라우드니스 정규화
         for op in enabledOps {
-            if case .configureBGM(let ducking, let volume) = op.kind {
+            switch op.kind {
+            case .configureBGM(let ducking, let volume):
                 if var bgm = updated.bgmTrack {
                     bgm.duckDuringSubtitles = ducking
                     if let volume { bgm.volume = min(1.5, max(0, volume)) }
                     updated.bgmTrack = bgm
                     appliedCount += 1
                 }
+            case .configureAudio(let normalizeLoudness, let bgmDucking, let bgmVolume, let duckingFactor):
+                updated.exportOptions.normalizeLoudness = normalizeLoudness
+                if var bgm = updated.bgmTrack {
+                    bgm.duckDuringSubtitles = bgmDucking
+                    if let bgmVolume { bgm.volume = min(1.5, max(0, bgmVolume)) }
+                    if let duckingFactor { bgm.duckingFactor = min(0.85, max(0.15, duckingFactor)) }
+                    updated.bgmTrack = bgm
+                }
+                appliedCount += 1
+            default:
+                break
             }
         }
 
@@ -1031,7 +1380,8 @@ public enum AIEditPlanExecutor {
                             startTime: newStart,
                             endTime: newEnd,
                             text: cue.text,
-                            speaker: cue.speaker
+                            speaker: cue.speaker,
+                            highlightedKeywords: cue.highlightedKeywords
                         ))
                     }
                 }
