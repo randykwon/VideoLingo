@@ -117,17 +117,10 @@ actor VideoEditSignalAnalyzer {
             return range.lowerBound + span * fraction
         }
 
-        let asset = AVURLAsset(url: url)
-        let generator = AVAssetImageGenerator(asset: asset)
-        generator.appliesPreferredTrackTransform = true
-        generator.maximumSize = CGSize(width: 640, height: 640)
-        generator.requestedTimeToleranceBefore = CMTime(seconds: 0.4, preferredTimescale: 600)
-        generator.requestedTimeToleranceAfter = CMTime(seconds: 0.4, preferredTimescale: 600)
-
         var centers: [Double] = []
         for t in sampleTimes {
             if Task.isCancelled { return nil }
-            if let cgImage = await extractFrame(url: url, asset: asset, generator: generator, at: t),
+            if let cgImage = await Self.extractFrame(url: url, maxDimension: 640, at: t),
                let faceX = detectPrimaryFaceCenterX(in: cgImage) {
                 centers.append(faceX)
             }
@@ -149,12 +142,6 @@ actor VideoEditSignalAnalyzer {
     ) async -> [VisualSceneIndexEntry] {
         let safeDur = max(1.0, duration)
         let count = min(maxSamples, max(4, Int((safeDur / 15.0).rounded(.up))))
-        let asset = AVURLAsset(url: url)
-        let generator = AVAssetImageGenerator(asset: asset)
-        generator.appliesPreferredTrackTransform = true
-        generator.maximumSize = CGSize(width: 512, height: 512)
-        generator.requestedTimeToleranceBefore = CMTime(seconds: 0.5, preferredTimescale: 600)
-        generator.requestedTimeToleranceAfter = CMTime(seconds: 0.5, preferredTimescale: 600)
 
         var entries: [VisualSceneIndexEntry] = []
         for idx in 0..<count {
@@ -163,7 +150,7 @@ actor VideoEditSignalAnalyzer {
             let sampleTime = safeDur * fraction
             onStatus?("시맨틱 장면 인덱싱 중 (\(idx + 1)/\(count))…")
 
-            guard let cgImage = await extractFrame(url: url, asset: asset, generator: generator, at: sampleTime) else {
+            guard let cgImage = await Self.extractFrame(url: url, maxDimension: 512, at: sampleTime) else {
                 continue
             }
             let classified = classifySceneFrame(cgImage)
@@ -178,12 +165,18 @@ actor VideoEditSignalAnalyzer {
         return entries
     }
 
-    private func extractFrame(
+    private nonisolated static func extractFrame(
         url: URL,
-        asset: AVURLAsset,
-        generator: AVAssetImageGenerator,
+        maxDimension: CGFloat,
         at seconds: TimeInterval
     ) async -> CGImage? {
+        let asset = AVURLAsset(url: url)
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: maxDimension, height: maxDimension)
+        generator.requestedTimeToleranceBefore = CMTime(seconds: 0.5, preferredTimescale: 600)
+        generator.requestedTimeToleranceAfter = CMTime(seconds: 0.5, preferredTimescale: 600)
+
         let cmTime = CMTime(seconds: max(0, seconds), preferredTimescale: 600)
         if let cg = try? await generator.image(at: cmTime).image {
             return cg
