@@ -5216,6 +5216,10 @@ struct BatchCompletedPreviewView: View {
                     get: { model.playerVolume },
                     set: { model.playerVolume = $0 }
                 ),
+                playbackRate: Binding(
+                    get: { model.playbackRate },
+                    set: { model.playbackRate = $0 }
+                ),
                 currentTime: model.currentTime,
                 duration: model.duration,
                 isPlaying: model.isPlaying,

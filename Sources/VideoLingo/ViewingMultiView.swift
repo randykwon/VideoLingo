@@ -35,7 +35,15 @@ final class MultiViewTileModel: Identifiable {
     }
     var playbackRate: Float = 1.0 {
         didSet {
-            if isPlaying { player.rate = playbackRate }
+            let clamped = min(3.0, max(0.1, playbackRate))
+            let rounded = (clamped * 100).rounded() / 100
+            if abs(playbackRate - rounded) > 0.0001 {
+                playbackRate = rounded
+                return
+            }
+            player.defaultRate = rounded
+            player.currentItem?.audioTimePitchAlgorithm = .spectral
+            if isPlaying || player.rate > 0 { player.rate = rounded }
         }
     }
     var isLooping = true
@@ -819,6 +827,10 @@ final class ViewingMultiViewController {
 
     func seekAll(by delta: TimeInterval) {
         for tile in tiles { tile.seek(by: delta) }
+    }
+
+    func setPlaybackRateAll(_ rate: Float) {
+        for tile in tiles { tile.playbackRate = rate }
     }
 
     func muteAll() {
@@ -1643,15 +1655,15 @@ private struct MultiViewTileCard: View {
                 .help(isMaximized ? "멀티 뷰로 복귀" : "이 영상만 크게 보기")
 
                 Menu {
-                    Menu("재생 속도 (\(String(format: "%.2g×", tile.playbackRate)))") {
-                        ForEach([Float(0.5), 0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { rate in
+                    Menu("재생 속도 (\(AppModel.formatPlaybackRate(Double(tile.playbackRate))))") {
+                        ForEach(AppModel.playbackSpeedPresets, id: \.self) { rate in
                             Button {
-                                tile.playbackRate = rate
+                                tile.playbackRate = Float(rate)
                             } label: {
-                                if abs(tile.playbackRate - rate) < 0.01 {
-                                    Label(String(format: "%.2g×", rate), systemImage: "checkmark")
+                                if abs(Double(tile.playbackRate) - rate) < 0.01 {
+                                    Label(AppModel.formatPlaybackRate(rate), systemImage: "checkmark")
                                 } else {
-                                    Text(String(format: "%.2g×", rate))
+                                    Text(AppModel.formatPlaybackRate(rate))
                                 }
                             }
                         }
@@ -1891,8 +1903,17 @@ private struct MultiViewTileBottomControls: View {
 
                 Spacer(minLength: 4)
 
-                // 솔로 오디오 + 1% 정밀 볼륨 컨트롤
+                // 재생 속도 + 솔로 오디오 + 1% 정밀 볼륨 컨트롤
                 HStack(spacing: 5) {
+                    PlaybackSpeedButton(
+                        rate: Binding(
+                            get: { Double(tile.playbackRate) },
+                            set: { tile.playbackRate = Float($0) }
+                        ),
+                        darkOverlayStyle: true,
+                        compact: true
+                    )
+
                     Button {
                         controller.soloAudio(for: tile.id)
                     } label: {

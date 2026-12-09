@@ -171,6 +171,30 @@ private struct VideoLingoCommands: Commands {
                 .keyboardShortcut(shortcuts[.seekForward].keyEquivalent, modifiers: shortcuts[.seekForward].modifiers)
                 .disabled(!hasPlayable)
             Divider()
+            Button("재생 속도 느리게 (-0.1×)") { model?.adjustPlaybackRate(by: -0.1) }
+                .keyboardShortcut("[", modifiers: .option)
+                .disabled(!hasPlayable || (model?.playbackRate ?? 1.0) <= AppModel.playbackSpeedRange.lowerBound + 0.001)
+            Button("재생 속도 빠르게 (+0.1×)") { model?.adjustPlaybackRate(by: 0.1) }
+                .keyboardShortcut("]", modifiers: .option)
+                .disabled(!hasPlayable || (model?.playbackRate ?? 1.0) >= AppModel.playbackSpeedRange.upperBound - 0.001)
+            Button("기본 재생 속도 (1.0×)") { model?.resetPlaybackRate() }
+                .keyboardShortcut("\\", modifiers: .option)
+                .disabled(!hasPlayable || abs((model?.playbackRate ?? 1.0) - 1.0) < 0.005)
+            Menu("재생 속도 선택 (\(AppModel.formatPlaybackRate(model?.playbackRate ?? 1.0)))") {
+                ForEach(AppModel.playbackSpeedPresets, id: \.self) { preset in
+                    Button {
+                        model?.setPlaybackRate(preset)
+                    } label: {
+                        if abs((model?.playbackRate ?? 1.0) - preset) < 0.01 {
+                            Label(AppModel.formatPlaybackRate(preset), systemImage: "checkmark")
+                        } else {
+                            Text(AppModel.formatPlaybackRate(preset))
+                        }
+                    }
+                }
+            }
+            .disabled(!hasPlayable)
+            Divider()
             Button("음량 크게 (\(volumeStepPercent)%)") {
                 guard let model else { return }
                 model.adjustVolume(by: model.volumeAdjustmentStep)

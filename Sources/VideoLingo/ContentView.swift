@@ -689,6 +689,50 @@ private struct ViewingSidebarView: View {
                 .disabled(!model.subtitlesEnabled)
             }
 
+            Section("재생 속도") {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("속도")
+                        Spacer()
+                        Text(AppModel.formatPlaybackRate(model.playbackRate))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(abs(model.playbackRate - 1.0) > 0.005 ? Color.accentColor : .secondary)
+                    }
+                    HStack(spacing: 6) {
+                        Button("느리게 (-0.1×)", systemImage: "minus") {
+                            model.adjustPlaybackRate(by: -0.1)
+                        }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(model.playbackRate <= AppModel.playbackSpeedRange.lowerBound + 0.001)
+
+                        Slider(value: $model.playbackRate, in: AppModel.playbackSpeedRange, step: 0.1) {
+                            Text("재생 속도")
+                        }
+                        .labelsHidden()
+
+                        Button("빠르게 (+0.1×)", systemImage: "plus") {
+                            model.adjustPlaybackRate(by: 0.1)
+                        }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(model.playbackRate >= AppModel.playbackSpeedRange.upperBound - 0.001)
+                    }
+                    HStack(spacing: 4) {
+                        ForEach([0.1, 0.5, 1.0, 1.5, 2.0, 3.0], id: \.self) { preset in
+                            Button(AppModel.formatPlaybackRate(preset)) {
+                                model.setPlaybackRate(preset)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                            .tint(abs(model.playbackRate - preset) < 0.01 ? Color.accentColor : nil)
+                        }
+                    }
+                }
+            }
+
             Section("화면") {
                 Button("전체 화면", systemImage: "arrow.up.left.and.arrow.down.right") {
                     model.toggleFullScreen()
@@ -1063,6 +1107,22 @@ private struct PlayerPane: View {
                             model.isMiniViewer ? "원래 크기로 복귀" : "작게 보기",
                             systemImage: model.isMiniViewer ? "pip.exit" : "pip.enter"
                         )
+                    }
+                    Divider()
+                    Menu {
+                        ForEach(AppModel.playbackSpeedPresets, id: \.self) { preset in
+                            Button {
+                                model.setPlaybackRate(preset)
+                            } label: {
+                                if abs(model.playbackRate - preset) < 0.01 {
+                                    Label(AppModel.formatPlaybackRate(preset), systemImage: "checkmark")
+                                } else {
+                                    Text(AppModel.formatPlaybackRate(preset))
+                                }
+                            }
+                        }
+                    } label: {
+                        Label("재생 속도 (\(AppModel.formatPlaybackRate(model.playbackRate)))", systemImage: "gauge.with.dots.needle.67percent")
                     }
                     Divider()
                     Button {
@@ -2018,6 +2078,7 @@ private struct LivePlayerControlBar: View {
         @Bindable var model = model
         PlayerControlBar(
             volume: $model.playerVolume,
+            playbackRate: $model.playbackRate,
             currentTime: model.currentTime,
             duration: model.duration,
             isPlaying: model.isPlaying,
@@ -2053,6 +2114,12 @@ private struct CompactMiniPlayerControlBar: View {
                 onSeek: { target, exact in model.seekVideo(to: target, exact: exact) }
             )
 
+            PlaybackSpeedButton(
+                rate: $model.playbackRate,
+                darkOverlayStyle: false,
+                compact: true
+            )
+
             PrecisionVolumeControl(
                 volume: $model.playerVolume,
                 darkOverlayStyle: false,
@@ -2069,6 +2136,7 @@ private struct CompactMiniPlayerControlBar: View {
 /// 화면을 가리지 않고 플레이어 바깥에 도킹되는 전체 폭 정밀 재생·볼륨 컨트롤 바입니다.
 struct PlayerControlBar: View {
     @Binding var volume: Double
+    @Binding var playbackRate: Double
     let currentTime: TimeInterval
     let duration: TimeInterval
     let isPlaying: Bool
@@ -2166,6 +2234,14 @@ struct PlayerControlBar: View {
 
             Divider().frame(height: 16)
 
+            PlaybackSpeedButton(
+                rate: $playbackRate,
+                darkOverlayStyle: false,
+                compact: false
+            )
+
+            Divider().frame(height: 16)
+
             PrecisionVolumeControl(
                 volume: $volume,
                 darkOverlayStyle: false,
@@ -2179,6 +2255,141 @@ struct PlayerControlBar: View {
         .background(.bar)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("재생 컨트롤")
+    }
+}
+
+/// 0.1× ~ 3.0× 재생 속도를 팝오버 슬라이더·0.1× 미세 버튼·프리셋으로 조절하는 공용 컨트롤입니다.
+struct PlaybackSpeedButton: View {
+    @Binding var rate: Double
+    var darkOverlayStyle: Bool = false
+    var compact: Bool = false
+    @State private var showPopover = false
+
+    private var isCustomRate: Bool {
+        abs(rate - 1.0) > 0.005
+    }
+
+    var body: some View {
+        Button {
+            showPopover.toggle()
+        } label: {
+            Text(AppModel.formatPlaybackRate(rate))
+                .font((compact ? Font.caption2 : Font.caption).weight(isCustomRate ? .semibold : .medium).monospacedDigit())
+                .foregroundStyle(isCustomRate ? Color.accentColor : (darkOverlayStyle ? Color.white.opacity(0.9) : Color.primary))
+                .padding(.horizontal, compact ? 5 : 7)
+                .padding(.vertical, compact ? 2 : 3)
+                .background(
+                    isCustomRate
+                        ? Color.accentColor.opacity(darkOverlayStyle ? 0.25 : 0.14)
+                        : (darkOverlayStyle ? Color.white.opacity(0.14) : Color.primary.opacity(0.07)),
+                    in: Capsule()
+                )
+                .frame(minWidth: compact ? 34 : 42)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("재생 속도 조절 (0.1× ~ 3.0×)")
+        .popover(isPresented: $showPopover, arrowEdge: .top) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Label("재생 속도", systemImage: "gauge.with.dots.needle.67percent")
+                        .font(.headline)
+                    Spacer()
+                    Text(AppModel.formatPlaybackRate(rate))
+                        .font(.headline.monospacedDigit())
+                        .foregroundStyle(isCustomRate ? Color.accentColor : .primary)
+                    if isCustomRate {
+                        Button("1.0×") {
+                            rate = 1.0
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    }
+                }
+
+                VStack(spacing: 4) {
+                    HStack(spacing: 8) {
+                        Button {
+                            let step = NSEvent.modifierFlags.contains(.shift) ? 0.5 : 0.1
+                            rate = max(AppModel.playbackSpeedRange.lowerBound, ((rate - step) * 10).rounded() / 10)
+                        } label: {
+                            Image(systemName: "minus")
+                                .frame(width: 18, height: 18)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(rate <= AppModel.playbackSpeedRange.lowerBound + 0.001)
+                        .help("0.1× 느리게 (⇧ 0.5×)")
+
+                        Slider(value: $rate, in: AppModel.playbackSpeedRange, step: 0.1) {
+                            Text("재생 속도")
+                        }
+                        .labelsHidden()
+
+                        Button {
+                            let step = NSEvent.modifierFlags.contains(.shift) ? 0.5 : 0.1
+                            rate = min(AppModel.playbackSpeedRange.upperBound, ((rate + step) * 10).rounded() / 10)
+                        } label: {
+                            Image(systemName: "plus")
+                                .frame(width: 18, height: 18)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(rate >= AppModel.playbackSpeedRange.upperBound - 0.001)
+                        .help("0.1× 빠르게 (⇧ 0.5×)")
+                    }
+                    HStack {
+                        Text("0.1×")
+                        Spacer()
+                        Text("1.0×")
+                        Spacer()
+                        Text("2.0×")
+                        Spacer()
+                        Text("3.0×")
+                    }
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 26)
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("슬로우 · 표준")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    HStack(spacing: 5) {
+                        ForEach([0.1, 0.25, 0.5, 0.75, 1.0], id: \.self) { preset in
+                            presetChip(preset)
+                        }
+                    }
+
+                    Text("배속")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .padding(.top, 2)
+                    HStack(spacing: 5) {
+                        ForEach([1.25, 1.5, 2.0, 2.5, 3.0], id: \.self) { preset in
+                            presetChip(preset)
+                        }
+                    }
+                }
+            }
+            .padding(14)
+            .frame(width: 288)
+        }
+    }
+
+    private func presetChip(_ preset: Double) -> some View {
+        let selected = abs(rate - preset) < 0.01
+        return Button {
+            rate = preset
+        } label: {
+            Text(AppModel.formatPlaybackRate(preset))
+                .font(.caption.monospacedDigit())
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .tint(selected ? Color.accentColor : nil)
     }
 }
 
