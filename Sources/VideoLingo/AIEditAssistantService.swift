@@ -178,8 +178,23 @@ actor VideoEditSignalAnalyzer {
         return VideoEditSignalParser.parseSilences(from: stderr, totalDuration: duration)
     }
 
+    private final class ProcessBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var proc: Process?
+
+        func set(_ process: Process) {
+            lock.withLock { proc = process }
+        }
+
+        func terminateIfRunning() {
+            let p = lock.withLock { proc }
+            if let p, p.isRunning { p.terminate() }
+        }
+    }
+
     private func runProcessCaptureStderr(executable: URL, arguments: [String]) async throws -> String {
-        try await withTaskCancellationHandler {
+        let holder = ProcessBox()
+        return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 let process = Process()
                 process.executableURL = executable
@@ -187,6 +202,7 @@ actor VideoEditSignalAnalyzer {
                 let stderrPipe = Pipe()
                 process.standardOutput = FileHandle.nullDevice
                 process.standardError = stderrPipe
+                holder.set(process)
 
                 let bufferLock = NSLock()
                 var collected = Data()
@@ -204,7 +220,7 @@ actor VideoEditSignalAnalyzer {
                         return collected
                     }
                     let text = String(data: fullData, encoding: .utf8) ?? ""
-                    if proc.terminationReason == .uncaughtSignal {
+                    if proc.terminationReason == .uncaughtSignal || Task.isCancelled {
                         continuation.resume(throwing: CancellationError())
                     } else {
                         continuation.resume(returning: text)
@@ -219,7 +235,7 @@ actor VideoEditSignalAnalyzer {
                 }
             }
         } onCancel: {
-            // Task 취소 시 외부 호출부에서 즉시 중단됩니다.
+            holder.terminateIfRunning()
         }
     }
 }
