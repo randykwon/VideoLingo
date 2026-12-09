@@ -17,8 +17,17 @@ enum VideoEditCompositionBuilder {
         let nominalFrameRate: Float
     }
 
-    static func build(project: VideoEditProject) async throws -> BuiltComposition {
+    static func build(project: VideoEditProject, useProxies: Bool = false) async throws -> BuiltComposition {
         let clips = project.clips
+        let proxyMap: [String: String] = (useProxies && project.useProxiesForPreview)
+            ? Dictionary(
+                project.mediaBin.compactMap { asset in
+                    guard let p = asset.proxyPath, FileManager.default.fileExists(atPath: p) else { return nil }
+                    return (asset.sourcePath, p)
+                },
+                uniquingKeysWith: { first, _ in first }
+            )
+            : [:]
         let composition = AVMutableComposition()
         guard let compVideoTrack = composition.addMutableTrack(
             withMediaType: .video,
@@ -39,7 +48,8 @@ enum VideoEditCompositionBuilder {
         var audioParams = compAudioTrack.map { AVMutableAudioMixInputParameters(track: $0) }
 
         for clip in clips {
-            let asset = AVURLAsset(url: clip.sourceURL)
+            let effectiveURL = proxyMap[clip.sourcePath].map { URL(fileURLWithPath: $0) } ?? clip.sourceURL
+            let asset = AVURLAsset(url: effectiveURL)
             let videoTracks = try await asset.loadTracks(withMediaType: .video)
             guard let srcVideo = videoTracks.first else { continue }
             let srcAudio = (try? await asset.loadTracks(withMediaType: .audio))?.first
@@ -746,8 +756,9 @@ actor VideoEditExporter {
         progressScale: Double = 1.0,
         onProgress: @escaping @Sendable (Double, String) -> Void
     ) async throws {
-        // hev1 10-bit HEVC · MKV · WebM · AV1 등 AVFoundation 미지원 소스가 포함된 경우 FFmpeg 리얼 코덱 파이프라인으로 자동 전환합니다.
-        if await clipsRequireFFmpegExport(project.clips),
+        // V2 오버레이(B-Roll·PiP·분할 화면) 또는 hev1·MKV·WebM·AV1 소스가 포함된 경우 FFmpeg 리얼 코덱/멀티트랙 파이프라인으로 자동 전환합니다.
+        let hasActiveOverlays = project.overlayClips.contains { FileManager.default.fileExists(atPath: $0.sourcePath) }
+        if (hasActiveOverlays || (await clipsRequireFFmpegExport(project.clips))),
            FFmpegToolLocator.executable(named: "ffmpeg") != nil {
             try await exportWithFFmpegRealCodec(
                 project: project,
@@ -981,14 +992,16 @@ actor VideoEditExporter {
         }
 
         try checkNotCancelled()
+        let activeOverlays = project.overlayClips.filter { FileManager.default.fileExists(atPath: $0.sourcePath) }
         let needsLoudnorm = project.exportOptions.normalizeLoudness
-        if vfFilters.isEmpty && !needsLoudnorm {
+        if vfFilters.isEmpty && activeOverlays.isEmpty && !needsLoudnorm {
             onProgress(0.92 * progressScale, "최종 파일 저장 중…")
             try FileManager.default.moveItem(at: mergedURL, to: destinationURL)
             return
         }
 
         let statusDesc: String = {
+            if !activeOverlays.isEmpty { return "멀티 비디오 V2 합성(B-Roll·PiP·분할) 및 인코딩 중…" }
             if hasVisibleCues && needsLoudnorm { return "리얼 코덱 자막 번인 · -16 LUFS 정규화 중…" }
             if hasVisibleCues { return "리얼 코덱 자막 번인 · VideoToolbox 인코딩 중…" }
             if needsLoudnorm && vfFilters.isEmpty { return "대사 음량 -16 LUFS 정규화 적용 중…" }
@@ -1000,6 +1013,92 @@ actor VideoEditExporter {
             "-y", "-v", "error",
             "-i", mergedURL.path
         ]
+
+        if !activeOverlays.isEmpty {
+            // V2 오버레이 파일들을 추가 입력으로 연결하고 filter_complex로 합성합니다.
+            for ov in activeOverlays {
+                if ov.isImage {
+                    finalArgs += ["-loop", "1", "-i", ov.sourcePath]
+                } else {
+                    finalArgs += ["-i", ov.sourcePath]
+                }
+            }
+
+            // 기준 출력 해상도 측정
+            var outW = 1920
+            var outH = 1080
+            if let inspected = await VideoCompatibilityInspector.shared.inspect(url: mergedURL),
+               inspected.info.width > 0, inspected.info.height > 0 {
+                let cropGeom = EditTimelineEngine.cropGeometry(
+                    sourceWidth: Double(inspected.info.width),
+                    sourceHeight: Double(inspected.info.height),
+                    aspectPreset: project.aspectPreset,
+                    focusX: project.cropFocusX,
+                    resolutionPreset: project.resolutionPreset
+                )
+                outW = cropGeom.outputWidth
+                outH = cropGeom.outputHeight
+            }
+
+            var complexParts: [String] = []
+            // 1) 베이스 영상 크롭·해상도·색감(자막 번인은 오버레이 합성 후 최상단에 적용)
+            var basePreFilters: [String] = []
+            if let targetRatio = project.aspectPreset.targetAspectRatio {
+                let ratioStr = String(format: "%.6f", targetRatio)
+                let focus = min(1, max(0, project.cropFocusX))
+                basePreFilters.append(String(format: "crop='if(gt(iw/ih,%@),ih*%@,iw)':'if(gt(iw/ih,%@),ih,iw/%@)':'(iw-out_w)*%.4f':'(ih-out_h)/2'", ratioStr, ratioStr, ratioStr, ratioStr, focus))
+            }
+            basePreFilters.append("scale=\(outW):\(outH):force_original_aspect_ratio=decrease,pad=\(outW):\(outH):(ow-iw)/2:(oh-ih)/2")
+            if project.colorEffect.isEnabled && !project.colorEffect.isIdentity {
+                basePreFilters.append(String(
+                    format: "eq=brightness=%.3f:contrast=%.3f:saturation=%.3f",
+                    project.colorEffect.brightness,
+                    project.colorEffect.contrast,
+                    project.colorEffect.saturation
+                ))
+            }
+            complexParts.append("[0:v]\(basePreFilters.joined(separator: ","))[vbase]")
+
+            // 2) V2 오버레이(B-Roll · PiP · 분할 화면) 레이어 합성
+            let overlayGraph = MultiVideoEngine.buildOverlayFilterGraph(
+                baseLabel: "vbase",
+                overlays: activeOverlays,
+                inputIndexStart: 1,
+                outputWidth: outW,
+                outputHeight: outH
+            )
+            complexParts.append(contentsOf: overlayGraph.filters)
+            var finalVideoLabel = overlayGraph.outputLabel
+
+            // 3) 하드섭 자막은 V2 오버레이보다 위에 번인
+            if hasVisibleCues {
+                let assURL = workDir.appending(path: "subtitles_overlay.ass")
+                let assContent = ASSSubtitleExporter.ass(tracks: project.subtitleTracks)
+                try assContent.write(to: assURL, atomically: true, encoding: .utf8)
+                let escapedPath = assURL.path
+                    .replacingOccurrences(of: "\\", with: "\\\\")
+                    .replacingOccurrences(of: ":", with: "\\:")
+                    .replacingOccurrences(of: "'", with: "\\'")
+                complexParts.append("[\(finalVideoLabel)]ass='\(escapedPath)'[vsub]")
+                finalVideoLabel = "vsub"
+            }
+
+            finalArgs += ["-filter_complex", complexParts.joined(separator: ";")]
+            finalArgs += ["-map", "[\(finalVideoLabel)]", "-map", "0:a?"]
+            finalArgs += ["-c:v", videoCodec, "-q:v", "80"]
+            if useHEVC {
+                finalArgs += ["-tag:v", "hvc1"]
+            }
+            if needsLoudnorm {
+                finalArgs += ["-af", "loudnorm=I=-16:TP=-1.5:LRA=11", "-c:a", "aac_at", "-b:a", "256k"]
+            } else {
+                finalArgs += ["-c:a", "copy"]
+            }
+            finalArgs += ["-shortest", "-movflags", "+faststart", destinationURL.path]
+            try await runFFmpeg(executable: ffmpeg, arguments: finalArgs)
+            return
+        }
+
         if vfFilters.isEmpty {
             finalArgs += ["-c:v", "copy"]
         } else {

@@ -54,6 +54,37 @@ final class VideoEditorModel {
     var privacyStatusMessage = ""
     @ObservationIgnored private var privacyTask: Task<Void, Never>?
 
+    // MARK: - 멀티 영상 편집 상태 (Phase A: 미디어 빈·프록시 / Phase B: V2 오버레이 / Phase C: 멀티캠 / Phase D: AI 스토리 조립)
+    var selectedOverlayID: UUID?
+    var selectedMediaBinAssetID: UUID?
+    private(set) var mediaBinThumbnails: [UUID: NSImage] = [:]
+    var proxyProgressByAssetID: [UUID: Double] = [:]
+    var isIndexingMediaBin = false
+    var mediaBinStatusMessage = ""
+
+    /// Phase B: 실시간 프리뷰용 V2 오버레이 플레이어 및 이미지 캐시.
+    var overlayPlayers: [UUID: AVPlayer] = [:]
+    @ObservationIgnored var overlayImageCache: [String: NSImage] = [:]
+    @ObservationIgnored var lastOverlaySyncTime: TimeInterval = -999
+
+    /// Phase C: 멀티캠 모니터 모드 및 4대 앵글 동기화 플레이어.
+    var isMulticamMode = false
+    var multicamPlayers: [AVPlayer] = []
+    var isSyncingMulticam = false
+    var multicamSyncProgress: Double = 0
+    var multicamStatusMessage = ""
+    @ObservationIgnored var multicamSyncTask: Task<Void, Never>?
+    @ObservationIgnored var proxyBatchTask: Task<Void, Never>?
+    @ObservationIgnored var binIndexTask: Task<Void, Never>?
+
+    /// Phase D: LLM 멀티클립 자동 조립 & B-Roll 매칭 상태.
+    var multiClipPromptText: String = ""
+    var multiClipTargetSeconds: TimeInterval = 60
+    var isRunningMultiClipAssembly = false
+    var pendingMultiClipPlan: MultiClipAssemblyPlan?
+    var multiClipErrorMessage: String?
+    @ObservationIgnored var multiClipTask: Task<Void, Never>?
+
     // 인라인 AI 자막 번역 상태
     var isTranslatingCue = false
     var pendingAppleCueTranslation: PendingAppleCueTranslation?
@@ -358,16 +389,19 @@ final class VideoEditorModel {
         if isUsingMPVEngine {
             mpvEngine?.play()
             isPlaying = true
+            syncSecondaryPlayers(playing: true, at: currentTime, forceSeek: true)
             return
         }
         player.play()
         isPlaying = true
+        syncSecondaryPlayers(playing: true, at: currentTime, forceSeek: true)
     }
 
     func pause() {
         player.pause()
         mpvEngine?.pause()
         isPlaying = false
+        syncSecondaryPlayers(playing: false, at: currentTime, forceSeek: false)
     }
 
     func seek(to time: TimeInterval, exact: Bool = true) {
@@ -375,6 +409,7 @@ final class VideoEditorModel {
         currentTime = clamped
         if isUsingMPVEngine {
             positionMPV(atTimelineTime: clamped, autoPlay: isPlaying, exactSeek: exact, updatePlayState: false)
+            syncSecondaryPlayers(playing: isPlaying, at: clamped, forceSeek: true)
             return
         }
         let tol = exact ? CMTime.zero : CMTime(seconds: 0.12, preferredTimescale: 600)
@@ -383,6 +418,7 @@ final class VideoEditorModel {
             toleranceBefore: tol,
             toleranceAfter: tol
         )
+        syncSecondaryPlayers(playing: isPlaying, at: clamped, forceSeek: true)
     }
 
     /// 편집 프리뷰에서 libmpv 리얼 코덱 엔진을 수동으로 켜거나 끕니다.
@@ -1400,6 +1436,7 @@ final class VideoEditorModel {
 
     private func needsPreviewRebuild(from old: VideoEditProject, to new: VideoEditProject) -> Bool {
         old.clips != new.clips
+            || old.useProxiesForPreview != new.useProxiesForPreview
             || old.bgmTrack != new.bgmTrack
             || old.dubbingTrack != new.dubbingTrack
             || old.privacyBlur != new.privacyBlur
@@ -1480,7 +1517,7 @@ final class VideoEditorModel {
 
     // MARK: - 내부 구현
 
-    private func mutateProject(
+    func mutateProject(
         rebuildComposition: Bool = false,
         _ block: (inout VideoEditProject) -> Void
     ) {
@@ -1490,7 +1527,7 @@ final class VideoEditorModel {
         commitProject(copy, rebuildComposition: rebuildComposition)
     }
 
-    private func commitProject(
+    func commitProject(
         _ next: VideoEditProject,
         rebuildComposition: Bool,
         targetTime: TimeInterval? = nil
@@ -1552,10 +1589,10 @@ final class VideoEditorModel {
                 return
             }
 
-            // 2) 네이티브 AVMutableComposition 프리뷰
+            // 2) 네이티브 AVMutableComposition 프리뷰 (프록시 모드 활성화 시 720p 경량 프록시 우선 사용)
             self.deactivateMPVPreview()
             do {
-                let built = try await VideoEditCompositionBuilder.build(project: snapshotProject)
+                let built = try await VideoEditCompositionBuilder.build(project: snapshotProject, useProxies: true)
                 guard !Task.isCancelled else { return }
                 let item = AVPlayerItem(asset: built.composition)
                 item.audioMix = built.audioMix
@@ -1672,6 +1709,7 @@ final class VideoEditorModel {
                 let mapped = min(self.duration, max(0, placement.timelineStart + offset))
                 if abs(self.currentTime - mapped) > 0.01 {
                     self.currentTime = mapped
+                    self.syncSecondaryPlayers(playing: playing, at: mapped, forceSeek: false)
                 }
             }
             if self.isPlaying != playing {
@@ -1761,6 +1799,7 @@ final class VideoEditorModel {
                     let clamped = max(0, sec)
                     if abs(self.currentTime - clamped) > 0.005 {
                         self.currentTime = clamped
+                        self.syncSecondaryPlayers(playing: self.player.timeControlStatus == .playing, at: clamped, forceSeek: false)
                     }
                 }
                 let running = self.player.timeControlStatus == .playing
