@@ -151,10 +151,8 @@ actor EditorProxyManager {
                     let data = handle.availableData
                     guard !data.isEmpty else { return }
                     for line in lineBox.ingest(data) {
-                        if let parsed = VideoFormatProgressParser.parse(line: line, totalDuration: totalDuration) {
-                            if let frac = parsed.fraction {
-                                onProgress?(min(0.99, max(0, frac)))
-                            }
+                        if let parsed = VideoFormatProgressParser.parse(lines: line, totalDuration: totalDuration) {
+                            onProgress?(min(0.99, max(0, parsed.fraction)))
                         }
                     }
                 }
@@ -244,10 +242,10 @@ enum MediaBinIndexerService {
                 width = inspected.info.width
                 height = inspected.info.height
             }
-            if !inspected.info.videoCodec.isEmpty {
-                codecName = inspected.info.videoCodec
-                if !inspected.info.videoCodecTag.isEmpty {
-                    codecName += " (\(inspected.info.videoCodecTag))"
+            if !inspected.info.codecName.isEmpty {
+                codecName = inspected.info.codecName
+                if !inspected.info.codecTagString.isEmpty {
+                    codecName += " (\(inspected.info.codecTagString))"
                 }
             }
         }

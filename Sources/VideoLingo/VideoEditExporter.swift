@@ -758,7 +758,8 @@ actor VideoEditExporter {
     ) async throws {
         // V2 오버레이(B-Roll·PiP·분할 화면) 또는 hev1·MKV·WebM·AV1 소스가 포함된 경우 FFmpeg 리얼 코덱/멀티트랙 파이프라인으로 자동 전환합니다.
         let hasActiveOverlays = project.overlayClips.contains { FileManager.default.fileExists(atPath: $0.sourcePath) }
-        if (hasActiveOverlays || (await clipsRequireFFmpegExport(project.clips))),
+        let needsFFmpeg = hasActiveOverlays ? true : (await clipsRequireFFmpegExport(project.clips))
+        if needsFFmpeg,
            FFmpegToolLocator.executable(named: "ffmpeg") != nil {
             try await exportWithFFmpegRealCodec(
                 project: project,

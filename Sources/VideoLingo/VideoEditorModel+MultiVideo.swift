@@ -170,8 +170,8 @@ extension VideoEditorModel {
             let placements = EditTimelineEngine.clipPlacements(in: proj.clips)
             if let hit = placements.first(where: { currentTime > $0.timelineStart + 0.15 && currentTime < $0.timelineEnd - 0.15 }) {
                 // 현재 클립을 플레이헤드에서 분할하고 가운데에 삽입
-                let splitRes = EditTimelineEngine.splitClip(in: proj.clips, atTimelineTime: currentTime)
-                proj.clips = splitRes.clips
+                let splitRes = EditTimelineEngine.splitClip(in: proj, at: currentTime)
+                proj = splitRes.project
                 let insertIdx = min(proj.clips.count, hit.clipIndex + 1)
                 proj.clips.insert(newClip, at: insertIdx)
             } else {
