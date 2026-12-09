@@ -345,13 +345,16 @@ public struct EditableSubtitleCue: Codable, Sendable, Equatable, Identifiable, H
     public var endTime: TimeInterval
     public var text: String
     public var speaker: String?
+    /// 숏폼 다이내믹 자막에서 강조(볼드·하이라이트 컬러)할 핵심 키워드 목록입니다.
+    public var highlightedKeywords: [String]
 
     public init(
         id: UUID = UUID(),
         startTime: TimeInterval,
         endTime: TimeInterval,
         text: String,
-        speaker: String? = nil
+        speaker: String? = nil,
+        highlightedKeywords: [String] = []
     ) {
         let safeStart = max(0, startTime.isFinite ? startTime : 0)
         let safeEnd = max(safeStart + 0.1, endTime.isFinite ? endTime : safeStart + 2.0)
@@ -360,6 +363,23 @@ public struct EditableSubtitleCue: Codable, Sendable, Equatable, Identifiable, H
         self.endTime = safeEnd
         self.text = text
         self.speaker = speaker
+        self.highlightedKeywords = highlightedKeywords
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, startTime, endTime, text, speaker, highlightedKeywords
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        let rawStart = try c.decodeIfPresent(TimeInterval.self, forKey: .startTime) ?? 0
+        let rawEnd = try c.decodeIfPresent(TimeInterval.self, forKey: .endTime) ?? (rawStart + 2.0)
+        startTime = max(0, rawStart.isFinite ? rawStart : 0)
+        endTime = max(startTime + 0.1, rawEnd.isFinite ? rawEnd : startTime + 2.0)
+        text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
+        speaker = try c.decodeIfPresent(String.self, forKey: .speaker)
+        highlightedKeywords = try c.decodeIfPresent([String].self, forKey: .highlightedKeywords) ?? []
     }
 
     public var duration: TimeInterval {
@@ -488,17 +508,34 @@ public struct VideoEditExportOptions: Codable, Sendable, Equatable {
     public var codec: VideoEditCodec
     public var subtitleFileFormat: VideoEditSubtitleFileFormat
     public var alsoSaveSRTSidecar: Bool
+    /// 방송·유튜브 표준(-16 LUFS, True Peak -1.5 dBTP) 대사 라우드니스 자동 정규화 여부입니다.
+    public var normalizeLoudness: Bool
 
     public init(
         mode: VideoEditExportMode = .burnInMP4,
         codec: VideoEditCodec = .h264,
         subtitleFileFormat: VideoEditSubtitleFileFormat = .srt,
-        alsoSaveSRTSidecar: Bool = true
+        alsoSaveSRTSidecar: Bool = true,
+        normalizeLoudness: Bool = false
     ) {
         self.mode = mode
         self.codec = codec
         self.subtitleFileFormat = subtitleFileFormat
         self.alsoSaveSRTSidecar = alsoSaveSRTSidecar
+        self.normalizeLoudness = normalizeLoudness
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case mode, codec, subtitleFileFormat, alsoSaveSRTSidecar, normalizeLoudness
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        mode = try c.decodeIfPresent(VideoEditExportMode.self, forKey: .mode) ?? .burnInMP4
+        codec = try c.decodeIfPresent(VideoEditCodec.self, forKey: .codec) ?? .h264
+        subtitleFileFormat = try c.decodeIfPresent(VideoEditSubtitleFileFormat.self, forKey: .subtitleFileFormat) ?? .srt
+        alsoSaveSRTSidecar = try c.decodeIfPresent(Bool.self, forKey: .alsoSaveSRTSidecar) ?? true
+        normalizeLoudness = try c.decodeIfPresent(Bool.self, forKey: .normalizeLoudness) ?? false
     }
 }
 

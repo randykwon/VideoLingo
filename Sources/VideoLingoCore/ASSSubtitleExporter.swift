@@ -79,13 +79,14 @@ public enum ASSSubtitleExporter {
             for cue in track.cues {
                 let escaped = escapeASSText(cue.text)
                 guard !escaped.isEmpty else { continue }
+                let styledText = applyKeywordHighlights(to: escaped, keywords: cue.highlightedKeywords)
                 events.append(EventRow(
                     layer: layerIndex,
                     start: cue.startTime,
                     end: cue.endTime,
                     styleName: styleName,
                     speaker: (cue.speaker ?? "").replacingOccurrences(of: ",", with: " "),
-                    text: escaped
+                    text: styledText
                 ))
             }
         }
@@ -127,6 +128,34 @@ public enum ASSSubtitleExporter {
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
             .replacingOccurrences(of: "\n", with: "\\N")
+    }
+
+    /// 숏폼 다이내믹 자막용 키워드 강조 ASS 오버라이드 태그를 적용합니다.
+    public static func applyKeywordHighlights(
+        to escapedText: String,
+        keywords: [String],
+        accentHex: String = "#FFD60A"
+    ) -> String {
+        let cleanedKeywords = keywords
+            .map { escapeASSText($0) }
+            .filter { $0.count >= 2 }
+            .sorted { $0.count > $1.count }
+        guard !cleanedKeywords.isEmpty else { return escapedText }
+
+        let rgb = SubtitleRenderStyle.parseHexRGB(accentHex)
+        let colorTag = String(format: "&H00%02X%02X%02X&", rgb.b, rgb.g, rgb.r)
+        var result = escapedText
+        var applied = Set<String>()
+
+        for kw in cleanedKeywords {
+            let key = kw.lowercased()
+            guard applied.insert(key).inserted else { continue }
+            guard let range = result.range(of: kw, options: [.caseInsensitive]) else { continue }
+            let matched = String(result[range])
+            let replacement = "{\\b1\\c\(colorTag)\\fscx108\\fscy108}\(matched){\\r}"
+            result.replaceSubrange(range, with: replacement)
+        }
+        return result
     }
 
     private static func visibleSortedCues(from tracks: [EditableSubtitleTrack]) -> [EditableSubtitleCue] {
