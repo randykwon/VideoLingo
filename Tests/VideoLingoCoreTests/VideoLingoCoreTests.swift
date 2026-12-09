@@ -1810,3 +1810,92 @@ import Testing
     #expect(endSnap?.isFinished == true)
     #expect(endSnap?.fraction == 1.0)
 }
+
+@Test func assExporterAppliesKeywordHighlightsAndVisualSearchRanksMatches() {
+    let cue = EditableSubtitleCue(
+        startTime: 2.0,
+        endTime: 5.0,
+        text: "오늘 핵심 기능은 자동 편집입니다",
+        highlightedKeywords: ["핵심 기능", "자동 편집"]
+    )
+    let track = EditableSubtitleTrack(name: "KO", language: "ko", isVisible: true, cues: [cue])
+    let ass = ASSSubtitleExporter.ass(tracks: [track])
+    #expect(ass.contains("{\\b1\\c&H000AD6FF&\\fscx108\\fscy108}핵심 기능{\\r}"))
+    #expect(ass.contains("{\\b1\\c&H000AD6FF&\\fscx108\\fscy108}자동 편집{\\r}"))
+
+    let scenes = [
+        VisualSceneIndexEntry(time: 5.0, description: "실내 · 화자 1명", tags: ["indoor", "person"]),
+        VisualSceneIndexEntry(time: 15.0, description: "야외 · 자연 · 하늘", tags: ["outdoor", "nature", "sky"]),
+        VisualSceneIndexEntry(time: 25.0, description: "실내 · 컴퓨터/화면 · 텍스트", tags: ["indoor", "computer", "screen"])
+    ]
+    let computerMatches = AIEditVisualSearch.search("실내 컴퓨터", in: scenes)
+    #expect(computerMatches.first?.time == 25.0)
+    let outdoorMatches = AIEditVisualSearch.search("야외", in: scenes)
+    #expect(outdoorMatches.count == 1)
+    #expect(outdoorMatches[0].time == 15.0)
+}
+
+@Test func aiAudioAdvisorRecommendsLoudnormAndExecutorAppliesKeywordsAndAudio() throws {
+    let cue = EditableSubtitleCue(startTime: 0.0, endTime: 24.0, text: "매우 빽빽한 대사 구간 핵심 포인트 설명")
+    let track = EditableSubtitleTrack(name: "KO", language: "ko", isVisible: true, cues: [cue])
+    let bgm = AudioBGMTrack(sourcePath: "/tmp/bgm.mp3", sourceDuration: 60.0, volume: 0.5, duckDuringSubtitles: false, duckingFactor: 0.5)
+    let clip = VideoClipSegment(sourcePath: "/tmp/talk.mp4", sourceDuration: 30.0)
+    let project = VideoEditProject(title: "Talk", clips: [clip], subtitleTracks: [track], bgmTrack: bgm)
+
+    // 대사 밀도 80% -> BGM 22%, 덕킹 28%, -16 LUFS 정규화 권장
+    let masteringPlan = AIEditAudioAdvisor.buildMasteringPlan(project: project, signals: nil)
+    let appliedAudio = AIEditPlanExecutor.apply(masteringPlan, to: project)
+    #expect(appliedAudio.appliedCount == 1)
+    #expect(appliedAudio.project.exportOptions.normalizeLoudness == true)
+    #expect(appliedAudio.project.bgmTrack?.duckDuringSubtitles == true)
+    #expect(abs((appliedAudio.project.bgmTrack?.volume ?? 0) - 0.22) < 0.01)
+    #expect(abs((appliedAudio.project.bgmTrack?.duckingFactor ?? 0) - 0.28) < 0.01)
+
+    // LLM JSON highlightKeywords + configureAudio 파싱 & 실행 검증
+    let rawJSON = """
+    {
+      "summary": "키워드 강조 및 오디오 마스터링",
+      "operations": [
+        { "type": "highlightKeywords", "cueIndex": 1, "keywords": ["핵심 포인트"], "reason": "시선 집중" },
+        { "type": "configureAudio", "normalizeLoudness": true, "ducking": true, "volume": 0.24, "duckingFactor": 0.30, "reason": "음량 보정" }
+      ]
+    }
+    """
+    let parsed = try AIEditPlanParser.parse(rawOutput: rawJSON, project: project)
+    let executed = AIEditPlanExecutor.apply(parsed, to: project)
+    #expect(executed.appliedCount == 2)
+    #expect(executed.project.subtitleTracks[0].cues[0].highlightedKeywords == ["핵심 포인트"])
+    #expect(executed.project.exportOptions.normalizeLoudness == true)
+}
+
+@Test func aiEditStyleProfilePromptInjectionAndLegacyCueDecodingStayBackwardsCompatible() throws {
+    // 기존 버전 JSON(highlightedKeywords·normalizeLoudness 필드 없음) 역직렬화 호환성 확인
+    let legacyCueJSON = #"{"startTime":1.0,"endTime":3.5,"text":"구버전 자막"}"#
+    let decodedCue = try JSONDecoder().decode(EditableSubtitleCue.self, from: Data(legacyCueJSON.utf8))
+    #expect(decodedCue.text == "구버전 자막")
+    #expect(decodedCue.highlightedKeywords.isEmpty)
+
+    let legacyExportJSON = #"{"mode":"burnInMP4","codec":"h264","subtitleFileFormat":"srt","alsoSaveSRTSidecar":true}"#
+    let decodedExport = try JSONDecoder().decode(VideoEditExportOptions.self, from: Data(legacyExportJSON.utf8))
+    #expect(decodedExport.normalizeLoudness == false)
+
+    // 스타일 프로필 + 비주얼 장면 인덱스가 프롬프트에 정상 주입되는지 확인
+    let clip = VideoClipSegment(sourcePath: "/tmp/v.mp4", sourceDuration: 90.0)
+    let project = VideoEditProject(title: "StyleTest", clips: [clip])
+    let profile = VideoEditSignalProfile(
+        sourcePath: "/tmp/v.mp4",
+        duration: 90.0,
+        visualScenes: [VisualSceneIndexEntry(time: 12.0, description: "야외 · 산책", tags: ["outdoor"])]
+    )
+    let style = AIEditStyleProfile.builtInProfiles[1] // 빠른 템포 쇼츠
+    let prompt = AIEditPromptBuilder.buildPrompt(
+        project: project,
+        signals: profile,
+        recipe: .shortFormHighlights,
+        userInstruction: "야외 장면 위주로 뽑아줘",
+        styleProfile: style
+    )
+    #expect(prompt.user.contains("EDITING STYLE PROFILE: 빠른 템포 쇼츠"))
+    #expect(prompt.user.contains("VISUAL SCENE INDEX"))
+    #expect(prompt.user.contains("야외 · 산책"))
+}

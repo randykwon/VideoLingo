@@ -669,9 +669,8 @@ private struct EditorSubtitlePreviewOverlay: View {
                         let yPos = min(geo.size.height - 20, max(20, geo.size.height * CGFloat(style.positionY) - yOffset))
                         let isDraggingThis = draggingTrackID == entry.track.id
 
-                        Text(entry.cue.text)
+                        highlightedPreviewText(entry.cue.text, keywords: entry.cue.highlightedKeywords, baseColor: fgColor)
                             .font(font)
-                            .foregroundStyle(fgColor)
                             .multilineTextAlignment(.center)
                             .shadow(color: .black.opacity(0.85), radius: max(1.5, CGFloat(style.outlineWidth)))
                             .padding(.horizontal, max(10, fontSize * 0.55))
@@ -713,6 +712,19 @@ private struct EditorSubtitlePreviewOverlay: View {
                 }
             }
         }
+    }
+
+    private func highlightedPreviewText(_ raw: String, keywords: [String], baseColor: Color) -> Text {
+        var attributed = AttributedString(raw)
+        attributed.foregroundColor = baseColor
+        let highlightColor = Color(.sRGB, red: 1.0, green: 0.84, blue: 0.04)
+        for kw in keywords where kw.count >= 2 {
+            if let range = attributed.range(of: kw, options: [.caseInsensitive]) {
+                attributed[range].foregroundColor = highlightColor
+                attributed[range].inlinePresentationIntent = .stronglyEmphasized
+            }
+        }
+        return Text(attributed)
     }
 }
 
@@ -1493,6 +1505,9 @@ private struct EditorInspectorPane: View {
                     .controlSize(.small)
                 }
                 Toggle("SRT 자막 파일 함께 저장", isOn: $editor.project.exportOptions.alsoSaveSRTSidecar)
+                Toggle("대사 음량 자동 정규화 (-16 LUFS)", isOn: $editor.project.exportOptions.normalizeLoudness)
+                    .font(.caption)
+                    .help("방송·유튜브 표준(-16 LUFS, True Peak -1.5 dBTP)으로 대사 음량을 일정하게 맞춥니다")
                     .controlSize(.small)
             }
 
@@ -2100,6 +2115,7 @@ private struct EditorPlayheadOverlay: View {
 private struct AIEditAssistantSidebarView: View {
     @Environment(AppModel.self) private var model
     @State private var showLLMSettings = false
+    @State private var showStyleManager = false
     @State private var showSilenceOptions = false
 
     private var editor: VideoEditorModel { model.editor }
@@ -2109,6 +2125,7 @@ private struct AIEditAssistantSidebarView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 headerSection
+                styleProfileSection
                 promptComposerSection
 
                 if editor.isRunningAIEdit {
@@ -2126,11 +2143,45 @@ private struct AIEditAssistantSidebarView: View {
                 Divider()
                 recipesSection
                 Divider()
+                visualSceneSearchSection
+                Divider()
+                savedVariantsSection
+                Divider()
                 autoFramingQuickSection
             }
             .padding(12)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private var styleProfileSection: some View {
+        @Bindable var editor = model.editor
+        return HStack(spacing: 6) {
+            Image(systemName: "slider.horizontal.2.rectangle.and.arrow.trianglehead.2.clockwise.rotate.90")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Picker("편집 스타일", selection: $editor.selectedStyleProfileID) {
+                ForEach(editor.allStyleProfiles) { profile in
+                    Text(profile.name).tag(profile.id)
+                }
+            }
+            .labelsHidden()
+            .controlSize(.small)
+            .help("선택한 스타일 가이드가 AI 편집 지시에 자동 반영됩니다")
+
+            Button {
+                showStyleManager.toggle()
+            } label: {
+                Image(systemName: "plus.circle")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help("커스텀 편집 스타일 프로필 추가·관리")
+            .popover(isPresented: $showStyleManager, arrowEdge: .trailing) {
+                AIEditStyleManagerPopover()
+                    .environment(model)
+            }
+        }
     }
 
     private var headerSection: some View {
@@ -2314,6 +2365,19 @@ private struct AIEditAssistantSidebarView: View {
                             .help("가장 강한 2~4초 구간을 영상 맨 앞에 티저로 선배치합니다")
                     }
 
+                    if plan.highlights.count >= 2 {
+                        Button {
+                            editor.batchExportHighlights(plan.highlights, aspectPreset: .shortForm9x16)
+                        } label: {
+                            Label("후보 \(plan.highlights.count)개 9:16 숏폼 일괄 내보내기…", systemImage: "square.and.arrow.up.on.square")
+                                .font(.caption2.weight(.medium))
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .disabled(editor.isExporting || editor.isRunningAIEdit)
+                    }
+
                     ForEach(plan.highlights) { candidate in
                         highlightCandidateCard(candidate)
                     }
@@ -2428,6 +2492,16 @@ private struct AIEditAssistantSidebarView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.mini)
                 .disabled(editor.isRunningAIEdit)
+
+                Button {
+                    editor.saveHighlightAsVariant(candidate, aspectPreset: .shortForm9x16)
+                } label: {
+                    Image(systemName: "bookmark.fill")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .disabled(editor.isRunningAIEdit)
+                .help("메인 타임라인을 유지한 채 별도 숏폼 변형 프로젝트로 저장")
             }
         }
         .padding(8)
@@ -2495,11 +2569,13 @@ private struct AIEditAssistantSidebarView: View {
             return "\(VideoEditorModel.formatTimestamp(s))–\(VideoEditorModel.formatTimestamp(e))"
         case .refineSubtitle(_, _, let newText):
             return "→ \(newText.prefix(18))"
+        case .highlightKeywords(_, let kws):
+            return kws.joined(separator: ", ")
         case .splitLongSubtitles(let maxChars):
             return "\(maxChars)자 기준"
         case .setAspectAndCrop(_, let focusX):
             return focusX.map { String(format: "중심 %.0f%%", $0 * 100) }
-        case .setColorEffect, .configureBGM:
+        case .setColorEffect, .configureBGM, .configureAudio:
             return nil
         }
     }
@@ -2603,6 +2679,138 @@ private struct AIEditAssistantSidebarView: View {
         }
     }
 
+    // MARK: - Phase 3: 시맨틱 비주얼 장면 검색 (Premiere Media Intelligence 스타일)
+
+    private var visualSceneSearchSection: some View {
+        @Bindable var editor = model.editor
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("시맨틱 장면 검색 (Vision)", systemImage: "eye.circle")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button(editor.visualScenes.isEmpty ? "장면 인덱싱" : "다시 분석") {
+                    editor.runVisualSceneIndexing()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .disabled(editor.isRunningAIEdit || editor.project.clips.isEmpty)
+                .help("Apple Vision으로 키프레임 장면을 로컬 분류해 자연어 검색·AI 편집에 반영합니다")
+            }
+
+            if !editor.visualScenes.isEmpty {
+                TextField("장면 검색 (예: 인물, 야외, 화면, 음식…)", text: $editor.visualSceneSearchQuery)
+                    .textFieldStyle(.roundedBorder)
+                    .controlSize(.small)
+
+                let matched = editor.filteredVisualScenes
+                if matched.isEmpty {
+                    Text("일치하는 장면이 없습니다.")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                } else {
+                    VStack(spacing: 4) {
+                        ForEach(matched.prefix(8)) { scene in
+                            Button {
+                                editor.previewTimeRange(start: scene.time)
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Text(VideoEditorModel.formatTimestamp(scene.time))
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(Color.accentColor)
+                                    Text(scene.description)
+                                        .font(.caption2)
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    Spacer(minLength: 4)
+                                    Image(systemName: "play.fill")
+                                        .font(.caption2)
+                                        .foregroundStyle(.tertiary)
+                                }
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 4)
+                                .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 6))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            } else {
+                Text("장면을 인덱싱하면 '야외 장면만 남겨줘', '화면 공유 구간 2배속' 같은 시각 기반 AI 편집이 가능합니다.")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    // MARK: - Phase 2: 숏폼 / 편집 변형 프로젝트 관리
+
+    private var savedVariantsSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("편집 변형 (\(editor.savedVariants.count))", systemImage: "square.stack.3d.up")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("현재 저장") {
+                    editor.saveCurrentAsVariant()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .disabled(editor.project.clips.isEmpty)
+                .help("현재 타임라인을 별도 변형 프로젝트로 스냅샷 저장합니다")
+            }
+
+            if editor.savedVariants.isEmpty {
+                Text("하이라이트나 요약본을 별도 변형으로 저장해 두고 메인 타임라인과 자유롭게 전환할 수 있습니다.")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                VStack(spacing: 5) {
+                    ForEach(editor.savedVariants) { variant in
+                        HStack(spacing: 6) {
+                            VStack(alignment: .leading, spacing: 1) {
+                                HStack(spacing: 4) {
+                                    Text(variant.name)
+                                        .font(.caption2.weight(.semibold))
+                                        .lineLimit(1)
+                                    if let score = variant.hookScore {
+                                        Text("\(score)점")
+                                            .font(.caption2.monospacedDigit())
+                                            .foregroundStyle(.green)
+                                    }
+                                }
+                                Text("\(VideoEditorModel.formatTimestamp(variant.project.totalDuration)) · \(variant.project.aspectPreset.title)")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 4)
+                            Button("불러오기") {
+                                editor.loadVariant(variant)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                            Button {
+                                editor.deleteVariant(id: variant.id)
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.borderless)
+                            .help("변형 삭제")
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 5)
+                        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 6))
+                    }
+                }
+            }
+        }
+    }
+
     private var autoFramingQuickSection: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("스마트 숏폼 도구")
@@ -2655,8 +2863,135 @@ private struct AIEditLLMSettingsPopover: View {
                 }
                 .formStyle(.grouped)
             }
+
+            Divider()
+
+            // Phase 4: 외부 AI 에이전트(MCP / REST) 타임라인 연동
+            let apiServer = EmbeddedAPIServer.shared
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Label("외부 에이전트 MCP · REST API", systemImage: "network")
+                        .font(.subheadline.weight(.semibold))
+                    Spacer()
+                    Toggle("", isOn: Binding(
+                        get: { apiServer.isEnabled },
+                        set: { enabled in
+                            apiServer.isEnabled = enabled
+                            Task { await apiServer.apply() }
+                        }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                }
+                Text(apiServer.state == .running
+                     ? "실행 중: http://127.0.0.1:\(apiServer.port)/mcp"
+                     : "켜면 Claude·Antigravity 등 외부 에이전트가 로컬 MCP/REST로 타임라인을 직접 편집할 수 있습니다.")
+                    .font(.caption2)
+                    .foregroundStyle(apiServer.state == .running ? .green : .secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Button("MCP 연결 설정 JSON 복사", systemImage: "doc.on.doc") {
+                    let config = """
+                    {
+                      "mcpServers": {
+                        "vautolang-editor": {
+                          "url": "http://127.0.0.1:\(apiServer.port)/mcp"
+                        }
+                      }
+                    }
+                    """
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(config, forType: .string)
+                    editor.statusMessage = "MCP 연결 설정 JSON을 클립보드에 복사했습니다."
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
         }
         .padding(16)
-        .frame(width: 360)
+        .frame(width: 380)
+    }
+}
+
+private struct AIEditStyleManagerPopover: View {
+    @Environment(AppModel.self) private var model
+    @State private var name = ""
+    @State private var instructions = ""
+    @State private var aspect: VideoEditAspectPreset = .original
+    @State private var colorPreset = "original"
+    @State private var maxChars = 20
+    @State private var normalizeLoudness = true
+
+    private var editor: VideoEditorModel { model.editor }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("커스텀 편집 스타일 프로필")
+                .font(.headline)
+
+            Form {
+                Section("새 스타일 추가") {
+                    TextField("스타일 이름 (예: 테크 리뷰 쇼츠)", text: $name)
+                    TextField("AI 편집 지시문", text: $instructions, axis: .vertical)
+                        .lineLimit(2...4)
+                    Picker("기본 비율", selection: $aspect) {
+                        ForEach(VideoEditAspectPreset.allCases) { p in
+                            Text(p.title).tag(p)
+                        }
+                    }
+                    Picker("기본 색감", selection: $colorPreset) {
+                        Text("원본").tag("original")
+                        Text("선명 (Vivid)").tag("vivid")
+                        Text("따뜻함 (Warm)").tag("warm")
+                        Text("시네마 (Cinema)").tag("cinema")
+                        Text("흑백").tag("monochrome")
+                    }
+                    Stepper("자막 줄 길이: \(maxChars)자", value: $maxChars, in: 12...36, step: 2)
+                    Toggle("-16 LUFS 음량 정규화 선호", isOn: $normalizeLoudness)
+                }
+
+                if !editor.customStyleProfiles.isEmpty {
+                    Section("저장된 사용자 스타일") {
+                        ForEach(editor.customStyleProfiles) { profile in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(profile.name).font(.caption.weight(.semibold))
+                                    Text(profile.instructions).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                                }
+                                Spacer()
+                                Button(role: .destructive) {
+                                    editor.deleteCustomStyleProfile(id: profile.id)
+                                } label: {
+                                    Image(systemName: "trash")
+                                }
+                                .buttonStyle(.borderless)
+                            }
+                        }
+                    }
+                }
+            }
+            .formStyle(.grouped)
+
+            HStack {
+                Spacer()
+                Button("스타일 저장") {
+                    editor.addCustomStyleProfile(
+                        name: name,
+                        instructions: instructions,
+                        preferredAspect: aspect,
+                        preferredColorPreset: colorPreset,
+                        maxCharsPerLine: maxChars,
+                        normalizeLoudness: normalizeLoudness
+                    )
+                    name = ""
+                    instructions = ""
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(16)
+        .frame(width: 400, height: 460)
     }
 }
