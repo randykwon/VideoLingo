@@ -82,9 +82,12 @@ public struct VideoCompatibilityAssessment: Sendable, Equatable {
         guard !issues.isEmpty else { return "네이티브 재생 정상 (\(info.codecName.uppercased()))" }
         let labels = issues.map { issue -> String in
             switch issue {
-            case .brokenFrameOrder: "B-프레임 PTS 역전(\(info.backwardsPTSCount)/\(max(1, info.sampledFrames)))"
-            case .interlaced: "인터레이스(\(info.fieldOrder))"
-            case .unsupportedContainer: "컨테이너(.\(info.fileExtension))"
+            case .brokenFrameOrder:
+                return "B-프레임 PTS 역전(\(info.backwardsPTSCount)/\(max(1, info.sampledFrames)))"
+            case .interlaced:
+                return "인터레이스(\(info.fieldOrder))"
+            case .unsupportedContainer:
+                return "컨테이너(.\(info.fileExtension))"
             case .unsupportedCodec:
                 let tagSuffix = info.codecTagString.isEmpty ? "" : "/\(info.codecTagString)"
                 return "코덱(\(info.codecName)\(tagSuffix)/\(info.pixelFormat))"
