@@ -515,6 +515,13 @@ struct VideoEditorWorkspaceView: View {
                     .controlSize(.small)
                 }
             } else {
+                Button("포맷 변환…", systemImage: "arrow.triangle.2.circlepath") {
+                    model.isShowingFormatConverterSheet = true
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("영상을 MP4·MOV·MKV·WebM·GIF·오디오로 변환하거나 hev1→hvc1 무손실 리먹스")
+
                 Button("내보내기…", systemImage: "square.and.arrow.up") {
                     inspectorTab = .export
                     editor.exportWithSavePanel()
@@ -533,12 +540,50 @@ struct VideoEditorWorkspaceView: View {
         VStack(spacing: 0) {
             ZStack {
                 Color.black
-                PlayerVideoSurface(player: editor.player)
+                if editor.isUsingMPVEngine, let mpv = editor.mpvEngine {
+                    MPVPlayerSurface(engine: mpv)
+                } else {
+                    PlayerVideoSurface(player: editor.player)
+                }
                 EditorSubtitlePreviewOverlay(editor: editor)
                 if editor.isBuildingPreview {
                     ProgressView("프리뷰 준비 중…")
                         .padding(12)
                         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+                }
+            }
+            .overlay(alignment: .topTrailing) {
+                if editor.isUsingMPVEngine {
+                    Button {
+                        editor.setMPVEngineEnabled(false)
+                    } label: {
+                        Label("리얼 코덱 (mpv)", systemImage: "cpu.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.cyan)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(.regularMaterial, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help("편집 프리뷰에 libmpv 원본 화질 · VideoToolbox 하드웨어 디코딩이 자동 적용되었습니다 (클릭하여 기본 프리뷰로 전환)")
+                    .padding(10)
+                }
+            }
+            .contextMenu {
+                Button {
+                    editor.setMPVEngineEnabled(!editor.isUsingMPVEngine)
+                } label: {
+                    Label(
+                        !MPVLibrary.isAvailable
+                            ? "리얼 코덱 프리뷰 (mpv 필요: brew install mpv)"
+                            : (editor.isUsingMPVEngine ? "리얼 코덱 (mpv) 프리뷰 끄기" : "리얼 코덱 (mpv) 원본 화질 프리뷰 켜기"),
+                        systemImage: "cpu.fill"
+                    )
+                }
+                .disabled(editor.project.clips.isEmpty || !MPVLibrary.isAvailable)
+                Divider()
+                Button("영상 포맷 변환…", systemImage: "arrow.triangle.2.circlepath") {
+                    model.isShowingFormatConverterSheet = true
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)

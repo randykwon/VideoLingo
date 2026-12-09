@@ -1748,3 +1748,65 @@ import Testing
     #expect(hookCue != nil)
     #expect(abs((hookCue?.startTime ?? -1) - 0.0) < 0.05)
 }
+
+@Test func videoFormatCommandBuilderGeneratesValidArgumentsForRemuxTranscodeAudioAndGIF() {
+    // 1) Apple 무손실 리먹스: HEVC(hev1) -> MP4(hvc1) + faststart
+    let remuxArgs = VideoFormatCommandBuilder.buildArguments(
+        inputPath: "/tmp/in.mkv",
+        outputPath: "/tmp/out.mp4",
+        options: VideoFormatQuickPreset.appleLosslessRemux.options,
+        sourceVideoCodec: "hevc",
+        sourceAudioCodec: "aac"
+    )
+    #expect(remuxArgs.contains("-c:v"))
+    #expect(remuxArgs.contains("copy"))
+    #expect(remuxArgs.contains("-tag:v"))
+    #expect(remuxArgs.contains("hvc1"))
+    #expect(remuxArgs.contains("+faststart"))
+
+    // 2) WebM 변환 시 컨테이너 호환 코덱(VP9 + libopus) 자동 강제
+    var webmOpts = VideoFormatConversionOptions(container: .webm, codec: .h264VideoToolbox, quality: .balanced, resolution: .p720)
+    webmOpts.normalizeForContainer()
+    #expect(webmOpts.codec == .vp9)
+    let webmArgs = VideoFormatCommandBuilder.buildArguments(inputPath: "/tmp/in.mp4", outputPath: "/tmp/out.webm", options: webmOpts)
+    #expect(webmArgs.contains("libvpx-vp9"))
+    #expect(webmArgs.contains("libopus"))
+    #expect(webmArgs.contains("scale=-2:'min(ih,720)'"))
+
+    // 3) 오디오 추출(M4A)
+    let audioArgs = VideoFormatCommandBuilder.buildArguments(
+        inputPath: "/tmp/in.mp4",
+        outputPath: "/tmp/out.m4a",
+        options: VideoFormatQuickPreset.extractM4A.options
+    )
+    #expect(audioArgs.contains("-vn"))
+    #expect(audioArgs.contains("aac_at"))
+
+    // 4) GIF 팔레트 필터
+    let gifArgs = VideoFormatCommandBuilder.buildArguments(
+        inputPath: "/tmp/in.mp4",
+        outputPath: "/tmp/out.gif",
+        options: VideoFormatQuickPreset.animatedGIF.options
+    )
+    #expect(gifArgs.contains("-an"))
+    #expect(gifArgs.contains { $0.contains("palettegen") && $0.contains("paletteuse") })
+}
+
+@Test func videoFormatProgressParserExtractsProgressFractionSpeedAndCompletion() {
+    let chunk = """
+    frame=360
+    fps=120.0
+    out_time_us=15000000
+    speed=4.25x
+    progress=continue
+    """
+    let snap = VideoFormatProgressParser.parse(lines: chunk, totalDuration: 60.0)
+    #expect(snap != nil)
+    #expect(abs((snap?.fraction ?? 0) - 0.25) < 0.001)
+    #expect(abs((snap?.speedMultiplier ?? 0) - 4.25) < 0.001)
+    #expect(snap?.isFinished == false)
+
+    let endSnap = VideoFormatProgressParser.parse(lines: "progress=end\n", totalDuration: 60.0)
+    #expect(endSnap?.isFinished == true)
+    #expect(endSnap?.fraction == 1.0)
+}

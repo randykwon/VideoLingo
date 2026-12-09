@@ -467,6 +467,10 @@ struct ContentView: View {
             UnifiedModelManagerSheet(initialSection: model.modelManagerInitialSection)
                 .environment(model)
         }
+        .sheet(isPresented: $model.isShowingFormatConverterSheet) {
+            VideoFormatConvertSheet(initialURL: model.mediaURL)
+                .environment(model)
+        }
         .alert("VAutoLang", isPresented: Binding(
             get: { model.errorMessage != nil },
             set: { if !$0 { model.errorMessage = nil } }
@@ -1210,6 +1214,13 @@ private struct PlayerPane: View {
                         )
                     }
                     .disabled(model.mediaURL == nil || !FFmpegToolLocator.isAvailable)
+                    Divider()
+                    Button {
+                        model.isShowingFormatConverterSheet = true
+                    } label: {
+                        Label("영상 포맷 변환…", systemImage: "arrow.triangle.2.circlepath")
+                    }
+                    .disabled(!FFmpegToolLocator.isAvailable)
                 }
             if !model.isMiniViewer && model.mediaURL != nil && theme.volumeBarPosition == .bottom {
                 Divider()

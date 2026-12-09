@@ -412,6 +412,8 @@ final class AppModel {
     var demosaicManualRegions: [DemosaicRegion] = []
     /// 플레이어 창에서 모자이크 제거·복원 테스트 시트를 표시할지 여부입니다.
     var isShowingDemosaicSheet = false
+    /// 플레이어/편집 창에서 영상 포맷 변환 시트를 표시할지 여부입니다.
+    var isShowingFormatConverterSheet = false
     /// 플레이어 창에서 통합 STT·번역 LLM 선택/관리 시트를 표시할지 여부입니다.
     var isShowingModelManagerSheet = false
     /// 통합 모델 관리 시트를 열 때 기본으로 선택할 탭입니다 ("stt" 또는 "translation").

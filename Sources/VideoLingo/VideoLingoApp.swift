@@ -341,6 +341,9 @@ private struct VideoLingoCommands: Commands {
                     .keyboardShortcut("m", modifiers: [.command, .shift])
                     .disabled(!(model?.canOpenDemosaicSheet ?? false))
             }
+            Button("영상 포맷 변환…") { model?.isShowingFormatConverterSheet = true }
+                .keyboardShortcut("e", modifiers: [.command, .shift])
+                .disabled(model == nil)
             Button("STT · 번역 LLM 관리…") { model?.openModelManager() }
                 .keyboardShortcut("l", modifiers: [.command, .shift])
                 .disabled(model == nil)
