@@ -1933,4 +1933,129 @@ import Testing
     let decodedProj = try JSONDecoder().decode(VideoEditProject.self, from: Data(legacyProjectJSON.utf8))
     #expect(decodedProj.dubbingTrack == nil)
     #expect(decodedProj.privacyBlur.isEnabled == false)
+    #expect(decodedProj.mediaBin.isEmpty)
+    #expect(decodedProj.overlayClips.isEmpty)
+    #expect(decodedProj.useProxiesForPreview == true)
+}
+
+@Test func multiVideoPhaseABMediaBinOverlaysAndFilterGraphWorkCorrectly() throws {
+    // Phase A: 4K 및 hev1 프록시 권장 판정 + 인/아웃 구간
+    let fourK = MediaBinAsset(sourcePath: "/tmp/cam4k.mp4", role: .aRoll, duration: 40.0, width: 3840, height: 2160, codecName: "hevc (hvc1)", inPoint: 5.0, outPoint: 20.0)
+    let hd = MediaBinAsset(sourcePath: "/tmp/broll.mp4", role: .bRoll, duration: 10.0, width: 1920, height: 1080, codecName: "h264")
+    #expect(fourK.recommendsProxy)
+    #expect(fourK.resolutionBadge == "4K")
+    #expect(abs(fourK.selectedDuration - 15.0) < 0.001)
+    #expect(!hd.recommendsProxy)
+
+    // Phase B: V2 오버레이 활성 판정 · 배치 프레임 · FFmpeg filter_complex 생성
+    let ov1 = VideoOverlayClip(
+        sourcePath: "/tmp/broll.mp4",
+        sourceDuration: 10.0,
+        sourceStart: 1.0,
+        sourceEnd: 5.0,
+        timelineStart: 3.0,
+        layout: .pipBottomRight,
+        pipScale: 0.30,
+        opacity: 0.9
+    )
+    let ov2 = VideoOverlayClip(
+        sourcePath: "/tmp/logo.png",
+        sourceDuration: 5.0,
+        sourceStart: 0,
+        sourceEnd: 5.0,
+        timelineStart: 0.0,
+        layout: .splitLeftRight
+    )
+    #expect(ov2.isImage)
+    #expect(MultiVideoEngine.activeOverlays(in: [ov1, ov2], at: 4.0).count == 2)
+    #expect(MultiVideoEngine.activeOverlays(in: [ov1, ov2], at: 6.5).count == 1)
+
+    let pipFrame = MultiVideoEngine.normalizedFrame(for: ov1)
+    #expect(pipFrame.x > 0.6 && pipFrame.y > 0.6 && abs(pipFrame.width - 0.30) < 0.001)
+
+    let graph = MultiVideoEngine.buildOverlayFilterGraph(
+        baseLabel: "vbase",
+        overlays: [ov1, ov2],
+        inputIndexStart: 1,
+        outputWidth: 1920,
+        outputHeight: 1080
+    )
+    #expect(graph.filters.count == 4)
+    #expect(graph.outputLabel == "vcomp1")
+    #expect(graph.filters.joined(separator: ";").contains("overlay="))
+    #expect(graph.filters.joined(separator: ";").contains("between(t,3.000,7.000)"))
+}
+
+@Test func multiVideoPhaseCMulticamAudioSyncSmartSwitchAndMaterializationWork() {
+    // 1) 오디오 교차 상관(Cross-Correlation): target이 reference보다 +1.2초 늦게 시작 (50Hz -> 60샘플 이동)
+    var ref = [Float](repeating: 0.02, count: 400)
+    for i in 120..<150 { ref[i] = Float(sin(Double(i - 120) * 0.4) * 0.5 + 0.5) }
+    for i in 220..<245 { ref[i] = 0.85 }
+    // target[k] == ref[k + 60] 이면 ref[i]와 tgt[i - 60]가 일치 -> lag = +60 (+1.2초)
+    var tgt = [Float](repeating: 0.02, count: 400)
+    for k in 0..<(400 - 60) {
+        tgt[k] = ref[k + 60]
+    }
+    let sync = MultiVideoEngine.computeAudioOffset(referenceEnvelope: ref, targetEnvelope: tgt, sampleRate: 50.0, maxLagSeconds: 5.0)
+    #expect(abs(sync.offsetSeconds - 1.2) <= 0.04)
+    #expect(sync.confidence > 0.85)
+
+    // 2) AI SmartSwitch: 0~5초 CAM1 발화, 5~10초 CAM2 발화 (4Hz = 40샘플)
+    let env1: [Float] = Array(repeating: 0.8, count: 20) + Array(repeating: 0.05, count: 20)
+    let env2: [Float] = Array(repeating: 0.05, count: 20) + Array(repeating: 0.85, count: 20)
+    let cam1 = MulticamAngle(label: "CAM 1", sourcePath: "/tmp/c1.mp4", duration: 10.0, audioOffsetSeconds: 0.0, energyEnvelope: env1)
+    let cam2 = MulticamAngle(label: "CAM 2", sourcePath: "/tmp/c2.mp4", duration: 10.0, audioOffsetSeconds: 0.0, energyEnvelope: env2)
+
+    let cuts = MultiVideoEngine.generateSmartSwitchCuts(angles: [cam1, cam2], envelopeHz: 4.0, minHoldSeconds: 2.0)
+    #expect(cuts.count == 2)
+    #expect(cuts[0].angleIndex == 0)
+    #expect(cuts[1].angleIndex == 1)
+    #expect(cuts[1].timelineTime >= 4.5 && cuts[1].timelineTime <= 6.0)
+
+    // 3) V1 타임라인 클립 실체화
+    let session = MulticamSession(name: "Test", angles: [cam1, cam2], cuts: cuts, isAudioSynced: true)
+    let materialized = MultiVideoEngine.materializeMulticamClips(session: session)
+    #expect(materialized.count == 2)
+    #expect(materialized[0].sourcePath == "/tmp/c1.mp4")
+    #expect(materialized[1].sourcePath == "/tmp/c2.mp4")
+    #expect(abs(materialized.reduce(0) { $0 + $1.effectiveDuration } - 10.0) < 0.2)
+}
+
+@Test func multiVideoPhaseDLLMMultiClipPlanParsingAndApplicationWork() throws {
+    let aRoll = MediaBinAsset(sourcePath: "/tmp/a.mp4", role: .aRoll, duration: 30.0, transcriptSummary: "제품의 핵심 장점을 소개합니다")
+    let bRoll = MediaBinAsset(sourcePath: "/tmp/b.mp4", role: .bRoll, duration: 12.0, visualTags: ["laptop", "desk"])
+
+    let llmOutput = """
+    <think>select best segment and overlay b-roll</think>
+    ```json
+    {
+      "title": "제품 하이라이트",
+      "summary": "메인 설명 위에 노트북 B-Roll을 얹었습니다.",
+      "v1Clips": [
+        { "assetId": "\(aRoll.id.uuidString)", "sourceStart": 2.0, "sourceEnd": 14.0, "reason": "핵심 설명" }
+      ],
+      "v2Overlays": [
+        { "assetId": "\(bRoll.id.uuidString)", "sourceStart": 1.0, "sourceEnd": 5.0, "timelineStart": 3.0, "layout": "fullCutaway", "reason": "제품 클로즈업" }
+      ]
+    }
+    ```
+    """
+
+    let plan = try MultiVideoEngine.parseMultiClipAssemblyPlan(rawText: llmOutput, assets: [aRoll, bRoll])
+    #expect(plan.title == "제품 하이라이트")
+    #expect(plan.v1Clips.count == 1)
+    #expect(plan.v2Overlays.count == 1)
+    #expect(abs(plan.estimatedDuration - 12.0) < 0.01)
+
+    var project = VideoEditProject(title: "Demo", mediaBin: [aRoll, bRoll])
+    MultiVideoEngine.applyMultiClipPlan(plan, to: &project)
+    #expect(project.clips.count == 1)
+    #expect(project.overlayClips.count == 1)
+    #expect(project.overlayClips[0].layout == .fullCutaway)
+    #expect(project.hasActiveVideoFilters)
+
+    // 휴리스틱 폴백 테스트
+    let heuristic = MultiVideoEngine.buildHeuristicMultiClipPlan(assets: [aRoll, bRoll], targetSeconds: 20)
+    #expect(heuristic.v1Clips.count == 1)
+    #expect(heuristic.v2Overlays.count == 1)
 }
