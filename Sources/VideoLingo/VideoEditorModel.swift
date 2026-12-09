@@ -68,7 +68,18 @@ final class VideoEditorModel {
     @ObservationIgnored var lastOverlaySyncTime: TimeInterval = -999
 
     /// Phase C: 멀티캠 모니터 모드 및 4대 앵글 동기화 플레이어.
-    var isMulticamMode = false
+    var previewLayoutMode: EditorPreviewLayoutMode = .single
+    let multiViewController = EditorMultiViewController()
+    var isMulticamMode: Bool {
+        get { previewLayoutMode == .multicam }
+        set {
+            if newValue {
+                previewLayoutMode = .multicam
+            } else if previewLayoutMode == .multicam {
+                previewLayoutMode = .single
+            }
+        }
+    }
     var multicamPlayers: [AVPlayer] = []
     var isSyncingMulticam = false
     var multicamSyncProgress: Double = 0

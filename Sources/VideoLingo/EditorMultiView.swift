@@ -1,0 +1,639 @@
+import AppKit
+import AVFoundation
+import Observation
+import SwiftUI
+import UniformTypeIdentifiers
+import VideoLingoCore
+
+// MARK: - 편집 프리뷰 보기 모드 (단일 · 멀티 보기 · 멀티캠)
+
+enum EditorPreviewLayoutMode: String, CaseIterable, Identifiable {
+    case single = "단일"
+    case multiView = "멀티 보기"
+    case multicam = "멀티캠"
+
+    var id: Self { self }
+
+    var symbol: String {
+        switch self {
+        case .single: "rectangle"
+        case .multiView: "square.grid.2x2"
+        case .multicam: "video.badge.checkmark"
+        }
+    }
+}
+
+enum EditorMultiViewPlaybackMode: String, CaseIterable, Identifiable {
+    case independent = "개별 탐색"
+    case synced = "동기 재생"
+
+    var id: Self { self }
+}
+
+// MARK: - 멀티 보기 개별 영상 슬롯 & 경량 컨트롤러 (최대 8영상 동시 재생·편집)
+
+@MainActor
+@Observable
+final class EditorMultiViewSlot: Identifiable {
+    let id: UUID
+    let assetID: UUID
+    let sourcePath: String
+    let displayName: String
+    let duration: TimeInterval
+    let resolutionBadge: String
+    let isUsingProxy: Bool
+    let player: AVPlayer
+
+    var currentTime: TimeInterval = 0
+    var isPlaying: Bool = false
+    var isAudioActive: Bool = false
+    var inPoint: TimeInterval
+    var outPoint: TimeInterval
+
+    init(asset: MediaBinAsset, useProxy: Bool) {
+        self.id = UUID()
+        self.assetID = asset.id
+        self.sourcePath = asset.sourcePath
+        self.displayName = asset.displayName
+        self.duration = max(0.5, asset.duration)
+        self.resolutionBadge = asset.resolutionBadge
+        let effectiveURL: URL
+        if useProxy, let proxy = asset.proxyURL, FileManager.default.fileExists(atPath: proxy.path) {
+            effectiveURL = proxy
+            self.isUsingProxy = true
+        } else {
+            effectiveURL = asset.sourceURL
+            self.isUsingProxy = false
+        }
+        let p = AVPlayer(url: effectiveURL)
+        p.isMuted = true
+        self.player = p
+        self.inPoint = asset.inPoint
+        self.outPoint = asset.outPoint
+    }
+
+    var selectedDuration: TimeInterval {
+        max(0.2, outPoint - inPoint)
+    }
+
+    func seek(to seconds: TimeInterval, exact: Bool = false) {
+        let clamped = min(duration, max(0, seconds))
+        currentTime = clamped
+        let tol = exact ? CMTime.zero : CMTime(seconds: 0.12, preferredTimescale: 600)
+        player.seek(to: CMTime(seconds: clamped, preferredTimescale: 600), toleranceBefore: tol, toleranceAfter: tol)
+    }
+
+    func play() {
+        if currentTime >= duration - 0.1 {
+            seek(to: 0, exact: true)
+        }
+        player.play()
+        isPlaying = true
+    }
+
+    func pause() {
+        player.pause()
+        isPlaying = false
+    }
+
+    func togglePlay() {
+        if isPlaying { pause() } else { play() }
+    }
+}
+
+@MainActor
+@Observable
+final class EditorMultiViewController {
+    static let maxSlots = 8
+
+    var slots: [EditorMultiViewSlot] = []
+    var selectedSlotID: UUID?
+    var playbackMode: EditorMultiViewPlaybackMode = .independent
+    var showProgramMonitor: Bool = true
+    /// 0 = 자동 열 수, 2/3/4 = 고정 열 수
+    var forcedColumns: Int = 0
+    var allPlaying: Bool = false
+
+    @ObservationIgnored private var pollTask: Task<Void, Never>?
+
+    var selectedSlot: EditorMultiViewSlot? {
+        guard let id = selectedSlotID else { return slots.first }
+        return slots.first { $0.id == id } ?? slots.first
+    }
+
+    /// 미디어 빈의 영상 에셋들을 멀티 보기 슬롯(최대 8개)에 동기화합니다.
+    func syncSlots(with assets: [MediaBinAsset], useProxy: Bool) {
+        let videoAssets = assets.filter { !$0.isImage }.prefix(Self.maxSlots)
+        let validIDs = Set(videoAssets.map(\.id))
+
+        // 제거된 에셋 정리
+        for slot in slots where !validIDs.contains(slot.assetID) {
+            slot.pause()
+        }
+        slots.removeAll { !validIDs.contains($0.assetID) }
+
+        // 새 에셋 추가
+        let existingAssetIDs = Set(slots.map(\.assetID))
+        for asset in videoAssets where !existingAssetIDs.contains(asset.id) {
+            let slot = EditorMultiViewSlot(asset: asset, useProxy: useProxy)
+            slots.append(slot)
+        }
+
+        if selectedSlotID == nil || !slots.contains(where: { $0.id == selectedSlotID }) {
+            selectedSlotID = slots.first?.id
+        }
+    }
+
+    func startPolling() {
+        guard pollTask == nil else { return }
+        pollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(200))
+                guard !Task.isCancelled, let self else { break }
+                var anyPlaying = false
+                for slot in self.slots {
+                    let sec = slot.player.currentTime().seconds
+                    if sec.isFinite && abs(slot.currentTime - sec) > 0.05 {
+                        slot.currentTime = min(slot.duration, max(0, sec))
+                    }
+                    let running = slot.player.timeControlStatus == .playing
+                    if slot.isPlaying != running { slot.isPlaying = running }
+                    if running { anyPlaying = true }
+                }
+                if self.allPlaying != anyPlaying {
+                    self.allPlaying = anyPlaying
+                }
+            }
+        }
+    }
+
+    func stopPollingAndPauseAll() {
+        pollTask?.cancel()
+        pollTask = nil
+        for slot in slots {
+            slot.pause()
+        }
+        allPlaying = false
+    }
+
+    func removeSlot(id: UUID) {
+        if let idx = slots.firstIndex(where: { $0.id == id }) {
+            slots[idx].pause()
+            slots.remove(at: idx)
+        }
+        if selectedSlotID == id {
+            selectedSlotID = slots.first?.id
+        }
+    }
+
+    /// 선택한 1개 타일만 오디오를 켜고 나머지는 음소거합니다 (동시 재생 시 소리 겹침 방지).
+    func toggleSoloAudio(for slotID: UUID) {
+        guard let target = slots.first(where: { $0.id == slotID }) else { return }
+        let nextActive = !target.isAudioActive
+        for slot in slots {
+            let active = (slot.id == slotID) && nextActive
+            slot.isAudioActive = active
+            slot.player.isMuted = !active
+        }
+    }
+
+    func togglePlayAll() {
+        if allPlaying {
+            for slot in slots { slot.pause() }
+            allPlaying = false
+        } else {
+            for slot in slots { slot.play() }
+            allPlaying = true
+        }
+    }
+
+    func syncAllSlots(playing: Bool, at timelineTime: TimeInterval, forceSeek: Bool) {
+        guard playbackMode == .synced else { return }
+        for slot in slots {
+            let target = min(slot.duration, max(0, timelineTime))
+            let drift = abs(slot.currentTime - target)
+            if forceSeek || drift > 0.30 {
+                slot.seek(to: target, exact: forceSeek)
+            }
+            if playing && target < slot.duration - 0.1 {
+                if !slot.isPlaying { slot.play() }
+            } else {
+                if slot.isPlaying { slot.pause() }
+            }
+        }
+    }
+}
+
+// MARK: - 멀티 보기 편집 메인 뷰 (최대 8영상 동시 모니터링 + IN/OUT 구간 지정 + 편집 결과 동시 확인)
+
+struct EditorMultiViewWorkspace: View {
+    let editor: VideoEditorModel
+    let onSelectOverlay: (UUID) -> Void
+
+    @State private var isDropTargeted = false
+
+    private var controller: EditorMultiViewController { editor.multiViewController }
+
+    var body: some View {
+        @Bindable var controller = controller
+        VStack(spacing: 0) {
+            // 상단 멀티 보기 컨트롤 바
+            HStack(spacing: 8) {
+                Button("영상 추가…", systemImage: "plus.rectangle.on.rectangle") {
+                    editor.importToMediaBinWithPanel()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .help("여러 영상 파일 또는 폴더를 열어 동시에 비교·편집")
+
+                Picker("재생 방식", selection: $controller.playbackMode) {
+                    ForEach(EditorMultiViewPlaybackMode.allCases) { mode in
+                        Text(mode.rawValue).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .controlSize(.small)
+                .fixedSize()
+                .help("개별 탐색: 각 영상을 독립 재생·스크러빙 / 동기 재생: 메인 타임라인과 모든 영상을 동시 재생")
+
+                Button {
+                    if controller.playbackMode == .synced {
+                        editor.togglePlayback()
+                    } else {
+                        controller.togglePlayAll()
+                    }
+                } label: {
+                    let running = controller.playbackMode == .synced ? editor.isPlaying : controller.allPlaying
+                    Label(running ? "모두 정지" : "모두 재생", systemImage: running ? "pause.fill" : "play.fill")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(controller.slots.isEmpty)
+
+                Spacer(minLength: 4)
+
+                Picker("열 수", selection: $controller.forcedColumns) {
+                    Text("자동").tag(0)
+                    Text("2열").tag(2)
+                    Text("3열").tag(3)
+                    Text("4열").tag(4)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .controlSize(.mini)
+                .fixedSize()
+                .help("동시 보기 그리드 열 개수")
+
+                Toggle("편집 결과 함께 보기", isOn: $controller.showProgramMonitor)
+                    .toggleStyle(.checkbox)
+                    .controlSize(.small)
+                    .font(.caption)
+                    .help("오른쪽에 현재 타임라인(V1+V2+자막) 편집 결과 모니터를 실시간으로 나란히 표시")
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(.bar)
+
+            Divider()
+
+            // 본문: 멀티 영상 그리드 + (옵션) 오른쪽 실시간 편집 결과 Program 모니터
+            HSplitView {
+                multiGridPane
+                    .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
+
+                if controller.showProgramMonitor {
+                    programMonitorPane
+                        .frame(minWidth: 240, idealWidth: 320, maxWidth: 480, maxHeight: .infinity)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [6]))
+                .padding(4)
+                .opacity(isDropTargeted ? 1 : 0)
+        )
+        .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+            handleFileDrop(providers)
+        }
+        .onAppear {
+            editor.syncMultiViewSlots()
+            controller.startPolling()
+        }
+        .onChange(of: editor.project.mediaBin.count) { _, _ in
+            editor.syncMultiViewSlots()
+        }
+        .onDisappear {
+            controller.stopPollingAndPauseAll()
+        }
+    }
+
+    private var multiGridPane: some View {
+        let slots = controller.slots
+        return Group {
+            if slots.isEmpty {
+                ContentUnavailableView {
+                    Label("동시에 볼 영상이 없습니다", systemImage: "square.grid.2x2")
+                } description: {
+                    Text("여러 영상 파일이나 폴더를 여기로 끌어다 놓거나 위 '영상 추가…' 버튼을 누르면 최대 8개 영상을 한 화면에서 보며 바로 컷·삽입 편집할 수 있습니다.")
+                } actions: {
+                    Button("여러 영상 불러오기…") {
+                        editor.importToMediaBinWithPanel()
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color.black.opacity(0.9))
+            } else {
+                let colCount: Int = {
+                    if controller.forcedColumns > 0 { return controller.forcedColumns }
+                    switch slots.count {
+                    case 1: return 1
+                    case 2...4: return 2
+                    case 5...6: return 3
+                    default: return 4
+                    }
+                }()
+                let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: colCount)
+
+                ScrollView {
+                    LazyVGrid(columns: columns, spacing: 8) {
+                        ForEach(Array(slots.enumerated()), id: \.element.id) { idx, slot in
+                            EditorMultiViewTileCard(
+                                index: idx,
+                                slot: slot,
+                                isSelected: controller.selectedSlotID == slot.id,
+                                isSyncedMode: controller.playbackMode == .synced,
+                                onSelect: { controller.selectedSlotID = slot.id },
+                                onToggleAudio: { controller.toggleSoloAudio(for: slot.id) },
+                                onMarkIn: {
+                                    let t = min(slot.currentTime, max(0, slot.outPoint - 0.3))
+                                    slot.inPoint = t
+                                    editor.updateMediaBinAsset(id: slot.assetID) { $0.inPoint = t }
+                                    editor.statusMessage = "'\(slot.displayName)' IN 지점: \(VideoEditorModel.formatTimestamp(t))"
+                                },
+                                onMarkOut: {
+                                    let t = max(slot.inPoint + 0.3, min(slot.duration, slot.currentTime))
+                                    slot.outPoint = t
+                                    editor.updateMediaBinAsset(id: slot.assetID) { $0.outPoint = t }
+                                    editor.statusMessage = "'\(slot.displayName)' OUT 지점: \(VideoEditorModel.formatTimestamp(t))"
+                                },
+                                onAppendV1: {
+                                    if let asset = editor.project.mediaBin.first(where: { $0.id == slot.assetID }) {
+                                        var updated = asset
+                                        updated.inPoint = slot.inPoint
+                                        updated.outPoint = slot.outPoint
+                                        editor.appendBinAssetToV1(updated)
+                                    }
+                                },
+                                onInsertV1: {
+                                    if let asset = editor.project.mediaBin.first(where: { $0.id == slot.assetID }) {
+                                        var updated = asset
+                                        updated.inPoint = slot.inPoint
+                                        updated.outPoint = slot.outPoint
+                                        editor.insertBinAssetAtPlayheadV1(updated)
+                                    }
+                                },
+                                onAddV2: { layout in
+                                    if let asset = editor.project.mediaBin.first(where: { $0.id == slot.assetID }) {
+                                        var updated = asset
+                                        updated.inPoint = slot.inPoint
+                                        updated.outPoint = slot.outPoint
+                                        editor.addBinAssetToV2Overlay(updated, layout: layout)
+                                    }
+                                },
+                                onRemove: {
+                                    controller.removeSlot(id: slot.id)
+                                }
+                            )
+                        }
+                    }
+                    .padding(10)
+                }
+                .background(Color.black.opacity(0.92))
+            }
+        }
+    }
+
+    /// 오른쪽에 고정 표시되는 실시간 편집 결과(Program) 모니터
+    private var programMonitorPane: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(editor.isPlaying ? Color.red : Color.green)
+                    .frame(width: 7, height: 7)
+                Text("편집 결과 (Program)")
+                    .font(.caption.weight(.semibold))
+                Spacer()
+                Text("\(VideoEditorModel.formatTimestamp(editor.currentTime)) / \(VideoEditorModel.formatTimestamp(editor.duration))")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Color(nsColor: .controlBackgroundColor))
+
+            Divider()
+
+            ZStack {
+                Color.black
+                if editor.isUsingMPVEngine, let mpv = editor.mpvEngine {
+                    MPVPlayerSurface(engine: mpv)
+                } else {
+                    PlayerVideoSurface(player: editor.player)
+                }
+                EditorOverlayPreviewLayer(editor: editor, onSelectOverlay: onSelectOverlay)
+                EditorPrivacyBlurPreviewOverlay(editor: editor)
+                EditorSubtitlePreviewOverlay(editor: editor)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onTapGesture(count: 2) {
+                editor.togglePlayback()
+            }
+        }
+    }
+
+    private func handleFileDrop(_ providers: [NSItemProvider]) -> Bool {
+        var matched = false
+        for provider in providers where provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+            matched = true
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                let url: URL?
+                if let data = item as? Data {
+                    url = URL(dataRepresentation: data, relativeTo: nil)
+                } else if let u = item as? URL {
+                    url = u
+                } else {
+                    url = nil
+                }
+                if let url {
+                    Task { @MainActor in
+                        editor.importURLsToMediaBin([url])
+                    }
+                }
+            }
+        }
+        return matched
+    }
+}
+
+// MARK: - 개별 멀티 보기 영상 타일 (독립 스크러빙 · 솔로 오디오 · IN/OUT 마크 · V1/V2 원클릭 편집)
+
+private struct EditorMultiViewTileCard: View {
+    let index: Int
+    @Bindable var slot: EditorMultiViewSlot
+    let isSelected: Bool
+    let isSyncedMode: Bool
+    let onSelect: () -> Void
+    let onToggleAudio: () -> Void
+    let onMarkIn: () -> Void
+    let onMarkOut: () -> Void
+    let onAppendV1: () -> Void
+    let onInsertV1: () -> Void
+    let onAddV2: (VideoOverlayLayout) -> Void
+    let onRemove: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // 영상 화면 + 상단 배지
+            ZStack(alignment: .topLeading) {
+                Color.black
+                PlayerVideoSurface(player: slot.player)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        onSelect()
+                        if !isSyncedMode {
+                            slot.togglePlay()
+                        }
+                    }
+
+                // 상단 정보 바
+                HStack(spacing: 5) {
+                    Text("#\(index + 1)")
+                        .font(.system(size: 10, weight: .bold).monospacedDigit())
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(isSelected ? Color.accentColor : Color.black.opacity(0.75), in: Capsule())
+                        .foregroundStyle(.white)
+
+                    Text(slot.displayName)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+
+                    if slot.isUsingProxy {
+                        Text("720p")
+                            .font(.system(size: 9, weight: .bold))
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(Color.green.opacity(0.8), in: RoundedRectangle(cornerRadius: 3))
+                            .foregroundStyle(.white)
+                    } else if !slot.resolutionBadge.isEmpty {
+                        Text(slot.resolutionBadge)
+                            .font(.system(size: 9, weight: .bold))
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 3))
+                            .foregroundStyle(.white.opacity(0.9))
+                    }
+
+                    Spacer(minLength: 2)
+
+                    Button(action: onToggleAudio) {
+                        Image(systemName: slot.isAudioActive ? "speaker.wave.2.fill" : "speaker.slash.fill")
+                            .font(.caption2)
+                            .foregroundStyle(slot.isAudioActive ? .cyan : .white.opacity(0.7))
+                    }
+                    .buttonStyle(.plain)
+                    .help(slot.isAudioActive ? "이 영상 소리 끄기" : "이 영상 소리만 단독 청취(솔로)")
+
+                    Button(action: onRemove) {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.white.opacity(0.65))
+                    }
+                    .buttonStyle(.plain)
+                    .help("멀티 보기 화면에서 숨기기 (미디어 빈에는 유지)")
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 4)
+                .background(.black.opacity(0.55))
+            }
+            .aspectRatio(16.0 / 9.0, contentMode: .fit)
+
+            // 하단 미니 타임바 + IN/OUT + V1/V2 원클릭 편집 컨트롤
+            VStack(spacing: 4) {
+                // 인/아웃 구간이 표시된 미니 스크러버
+                HStack(spacing: 5) {
+                    Button {
+                        slot.togglePlay()
+                    } label: {
+                        Image(systemName: slot.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 10))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.white)
+                    .disabled(isSyncedMode)
+
+                    Slider(
+                        value: Binding(
+                            get: { slot.currentTime },
+                            set: { slot.seek(to: $0, exact: false) }
+                        ),
+                        in: 0...max(0.5, slot.duration)
+                    )
+                    .controlSize(.mini)
+                    .tint(.accentColor)
+
+                    Text("\(VideoEditorModel.formatTimestamp(slot.currentTime))")
+                        .font(.system(size: 9).monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.8))
+                }
+
+                // IN/OUT 마킹 + 타임라인 바로 넣기 버튼 행
+                HStack(spacing: 4) {
+                    Button("IN", action: onMarkIn)
+                        .help("현재 위치를 시작점(IN)으로 지정")
+                    Button("OUT", action: onMarkOut)
+                        .help("현재 위치를 끝점(OUT)으로 지정")
+
+                    Text("\(VideoEditorModel.formatTimestamp(slot.inPoint))–\(VideoEditorModel.formatTimestamp(slot.outPoint))")
+                        .font(.system(size: 9).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+
+                    Spacer(minLength: 2)
+
+                    Button("+ V1", action: onAppendV1)
+                        .help("지정한 IN~OUT 구간을 V1 타임라인 끝에 추가")
+                    Button("삽입", action: onInsertV1)
+                        .help("지정한 IN~OUT 구간을 현재 타임라인 위치에 끼워넣기")
+                    Menu("+ V2") {
+                        Button("B-Roll 전체 덮기") { onAddV2(.fullCutaway) }
+                        Button("PiP 우하단") { onAddV2(.pipBottomRight) }
+                        Button("PiP 우상단") { onAddV2(.pipTopRight) }
+                        Divider()
+                        Button("좌우 2분할") { onAddV2(.splitLeftRight) }
+                        Button("상하 2분할") { onAddV2(.splitTopBottom) }
+                        Button("4분할 우하단") { onAddV2(.splitGridBottomRight) }
+                    }
+                    .help("지정한 IN~OUT 구간을 현재 위치의 V2 오버레이로 얹기")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 6)
+            .background(Color(nsColor: .windowBackgroundColor).opacity(0.95))
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(isSelected ? Color.accentColor : Color.white.opacity(0.18), lineWidth: isSelected ? 2 : 1)
+        )
+        .onTapGesture(perform: onSelect)
+    }
+}

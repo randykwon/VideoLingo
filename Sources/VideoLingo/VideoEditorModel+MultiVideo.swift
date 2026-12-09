@@ -414,7 +414,12 @@ extension VideoEditorModel {
             }
         }
 
-        // 2) 멀티캠 4분할 모니터 플레이어 동기화
+        // 2) 멀티 보기 편집 (동기 재생 모드일 때 최대 8영상 타임라인 동기화)
+        if previewLayoutMode == .multiView {
+            multiViewController.syncAllSlots(playing: playing, at: time, forceSeek: forceSeek)
+        }
+
+        // 3) 멀티캠 4분할 모니터 플레이어 동기화
         if isMulticamMode, let session = project.multicamSession {
             if multicamPlayers.count != session.angles.count {
                 rebuildMulticamPlayers(for: session)
@@ -437,6 +442,35 @@ extension VideoEditorModel {
                 }
             }
         }
+    }
+
+    // MARK: - 멀티 보기 편집 모드 전환 (단일 · 멀티 보기 · 멀티캠)
+
+    func setPreviewLayoutMode(_ mode: EditorPreviewLayoutMode) {
+        if previewLayoutMode == .multicam && mode != .multicam {
+            for p in multicamPlayers { p.pause() }
+        }
+        if previewLayoutMode == .multiView && mode != .multiView {
+            multiViewController.stopPollingAndPauseAll()
+        }
+        previewLayoutMode = mode
+        switch mode {
+        case .single:
+            break
+        case .multiView:
+            ensurePrimaryClipInMediaBin()
+            syncMultiViewSlots()
+            multiViewController.startPolling()
+            if multiViewController.playbackMode == .synced {
+                multiViewController.syncAllSlots(playing: isPlaying, at: currentTime, forceSeek: true)
+            }
+        case .multicam:
+            openOrCreateMulticamSession()
+        }
+    }
+
+    func syncMultiViewSlots() {
+        multiViewController.syncSlots(with: project.mediaBin, useProxy: project.useProxiesForPreview)
     }
 
     // MARK: - Phase C: 멀티캠 자동 동기화 · 라이브 스위칭(1~4) · AI SmartSwitch

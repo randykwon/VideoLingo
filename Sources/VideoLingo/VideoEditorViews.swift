@@ -498,17 +498,36 @@ struct VideoEditorWorkspaceView: View {
                 }
                 .help("현재 위치에 V2 오버레이(B-Roll · PiP · 분할 화면) 추가")
 
-                Button {
-                    if editor.isMulticamMode {
-                        editor.closeMulticamMode()
-                    } else {
-                        editor.openOrCreateMulticamSession()
+                HStack(spacing: 2) {
+                    ForEach(EditorPreviewLayoutMode.allCases) { mode in
+                        let selected = editor.previewLayoutMode == mode
+                        Button {
+                            withAnimation(.snappy(duration: 0.16)) {
+                                editor.setPreviewLayoutMode(mode)
+                            }
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: mode.symbol)
+                                    .font(.system(size: 10, weight: selected ? .semibold : .regular))
+                                Text(mode.rawValue)
+                                    .font(.caption.weight(selected ? .semibold : .regular))
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 4)
+                            .foregroundStyle(selected ? Color.white : Color.primary)
+                            .background(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .fill(selected ? Color.accentColor : Color.clear)
+                            )
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                     }
-                } label: {
-                    Label("멀티캠", systemImage: "video.badge.checkmark")
                 }
-                .tint(editor.isMulticamMode ? .red : nil)
-                .help("2~4대 카메라 멀티캠 동기화 · 키보드 1~4 라이브 스위칭 · AI SmartSwitch")
+                .padding(2)
+                .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .help("단일 프리뷰 / 멀티 보기(최대 8영상 동시 보며 편집) / 멀티캠(2~4대 오디오 싱크·라이브 스위칭)")
 
                 Button("분할", systemImage: "scissors") {
                     editor.splitAtPlayhead()
@@ -638,9 +657,15 @@ struct VideoEditorWorkspaceView: View {
 
     private var editorPreviewArea: some View {
         VStack(spacing: 0) {
-            if editor.isMulticamMode {
+            switch editor.previewLayoutMode {
+            case .multicam:
                 MulticamMonitorView(editor: editor)
-            } else {
+            case .multiView:
+                EditorMultiViewWorkspace(editor: editor) { overlayID in
+                    editor.selectedOverlayID = overlayID
+                    inspectorTab = .clip
+                }
+            case .single:
                 ZStack {
                     Color.black
                     if editor.isUsingMPVEngine, let mpv = editor.mpvEngine {
