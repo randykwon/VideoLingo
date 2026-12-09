@@ -131,6 +131,15 @@ final class AppModel {
 
     private func applyVideoAppearance() {
         appearanceTask?.cancel()
+        if isUsingMPVEngine {
+            mpvEngine?.setVideoAppearance(
+                enabled: videoAppearanceEnabled,
+                brightness: videoAppearance.brightness,
+                contrast: videoAppearance.contrast,
+                saturation: videoAppearance.saturation
+            )
+            return
+        }
         if isUsingCompatibilityStream || !videoAppearanceEnabled || videoAppearance == VideoAppearance() {
             player.currentItem?.videoComposition = nil
             return
@@ -347,6 +356,7 @@ final class AppModel {
             if player.timeControlStatus == .playing || player.rate > 0 {
                 player.rate = rate
             }
+            mpvEngine?.setSpeed(rounded)
         }
     }
 
@@ -362,6 +372,7 @@ final class AppModel {
             if abs(Double(player.volume) - clamped) > 0.0005 {
                 player.volume = Float(clamped)
             }
+            mpvEngine?.setVolume(clamped)
         }
     }
 
@@ -460,6 +471,7 @@ final class AppModel {
             }
             if playerMode == .editing {
                 player.pause()
+                mpvEngine?.pause()
                 isPlaying = false
                 editor.syncFromAppModel(self)
             } else if oldValue == .editing {
@@ -472,6 +484,19 @@ final class AppModel {
     let multiView = ViewingMultiViewController()
     /// 편집 모드(.editing)의 비파괴 타임라인·자막·내보내기 모델입니다.
     let editor = VideoEditorModel()
+    /// 모든 영상을 libmpv 리얼 코덱 엔진(VideoToolbox 하드웨어 디코딩)으로 재생할지 여부입니다.
+    var alwaysUseMPVEngine = UserDefaults.standard.bool(forKey: "alwaysUseMPVEngine") {
+        didSet {
+            UserDefaults.standard.set(alwaysUseMPVEngine, forKey: "alwaysUseMPVEngine")
+            if alwaysUseMPVEngine, MPVLibrary.isAvailable, mediaURL != nil, !isUsingMPVEngine {
+                setMPVEngineEnabled(true)
+            }
+        }
+    }
+    /// 단일 플레이어에서 libmpv 리얼 코덱 엔진이 활성화되었는지 여부입니다.
+    private(set) var isUsingMPVEngine = false
+    /// libmpv 플레이어 엔진 인스턴스입니다. (HEVC hev1·MKV·VP9·AV1 원본 무손실 하드웨어 디코딩)
+    private(set) var mpvEngine: MPVPlayerEngine?
     /// 단일 플레이어에서 FFmpeg 코덱/떨림 보정 호환 스트림이 활성화되었는지 여부입니다.
     private(set) var isUsingCompatibilityStream = false
     private(set) var compatibilityAssessment: VideoCompatibilityAssessment?
@@ -484,6 +509,8 @@ final class AppModel {
                 playerMode = .viewing
             }
             player.pause()
+            mpvEngine?.pause()
+            isPlaying = false
             if multiView.tiles.isEmpty, let current = mediaURL {
                 multiView.addVideos([current], autoPlay: true)
             }
@@ -841,6 +868,7 @@ final class AppModel {
             guard model.mediaURL?.standardizedFileURL == target else { continue }
             model.releaseCompatibilitySession()
             model.isUsingCompatibilityStream = false
+            model.deactivateMPVEngine(shutdown: false)
             model.compatibilityAssessment = nil
             model.player.pause()
             model.player.replaceCurrentItem(with: nil)
@@ -895,6 +923,7 @@ final class AppModel {
         durationLoadTask = nil
         releaseCompatibilitySession()
         isUsingCompatibilityStream = false
+        deactivateMPVEngine(shutdown: true)
         screenTextTask?.cancel()
         appearanceTask?.cancel()
         videoOutput = nil

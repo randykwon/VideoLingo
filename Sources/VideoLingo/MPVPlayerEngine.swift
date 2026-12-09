@@ -214,6 +214,7 @@ final class MPVPlayerEngine: @unchecked Sendable {
     private var lastObservedTime: TimeInterval = 0
     private var lastObservedDuration: TimeInterval = 0
     private var lastObservedPlaying: Bool = false
+    private var lastObservedEOF: Bool = false
     private var lastNotifiedTimeWall: TimeInterval = 0
 
     /// 메인 스레드에서 호출되는 상태 콜백 (currentTime, duration, isPlaying).
@@ -237,7 +238,7 @@ final class MPVPlayerEngine: @unchecked Sendable {
         // 고화질 리얼 코덱 + Apple Silicon VideoToolbox 하드웨어 디코딩 설정
         let options: [(String, String)] = [
             ("vo", "libmpv"),
-            ("hwdec", "videotoolbox"),
+            ("hwdec", "auto-safe"),
             ("hwdec-codecs", "all"),
             ("video-sync", "audio"),
             ("scale", "spline36"),
@@ -248,6 +249,7 @@ final class MPVPlayerEngine: @unchecked Sendable {
             ("hr-seek", "yes"),
             ("hr-seek-framedrop", "no"),
             ("audio-pitch-correction", "yes"),
+            ("audio-client-name", "VAutoLang"),
             ("keep-open", "yes"),
             ("sid", "no"),
             ("osc", "no"),
@@ -292,7 +294,9 @@ final class MPVPlayerEngine: @unchecked Sendable {
             currentVolume = volume
             currentSpeed = speed
             lastObservedTime = max(0, startTime)
+            lastObservedDuration = 0
             lastObservedPlaying = autoPlay
+            lastObservedEOF = false
             return renderContext != nil
         }
         applyVolumeInternal(volume)
@@ -302,7 +306,20 @@ final class MPVPlayerEngine: @unchecked Sendable {
         }
     }
 
+    func stop() {
+        stateLock.withLock {
+            pendingURL = nil
+            lastObservedPlaying = false
+            lastObservedEOF = false
+        }
+        runCommandAsync(["stop"])
+    }
+
     func play() {
+        let atEOF = stateLock.withLock { lastObservedEOF }
+        if atEOF {
+            seek(to: 0, exact: true)
+        }
         setFlagProperty("pause", value: false)
     }
 
@@ -311,7 +328,10 @@ final class MPVPlayerEngine: @unchecked Sendable {
     }
 
     func togglePlayback() {
-        let currentlyPlaying = stateLock.withLock { lastObservedPlaying }
+        let (currentlyPlaying, atEOF) = stateLock.withLock { (lastObservedPlaying, lastObservedEOF) }
+        if !currentlyPlaying && atEOF {
+            seek(to: 0, exact: true)
+        }
         setFlagProperty("pause", value: currentlyPlaying)
     }
 
@@ -553,8 +573,11 @@ final class MPVPlayerEngine: @unchecked Sendable {
                     shouldForceNotify = true
                 } else if replyUserdata == Self.observeEOFReached && format == MPVLibrary.formatFlag {
                     let eof = propData.load(as: Int32.self) != 0
+                    stateLock.withLock {
+                        lastObservedEOF = eof
+                        if eof { lastObservedPlaying = false }
+                    }
                     if eof {
-                        stateLock.withLock { lastObservedPlaying = false }
                         shouldForceNotify = true
                     }
                 }
@@ -750,8 +773,8 @@ final class MPVOpenGLLayer: CAOpenGLLayer {
         let pixelWidth = Int32(max(1, (bounds.width * contentsScale).rounded()))
         let pixelHeight = Int32(max(1, (bounds.height * contentsScale).rounded()))
         engine?.renderFrame(cglContext: ctx, width: pixelWidth, height: pixelHeight)
-        CGLUnlockContext(ctx)
         super.draw(inCGLContext: ctx, pixelFormat: pf, forLayerTime: t, displayTime: ts)
+        CGLUnlockContext(ctx)
     }
 }
 
@@ -805,7 +828,13 @@ struct MPVPlayerSurface: NSViewRepresentable {
 
     func updateNSView(_ view: MPVVideoHostView, context: Context) {
         if view.glLayer.engine !== engine {
+            let oldEngine = view.glLayer.engine
+            let existingCtx = view.glLayer.cglContextForCleanup
+            oldEngine?.detachRenderContext(cglContext: existingCtx)
             view.glLayer.engine = engine
+            if let existingCtx {
+                engine.attachRenderContext(cglContext: existingCtx, layer: view.glLayer)
+            }
             view.glLayer.setNeedsDisplay()
         }
     }
