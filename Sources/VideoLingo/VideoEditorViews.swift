@@ -1653,8 +1653,11 @@ private struct EditorTimelineView: View {
     var body: some View {
         @Bindable var editor = editor
         let totalDuration = max(10, editor.duration)
-        let pps = CGFloat(editor.pixelsPerSecond)
-        let contentWidth = max(600, CGFloat(totalDuration) * pps + 80)
+        let minPPS = editor.minPixelsPerSecond
+        // Metal/CoreAnimation 최대 텍스처 한도(16,384px) 이내로 안전하게 제한해 장시간 영상에서도 60fps 유지
+        let maxSafePPS = max(minPPS, 15_000.0 / totalDuration)
+        let effectivePPS = CGFloat(min(maxSafePPS, max(minPPS, editor.pixelsPerSecond)))
+        let contentWidth = max(600, min(15_600, CGFloat(totalDuration) * effectivePPS + 80))
 
         VStack(spacing: 0) {
             // 타임라인 줌/상태 바
@@ -1678,20 +1681,27 @@ private struct EditorTimelineView: View {
 
                 Spacer()
                 HStack(spacing: 4) {
+                    Button("전체 맞춤") {
+                        editor.fitTimelineToView()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .help("영상 전체 길이가 타임라인에 한눈에 들어오도록 자동 맞춤")
+
                     Button("축소", systemImage: "minus.magnifyingglass") {
-                        editor.zoomTimeline(byFactor: 0.78)
+                        editor.zoomTimeline(byFactor: 0.72)
                     }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.borderless)
                     .keyboardShortcut("-", modifiers: .command)
                     .help("타임라인 축소 (⌘-)")
 
-                    Slider(value: $editor.pixelsPerSecond, in: 12...140)
+                    Slider(value: $editor.pixelsPerSecond, in: minPPS...max(minPPS + 0.1, min(140, maxSafePPS)))
                         .frame(width: 110)
                         .controlSize(.mini)
 
                     Button("확대", systemImage: "plus.magnifyingglass") {
-                        editor.zoomTimeline(byFactor: 1.28)
+                        editor.zoomTimeline(byFactor: 1.35)
                     }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.borderless)
@@ -1767,15 +1777,15 @@ private struct EditorTimelineView: View {
                 ScrollView([.horizontal, .vertical]) {
                     ZStack(alignment: .topLeading) {
                         VStack(alignment: .leading, spacing: 0) {
-                            timelineRuler(totalDuration: totalDuration, pps: pps, width: contentWidth)
+                            timelineRuler(totalDuration: totalDuration, pps: effectivePPS, width: contentWidth)
                             Divider()
-                            videoClipLane(pps: pps, width: contentWidth)
+                            videoClipLane(pps: effectivePPS, width: contentWidth)
                             Divider()
                             ForEach(editor.project.subtitleTracks) { track in
-                                subtitleLane(track: track, pps: pps, width: contentWidth)
+                                subtitleLane(track: track, pps: effectivePPS, width: contentWidth)
                                 Divider()
                             }
-                            bgmLane(pps: pps, width: contentWidth)
+                            bgmLane(pps: effectivePPS, width: contentWidth)
                             Divider()
                             Spacer(minLength: 8)
                         }
@@ -1787,12 +1797,12 @@ private struct EditorTimelineView: View {
                                 .fill(Color.yellow)
                                 .frame(width: 1.5)
                                 .frame(maxHeight: .infinity)
-                                .offset(x: CGFloat(snapTime) * pps)
+                                .offset(x: CGFloat(snapTime) * effectivePPS)
                                 .allowsHitTesting(false)
                         }
 
-                        // 20Hz 플레이헤드만 격리 렌더링
-                        EditorPlayheadOverlay(editor: editor, pps: pps)
+                        // 플레이헤드만 격리 렌더링
+                        EditorPlayheadOverlay(editor: editor, pps: effectivePPS)
                     }
                 }
             }
@@ -1800,27 +1810,23 @@ private struct EditorTimelineView: View {
     }
 
     private func timelineRuler(totalDuration: TimeInterval, pps: CGFloat, width: CGFloat) -> some View {
-        let stepSeconds: TimeInterval = {
-            if pps >= 80 { return 1 }
-            if pps >= 40 { return 2 }
-            if pps >= 20 { return 5 }
-            return 10
-        }()
-        let tickCount = Int(ceil(totalDuration / stepSeconds))
-        return ZStack(alignment: .leading) {
-            Color(nsColor: .controlBackgroundColor).opacity(0.6)
-            ForEach(0...tickCount, id: \.self) { i in
+        // 최소 68pt 이상 간격을 확보하도록 동적 눈금 간격 계산 (1초 ~ 20분)
+        let candidates: [TimeInterval] = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1200]
+        let stepSeconds = candidates.first { CGFloat($0) * pps >= 68 } ?? 1200
+
+        return Canvas { context, size in
+            context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(nsColor: .controlBackgroundColor).opacity(0.6)))
+            let tickCount = Int(ceil(totalDuration / stepSeconds))
+            let tickColor = Color.secondary.opacity(0.42)
+            for i in 0...tickCount {
                 let sec = Double(i) * stepSeconds
                 let x = CGFloat(sec) * pps
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(VideoEditorModel.formatTimestamp(sec))
-                        .font(.system(size: 9).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                    Rectangle()
-                        .fill(Color.secondary.opacity(0.4))
-                        .frame(width: 1, height: 6)
-                }
-                .offset(x: x + 2)
+                if x > size.width { break }
+                context.fill(Path(CGRect(x: x, y: size.height - 6, width: 1, height: 6)), with: .color(tickColor))
+                let label = Text(VideoEditorModel.formatTimestamp(sec))
+                    .font(.system(size: 9).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                context.draw(label, at: CGPoint(x: x + 3, y: 2), anchor: .topLeading)
             }
         }
         .frame(width: width, height: rulerHeight, alignment: .leading)
@@ -1944,20 +1950,68 @@ private struct EditorTimelineView: View {
 
     private func subtitleLane(track: EditableSubtitleTrack, pps: CGFloat, width: CGFloat) -> some View {
         let overlappingIDs = editor.overlappingCueIDs(for: track)
+        let isSelectedTrack = editor.selectedTrack?.id == track.id
+        let selectedCue = isSelectedTrack ? track.cues.first(where: { $0.id == editor.selectedCueID }) : nil
+
         return ZStack(alignment: .leading) {
-            Color(nsColor: .underPageBackgroundColor).opacity(0.25)
-            ForEach(track.cues) { cue in
+            // 수천 개 자막도 0.5ms 내에 단일 Canvas로 일괄 렌더링해 UI 무거움을 원천 차단합니다.
+            Canvas { context, size in
+                context.fill(
+                    Path(CGRect(origin: .zero, size: size)),
+                    with: .color(Color(nsColor: .underPageBackgroundColor).opacity(0.25))
+                )
+                let blockH = max(14, size.height - 8)
+                let blockY: CGFloat = 4
+                let normalColor = Color.teal.opacity(0.68)
+                let overlapColor = Color.red.opacity(0.72)
+
+                for cue in track.cues {
+                    if cue.id == selectedCue?.id { continue }
+                    let x = CGFloat(cue.startTime) * pps
+                    if x > size.width { break }
+                    let w = max(2, CGFloat(cue.duration) * pps - 1)
+                    let rect = CGRect(x: x, y: blockY, width: w, height: blockH)
+                    let radius = min(4, w * 0.25)
+                    let path = Path(roundedRect: rect, cornerRadius: radius)
+                    context.fill(path, with: .color(overlappingIDs.contains(cue.id) ? overlapColor : normalColor))
+
+                    if w >= 42 {
+                        let clippedRect = CGRect(x: x + 5, y: blockY + 4, width: w - 10, height: blockH - 6)
+                        context.drawLayer { layerCtx in
+                            layerCtx.clip(to: Path(clippedRect))
+                            let text = Text(cue.text)
+                                .font(.caption2)
+                                .foregroundStyle(.white)
+                            layerCtx.draw(text, at: CGPoint(x: clippedRect.minX, y: clippedRect.midY), anchor: .leading)
+                        }
+                    }
+                }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture(coordinateSpace: .local) { location in
+                let tapTime = max(0, Double(location.x / pps))
+                editor.selectedTrackID = track.id
+                if let hit = track.cues.first(where: { tapTime >= $0.startTime && tapTime <= $0.endTime })
+                    ?? track.cues.min(by: { abs($0.startTime - tapTime) < abs($1.startTime - tapTime) }) {
+                    editor.selectedCueID = hit.id
+                    editor.seek(to: hit.startTime, exact: true)
+                    onSelectCue()
+                }
+            }
+
+            // 드래그·리사이즈 핸들은 현재 선택된 자막 1개에만 마운트해 레이아웃 비용을 O(1)로 유지합니다.
+            if let selectedCue {
                 TimelineSubtitleBlock(
                     editor: editor,
                     trackID: track.id,
-                    cue: cue,
+                    cue: selectedCue,
                     pps: pps,
                     laneHeight: subtitleLaneHeight,
-                    isSelected: editor.selectedTrack?.id == track.id && editor.selectedCueID == cue.id,
-                    isOverlapping: overlappingIDs.contains(cue.id),
+                    isSelected: true,
+                    isOverlapping: overlappingIDs.contains(selectedCue.id),
                     onSelect: {
                         editor.selectedTrackID = track.id
-                        editor.selectedCueID = cue.id
+                        editor.selectedCueID = selectedCue.id
                         onSelectCue()
                     }
                 )

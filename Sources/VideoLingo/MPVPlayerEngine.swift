@@ -608,7 +608,7 @@ final class MPVPlayerEngine: @unchecked Sendable {
         let now = CACurrentMediaTime()
         let payload: (Double, Double, Bool, (@MainActor @Sendable (TimeInterval, TimeInterval, Bool) -> Void)?)? = stateLock.withLock {
             guard !isShuttingDown else { return nil }
-            if !force && now - lastNotifiedTimeWall < 0.05 { return nil }
+            if !force && now - lastNotifiedTimeWall < 0.10 { return nil }
             lastNotifiedTimeWall = now
             return (lastObservedTime, lastObservedDuration, lastObservedPlaying, onStateChange)
         }

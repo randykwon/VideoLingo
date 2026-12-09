@@ -11,14 +11,20 @@ import VideoLingoCore
 final class VideoEditorModel {
     let player = AVPlayer()
 
-    var project = VideoEditProject()
+    var project = VideoEditProject() {
+        didSet {
+            rebuildTimelineDerivedCaches()
+        }
+    }
     var selectedClipID: UUID?
     var selectedTrackID: UUID?
     var selectedCueID: UUID?
     var rippleSubtitles = true
 
-    /// 타임라인 확대 배율 (초당 픽셀 수: 12 ~ 180 pt/sec).
+    /// 타임라인 확대 배율 (초당 픽셀 수: 장시간 영상 자동 맞춤 ~ 최대 140 pt/sec).
     var pixelsPerSecond: Double = 36
+    @ObservationIgnored private var cachedClipPlacements: [TimelineClipPlacement] = []
+    @ObservationIgnored private var cachedOverlapByTrack: [UUID: Set<UUID>] = [:]
     /// 타임라인 자막/핸들 드래그 시 클립 경계·플레이헤드·인접 자막 자석 스냅 여부.
     var snapEnabled = true
     /// 드래그 중 현재 스냅된 기준 시각 (타임라인에 수직 가이드선 표시용).
@@ -128,7 +134,29 @@ final class VideoEditorModel {
     // MARK: - 파생 속성
 
     var clipPlacements: [TimelineClipPlacement] {
-        EditTimelineEngine.clipPlacements(in: project.clips)
+        cachedClipPlacements
+    }
+
+    private func rebuildTimelineDerivedCaches() {
+        cachedClipPlacements = EditTimelineEngine.clipPlacements(in: project.clips)
+        var overlaps: [UUID: Set<UUID>] = [:]
+        overlaps.reserveCapacity(project.subtitleTracks.count)
+        for track in project.subtitleTracks {
+            overlaps[track.id] = EditTimelineEngine.overlappingCueIDs(in: track)
+        }
+        cachedOverlapByTrack = overlaps
+    }
+
+    var minPixelsPerSecond: Double {
+        let dur = max(10.0, duration > 0 ? duration : project.totalDuration)
+        return max(0.08, min(12.0, 760.0 / dur))
+    }
+
+    /// 현재 영상 길이가 타임라인 뷰포트(약 900~1600pt)에 쾌적하게 들어오도록 줌 배율을 자동 맞춤합니다.
+    func fitTimelineToView(targetWidth: Double = 1100) {
+        let dur = max(10.0, duration > 0 ? duration : project.totalDuration)
+        let ideal = max(minPixelsPerSecond, min(48.0, targetWidth / dur))
+        pixelsPerSecond = ideal
     }
 
     var selectedClip: VideoClipSegment? {
@@ -188,6 +216,7 @@ final class VideoEditorModel {
             selectedTrackID = restored.subtitleTracks.first?.id
             selectedCueID = restored.subtitleTracks.first?.cues.first?.id
             duration = restored.totalDuration
+            fitTimelineToView()
             currentTime = 0
             statusMessage = "저장된 편집 프로젝트를 불러왔습니다."
             rebuildPreviewComposition(resumeAt: 0, autoPlay: false)
@@ -210,6 +239,7 @@ final class VideoEditorModel {
         selectedTrackID = tracks.first?.id
         selectedCueID = tracks.first?.cues.first?.id
         duration = clip.effectiveDuration
+        fitTimelineToView()
         currentTime = 0
         statusMessage = tracks.flatMap(\.cues).isEmpty
             ? "영상을 편집 타임라인에 불러왔습니다."
@@ -240,6 +270,7 @@ final class VideoEditorModel {
                     )
                     self.project = updated
                     self.duration = updated.totalDuration
+                    self.fitTimelineToView()
                 }
             }
             self?.rebuildPreviewComposition(resumeAt: 0, autoPlay: false)
@@ -404,7 +435,7 @@ final class VideoEditorModel {
     }
 
     func zoomTimeline(byFactor factor: Double) {
-        pixelsPerSecond = min(140, max(12, pixelsPerSecond * factor))
+        pixelsPerSecond = min(140, max(minPixelsPerSecond, pixelsPerSecond * factor))
     }
 
     /// 현재 선택한 자막(우선) 또는 클립을 삭제합니다 (`⌘⌫`).
@@ -451,7 +482,7 @@ final class VideoEditorModel {
     }
 
     func overlappingCueIDs(for track: EditableSubtitleTrack) -> Set<UUID> {
-        EditTimelineEngine.overlappingCueIDs(in: track)
+        cachedOverlapByTrack[track.id] ?? []
     }
 
     func resolveOverlapsInSelectedTrack() {

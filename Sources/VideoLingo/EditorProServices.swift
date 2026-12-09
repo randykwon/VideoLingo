@@ -20,6 +20,8 @@ actor EditorWaveformExtractor {
               FileManager.default.fileExists(atPath: clip.sourcePath) else {
             return []
         }
+        // 초장시간(30분 초과) 단일 클립은 UI 버벅임·디스크 I/O 폭주를 막기 위해 자동 파형 추출을 생략합니다.
+        guard clip.trimmedSourceDuration <= 1800 else { return [] }
 
         let peaks: [Float] = await Task.detached(priority: .utility) {
             let proc = Process()
@@ -31,7 +33,7 @@ actor EditorWaveformExtractor {
                 "-i", clip.sourcePath,
                 "-vn",
                 "-ac", "1",
-                "-ar", "2000",
+                "-ar", "500",
                 "-f", "s16le",
                 "pipe:1"
             ]
