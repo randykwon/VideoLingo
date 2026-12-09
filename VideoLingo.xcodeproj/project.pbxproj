@@ -15,6 +15,7 @@
 		085EFE628D8152A4C81B5C0D /* AVFoundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = DCEB4D1A3FF1AF17DFE806A7 /* AVFoundation.framework */; };
 		0C8FDFAF53413D28B007CDFF /* TTSKit in Frameworks */ = {isa = PBXBuildFile; productRef = FE13BDE472DA75F6E922952A /* TTSKit */; };
 		1391B8BEFCFD25266DABB369 /* VideoLingoAIService.xpc in CopyFiles */ = {isa = PBXBuildFile; fileRef = 1C2DCD3AC1DC0639EF79BA35 /* VideoLingoAIService.xpc */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		1869471CDB04074C2C6D99B3 /* AIEditAssistantService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7EBF3FA246ACE003D9F65AE9 /* AIEditAssistantService.swift */; };
 		1BEB0E2536BACA979DEEB5B9 /* SpeakerKit in Frameworks */ = {isa = PBXBuildFile; productRef = 2EEAB05B78C3A2F0DC32C72D /* SpeakerKit */; };
 		1CF15D56152F4B6A63583089 /* Speech.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = E57A3CDC57B04A08E7F18698 /* Speech.framework */; };
 		1D2AA397CC262EFBBABB45D9 /* NaturalLanguage.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = EA435637755E4FAA9CFA5048 /* NaturalLanguage.framework */; };
@@ -70,6 +71,7 @@
 		A0A26E93DD56C21B6E97AF4C /* MediaFilenameDeduplicator.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6D9A04CC36771C743BB21CF /* MediaFilenameDeduplicator.swift */; };
 		A1F255FBD827AEE872D5844D /* ViewingMultiView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BDA74B723878786FDC3CE72 /* ViewingMultiView.swift */; };
 		A39202263C330E80102784EF /* Translation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 0B7BDA26205243CACCD6B7BB /* Translation.framework */; };
+		A500BFE934C2913ACA90916F /* AIEditEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2619DA59B4D9CECBDDF47AB1 /* AIEditEngine.swift */; };
 		A5BDE1A2E1B2923093E32A58 /* VideoLingoCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 0E827E047831CF98D776646F /* VideoLingoCore.framework */; };
 		A61F1F9BDF5073A83EB01D09 /* FoundationModels.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 4B5CA03129456DF44AEC88F4 /* FoundationModels.framework */; };
 		A7B318CCBCA3ECD503581BD1 /* ModelCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6D4902BF650F6387FDB63A6 /* ModelCatalog.swift */; };
@@ -191,6 +193,7 @@
 		1D0E033737DF093CD2426172 /* SegmentQualityComparator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SegmentQualityComparator.swift; sourceTree = "<group>"; };
 		2487691E3A520CDD89C03160 /* VideoLingoCoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoLingoCoreTests.swift; sourceTree = "<group>"; };
 		251F41FF88391DBF04DD4A1E /* XPCProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XPCProtocol.swift; sourceTree = "<group>"; };
+		2619DA59B4D9CECBDDF47AB1 /* AIEditEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIEditEngine.swift; sourceTree = "<group>"; };
 		2D34AF221652871C5DA018C3 /* SubtitleExporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubtitleExporter.swift; sourceTree = "<group>"; };
 		301CAE7D02DB599971B5DA8D /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
 		34EDE4FA74ABF2A414FC146C /* BatchLiveMonitorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BatchLiveMonitorView.swift; sourceTree = "<group>"; };
@@ -225,6 +228,7 @@
 		72ED8A6BCA7371F5C1F61EB0 /* VideoLingo.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = VideoLingo.entitlements; sourceTree = "<group>"; };
 		79A156114B29D4BC57E93E1B /* libsqlite3.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = libsqlite3.tbd; path = usr/lib/libsqlite3.tbd; sourceTree = SDKROOT; };
 		7A5043D4A8F25D593601FB90 /* UniformTypeIdentifiers.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UniformTypeIdentifiers.framework; path = System/Library/Frameworks/UniformTypeIdentifiers.framework; sourceTree = SDKROOT; };
+		7EBF3FA246ACE003D9F65AE9 /* AIEditAssistantService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIEditAssistantService.swift; sourceTree = "<group>"; };
 		8622B216D379DB3EFB80BE0B /* TranscriptCoverage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranscriptCoverage.swift; sourceTree = "<group>"; };
 		8EC51A820D92F89E1CC481FC /* EngineConfiguration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngineConfiguration.swift; sourceTree = "<group>"; };
 		904B2EC04F3FAC726905FCBB /* ASSSubtitleExporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ASSSubtitleExporter.swift; sourceTree = "<group>"; };
@@ -331,6 +335,7 @@
 		00BB11BF842110F498CCA595 /* VideoLingo */ = {
 			isa = PBXGroup;
 			children = (
+				7EBF3FA246ACE003D9F65AE9 /* AIEditAssistantService.swift */,
 				A4C1EAFEF20CEC31F93495A2 /* AppModel.swift */,
 				C9DED6B67062A46FC6A28F0F /* Assets.xcassets */,
 				90C158E751A85A0B3C729BCF /* AudioExtractionLimiter.swift */,
@@ -414,6 +419,7 @@
 		62D411D493D3AE8F24B571E0 /* VideoLingoCore */ = {
 			isa = PBXGroup;
 			children = (
+				2619DA59B4D9CECBDDF47AB1 /* AIEditEngine.swift */,
 				706A159B88AE7E7F0E3B8EEE /* AppPaths.swift */,
 				904B2EC04F3FAC726905FCBB /* ASSSubtitleExporter.swift */,
 				FDFCBC4A068391E4859D0012 /* EditTimelineEngine.swift */,
@@ -706,6 +712,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A500BFE934C2913ACA90916F /* AIEditEngine.swift in Sources */,
 				EF482DA214B6AC77D99F0C03 /* ASSSubtitleExporter.swift in Sources */,
 				F1FBFD40AF667E1104575C7B /* AppPaths.swift in Sources */,
 				9EB5B7D1CF5612C10E6745D8 /* EditTimelineEngine.swift in Sources */,
@@ -751,6 +758,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				1869471CDB04074C2C6D99B3 /* AIEditAssistantService.swift in Sources */,
 				FD76F04FE5F46E56BCE9CF22 /* AppModel.swift in Sources */,
 				8EB88DBEF1D31FF157A67375 /* AudioExtractionLimiter.swift in Sources */,
 				E3B4B35F3FEF1FFC6F9BF8E8 /* BackgroundTranslationManager.swift in Sources */,
