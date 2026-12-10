@@ -445,6 +445,7 @@ struct EditorMultiViewWorkspace: View {
                     PlayerVideoSurface(player: editor.player)
                 }
                 EditorOverlayPreviewLayer(editor: editor, onSelectOverlay: onSelectOverlay)
+                EditorTransitionPreviewOverlay(editor: editor)
                 EditorPrivacyBlurPreviewOverlay(editor: editor)
                 EditorSubtitlePreviewOverlay(editor: editor)
             }

@@ -101,13 +101,14 @@ public struct VideoEditProject: Codable, Sendable, Equatable, Identifiable {
         subtitleTracks.reduce(0) { $0 + $1.cues.count }
     }
 
-    /// 프레임 재인코딩이 필요한 영상 효과(크롭·해상도·색감·프라이버시 블러·V2 오버레이)가 활성화되어 있는지 여부입니다.
+    /// 프레임 재인코딩이 필요한 영상 효과(크롭·해상도·색감·프라이버시 블러·V2 오버레이·클립 전환효과)가 활성화되어 있는지 여부입니다.
     public var hasActiveVideoFilters: Bool {
         aspectPreset != .original
             || resolutionPreset != .original
             || (colorEffect.isEnabled && !colorEffect.isIdentity)
             || (privacyBlur.isEnabled && !privacyBlur.boxes.isEmpty)
             || !overlayClips.isEmpty
+            || clips.contains { $0.transitionIn.isActive }
     }
 }
 
@@ -456,6 +457,8 @@ public struct VideoClipSegment: Codable, Sendable, Equatable, Identifiable, Hash
     /// 오디오 페이드 인/아웃 길이(초).
     public var fadeInDuration: TimeInterval
     public var fadeOutDuration: TimeInterval
+    /// 이 클립으로 진입할 때 적용하는 영상 전환 효과(디졸브·암전·와이프·슬라이드·원형·줌 등).
+    public var transitionIn: VideoClipTransition
 
     public init(
         id: UUID = UUID(),
@@ -468,7 +471,8 @@ public struct VideoClipSegment: Codable, Sendable, Equatable, Identifiable, Hash
         volume: Double = 1.0,
         isMuted: Bool = false,
         fadeInDuration: TimeInterval = 0,
-        fadeOutDuration: TimeInterval = 0
+        fadeOutDuration: TimeInterval = 0,
+        transitionIn: VideoClipTransition = VideoClipTransition()
     ) {
         let safeSourceDuration = max(0.1, sourceDuration.isFinite ? sourceDuration : 0.1)
         let clampedStart = min(max(0, sourceStart.isFinite ? sourceStart : 0), max(0, safeSourceDuration - 0.1))
@@ -485,6 +489,41 @@ public struct VideoClipSegment: Codable, Sendable, Equatable, Identifiable, Hash
         self.isMuted = isMuted
         self.fadeInDuration = max(0, fadeInDuration.isFinite ? fadeInDuration : 0)
         self.fadeOutDuration = max(0, fadeOutDuration.isFinite ? fadeOutDuration : 0)
+        self.transitionIn = transitionIn
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, sourcePath, displayName, sourceDuration, sourceStart, sourceEnd, playbackRate, volume, isMuted, fadeInDuration, fadeOutDuration, transitionIn
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        let sourcePath = try c.decode(String.self, forKey: .sourcePath)
+        let displayName = try c.decodeIfPresent(String.self, forKey: .displayName)
+        let sourceDuration = try c.decodeIfPresent(TimeInterval.self, forKey: .sourceDuration) ?? 1.0
+        let sourceStart = try c.decodeIfPresent(TimeInterval.self, forKey: .sourceStart) ?? 0
+        let sourceEnd = try c.decodeIfPresent(TimeInterval.self, forKey: .sourceEnd)
+        let playbackRate = try c.decodeIfPresent(Double.self, forKey: .playbackRate) ?? 1.0
+        let volume = try c.decodeIfPresent(Double.self, forKey: .volume) ?? 1.0
+        let isMuted = try c.decodeIfPresent(Bool.self, forKey: .isMuted) ?? false
+        let fadeInDuration = try c.decodeIfPresent(TimeInterval.self, forKey: .fadeInDuration) ?? 0
+        let fadeOutDuration = try c.decodeIfPresent(TimeInterval.self, forKey: .fadeOutDuration) ?? 0
+        let transitionIn = try c.decodeIfPresent(VideoClipTransition.self, forKey: .transitionIn) ?? VideoClipTransition()
+        self.init(
+            id: id,
+            sourcePath: sourcePath,
+            displayName: displayName,
+            sourceDuration: sourceDuration,
+            sourceStart: sourceStart,
+            sourceEnd: sourceEnd,
+            playbackRate: playbackRate,
+            volume: volume,
+            isMuted: isMuted,
+            fadeInDuration: fadeInDuration,
+            fadeOutDuration: fadeOutDuration,
+            transitionIn: transitionIn
+        )
     }
 
     public var sourceURL: URL {

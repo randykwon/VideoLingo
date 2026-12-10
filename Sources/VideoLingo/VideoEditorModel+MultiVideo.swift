@@ -28,6 +28,27 @@ extension VideoEditorModel {
         project.multicamSession?.activeAngleIndex(at: currentTime) ?? 0
     }
 
+    var activeTransitionAtPlayhead: ActiveTransitionPreviewState? {
+        VideoTransitionEngine.activePreviewState(placements: clipPlacements, at: currentTime)
+    }
+
+    /// 현재 타임라인의 모든 클립 경계(2번 클립~끝, 단독 클립이면 1번 클립)에 동일한 영상 전환 효과를 일괄 적용합니다.
+    func applyTransitionToAllClips(_ transition: VideoClipTransition) {
+        mutateProject(rebuildComposition: false) { proj in
+            guard !proj.clips.isEmpty else { return }
+            if proj.clips.count == 1 {
+                proj.clips[0].transitionIn = transition
+            } else {
+                for idx in 1..<proj.clips.count {
+                    proj.clips[idx].transitionIn = transition
+                }
+            }
+        }
+        statusMessage = transition.isActive
+            ? "모든 클립 경계에 '\(transition.type.title)' (\(String(format: "%.1fs", transition.duration))) 적용 완료"
+            : "모든 클립의 전환 효과를 해제했습니다."
+    }
+
     // MARK: - Phase A: 미디어 빈(Media Bin) 관리 & 자동 720p 프록시
 
     func ensurePrimaryClipInMediaBin() {

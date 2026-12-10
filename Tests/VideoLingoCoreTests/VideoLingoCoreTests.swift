@@ -2090,3 +2090,65 @@ import Testing
     let decoded = try JSONDecoder().decode(EditorAssetBankSnapshot.self, from: encoded)
     #expect(decoded.items == merged)
 }
+
+@Test func subtitleEffectsEvaluatorPresetsASSTagsAndVideoTransitionsWorkCorrectly() throws {
+    // 1) 자막 애니메이션 프레임 평가 (페이드 · 팝 · 타자기 · 노래방)
+    let cue = EditableSubtitleCue(startTime: 2.0, endTime: 6.0, text: "안녕 멋진 세상")
+
+    let fadeStyle = SubtitleRenderStyle(animation: .fade, animationDuration: 0.4)
+    let fadeStart = SubtitleEffectEvaluator.evaluate(cue: cue, style: fadeStyle, at: 2.0)
+    let fadeMid = SubtitleEffectEvaluator.evaluate(cue: cue, style: fadeStyle, at: 4.0)
+    #expect(fadeStart.opacity < 0.05 && fadeMid.opacity > 0.99)
+
+    let popStyle = SubtitleStylePreset.youtubeVariety.style
+    let popMidIn = SubtitleEffectEvaluator.evaluate(cue: cue, style: popStyle, at: 2.13)
+    #expect(popMidIn.scale > 1.0)
+
+    let typeStyle = SubtitleStylePreset.typewriterNote.style
+    let typeEarly = SubtitleEffectEvaluator.evaluate(cue: cue, style: typeStyle, at: 2.4)
+    let typeLate = SubtitleEffectEvaluator.evaluate(cue: cue, style: typeStyle, at: 5.5)
+    #expect(typeEarly.displayText.count < typeLate.displayText.count)
+    #expect(typeLate.displayText == "안녕 멋진 세상")
+
+    let karaokeStyle = SubtitleStylePreset.shortsKaraoke.style
+    let k0 = SubtitleEffectEvaluator.evaluate(cue: cue, style: karaokeStyle, at: 2.2)
+    let k2 = SubtitleEffectEvaluator.evaluate(cue: cue, style: karaokeStyle, at: 5.4)
+    #expect(k0.activeWordIndex == 0 && k2.activeWordIndex == 2)
+
+    // 2) ASS 오버라이드 태그 출력 검증 (노래방 \kf, 네온 \blur4, 슬라이드 \move)
+    let neonTrack = EditableSubtitleTrack(name: "Neon", style: SubtitleStylePreset.cyberNeon.style, cues: [cue])
+    let neonASS = ASSSubtitleExporter.ass(tracks: [neonTrack])
+    #expect(neonASS.contains("\\blur4"))
+    #expect(neonASS.contains("\\fad("))
+
+    let karaokeTrack = EditableSubtitleTrack(name: "Karaoke", style: karaokeStyle, cues: [cue])
+    let karaokeASS = ASSSubtitleExporter.ass(tracks: [karaokeTrack])
+    #expect(karaokeASS.contains("\\kf"))
+
+    // 3) 레거시 SubtitleRenderStyle JSON 하위 호환
+    let legacyStyleJSON = #"{"fontName":"Menlo","fontSize":20,"isBold":true,"isItalic":false,"textColorHex":"#FFFFFF","outlineColorHex":"#000000","outlineWidth":1,"backgroundColorHex":"#000000","backgroundOpacity":0.5,"positionY":0.85}"#
+    let decodedStyle = try JSONDecoder().decode(SubtitleRenderStyle.self, from: Data(legacyStyleJSON.utf8))
+    #expect(decodedStyle.animation == .none && decodedStyle.visualEffect == .classic)
+
+    // 4) 영상 전환 효과 프리뷰 구간 판정 & FFmpeg xfade 그래프 생성
+    let c1 = VideoClipSegment(sourcePath: "/tmp/c1.mp4", sourceDuration: 10.0)
+    let c2 = VideoClipSegment(
+        sourcePath: "/tmp/c2.mp4",
+        sourceDuration: 10.0,
+        transitionIn: VideoClipTransition(type: .wipeLeft, duration: 0.8)
+    )
+    let placements = EditTimelineEngine.clipPlacements(in: [c1, c2])
+    let midTransition = VideoTransitionEngine.activePreviewState(placements: placements, at: 10.0)
+    #expect(midTransition?.type == .wipeLeft)
+    #expect(abs((midTransition?.progress ?? 0) - 0.5) < 0.02)
+    #expect(VideoTransitionEngine.activePreviewState(placements: placements, at: 5.0) == nil)
+
+    let graph = VideoTransitionEngine.buildFFmpegXfadeGraph(
+        clipDurations: [10.0, 10.0],
+        transitions: [c1.transitionIn, c2.transitionIn],
+        hasAudio: true
+    )
+    #expect(graph != nil)
+    #expect(graph!.filterComplex.contains("xfade=transition=wipeleft:duration=0.800:offset=9.200"))
+    #expect(graph!.filterComplex.contains("acrossfade=d=0.800"))
+}

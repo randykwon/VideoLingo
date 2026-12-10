@@ -826,9 +826,10 @@ actor VideoEditExporter {
         progressScale: Double = 1.0,
         onProgress: @escaping @Sendable (Double, String) -> Void
     ) async throws {
-        // V2 오버레이(B-Roll·PiP·분할 화면) 또는 hev1·MKV·WebM·AV1 소스가 포함된 경우 FFmpeg 리얼 코덱/멀티트랙 파이프라인으로 자동 전환합니다.
+        // V2 오버레이(B-Roll·PiP·분할 화면) · 클립 전환효과(xfade) 또는 hev1·MKV·WebM·AV1 소스가 포함된 경우 FFmpeg 리얼 코덱/멀티트랙 파이프라인으로 자동 전환합니다.
         let hasActiveOverlays = project.overlayClips.contains { FileManager.default.fileExists(atPath: $0.sourcePath) }
-        let needsFFmpeg = hasActiveOverlays ? true : (await clipsRequireFFmpegExport(project.clips))
+        let hasActiveTransitions = project.clips.contains { $0.transitionIn.isActive }
+        let needsFFmpeg = (hasActiveOverlays || hasActiveTransitions) ? true : (await clipsRequireFFmpegExport(project.clips))
         if needsFFmpeg,
            FFmpegToolLocator.executable(named: "ffmpeg") != nil {
             try await exportWithFFmpegRealCodec(
@@ -1020,7 +1021,42 @@ actor VideoEditExporter {
         try checkNotCancelled()
         let mergedURL: URL
         if partURLs.count == 1 {
-            mergedURL = partURLs[0]
+            // 첫 클립 단독에 진입 전환(암전/화이트/디졸브)이 있으면 페이드 인 적용
+            if let firstTr = project.clips.first?.transitionIn, firstTr.isActive {
+                onProgress(0.70 * progressScale, "영상 진입 전환 효과 적용 중…")
+                let fadedURL = workDir.appending(path: "merged_fade.mp4")
+                let colorArg = firstTr.type == .fadeToWhite ? ":color=white" : ""
+                let fadeFilter = String(format: "fade=t=in:st=0:d=%.3f%@", min(firstTr.duration, max(0.2, (project.clips.first?.effectiveDuration ?? 1) * 0.5)), colorArg)
+                var fArgs: [String] = ["-y", "-v", "error", "-i", partURLs[0].path, "-vf", fadeFilter, "-c:v", videoCodec, "-q:v", "80"]
+                if useHEVC { fArgs += ["-tag:v", "hvc1"] }
+                fArgs += ["-c:a", "copy", "-movflags", "+faststart", fadedURL.path]
+                try await runFFmpeg(executable: ffmpeg, arguments: fArgs)
+                mergedURL = fadedURL
+            } else {
+                mergedURL = partURLs[0]
+            }
+        } else if let xfadeGraph = VideoTransitionEngine.buildFFmpegXfadeGraph(
+            clipDurations: project.clips.map(\.effectiveDuration),
+            transitions: project.clips.map(\.transitionIn),
+            hasAudio: project.clips.allSatisfy { !$0.isMuted }
+        ) {
+            onProgress(0.70 * progressScale, "클립 전환 효과(xfade) 합성 중…")
+            mergedURL = workDir.appending(path: "merged_xfade.mp4")
+            var xArgs: [String] = ["-y", "-v", "error"]
+            for pURL in partURLs {
+                xArgs += ["-i", pURL.path]
+            }
+            xArgs += ["-filter_complex", xfadeGraph.filterComplex]
+            xArgs += ["-map", "[\(xfadeGraph.videoLabel)]"]
+            if let audioLbl = xfadeGraph.audioLabel {
+                xArgs += ["-map", "[\(audioLbl)]", "-c:a", "aac_at", "-b:a", "256k"]
+            } else {
+                xArgs += ["-an"]
+            }
+            xArgs += ["-c:v", videoCodec, "-q:v", "80"]
+            if useHEVC { xArgs += ["-tag:v", "hvc1"] }
+            xArgs += ["-movflags", "+faststart", mergedURL.path]
+            try await runFFmpeg(executable: ffmpeg, arguments: xArgs)
         } else {
             onProgress(0.70 * progressScale, "클립 병합 중…")
             let listURL = workDir.appending(path: "concat.txt")

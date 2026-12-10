@@ -694,6 +694,7 @@ struct VideoEditorWorkspaceView: View {
                         editor.selectedOverlayID = overlayID
                         inspectorTab = .clip
                     }
+                    EditorTransitionPreviewOverlay(editor: editor)
                     EditorPrivacyBlurPreviewOverlay(editor: editor)
                     EditorSubtitlePreviewOverlay(editor: editor)
                     if editor.isBuildingPreview {
@@ -1438,6 +1439,67 @@ private struct EditorInspectorPane: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+
+                // 영상 전환 효과 (클립 진입 / 클립 간 xfade)
+                GroupBox("영상 전환 효과 (클립 진입)") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        LazyVGrid(columns: [GridItem(.flexible(), spacing: 5), GridItem(.flexible(), spacing: 5)], spacing: 5) {
+                            ForEach(VideoTransitionType.allCases) { tType in
+                                let isSelected = clip.transitionIn.type == tType
+                                Button {
+                                    editor.updateClip(id: clip.id) { $0.transitionIn.type = tType }
+                                } label: {
+                                    Label(tType.shortTitle, systemImage: tType.symbol)
+                                        .font(.caption2.weight(isSelected ? .semibold : .regular))
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 4)
+                                }
+                                .buttonStyle(.bordered)
+                                .tint(isSelected ? .accentColor : .secondary)
+                                .controlSize(.mini)
+                            }
+                        }
+
+                        if clip.transitionIn.isActive {
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack {
+                                    Text("전환 길이")
+                                    Spacer()
+                                    Text(String(format: "%.2fs", clip.transitionIn.duration))
+                                        .monospacedDigit().foregroundStyle(.secondary)
+                                }
+                                .font(.caption)
+                                Slider(
+                                    value: Binding(
+                                        get: { clip.transitionIn.duration },
+                                        set: { d in editor.updateClip(id: clip.id) { $0.transitionIn.duration = d } }
+                                    ),
+                                    in: 0.2...2.0,
+                                    step: 0.1
+                                )
+                                .controlSize(.mini)
+                            }
+
+                            HStack(spacing: 6) {
+                                Button("전환 미리보기", systemImage: "play.circle") {
+                                    let previewStart = max(0, placement.timelineStart - max(0.8, clip.transitionIn.duration))
+                                    editor.seek(to: previewStart)
+                                    editor.play()
+                                }
+                                Button("모든 클립에 적용") {
+                                    editor.applyTransitionToAllClips(clip.transitionIn)
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        } else if editor.project.clips.count > 1 {
+                            Text("클립과 클립 사이에 디졸브·암전·와이프·밀기·원형·줌 전환을 적용할 수 있습니다.")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
 
                 Divider()
                 EditorOverlayInspectorSection(editor: editor)
@@ -2458,6 +2520,14 @@ private struct EditorTimelineView: View {
                     }
 
                     HStack(spacing: 4) {
+                        if placement.clip.transitionIn.isActive {
+                            Label(placement.clip.transitionIn.type.shortTitle, systemImage: placement.clip.transitionIn.type.symbol)
+                                .font(.system(size: 9, weight: .bold))
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 1)
+                                .background(Color.purple.opacity(0.85), in: Capsule())
+                                .foregroundStyle(.white)
+                        }
                         Text("#\(placement.clipIndex + 1)")
                             .font(.caption2.weight(.bold).monospacedDigit())
                             .foregroundStyle(.white)
@@ -4145,6 +4215,92 @@ private struct EditorClipSilenceShadingOverlay: View {
                 let rect = CGRect(x: x, y: 0, width: w, height: size.height)
                 context.fill(Path(rect), with: .color(.red.opacity(0.24)))
             }
+        }
+    }
+}
+
+// MARK: - 영상 클립 전환 효과 실시간 프리뷰 오버레이
+
+struct EditorTransitionPreviewOverlay: View {
+    let editor: VideoEditorModel
+
+    var body: some View {
+        if let state = editor.activeTransitionAtPlayhead {
+            GeometryReader { geo in
+                let p = state.progress
+                let intensity = state.intensity
+                ZStack {
+                    switch state.type {
+                    case .none:
+                        EmptyView()
+                    case .fadeToBlack:
+                        Color.black.opacity(intensity)
+                    case .fadeToWhite:
+                        Color.white.opacity(intensity)
+                    case .crossDissolve:
+                        Color.black.opacity(intensity * 0.45)
+                    case .wipeLeft:
+                        // 오른쪽에서 왼쪽으로 휩쓸고 지나가는 와이프 경계
+                        let barX = geo.size.width * (1.0 - p)
+                        Rectangle()
+                            .fill(
+                                LinearGradient(
+                                    colors: [.clear, .black.opacity(0.75 * intensity), .clear],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                )
+                            )
+                            .frame(width: max(24, geo.size.width * 0.22), height: geo.size.height)
+                            .position(x: barX, y: geo.size.height / 2)
+                    case .wipeRight:
+                        let barX = geo.size.width * p
+                        Rectangle()
+                            .fill(
+                                LinearGradient(
+                                    colors: [.clear, .black.opacity(0.75 * intensity), .clear],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                )
+                            )
+                            .frame(width: max(24, geo.size.width * 0.22), height: geo.size.height)
+                            .position(x: barX, y: geo.size.height / 2)
+                    case .slideLeft:
+                        let barX = geo.size.width * (1.0 - p)
+                        Rectangle()
+                            .fill(Color.black.opacity(0.85 * intensity))
+                            .frame(width: max(6, geo.size.width * 0.04), height: geo.size.height)
+                            .position(x: barX, y: geo.size.height / 2)
+                    case .slideUp:
+                        let barY = geo.size.height * (1.0 - p)
+                        Rectangle()
+                            .fill(Color.black.opacity(0.85 * intensity))
+                            .frame(width: geo.size.width, height: max(6, geo.size.height * 0.04))
+                            .position(x: geo.size.width / 2, y: barY)
+                    case .circleOpen:
+                        let maxR = hypot(geo.size.width, geo.size.height) * 0.6
+                        let holeR = max(0, maxR * CGFloat(p))
+                        Path { path in
+                            path.addRect(CGRect(origin: .zero, size: geo.size))
+                            let circleRect = CGRect(
+                                x: geo.size.width / 2 - holeR,
+                                y: geo.size.height / 2 - holeR,
+                                width: holeR * 2,
+                                height: holeR * 2
+                            )
+                            path.addEllipse(in: circleRect)
+                        }
+                        .fill(Color.black.opacity(0.92 * (1.0 - p * 0.6)), style: FillStyle(eoFill: true))
+                    case .zoomIn:
+                        RadialGradient(
+                            colors: [.clear, .black.opacity(0.7 * intensity)],
+                            center: .center,
+                            startRadius: geo.size.width * 0.15,
+                            endRadius: geo.size.width * 0.65
+                        )
+                    }
+                }
+            }
+            .allowsHitTesting(false)
         }
     }
 }
