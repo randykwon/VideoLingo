@@ -310,7 +310,7 @@ extension VideoEditorModel {
     }
 
     /// 미디어 빈 에셋을 현재 플레이헤드 위치의 V2 오버레이 트랙에 추가합니다.
-    func addBinAssetToV2Overlay(_ asset: MediaBinAsset, layout: VideoOverlayLayout = .fullCutaway) {
+    func addBinAssetToV2Overlay(_ asset: MediaBinAsset, layout: VideoOverlayLayout = .fullCutaway, at time: Double? = nil) {
         let defaultLen = asset.isImage ? 5.0 : min(asset.selectedDuration, max(3.0, min(10.0, asset.selectedDuration)))
         let overlay = VideoOverlayClip(
             sourcePath: asset.sourcePath,
@@ -318,13 +318,13 @@ extension VideoEditorModel {
             isImage: asset.isImage,
             sourceDuration: asset.duration,
             sourceStart: asset.inPoint,
-            sourceEnd: min(asset.duration, asset.inPoint + defaultLen),
-            timelineStart: max(0, currentTime),
+            sourceEnd: time == nil ? min(asset.duration, asset.inPoint + defaultLen) : asset.outPoint,
+            timelineStart: max(0, time ?? currentTime),
             layout: layout,
             pipScale: asset.isImage ? 0.22 : 0.32,
             cornerRadius: layout == .fullCutaway || layout == .splitLeftRight || layout == .splitTopBottom ? 0 : 12,
             isMuted: true,
-            layerOrder: project.overlayClips.count
+            layerOrder: (project.overlayClips.map(\.layerOrder).max() ?? -1) + 1
         )
         mutateProject(rebuildComposition: false) { proj in
             proj.overlayClips.append(overlay)
@@ -400,17 +400,16 @@ extension VideoEditorModel {
 
     /// 메인 플레이헤드(`time`)에 맞춰 활성 V2 오버레이 플레이어와 멀티캠 4대 플레이어를 부드럽게 동기화합니다.
     func syncSecondaryPlayers(playing: Bool, at time: TimeInterval, forceSeek: Bool) {
-        if !forceSeek && abs(time - lastOverlaySyncTime) < 0.08 {
+        if playing && !forceSeek && abs(time - lastOverlaySyncTime) < 0.08 {
             // 재생 중 과도한 빈도의 싱크 호출을 12Hz 이하로 제한
             return
         }
         lastOverlaySyncTime = time
+        syncAudioLayers(playing: playing, at: time, forceSeek: forceSeek)
 
         // 1) V2 오버레이 플레이어 동기화
         if !project.overlayClips.isEmpty {
-            if overlayPlayers.count < project.overlayClips.filter({ !$0.isImage }).count {
-                refreshOverlayPlayerPool()
-            }
+
             for ov in project.overlayClips where !ov.isImage {
                 guard let p = overlayPlayers[ov.id] else { continue }
                 p.isMuted = ov.isMuted
@@ -429,7 +428,7 @@ extension VideoEditorModel {
                     } else if !playing && p.timeControlStatus == .playing {
                         p.pause()
                     }
-                } else if p.timeControlStatus == .playing {
+                } else if p.rate != 0 {
                     p.pause()
                 }
             }
@@ -897,5 +896,94 @@ extension VideoEditorModel {
         }
         EditorAssetBankManager.shared.markUsed(id: item.id)
         statusMessage = "BGM 뱅크 '\(item.displayName)' 적용 완료 (자동 반복 · 자막 구간 덕킹 활성)"
+    }
+}
+
+extension VideoEditorModel {
+    func insertionIndex(at time: Double) -> Int {
+        clipPlacements.firstIndex { time < $0.timelineStart + $0.clip.effectiveDuration / 2 } ?? project.clips.count
+    }
+
+    func chooseAudioLayers() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.audio, .movie]
+        panel.allowsMultipleSelection = true
+        if panel.runModal() == .OK { addAudioLayers(panel.urls, at: currentTime) }
+    }
+
+    func addAudioLayers(_ urls: [URL], at time: Double) {
+        let projectID = project.id
+        Task {
+            var tracks: [AudioBGMTrack] = []
+            for url in urls where url.isFileURL {
+                let asset = AVURLAsset(url: url)
+                guard let duration = try? await asset.load(.duration).seconds,
+                      duration.isFinite, duration >= 0.2,
+                      (try? await asset.loadTracks(withMediaType: .audio).isEmpty) == false else { continue }
+                tracks.append(AudioBGMTrack(sourcePath: url.path, sourceDuration: duration,
+                    timelineStart: time, volume: 1, isLooping: false, fadeInDuration: 0,
+                    fadeOutDuration: 0, duckDuringSubtitles: false))
+            }
+            guard project.id == projectID else { return }
+            if tracks.count != urls.count { errorMessage = "일부 파일에 재생 가능한 오디오가 없습니다." }
+            guard !tracks.isEmpty else { return }
+            mutateProject(rebuildComposition: !isUsingMPVEngine) { $0.audioTracks += tracks }
+            statusMessage = "오디오 트랙 \(tracks.count)개 추가"
+        }
+    }
+
+    func editAudio(_ id: UUID, _ change: (inout AudioBGMTrack) -> Void) {
+        guard let index = project.audioTracks.firstIndex(where: { $0.id == id }) else { return }
+        mutateProject(rebuildComposition: !isUsingMPVEngine) { change(&$0.audioTracks[index]) }
+    }
+
+    func dropLayers(_ urls: [URL], at time: Double) {
+        let projectID = project.id
+        Task {
+            for url in urls where url.isFileURL {
+                let asset = await MediaBinIndexerService.inspectAsset(url: url, preferredRole: .bRoll)
+                guard project.id == projectID else { return }
+                guard asset.isImage || (try? await AVURLAsset(url: url).loadTracks(withMediaType: .video).isEmpty) == false else {
+                    errorMessage = "미리보기에서 지원하지 않는 영상입니다. 변환 후 추가하세요."
+                    continue
+                }
+                addBinAssetToV2Overlay(asset, layout: .pipTopRight, at: time)
+            }
+        }
+    }
+
+    func reorderLayer(_ id: UUID, by delta: Int) {
+        var layers = project.videoLayers
+        guard let from = layers.firstIndex(where: { $0.id == id }) else { return }
+        let to = min(layers.count - 1, max(0, from + delta))
+        guard from != to else { return }
+        layers.insert(layers.remove(at: from), at: to)
+        for i in layers.indices { layers[i].layerOrder = i }
+        mutateProject { $0.overlayClips = layers }
+    }
+
+    // libmpv plays V1 directly, bypassing the AVComposition audio mix.
+    func syncAudioLayers(playing: Bool, at time: Double, forceSeek: Bool) {
+        let tracks = isUsingMPVEngine ? project.mixTracks : []
+        for (id, player) in audioPlayers where !tracks.contains(where: { $0.id == id }) {
+            player.pause()
+            audioPlayers[id] = nil
+        }
+        for track in tracks {
+            let elapsed = time - track.timelineStart
+            guard !track.isMuted, elapsed >= 0, elapsed < track.sourceDuration || track.isLooping else {
+                audioPlayers[track.id]?.pause()
+                continue
+            }
+            let player = audioPlayers[track.id] ?? AVPlayer(url: track.sourceURL)
+            audioPlayers[track.id] = player
+            let position = elapsed.truncatingRemainder(dividingBy: max(0.2, track.sourceDuration))
+            if forceSeek || abs(player.currentTime().seconds - position) > 0.15 {
+                player.seek(to: CMTime(seconds: position, preferredTimescale: 600))
+            }
+            player.volume = Float(track.volume)
+            if playing && player.rate == 0 { player.play() }
+            if !playing { player.pause() }
+        }
     }
 }

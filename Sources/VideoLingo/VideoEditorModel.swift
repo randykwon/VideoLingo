@@ -19,6 +19,9 @@ final class VideoEditorModel {
             if oldValue.subtitleTracks != project.subtitleTracks {
                 rebuildOverlapCache(previous: oldValue.subtitleTracks)
             }
+            if oldValue.audioTracks != project.audioTracks || oldValue.bgmTrack != project.bgmTrack {
+                syncAudioLayers(playing: isPlaying, at: currentTime, forceSeek: true)
+            }
             if oldValue.overlayClips != project.overlayClips {
                 refreshOverlayPlayerPool()
                 syncSecondaryPlayers(playing: isPlaying, at: currentTime, forceSeek: true)
@@ -72,6 +75,7 @@ final class VideoEditorModel {
     var mediaBinStatusMessage = ""
 
     /// Phase B: 실시간 프리뷰용 V2 오버레이 플레이어 및 이미지 캐시.
+    @ObservationIgnored var audioPlayers: [UUID: AVPlayer] = [:]
     var overlayPlayers: [UUID: AVPlayer] = [:]
     @ObservationIgnored var overlayImageCache: [String: NSImage] = [:]
     @ObservationIgnored var lastOverlaySyncTime: TimeInterval = -999
@@ -116,7 +120,9 @@ final class VideoEditorModel {
     var isPlaying = false
     var isBuildingPreview = false
     /// 편집 프리뷰에서 libmpv 리얼 코덱 엔진(VideoToolbox 원본 하드웨어 디코딩)을 사용 중인지 여부입니다.
-    private(set) var isUsingMPVEngine = false
+    private(set) var isUsingMPVEngine = false {
+        didSet { syncAudioLayers(playing: isPlaying, at: currentTime, forceSeek: true) }
+    }
     private(set) var mpvEngine: MPVPlayerEngine?
     @ObservationIgnored private var mpvForcedPreference: Bool?
     @ObservationIgnored private var activeMPVClipIndex: Int = 0
@@ -1758,6 +1764,7 @@ final class VideoEditorModel {
                     self.mpvEngine?.pause()
                     self.isPlaying = false
                     self.currentTime = self.duration
+                    self.syncSecondaryPlayers(playing: false, at: self.duration, forceSeek: true)
                 }
                 return
             }
