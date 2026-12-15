@@ -510,7 +510,11 @@ struct EditorOverlayPreviewLayer: View {
                                 )
                         )
                         .opacity(ov.opacity)
-                        .offset(x: x, y: y)
+                        .modifier(PictureInPictureDrag(layer: ov, origin: CGPoint(x: x, y: y),
+                                                       canvas: geo.size, size: CGSize(width: w, height: h)) { layout in
+                            editor.updateOverlay(id: ov.id) { $0.layout = layout }
+                            onSelectOverlay(ov.id)
+                        })
                         .onTapGesture {
                             onSelectOverlay(ov.id)
                         }
@@ -559,7 +563,7 @@ struct EditorOverlayTimelineLane: View {
                         .strokeBorder(isSelected ? Color.teal : Color.teal.opacity(0.6), lineWidth: isSelected ? 1.8 : 1)
                 )
                 .foregroundStyle(.primary)
-                .offset(x: max(0, x + translation.width))
+                .offset(x: max(0, x + translation.width), y: translation.height)
                 .onTapGesture {
                     editor.selectedOverlayID = ov.id
                     onSelectOverlay(ov.id)
@@ -572,7 +576,7 @@ struct EditorOverlayTimelineLane: View {
                 .gesture(DragGesture(minimumDistance: 3)
                     .updating($translation) { value, state, _ in state = value.translation }
                     .onEnded { value in
-                        let start = editor.layerStart(ov.timelineStart + value.translation.width / pixelsPerSecond)
+                        let start = abs(value.translation.width) < 3 ? ov.timelineStart : editor.layerStart(ov.timelineStart + value.translation.width / pixelsPerSecond)
                         let delta = -Int((value.translation.height / 35).rounded())
                         editor.moveLayer(ov.id, to: start, by: delta)
                         editor.selectedOverlayID = ov.id
@@ -616,7 +620,7 @@ struct EditorOverlayInspectorSection: View {
                         }
                         .labelStyle(.iconOnly)
                         .buttonStyle(.borderless)
-                        .help("선택한 V2 오버레이 삭제")
+                        .help("선택한 영상 트랙 삭제")
                     }
 
                     // 레이아웃 프리셋 2열 그리드
@@ -922,6 +926,36 @@ struct MulticamMonitorView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .background(.bar)
+        }
+    }
+}
+
+private struct PictureInPictureDrag: ViewModifier {
+    let layer: VideoOverlayClip
+    let origin: CGPoint
+    let canvas: CGSize
+    let size: CGSize
+    let setCorner: (VideoOverlayLayout) -> Void
+    @GestureState private var drag = CGSize.zero
+
+    @ViewBuilder func body(content: Content) -> some View {
+        switch layer.layout {
+        case .pipTopLeft, .pipTopRight, .pipBottomLeft, .pipBottomRight:
+            content
+                .offset(x: origin.x + drag.width, y: origin.y + drag.height)
+                .gesture(DragGesture(minimumDistance: 4)
+                    .updating($drag) { value, offset, _ in offset = value.translation }
+                    .onEnded { value in
+                        let left = origin.x + size.width / 2 + value.translation.width < canvas.width / 2
+                        let top = origin.y + size.height / 2 + value.translation.height < canvas.height / 2
+                        let corner: VideoOverlayLayout = top
+                            ? (left ? .pipTopLeft : .pipTopRight)
+                            : (left ? .pipBottomLeft : .pipBottomRight)
+                        if corner != layer.layout { setCorner(corner) }
+                    })
+                .help("화면 모서리로 드래그해 PiP 위치 변경")
+        default:
+            content.offset(x: origin.x, y: origin.y)
         }
     }
 }

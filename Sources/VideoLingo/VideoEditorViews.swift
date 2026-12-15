@@ -759,7 +759,7 @@ struct VideoEditorWorkspaceView: View {
         ContentUnavailableView {
             Label("편집할 영상을 선택하세요", systemImage: "scissors")
         } description: {
-            Text("영상을 열거나 클립을 추가하면 컷 편집·병합·자막 추가와 하드섭 MP4 내보내기를 바로 진행할 수 있습니다.")
+            Text("Finder에서 영상을 여기에 놓거나 아래 버튼으로 클립을 추가하세요.")
         } actions: {
             HStack(spacing: 10) {
                 Button("영상 클립 추가…") {
@@ -2351,6 +2351,12 @@ private struct EditorTimelineView: View {
                             }
                             .padding(.horizontal, 10)
                             .frame(width: trackHeaderWidth, height: 34, alignment: .leading)
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                editor.selectedOverlayID = layer.id
+                                onSelectClip()
+                            }
+                            .help(layer.displayName)
                             Divider()
                         }
                         HStack(spacing: 5) {
@@ -2466,6 +2472,7 @@ private struct EditorTimelineView: View {
                     .onScrollGeometryChange(for: ClosedRange<CGFloat>.self) { geometry in
                         // Prefetch adjacent clips and update only when crossing a 256 pt boundary.
                         let rect = geometry.visibleRect
+                        guard !rect.isEmpty, rect.minX.isFinite, rect.maxX.isFinite else { return 0...2048 }
                         let left = floor(rect.minX / 256) * 256 - 256
                         let right = ceil(rect.maxX / 256) * 256 + 256
                         return left...right

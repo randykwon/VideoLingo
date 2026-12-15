@@ -292,21 +292,12 @@ extension VideoEditorModel {
     /// 파일 선택 패널로 V2 오버레이(B-Roll 영상 또는 PNG/JPG 이미지)를 현재 재생 위치에 즉시 추가합니다.
     func addOverlayClipWithPanel(layout: VideoOverlayLayout = .pipTopRight) {
         let panel = NSOpenPanel()
-        panel.title = "V2 오버레이 영상 또는 이미지 추가"
-        panel.allowsMultipleSelection = false
+        panel.title = "영상 또는 이미지 트랙 추가"
+        panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
         panel.allowedContentTypes = [.movie, .video, .mpeg4Movie, .quickTimeMovie, .image, .png, .jpeg]
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-
-        Task { [weak self] in
-            let asset = await MediaBinIndexerService.inspectAsset(url: url, preferredRole: .bRoll)
-            guard let self else { return }
-            if !self.project.mediaBin.contains(where: { $0.sourcePath == asset.sourcePath }) {
-                self.project.mediaBin.append(asset)
-                self.loadThumbnailForBinAsset(asset)
-            }
-            self.addBinAssetToV2Overlay(asset, layout: layout)
-        }
+        guard panel.runModal() == .OK else { return }
+        dropLayers(panel.urls, at: currentTime, layout: layout)
     }
 
     /// 미디어 빈 에셋을 현재 플레이헤드 위치의 V2 오버레이 트랙에 추가합니다.
@@ -962,7 +953,7 @@ extension VideoEditorModel {
         return !files.isEmpty
     }
 
-    private func dropLayers(_ urls: [URL], at time: Double) {
+    private func dropLayers(_ urls: [URL], at time: Double, layout: VideoOverlayLayout = .pipTopRight) {
         let projectID = project.id
         Task {
             for url in urls where url.isFileURL {
@@ -973,8 +964,13 @@ extension VideoEditorModel {
                     errorMessage = "미리보기에서 지원하지 않는 영상입니다. 변환 후 추가하세요."
                     continue
                 }
-                let source = project.mediaBin.first { $0.sourcePath == asset.sourcePath } ?? asset
-                addBinAssetToV2Overlay(source, layout: .pipTopRight, at: time)
+                if let source = project.mediaBin.first(where: { $0.sourcePath == asset.sourcePath }) {
+                    addBinAssetToV2Overlay(source, layout: layout, at: time)
+                } else {
+                    project.mediaBin.append(asset)
+                    loadThumbnailForBinAsset(asset)
+                    addBinAssetToV2Overlay(asset, layout: layout, at: time)
+                }
             }
         }
     }
