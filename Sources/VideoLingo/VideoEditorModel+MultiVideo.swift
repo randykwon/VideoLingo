@@ -330,9 +330,7 @@ extension VideoEditorModel {
             proj.overlayClips.append(overlay)
         }
         selectedOverlayID = overlay.id
-        refreshOverlayPlayerPool()
-        syncSecondaryPlayers(playing: isPlaying, at: currentTime, forceSeek: true)
-        statusMessage = "V2 트랙에 '\(asset.displayName)' (\(layout.shortTitle))를 추가했습니다."
+        statusMessage = "V\(project.overlayClips.count + 1) 트랙에 '\(asset.displayName)' (\(layout.shortTitle))를 추가했습니다."
     }
 
     func updateOverlay(id: UUID, _ mutate: (inout VideoOverlayClip) -> Void) {
@@ -340,7 +338,6 @@ extension VideoEditorModel {
         mutateProject(rebuildComposition: false) { proj in
             mutate(&proj.overlayClips[idx])
         }
-        syncSecondaryPlayers(playing: isPlaying, at: currentTime, forceSeek: true)
     }
 
     func deleteOverlay(id: UUID) {
@@ -353,7 +350,7 @@ extension VideoEditorModel {
         if selectedOverlayID == id {
             selectedOverlayID = project.overlayClips.first?.id
         }
-        statusMessage = "V2 오버레이 클립을 삭제했습니다."
+        statusMessage = "영상 트랙을 삭제했습니다."
     }
 
     func refreshOverlayPlayerPool() {
@@ -937,7 +934,35 @@ extension VideoEditorModel {
         mutateProject(rebuildComposition: !isUsingMPVEngine) { change(&$0.audioTracks[index]) }
     }
 
-    func dropLayers(_ urls: [URL], at time: Double) {
+    enum DropLane { case main, overlay, audio }
+
+    @discardableResult
+    func acceptFiles(_ urls: [URL], at time: Double, lane: DropLane) -> Bool {
+        var clips: [URL] = [], audio: [URL] = [], layers: [URL] = []
+        let start = min(max(0, time), max(0, duration - 0.1))
+        let files = urls.filter(\.isFileURL)
+        for url in files {
+            let ext = url.pathExtension.lowercased()
+            let type = UTType(filenameExtension: ext)
+            if ["srt", "vtt"].contains(ext) {
+                importSubtitleFile(url)
+            } else if type?.conforms(to: .image) == true {
+                layers.append(url)
+            } else if lane == .audio || type?.conforms(to: .audio) == true || ["flac", "ogg", "opus"].contains(ext) {
+                audio.append(url)
+            } else if lane == .overlay {
+                layers.append(url)
+            } else {
+                clips.append(url)
+            }
+        }
+        if !clips.isEmpty { addClips(clips, at: time) }
+        if !layers.isEmpty { dropLayers(layers, at: start) }
+        if !audio.isEmpty { addAudioLayers(audio, at: start) }
+        return !files.isEmpty
+    }
+
+    private func dropLayers(_ urls: [URL], at time: Double) {
         let projectID = project.id
         Task {
             for url in urls where url.isFileURL {
@@ -948,7 +973,8 @@ extension VideoEditorModel {
                     errorMessage = "미리보기에서 지원하지 않는 영상입니다. 변환 후 추가하세요."
                     continue
                 }
-                addBinAssetToV2Overlay(asset, layout: .pipTopRight, at: time)
+                let source = project.mediaBin.first { $0.sourcePath == asset.sourcePath } ?? asset
+                addBinAssetToV2Overlay(source, layout: .pipTopRight, at: time)
             }
         }
     }

@@ -1078,9 +1078,10 @@ final class VideoEditorModel {
                           info.width > 0, info.duration.isFinite, info.duration > 0.2 else { continue }
                     dur = info.duration
                 }
+                let bin = self?.project.mediaBin.first { $0.sourcePath == std.path }
                 newSegments.append(VideoClipSegment(
                     sourcePath: std.path(percentEncoded: false),
-                    sourceDuration: dur
+                    sourceDuration: dur, sourceStart: bin?.inPoint ?? 0, sourceEnd: bin?.outPoint
                 ))
             }
             guard let self, self.project.id == projectID else { return }
@@ -1342,16 +1343,24 @@ final class VideoEditorModel {
     }
 
     func importSubtitleFile(_ url: URL) {
-        guard let content = try? String(contentsOf: url, encoding: .utf8) else {
-            errorMessage = "자막 파일을 읽을 수 없습니다: \(url.lastPathComponent)"
-            return
+        let projectID = project.id
+        Task {
+            let cues = await Task.detached(priority: .userInitiated) { () -> [EditableSubtitleCue] in
+                guard let content = try? String(contentsOf: url, encoding: .utf8) else { return [] }
+                return SubtitleParser.parse(content).map {
+                    EditableSubtitleCue(startTime: $0.startTime, endTime: $0.endTime, text: $0.text)
+                }
+            }.value
+            guard project.id == projectID else { return }
+            guard !cues.isEmpty else {
+                errorMessage = "유효한 타임코드 자막을 읽을 수 없습니다: \(url.lastPathComponent)"
+                return
+            }
+            appendSubtitles(cues, from: url)
         }
-        let parsed = SubtitleParser.parse(content)
-        guard !parsed.isEmpty else {
-            errorMessage = "유효한 타임코드 자막을 찾지 못했습니다."
-            return
-        }
-        let cues = parsed.map { EditableSubtitleCue(startTime: $0.startTime, endTime: $0.endTime, text: $0.text) }
+    }
+
+    private func appendSubtitles(_ cues: [EditableSubtitleCue], from url: URL) {
         let track = EditableSubtitleTrack(
             name: url.deletingPathExtension().lastPathComponent,
             language: "ko",
@@ -1886,7 +1895,9 @@ final class VideoEditorModel {
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.isPlaying = false
+                guard let self else { return }
+                self.isPlaying = false
+                self.syncSecondaryPlayers(playing: false, at: self.duration, forceSeek: true)
             }
         }
     }

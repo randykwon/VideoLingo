@@ -428,8 +428,7 @@ struct VideoEditorWorkspaceView: View {
                     HStack(spacing: 0) {
                         editorPreviewArea
                             .dropDestination(for: URL.self) { urls, _ in
-                                editor.dropLayers(urls, at: editor.currentTime)
-                                return true
+                                editor.acceptFiles(urls, at: editor.currentTime, lane: .overlay)
                             }
                         Divider()
                         EditorInspectorPane(editor: editor, appModel: model, selectedTab: $inspectorTab)
@@ -2251,6 +2250,7 @@ private struct EditorTimelineView: View {
     let onSelectClip: () -> Void
     let onSelectBGM: () -> Void
 
+    @State private var visiblePixels: ClosedRange<CGFloat> = 0...2048
     @GestureState private var movingClip: (UUID, CGFloat)?
     private let trackHeaderWidth: CGFloat = 110
     private let rulerHeight: CGFloat = 24
@@ -2335,140 +2335,146 @@ private struct EditorTimelineView: View {
             Divider()
 
             ScrollView(.vertical) {
-            HStack(alignment: .top, spacing: 0) {
-                // 왼쪽 트랙 라벨 고정 열
-                VStack(alignment: .leading, spacing: 0) {
-                    Color.clear.frame(height: rulerHeight)
-                    Divider()
-                    ForEach(layers, id: \.element.id) { index, layer in
+                HStack(alignment: .top, spacing: 0) {
+                    // 왼쪽 트랙 라벨 고정 열
+                    VStack(alignment: .leading, spacing: 0) {
+                        Color.clear.frame(height: rulerHeight)
+                        Divider()
+                        ForEach(layers, id: \.element.id) { index, layer in
+                            HStack(spacing: 5) {
+                                Image(systemName: "square.on.square")
+                                    .font(.caption2)
+                                    .foregroundStyle(.teal)
+                                Text("V\(index + 2)")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.teal)
+                            }
+                            .padding(.horizontal, 10)
+                            .frame(width: trackHeaderWidth, height: 34, alignment: .leading)
+                            Divider()
+                        }
                         HStack(spacing: 5) {
-                            Image(systemName: "square.on.square")
-                                .font(.caption2)
-                                .foregroundStyle(.teal)
-                            Text("V\(index + 2)")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.teal)
+                            Image(systemName: "film")
+                                .foregroundStyle(.secondary)
+                            Text("V1 · A1")
+                                .font(.caption.weight(.medium))
                         }
                         .padding(.horizontal, 10)
-                        .frame(width: trackHeaderWidth, height: 34, alignment: .leading)
+                        .frame(width: trackHeaderWidth, height: videoLaneHeight, alignment: .leading)
                         Divider()
-                    }
-                    HStack(spacing: 5) {
-                        Image(systemName: "film")
-                            .foregroundStyle(.secondary)
-                        Text("V1 · A1")
-                            .font(.caption.weight(.medium))
-                    }
-                    .padding(.horizontal, 10)
-                    .frame(width: trackHeaderWidth, height: videoLaneHeight, alignment: .leading)
-                    Divider()
-                    ForEach(audio, id: \.element.id) { index, track in
-                        AudioTrackHeader(editor: editor, index: index, track: track)
-                            .frame(width: trackHeaderWidth, height: bgmLaneHeight)
-                        Divider()
-                    }
-                    ForEach(editor.project.subtitleTracks) { track in
-                        HStack(spacing: 4) {
-                            Button {
-                                editor.updateTrack(id: track.id) { $0.isVisible.toggle() }
-                            } label: {
-                                Image(systemName: track.isVisible ? "eye.fill" : "eye.slash")
-                                    .font(.caption2)
-                                    .foregroundStyle(track.isVisible ? Color.accentColor : Color.secondary)
+                        ForEach(audio, id: \.element.id) { index, track in
+                            AudioTrackHeader(editor: editor, index: index, track: track)
+                                .frame(width: trackHeaderWidth, height: bgmLaneHeight)
+                            Divider()
+                        }
+                        ForEach(editor.project.subtitleTracks) { track in
+                            HStack(spacing: 4) {
+                                Button {
+                                    editor.updateTrack(id: track.id) { $0.isVisible.toggle() }
+                                } label: {
+                                    Image(systemName: track.isVisible ? "eye.fill" : "eye.slash")
+                                        .font(.caption2)
+                                        .foregroundStyle(track.isVisible ? Color.accentColor : Color.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                Text(track.name)
+                                    .font(.caption2.weight(editor.selectedTrack?.id == track.id ? .semibold : .regular))
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
                             }
-                            .buttonStyle(.plain)
-                            Text(track.name)
-                                .font(.caption2.weight(editor.selectedTrack?.id == track.id ? .semibold : .regular))
-                                .lineLimit(1)
-                                .truncationMode(.tail)
+                            .padding(.horizontal, 8)
+                            .frame(width: trackHeaderWidth, height: subtitleLaneHeight, alignment: .leading)
+                            .background(editor.selectedTrack?.id == track.id ? Color.accentColor.opacity(0.08) : Color.clear)
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                editor.selectedTrackID = track.id
+                            }
+                            Divider()
+                        }
+                        HStack(spacing: 4) {
+                            Image(systemName: "music.note")
+                                .font(.caption2)
+                                .foregroundStyle(editor.project.bgmTrack != nil ? .purple : .secondary)
+                            Text("BGM")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(editor.project.bgmTrack != nil ? .primary : .secondary)
                         }
                         .padding(.horizontal, 8)
-                        .frame(width: trackHeaderWidth, height: subtitleLaneHeight, alignment: .leading)
-                        .background(editor.selectedTrack?.id == track.id ? Color.accentColor.opacity(0.08) : Color.clear)
+                        .frame(width: trackHeaderWidth, height: bgmLaneHeight, alignment: .leading)
                         .contentShape(Rectangle())
-                        .onTapGesture {
-                            editor.selectedTrackID = track.id
-                        }
+                        .onTapGesture { onSelectBGM() }
                         Divider()
+                        Spacer(minLength: 0)
                     }
-                    HStack(spacing: 4) {
-                        Image(systemName: "music.note")
-                            .font(.caption2)
-                            .foregroundStyle(editor.project.bgmTrack != nil ? .purple : .secondary)
-                        Text("BGM")
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(editor.project.bgmTrack != nil ? .primary : .secondary)
-                    }
-                    .padding(.horizontal, 8)
-                    .frame(width: trackHeaderWidth, height: bgmLaneHeight, alignment: .leading)
-                    .contentShape(Rectangle())
-                    .onTapGesture { onSelectBGM() }
+                    .frame(width: trackHeaderWidth)
+                    .background(Color(nsColor: .controlBackgroundColor))
+
                     Divider()
-                    Spacer(minLength: 0)
-                }
-                .frame(width: trackHeaderWidth)
-                .background(Color(nsColor: .controlBackgroundColor))
 
-                Divider()
-
-                // 오른쪽 스크롤 가능한 타임라인 캔버스
-                ScrollView(.horizontal) {
-                    ZStack(alignment: .topLeading) {
-                        VStack(alignment: .leading, spacing: 0) {
-                            timelineRuler(totalDuration: totalDuration, pps: effectivePPS, width: contentWidth)
-                                .dropDestination(for: URL.self) { urls, _ in
-                                    for url in urls where url.isFileURL { editor.importSubtitleFile(url) }
-                                    return true
+                    // 오른쪽 스크롤 가능한 타임라인 캔버스
+                    ScrollView(.horizontal) {
+                        ZStack(alignment: .topLeading) {
+                            VStack(alignment: .leading, spacing: 0) {
+                                timelineRuler(totalDuration: totalDuration, pps: effectivePPS, width: contentWidth)
+                                    .dropDestination(for: URL.self) { urls, point in
+                                        editor.acceptFiles(urls, at: point.x / effectivePPS, lane: .overlay)
+                                    }
+                                Divider()
+                                ForEach(layers, id: \.element.id) { _, layer in
+                                    EditorOverlayTimelineLane(
+                                        editor: editor,
+                                        pixelsPerSecond: Double(effectivePPS),
+                                        contentWidth: contentWidth,
+                                        onSelectOverlay: { _ in onSelectClip() },
+                                        ov: layer
+                                    )
+                                    .dropDestination(for: URL.self) { urls, point in
+                                        editor.acceptFiles(urls, at: point.x / effectivePPS, lane: .overlay)
+                                    }
+                                    Divider()
                                 }
-                            Divider()
-                            ForEach(layers, id: \.element.id) { _, layer in
-                                EditorOverlayTimelineLane(
-                                    editor: editor,
-                                    pixelsPerSecond: Double(effectivePPS),
-                                    contentWidth: contentWidth,
-                                    onSelectOverlay: { _ in onSelectClip() },
-                                    ov: layer
-                                )
-                                .dropDestination(for: URL.self) { urls, point in
-                                    editor.dropLayers(urls, at: editor.layerStart(point.x / effectivePPS))
-                                    return true
+                                videoClipLane(pps: effectivePPS, width: contentWidth)
+                                Divider()
+                                ForEach(audio, id: \.element.id) { _, track in
+                                    bgmLane(pps: effectivePPS, width: contentWidth, additional: track)
+                                    Divider()
                                 }
+                                ForEach(editor.project.subtitleTracks) { track in
+                                    subtitleLane(track: track, pps: effectivePPS, width: contentWidth)
+                                    Divider()
+                                }
+                                bgmLane(pps: effectivePPS, width: contentWidth)
                                 Divider()
+                                Spacer(minLength: 8)
                             }
-                            videoClipLane(pps: effectivePPS, width: contentWidth)
-                            Divider()
-                            ForEach(audio, id: \.element.id) { _, track in
-                                bgmLane(pps: effectivePPS, width: contentWidth, additional: track)
-                                Divider()
-                            }
-                            ForEach(editor.project.subtitleTracks) { track in
-                                subtitleLane(track: track, pps: effectivePPS, width: contentWidth)
-                                Divider()
-                            }
-                            bgmLane(pps: effectivePPS, width: contentWidth)
-                            Divider()
-                            Spacer(minLength: 8)
-                        }
-                        .frame(width: contentWidth, alignment: .topLeading)
+                            .frame(width: contentWidth, alignment: .topLeading)
 
-                        // 자석 스냅 가이드선
-                        if let snapTime = editor.activeSnapGuideTime {
-                            Rectangle()
-                                .fill(Color.yellow)
-                                .frame(width: 1.5)
-                                .frame(maxHeight: .infinity)
-                                .offset(x: CGFloat(snapTime) * effectivePPS)
-                                .allowsHitTesting(false)
-                        }
+                            // 자석 스냅 가이드선
+                            if let snapTime = editor.activeSnapGuideTime {
+                                Rectangle()
+                                    .fill(Color.yellow)
+                                    .frame(width: 1.5)
+                                    .frame(maxHeight: .infinity)
+                                    .offset(x: CGFloat(snapTime) * effectivePPS)
+                                    .allowsHitTesting(false)
+                            }
 
-                        // 플레이헤드만 격리 렌더링
-                        EditorPlayheadOverlay(editor: editor, pps: effectivePPS)
+                            // 플레이헤드만 격리 렌더링
+                            EditorPlayheadOverlay(editor: editor, pps: effectivePPS)
+                        }
+                    }
+                    .onScrollGeometryChange(for: ClosedRange<CGFloat>.self) { geometry in
+                        // Prefetch adjacent clips and update only when crossing a 256 pt boundary.
+                        let rect = geometry.visibleRect
+                        let left = floor(rect.minX / 256) * 256 - 256
+                        let right = ceil(rect.maxX / 256) * 256 + 256
+                        return left...right
+                    } action: { _, range in
+                        visiblePixels = range
                     }
                 }
             }
         }
-    }
-
     }
 
     private func timelineRuler(totalDuration: TimeInterval, pps: CGFloat, width: CGFloat) -> some View {
@@ -2507,7 +2513,10 @@ private struct EditorTimelineView: View {
     }
 
     private func videoClipLane(pps: CGFloat, width: CGFloat) -> some View {
-        let placements = editor.clipPlacements
+        let placements = editor.clipPlacements.filter {
+            ($0.timelineEnd * pps >= visiblePixels.lowerBound && $0.timelineStart * pps <= visiblePixels.upperBound)
+                || $0.clip.id == movingClip?.0
+        }
         return ZStack(alignment: .leading) {
             Color(nsColor: .underPageBackgroundColor).opacity(0.5)
             ForEach(placements, id: \.clip.id) { placement in
@@ -2611,7 +2620,7 @@ private struct EditorTimelineView: View {
                     editor.selectedClipID = placement.clip.id
                     onSelectClip()
                 }
-                .onAppear {
+                .onChange(of: placement.clip, initial: true) { _, _ in
                     editor.ensureThumbnails(for: placement.clip, desiredCount: thumbCount)
                     editor.ensureWaveform(for: placement.clip, desiredBuckets: waveBuckets)
                 }
@@ -2625,8 +2634,7 @@ private struct EditorTimelineView: View {
         }
         .frame(width: width, height: videoLaneHeight, alignment: .leading)
         .dropDestination(for: URL.self) { urls, point in
-            editor.addClips(urls.filter(\.isFileURL), at: point.x / pps)
-            return true
+            editor.acceptFiles(urls, at: point.x / pps, lane: .main)
         }
     }
 
@@ -2700,9 +2708,8 @@ private struct EditorTimelineView: View {
             }
         }
         .frame(width: width, height: subtitleLaneHeight, alignment: .leading)
-        .dropDestination(for: URL.self) { urls, _ in
-            for url in urls where url.isFileURL { editor.importSubtitleFile(url) }
-            return true
+        .dropDestination(for: URL.self) { urls, point in
+            editor.acceptFiles(urls, at: point.x / pps, lane: .overlay)
         }
     }
 
@@ -2756,8 +2763,7 @@ private struct EditorTimelineView: View {
         }
         .frame(width: width, height: bgmLaneHeight, alignment: .leading)
         .dropDestination(for: URL.self) { urls, point in
-            editor.addAudioLayers(urls, at: editor.layerStart(point.x / pps))
-            return true
+            editor.acceptFiles(urls, at: point.x / pps, lane: .audio)
         }
     }
 }
