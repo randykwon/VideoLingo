@@ -943,7 +943,8 @@ extension VideoEditorModel {
             for url in urls where url.isFileURL {
                 let asset = await MediaBinIndexerService.inspectAsset(url: url, preferredRole: .bRoll)
                 guard project.id == projectID else { return }
-                guard asset.isImage || (try? await AVURLAsset(url: url).loadTracks(withMediaType: .video).isEmpty) == false else {
+                let hasVideo = asset.isImage ? true : (try? await AVURLAsset(url: url).loadTracks(withMediaType: .video).isEmpty) == false
+                guard hasVideo else {
                     errorMessage = "미리보기에서 지원하지 않는 영상입니다. 변환 후 추가하세요."
                     continue
                 }

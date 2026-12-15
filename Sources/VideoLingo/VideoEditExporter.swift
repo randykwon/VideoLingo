@@ -132,15 +132,11 @@ enum VideoEditCompositionBuilder {
 
         // BGM 오디오 트랙 삽입 + 루프 + 페이드 + 자막 구간 자동 덕킹
         let totalDurationSec = cursor.seconds.isFinite ? max(0, cursor.seconds) : project.totalDuration
-        if let bgm = project.bgmTrack,
-           !bgm.isMuted,
-           bgm.volume > 0.001,
-           totalDurationSec > 0.1,
-           FileManager.default.fileExists(atPath: bgm.sourcePath),
-           let compBGMTrack = composition.addMutableTrack(
-            withMediaType: .audio,
-            preferredTrackID: kCMPersistentTrackID_Invalid
-           ) {
+        for bgm in project.mixTracks where !bgm.isMuted && bgm.volume > 0.001 && bgm.timelineStart < totalDurationSec {
+            try Task.checkCancellation()
+            guard let compBGMTrack = composition.addMutableTrack(
+                withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid
+            ) else { throw VideoLingoError.invalidPayload }
             let bgmAsset = AVURLAsset(url: bgm.sourceURL)
             if let srcBGM = (try? await bgmAsset.loadTracks(withMediaType: .audio))?.first {
                 let bgmAssetDuration = (try? await bgmAsset.load(.duration).seconds) ?? bgm.sourceDuration
@@ -157,7 +153,8 @@ enum VideoEditCompositionBuilder {
                         duration: CMTime(seconds: pieceLen, preferredTimescale: 600)
                     )
                     let atTime = CMTime(seconds: bgmCursor, preferredTimescale: 600)
-                    try? compBGMTrack.insertTimeRange(pieceRange, of: srcBGM, at: atTime)
+                    try Task.checkCancellation()
+                    try compBGMTrack.insertTimeRange(pieceRange, of: srcBGM, at: atTime)
                     insertedBGM = true
                     bgmCursor += pieceLen
                     if !bgm.isLooping { break }
@@ -236,7 +233,7 @@ enum VideoEditCompositionBuilder {
                     composition.removeTrack(compBGMTrack)
                 }
             } else {
-                composition.removeTrack(compBGMTrack)
+                throw VideoLingoError.modelUnavailable("오디오를 읽을 수 없습니다: \(bgm.displayName)")
             }
         }
 
@@ -279,6 +276,24 @@ enum VideoEditCompositionBuilder {
                 allInputParameters.append(dubParams)
             } else {
                 composition.removeTrack(compDubTrack)
+            }
+        }
+
+        // Preview plays overlay audio through its synchronized secondary players.
+        if !useProxies {
+            for layer in project.overlayClips where !layer.isImage && !layer.isMuted && layer.volume > 0 {
+                let length = min(layer.duration, totalDurationSec - layer.timelineStart)
+                guard length > 0 else { continue }
+                let asset = AVURLAsset(url: layer.sourceURL)
+                guard let source = try await asset.loadTracks(withMediaType: .audio).first,
+                      let target = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
+                else { continue }
+                let range = CMTimeRange(start: CMTime(seconds: layer.sourceStart, preferredTimescale: 600),
+                                        duration: CMTime(seconds: length, preferredTimescale: 600))
+                try target.insertTimeRange(range, of: source, at: CMTime(seconds: layer.timelineStart, preferredTimescale: 600))
+                let params = AVMutableAudioMixInputParameters(track: target)
+                params.setVolume(Float(layer.volume), at: .zero)
+                allInputParameters.append(params)
             }
         }
 
@@ -720,7 +735,7 @@ actor VideoEditExporter {
         case .losslessCopyMP4:
             guard !project.clips.isEmpty else { throw VideoLingoError.invalidPayload }
             let canStreamCopy = FFmpegToolLocator.executable(named: "ffmpeg") != nil
-                && project.bgmTrack == nil
+                && project.mixTracks.isEmpty
                 && project.dubbingTrack == nil
                 && !project.hasActiveVideoFilters
                 && project.clips.allSatisfy {
@@ -827,11 +842,13 @@ actor VideoEditExporter {
         onProgress: @escaping @Sendable (Double, String) -> Void
     ) async throws {
         // V2 오버레이(B-Roll·PiP·분할 화면) · 클립 전환효과(xfade) 또는 hev1·MKV·WebM·AV1 소스가 포함된 경우 FFmpeg 리얼 코덱/멀티트랙 파이프라인으로 자동 전환합니다.
-        let hasActiveOverlays = project.overlayClips.contains { FileManager.default.fileExists(atPath: $0.sourcePath) }
+        if let missing = project.overlayClips.first(where: { !FileManager.default.fileExists(atPath: $0.sourcePath) }) {
+            throw VideoLingoError.modelUnavailable("영상 트랙 파일을 찾을 수 없습니다: \(missing.displayName)")
+        }
+        let hasActiveOverlays = !project.overlayClips.isEmpty
         let hasActiveTransitions = project.clips.contains { $0.transitionIn.isActive }
-        let needsFFmpeg = (hasActiveOverlays || hasActiveTransitions) ? true : (await clipsRequireFFmpegExport(project.clips))
-        if needsFFmpeg,
-           FFmpegToolLocator.executable(named: "ffmpeg") != nil {
+        let needsFFmpeg = (hasActiveOverlays || hasActiveTransitions || project.exportOptions.codec.requiresFFmpeg) ? true : (await clipsRequireFFmpegExport(project.clips))
+        if needsFFmpeg {
             try await exportWithFFmpegRealCodec(
                 project: project,
                 to: destinationURL,
@@ -873,7 +890,7 @@ actor VideoEditExporter {
 
         let phaseLabel = hasVisibleCues
             ? "자막·효과 합성 및 VideoToolbox 인코딩 중…"
-            : (project.hasActiveVideoFilters || project.bgmTrack != nil ? "화면 효과·오디오 믹스 인코딩 중…" : "영상 인코딩 중…")
+            : (project.hasActiveVideoFilters || !project.mixTracks.isEmpty ? "화면 효과·오디오 믹스 인코딩 중…" : "영상 인코딩 중…")
         onProgress(0.05 * progressScale, phaseLabel)
 
         let pollTask = Task {
@@ -981,6 +998,13 @@ actor VideoEditExporter {
         let videoCodec = useHEVC ? "hevc_videotoolbox" : "h264_videotoolbox"
         let hasVisibleCues = burnInSubtitles && project.subtitleTracks.contains { $0.isVisible && !$0.cues.isEmpty }
 
+        let outputCodec: [String] = switch project.exportOptions.codec {
+        case .av1: ["-c:v", "libsvtav1", "-preset", "8", "-crf", "28", "-pix_fmt", "yuv420p"]
+        case .vp9: ["-c:v", "libvpx-vp9", "-row-mt", "1", "-crf", "30", "-b:v", "0", "-pix_fmt", "yuv420p"]
+        case .hevc: ["-c:v", videoCodec, "-q:v", "80", "-tag:v", "hvc1"]
+        case .h264: ["-c:v", videoCodec, "-q:v", "80"]
+        }
+
         // 1) 클립별 정확한 트리밍 · 배속 · 음량 처리 후 임시 MP4(VideoToolbox 고화질) 생성
         var partURLs: [URL] = []
         let totalClips = max(1, project.clips.count)
@@ -990,25 +1014,25 @@ actor VideoEditExporter {
             onProgress(baseProgress * progressScale, "리얼 코덱 클립 \(idx + 1)/\(totalClips) 처리 중…")
 
             let partURL = workDir.appending(path: String(format: "clip_%03d.mp4", idx))
-            var args: [String] = [
-                "-y", "-v", "error",
-                "-ss", String(format: "%.6f", clip.sourceStart),
-                "-to", String(format: "%.6f", clip.sourceEnd),
-                "-i", clip.sourcePath,
-                "-map", "0:v:0",
-                "-map", "0:a:0?"
-            ]
+            let info = await VideoCompatibilityInspector.shared.inspect(url: clip.sourceURL)?.info
+            let silence = clip.isMuted || info?.hasAudio == false
+            var args = ["-y", "-v", "error", "-ss", String(format: "%.6f", clip.sourceStart),
+                        "-to", String(format: "%.6f", clip.sourceEnd), "-i", clip.sourcePath]
+            if silence {
+                args += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
+            }
+            args += ["-map", "0:v:0", "-map", silence ? "1:a:0" : "0:a:0?"]
+            var audioFilters = ["volume=\(clip.volume)"]
             if abs(clip.playbackRate - 1.0) > 0.005 {
-                let pts = 1.0 / max(0.1, min(3.0, clip.playbackRate))
-                args += ["-vf", String(format: "setpts=%.5f*PTS", pts)]
-                let clampedAudioSpeed = max(0.5, min(2.0, clip.playbackRate))
-                args += ["-af", String(format: "atempo=%.4f", clampedAudioSpeed)]
+                args += ["-vf", "setpts=PTS/\(clip.playbackRate)"]
+                if !silence { audioFilters.append("atempo=\(clip.playbackRate)") }
             }
-            if clip.isMuted {
-                args += ["-an"]
-            } else {
-                args += ["-c:a", "aac_at", "-b:a", "256k"]
+            if clip.fadeInDuration > 0 { audioFilters.append("afade=t=in:d=\(clip.fadeInDuration)") }
+            if clip.fadeOutDuration > 0 {
+                audioFilters.append("afade=t=out:st=\(max(0, clip.effectiveDuration - clip.fadeOutDuration)):d=\(clip.fadeOutDuration)")
             }
+            args += ["-af", audioFilters.joined(separator: ","), "-ar", "48000", "-ac", "2",
+                     "-c:a", "aac_at", "-b:a", "256k", "-t", String(clip.effectiveDuration)]
             args += ["-c:v", videoCodec, "-q:v", "80"]
             if useHEVC {
                 args += ["-tag:v", "hvc1"]
@@ -1038,7 +1062,7 @@ actor VideoEditExporter {
         } else if let xfadeGraph = VideoTransitionEngine.buildFFmpegXfadeGraph(
             clipDurations: project.clips.map(\.effectiveDuration),
             transitions: project.clips.map(\.transitionIn),
-            hasAudio: project.clips.allSatisfy { !$0.isMuted }
+            hasAudio: true
         ) {
             onProgress(0.70 * progressScale, "클립 전환 효과(xfade) 합성 중…")
             mergedURL = workDir.appending(path: "merged_xfade.mp4")
@@ -1099,9 +1123,36 @@ actor VideoEditExporter {
         }
 
         try checkNotCancelled()
-        let activeOverlays = project.overlayClips.filter { FileManager.default.fileExists(atPath: $0.sourcePath) }
+        let activeOverlays = project.videoLayers
         let needsLoudnorm = project.exportOptions.normalizeLoudness
-        if vfFilters.isEmpty && activeOverlays.isEmpty && !needsLoudnorm {
+        let needsMix = !project.mixTracks.isEmpty || project.dubbingTrack != nil ||
+            activeOverlays.contains { !$0.isImage && !$0.isMuted && $0.volume > 0 }
+        var mixURL: URL?
+        if needsMix {
+            onProgress(0.74 * progressScale, "오디오 트랙 믹싱 중…")
+            var mixProject = project
+            let length = try await AVURLAsset(url: mergedURL).load(.duration).seconds
+            mixProject.clips = [VideoClipSegment(sourcePath: mergedURL.path, sourceDuration: length)]
+            let built = try await VideoEditCompositionBuilder.build(project: mixProject)
+            try checkNotCancelled()
+            if let mix = built.audioMix {
+                let url = workDir.appending(path: "mix.m4a")
+                guard let session = AVAssetExportSession(asset: built.composition, presetName: AVAssetExportPresetAppleM4A)
+                else { throw VideoLingoError.invalidPayload }
+                activeExportSession = session
+                defer { activeExportSession = nil }
+                session.audioMix = mix
+                session.outputURL = url
+                session.outputFileType = .m4a
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    session.exportAsynchronously { continuation.resume() }
+                }
+                try checkNotCancelled()
+                guard session.status == .completed else { throw session.error ?? VideoLingoError.invalidPayload }
+                mixURL = url
+            }
+        }
+        if vfFilters.isEmpty && activeOverlays.isEmpty && !needsLoudnorm && mixURL == nil && !project.exportOptions.codec.requiresFFmpeg {
             onProgress(0.92 * progressScale, "최종 파일 저장 중…")
             try FileManager.default.moveItem(at: mergedURL, to: destinationURL)
             return
@@ -1190,30 +1241,16 @@ actor VideoEditExporter {
                 finalVideoLabel = "vsub"
             }
 
-            finalArgs += ["-filter_complex", complexParts.joined(separator: ";")]
-            finalArgs += ["-map", "[\(finalVideoLabel)]", "-map", "0:a?"]
-            finalArgs += ["-c:v", videoCodec, "-q:v", "80"]
-            if useHEVC {
-                finalArgs += ["-tag:v", "hvc1"]
-            }
-            if needsLoudnorm {
-                finalArgs += ["-af", "loudnorm=I=-16:TP=-1.5:LRA=11", "-c:a", "aac_at", "-b:a", "256k"]
-            } else {
-                finalArgs += ["-c:a", "copy"]
-            }
-            finalArgs += ["-shortest", "-movflags", "+faststart", destinationURL.path]
-            try await runFFmpeg(executable: ffmpeg, arguments: finalArgs)
-            return
-        }
-
-        if vfFilters.isEmpty {
-            finalArgs += ["-c:v", "copy"]
+            if let mixURL { finalArgs += ["-i", mixURL.path] }
+            finalArgs += ["-filter_complex", complexParts.joined(separator: ";"), "-map", "[\(finalVideoLabel)]"]
+            finalArgs += outputCodec
         } else {
-            finalArgs += ["-vf", vfFilters.joined(separator: ","), "-c:v", videoCodec, "-q:v", "80"]
-            if useHEVC {
-                finalArgs += ["-tag:v", "hvc1"]
-            }
+            if let mixURL { finalArgs += ["-i", mixURL.path] }
+            finalArgs += ["-map", "0:v:0"]
+            if !vfFilters.isEmpty { finalArgs += ["-vf", vfFilters.joined(separator: ",")] }
+            finalArgs += vfFilters.isEmpty && !project.exportOptions.codec.requiresFFmpeg ? ["-c:v", "copy"] : outputCodec
         }
+        finalArgs += ["-map", mixURL == nil ? "0:a?" : "\(activeOverlays.count + 1):a:0"]
         if needsLoudnorm {
             finalArgs += ["-af", "loudnorm=I=-16:TP=-1.5:LRA=11", "-c:a", "aac_at", "-b:a", "256k"]
         } else {
