@@ -15,6 +15,15 @@ public struct VideoEditProject: Codable, Sendable, Equatable, Identifiable {
     /// Phase A: 편집 프리뷰에서 720p 경량 프록시 파일이 있을 경우 우선 사용할지 여부 (내보내기는 항상 원본 사용).
     public var useProxiesForPreview: Bool
     public var subtitleTracks: [EditableSubtitleTrack]
+    public var audioTracks: [AudioBGMTrack]
+    public var mixTracks: [AudioBGMTrack] { [bgmTrack].compactMap { $0 } + audioTracks }
+    public var videoLayers: [VideoOverlayClip] {
+        overlayClips.sorted {
+            if $0.layerOrder != $1.layerOrder { return $0.layerOrder < $1.layerOrder }
+            return $0.timelineStart < $1.timelineStart
+        }
+    }
+
     public var bgmTrack: AudioBGMTrack?
     /// 기능 #1: 번역 자막 기반 AI 다국어 더빙 오디오 트랙입니다.
     public var dubbingTrack: AudioDubbingTrack?
@@ -37,6 +46,7 @@ public struct VideoEditProject: Codable, Sendable, Equatable, Identifiable {
         multicamSession: MulticamSession? = nil,
         useProxiesForPreview: Bool = true,
         subtitleTracks: [EditableSubtitleTrack] = [],
+        audioTracks: [AudioBGMTrack] = [],
         bgmTrack: AudioBGMTrack? = nil,
         dubbingTrack: AudioDubbingTrack? = nil,
         privacyBlur: PrivacyBlurConfig = PrivacyBlurConfig(),
@@ -55,6 +65,7 @@ public struct VideoEditProject: Codable, Sendable, Equatable, Identifiable {
         self.multicamSession = multicamSession
         self.useProxiesForPreview = useProxiesForPreview
         self.subtitleTracks = subtitleTracks
+        self.audioTracks = audioTracks
         self.bgmTrack = bgmTrack
         self.dubbingTrack = dubbingTrack
         self.privacyBlur = privacyBlur
@@ -67,7 +78,7 @@ public struct VideoEditProject: Codable, Sendable, Equatable, Identifiable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, clips, mediaBin, overlayClips, multicamSession, useProxiesForPreview, subtitleTracks, bgmTrack, dubbingTrack, privacyBlur, colorEffect, aspectPreset, cropFocusX, resolutionPreset, exportOptions, updatedAt
+        case id, title, clips, mediaBin, overlayClips, multicamSession, useProxiesForPreview, subtitleTracks, audioTracks, bgmTrack, dubbingTrack, privacyBlur, colorEffect, aspectPreset, cropFocusX, resolutionPreset, exportOptions, updatedAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -80,6 +91,7 @@ public struct VideoEditProject: Codable, Sendable, Equatable, Identifiable {
         multicamSession = try c.decodeIfPresent(MulticamSession.self, forKey: .multicamSession)
         useProxiesForPreview = try c.decodeIfPresent(Bool.self, forKey: .useProxiesForPreview) ?? true
         subtitleTracks = try c.decodeIfPresent([EditableSubtitleTrack].self, forKey: .subtitleTracks) ?? []
+        audioTracks = try c.decodeIfPresent([AudioBGMTrack].self, forKey: .audioTracks) ?? []
         bgmTrack = try c.decodeIfPresent(AudioBGMTrack.self, forKey: .bgmTrack)
         dubbingTrack = try c.decodeIfPresent(AudioDubbingTrack.self, forKey: .dubbingTrack)
         privacyBlur = try c.decodeIfPresent(PrivacyBlurConfig.self, forKey: .privacyBlur) ?? PrivacyBlurConfig()
@@ -787,12 +799,18 @@ public enum VideoEditExportMode: String, Codable, Sendable, CaseIterable, Identi
 public enum VideoEditCodec: String, Codable, Sendable, CaseIterable, Identifiable {
     case h264
     case hevc
+    case av1
+    case vp9
+
+    public var requiresFFmpeg: Bool { self == .av1 || self == .vp9 }
 
     public var id: Self { self }
 
     public var title: String {
         switch self {
         case .h264: "H.264 (호환성 우선)"
+        case .av1: "AV1 (FFmpeg · libsvtav1)"
+        case .vp9: "VP9 (FFmpeg · libvpx-vp9)"
         case .hevc: "HEVC / H.265 (고효율)"
         }
     }

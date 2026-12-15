@@ -13,7 +13,16 @@ final class VideoEditorModel {
 
     var project = VideoEditProject() {
         didSet {
-            rebuildTimelineDerivedCaches()
+            if oldValue.clips != project.clips {
+                cachedClipPlacements = EditTimelineEngine.clipPlacements(in: project.clips)
+            }
+            if oldValue.subtitleTracks != project.subtitleTracks {
+                rebuildOverlapCache(previous: oldValue.subtitleTracks)
+            }
+            if oldValue.overlayClips != project.overlayClips {
+                refreshOverlayPlayerPool()
+                syncSecondaryPlayers(playing: isPlaying, at: currentTime, forceSeek: true)
+            }
         }
     }
     var selectedClipID: UUID?
@@ -179,12 +188,16 @@ final class VideoEditorModel {
         cachedClipPlacements
     }
 
-    private func rebuildTimelineDerivedCaches() {
-        cachedClipPlacements = EditTimelineEngine.clipPlacements(in: project.clips)
+    private func rebuildOverlapCache(previous: [EditableSubtitleTrack]) {
+        let old = Dictionary(previous.map { ($0.id, $0.cues) }, uniquingKeysWith: { first, _ in first })
         var overlaps: [UUID: Set<UUID>] = [:]
         overlaps.reserveCapacity(project.subtitleTracks.count)
         for track in project.subtitleTracks {
-            overlaps[track.id] = EditTimelineEngine.overlappingCueIDs(in: track)
+            if let cached = cachedOverlapByTrack[track.id], old[track.id] == track.cues {
+                overlaps[track.id] = cached
+            } else {
+                overlaps[track.id] = EditTimelineEngine.overlappingCueIDs(in: track)
+            }
         }
         cachedOverlapByTrack = overlaps
     }
@@ -568,7 +581,9 @@ final class VideoEditorModel {
         let span = max(0.1, clip.sourceEnd - clip.sourceStart)
         let clipID = clip.id
         thumbnailTasks[clipID] = Task { [weak self] in
-            let cgImages = await Task.detached(priority: .utility) { () -> [CGImage] in
+            try? await Task.sleep(for: .milliseconds(160))
+            guard !Task.isCancelled else { return }
+            let generatorTask = Task.detached(priority: .utility) { () -> [CGImage] in
                 guard FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) else { return [] }
                 let asset = AVURLAsset(url: url)
                 let generator = AVAssetImageGenerator(asset: asset)
@@ -592,8 +607,12 @@ final class VideoEditorModel {
                     }
                 }
                 return frames
-            }.value
-
+            }
+            let cgImages = await withTaskCancellationHandler {
+                await generatorTask.value
+            } onCancel: {
+                generatorTask.cancel()
+            }
             guard let self, !Task.isCancelled, self.thumbnailKeys[clipID] == key else { return }
             self.clipThumbnails[clipID] = cgImages.map { NSImage(cgImage: $0, size: NSSize(width: $0.width, height: $0.height)) }
         }
@@ -610,6 +629,8 @@ final class VideoEditorModel {
 
         let clipID = clip.id
         waveformTasks[clipID] = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(200))
+            guard !Task.isCancelled else { return }
             let peaks = await EditorWaveformExtractor.shared.extractWaveform(for: clip, bucketCount: clamped)
             guard let self, !Task.isCancelled, self.waveformKeys[clipID] == key else { return }
             self.clipWaveforms[clipID] = peaks
@@ -1034,25 +1055,33 @@ final class VideoEditorModel {
         addClips(panel.urls)
     }
 
-    func addClips(_ urls: [URL]) {
+    func addClips(_ urls: [URL], at time: Double? = nil) {
+        let projectID = project.id
         Task { [weak self] in
             var newSegments: [VideoClipSegment] = []
             for rawURL in urls {
                 let std = rawURL.standardizedFileURL
                 let asset = AVURLAsset(url: std)
-                let dur = (try? await asset.load(.duration).seconds) ?? 0
-                guard dur.isFinite, dur > 0.2 else { continue }
+                var dur = (try? await asset.load(.duration).seconds) ?? 0
+                let hasVideo = (try? await asset.loadTracks(withMediaType: .video).isEmpty) == false
+                if !dur.isFinite || dur <= 0.2 || !hasVideo {
+                    guard let info = await VideoCompatibilityInspector.shared.inspect(url: std)?.info,
+                          info.width > 0, info.duration.isFinite, info.duration > 0.2 else { continue }
+                    dur = info.duration
+                }
                 newSegments.append(VideoClipSegment(
                     sourcePath: std.path(percentEncoded: false),
                     sourceDuration: dur
                 ))
             }
-            guard let self, !newSegments.isEmpty else { return }
+            guard let self, self.project.id == projectID else { return }
+            if newSegments.count != urls.count { self.errorMessage = "일부 영상 파일을 읽을 수 없습니다." }
+            guard !newSegments.isEmpty else { return }
             if self.primarySourceURL == nil {
                 self.primarySourceURL = newSegments[0].sourceURL
             }
             self.mutateProject(rebuildComposition: true) { proj in
-                proj.clips.append(contentsOf: newSegments)
+                proj.clips.insert(contentsOf: newSegments, at: self.insertionIndex(at: time ?? .infinity))
                 if proj.subtitleTracks.isEmpty {
                     proj.subtitleTracks.append(EditableSubtitleTrack(name: "자막 1", language: "ko"))
                 }
@@ -1300,6 +1329,10 @@ final class VideoEditorModel {
         ]
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        importSubtitleFile(url)
+    }
+
+    func importSubtitleFile(_ url: URL) {
         guard let content = try? String(contentsOf: url, encoding: .utf8) else {
             errorMessage = "자막 파일을 읽을 수 없습니다: \(url.lastPathComponent)"
             return
@@ -1461,6 +1494,7 @@ final class VideoEditorModel {
     private func needsPreviewRebuild(from old: VideoEditProject, to new: VideoEditProject) -> Bool {
         old.clips != new.clips
             || old.useProxiesForPreview != new.useProxiesForPreview
+            || old.audioTracks != new.audioTracks
             || old.bgmTrack != new.bgmTrack
             || old.dubbingTrack != new.dubbingTrack
             || old.privacyBlur != new.privacyBlur
