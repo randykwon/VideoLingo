@@ -2126,7 +2126,7 @@ import Testing
     #expect(karaokeASS.contains("\\kf"))
 
     // 3) 레거시 SubtitleRenderStyle JSON 하위 호환
-    let legacyStyleJSON = #"{"fontName":"Menlo","fontSize":20,"isBold":true,"isItalic":false,"textColorHex":"#FFFFFF","outlineColorHex":"#000000","outlineWidth":1,"backgroundColorHex":"#000000","backgroundOpacity":0.5,"positionY":0.85}"#
+    let legacyStyleJSON = ##"{"fontName":"Menlo","fontSize":20,"isBold":true,"isItalic":false,"textColorHex":"#FFFFFF","outlineColorHex":"#000000","outlineWidth":1,"backgroundColorHex":"#000000","backgroundOpacity":0.5,"positionY":0.85}"##
     let decodedStyle = try JSONDecoder().decode(SubtitleRenderStyle.self, from: Data(legacyStyleJSON.utf8))
     #expect(decodedStyle.animation == .none && decodedStyle.visualEffect == .classic)
 
@@ -2151,4 +2151,22 @@ import Testing
     #expect(graph != nil)
     #expect(graph!.filterComplex.contains("xfade=transition=wipeleft:duration=0.800:offset=9.200"))
     #expect(graph!.filterComplex.contains("acrossfade=d=0.800"))
+}
+
+@Test func editorLayerPersistenceAndLegacyMix() throws {
+    let music = AudioBGMTrack(sourcePath: "/music.wav", sourceDuration: 12)
+    let fx = AudioBGMTrack(sourcePath: "/fx.wav", sourceDuration: 3, timelineStart: 2, isLooping: false)
+    let top = VideoOverlayClip(sourcePath: "/top.mov", sourceDuration: 6, layerOrder: 3)
+    let bottom = VideoOverlayClip(sourcePath: "/bottom.mov", sourceDuration: 3, layerOrder: 1)
+    var project = VideoEditProject(overlayClips: [top, bottom], audioTracks: [fx], bgmTrack: music)
+    project.exportOptions.codec = .av1
+    let data = try JSONEncoder().encode(project)
+    let loaded = try JSONDecoder().decode(VideoEditProject.self, from: data)
+    #expect(loaded.mixTracks == [music, fx])
+    #expect(loaded.videoLayers == [bottom, top])
+    #expect(loaded.exportOptions.codec.requiresFFmpeg)
+    var legacy = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    legacy.removeValue(forKey: "audioTracks")
+    let old = try JSONDecoder().decode(VideoEditProject.self, from: JSONSerialization.data(withJSONObject: legacy))
+    #expect(old.mixTracks == [music])
 }

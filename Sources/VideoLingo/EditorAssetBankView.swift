@@ -182,6 +182,7 @@ struct EditorAssetBankSidebarView: View {
                                     onChangeCategory: { cat in bank.updateCategory(id: item.id, categoryRaw: cat.rawValue) },
                                     onDelete: { bank.removeItem(id: item.id) }
                                 )
+                                .draggable(item.sourceURL)
                             } else {
                                 BGMBankItemRow(
                                     item: item,
@@ -193,6 +194,7 @@ struct EditorAssetBankSidebarView: View {
                                     onChangeCategory: { cat in bank.updateCategory(id: item.id, categoryRaw: cat.rawValue) },
                                     onDelete: { bank.removeItem(id: item.id) }
                                 )
+                                .draggable(item.sourceURL)
                             }
                         }
                     }

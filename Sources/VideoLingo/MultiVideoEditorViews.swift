@@ -101,6 +101,7 @@ struct MediaBinSidebarView: View {
                                 },
                                 onDelete: { editor.removeMediaBinAsset(id: asset.id) }
                             )
+                            .draggable(asset.sourceURL)
                         }
                     }
                     .padding(8)
@@ -528,13 +529,13 @@ struct EditorOverlayTimelineLane: View {
     let contentWidth: CGFloat
     let onSelectOverlay: (UUID) -> Void
 
-    @State private var draggingOverlayID: UUID?
-    @State private var dragStartTimeline: TimeInterval = 0
+    let ov: VideoOverlayClip
+    @GestureState private var translation = CGSize.zero
 
     var body: some View {
         ZStack(alignment: .leading) {
             Color(nsColor: .underPageBackgroundColor).opacity(0.55)
-            ForEach(editor.project.overlayClips) { ov in
+            Group {
                 let x = CGFloat(ov.timelineStart * pixelsPerSecond)
                 let w = max(28, CGFloat(ov.duration * pixelsPerSecond))
                 let isSelected = editor.selectedOverlayID == ov.id
@@ -558,31 +559,24 @@ struct EditorOverlayTimelineLane: View {
                         .strokeBorder(isSelected ? Color.teal : Color.teal.opacity(0.6), lineWidth: isSelected ? 1.8 : 1)
                 )
                 .foregroundStyle(.primary)
-                .offset(x: x)
+                .offset(x: max(0, x + translation.width))
                 .onTapGesture {
                     editor.selectedOverlayID = ov.id
                     onSelectOverlay(ov.id)
                 }
-                .gesture(
-                    DragGesture(minimumDistance: 2)
-                        .onChanged { value in
-                            if draggingOverlayID != ov.id {
-                                draggingOverlayID = ov.id
-                                dragStartTimeline = ov.timelineStart
-                                editor.selectedOverlayID = ov.id
-                            }
-                            let deltaSec = Double(value.translation.width) / max(0.05, pixelsPerSecond)
-                            let target = max(0, dragStartTimeline + deltaSec)
-                            if let idx = editor.project.overlayClips.firstIndex(where: { $0.id == ov.id }) {
-                                editor.project.overlayClips[idx].timelineStart = target
-                            }
-                        }
-                        .onEnded { _ in
-                            draggingOverlayID = nil
-                            editor.scheduleAutoSave()
-                            editor.syncSecondaryPlayers(playing: editor.isPlaying, at: editor.currentTime, forceSeek: true)
-                        }
-                )
+                .contextMenu {
+                    Button("앞으로") { editor.reorderLayer(ov.id, by: 1) }
+                    Button("뒤로") { editor.reorderLayer(ov.id, by: -1) }
+                    Button("트랙 삭제", role: .destructive) { editor.deleteOverlay(id: ov.id) }
+                }
+                .gesture(DragGesture(minimumDistance: 3)
+                    .updating($translation) { value, state, _ in state = value.translation }
+                    .onEnded { value in
+                        let start = editor.layerStart(ov.timelineStart + value.translation.width / pixelsPerSecond)
+                        let delta = -Int((value.translation.height / 35).rounded())
+                        editor.moveLayer(ov.id, to: start, by: delta)
+                        editor.selectedOverlayID = ov.id
+                    })
             }
         }
         .frame(width: contentWidth, height: 34, alignment: .leading)
@@ -597,7 +591,7 @@ struct EditorOverlayInspectorSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label("V2 오버레이 (B-Roll·PiP·분할)", systemImage: "square.on.square")
+                Label("영상 트랙 (B-Roll·PiP·분할)", systemImage: "square.on.square")
                     .font(.headline)
                 Spacer()
                 Menu("추가", systemImage: "plus") {
@@ -737,7 +731,10 @@ struct EditorOverlayInspectorSection: View {
                     if !ov.isImage {
                         Toggle("오버레이 오디오 음소거 (메인 음성 유지)", isOn: Binding(
                             get: { ov.isMuted },
-                            set: { m in editor.updateOverlay(id: ov.id) { $0.isMuted = m } }
+                            set: { m in editor.updateOverlay(id: ov.id) {
+                                $0.isMuted = m
+                                if !m && $0.volume == 0 { $0.volume = 1 }
+                            } }
                         ))
                         .controlSize(.mini)
                         .font(.caption2)

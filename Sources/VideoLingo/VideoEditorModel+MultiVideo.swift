@@ -952,11 +952,22 @@ extension VideoEditorModel {
         }
     }
 
+    func layerStart(_ seconds: Double) -> Double {
+        defer { clearSnapGuide() }
+        return min(max(0, duration - 0.1), snapTimelineTime(seconds))
+    }
+
     func reorderLayer(_ id: UUID, by delta: Int) {
+        guard let layer = project.overlayClips.first(where: { $0.id == id }) else { return }
+        moveLayer(id, to: layer.timelineStart, by: delta)
+    }
+
+    func moveLayer(_ id: UUID, to start: Double, by delta: Int) {
         var layers = project.videoLayers
         guard let from = layers.firstIndex(where: { $0.id == id }) else { return }
         let to = min(layers.count - 1, max(0, from + delta))
-        guard from != to else { return }
+        guard from != to || layers[from].timelineStart != start else { return }
+        layers[from].timelineStart = start
         layers.insert(layers.remove(at: from), at: to)
         for i in layers.indices { layers[i].layerOrder = i }
         mutateProject { $0.overlayClips = layers }

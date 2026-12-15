@@ -419,10 +419,18 @@ struct VideoEditorWorkspaceView: View {
 
             if editor.project.clips.isEmpty {
                 emptyEditorState
+                    .dropDestination(for: URL.self) { urls, _ in
+                        editor.addClips(urls.filter(\.isFileURL))
+                        return true
+                    }
             } else {
                 VSplitView {
                     HStack(spacing: 0) {
                         editorPreviewArea
+                            .dropDestination(for: URL.self) { urls, _ in
+                                editor.dropLayers(urls, at: editor.currentTime)
+                                return true
+                            }
                         Divider()
                         EditorInspectorPane(editor: editor, appModel: model, selectedTab: $inspectorTab)
                             .frame(width: 316)
@@ -2243,6 +2251,7 @@ private struct EditorTimelineView: View {
     let onSelectClip: () -> Void
     let onSelectBGM: () -> Void
 
+    @GestureState private var movingClip: (UUID, CGFloat)?
     private let trackHeaderWidth: CGFloat = 110
     private let rulerHeight: CGFloat = 24
     private let videoLaneHeight: CGFloat = 46
@@ -2251,6 +2260,8 @@ private struct EditorTimelineView: View {
 
     var body: some View {
         @Bindable var editor = editor
+        let layers = Array(editor.project.videoLayers.enumerated().reversed())
+        let audio = Array(editor.project.audioTracks.enumerated())
         let totalDuration = max(10, editor.duration)
         let minPPS = editor.minPixelsPerSecond
         // Metal/CoreAnimation 최대 텍스처 한도(16,384px) 이내로 안전하게 제한해 장시간 영상에서도 60fps 유지
@@ -2269,6 +2280,15 @@ private struct EditorTimelineView: View {
                     .foregroundStyle(.tertiary)
 
                 Divider().frame(height: 14)
+
+                Menu("트랙 추가", systemImage: "plus") {
+                    Button("영상 트랙…") { editor.addOverlayClipWithPanel() }
+                    Button("오디오 트랙…") { editor.chooseAudioLayers() }
+                    Button("자막 파일…") { editor.importSubtitleFileWithPanel() }
+                }
+                .fixedSize()
+                .controlSize(.small)
+                .help("영상은 미리보기, 오디오는 BGM 행, 자막은 눈금자에 놓으세요.")
 
                 Toggle(isOn: $editor.snapEnabled) {
                     Label("스냅", systemImage: "magnet")
@@ -2314,17 +2334,18 @@ private struct EditorTimelineView: View {
 
             Divider()
 
-            HStack(spacing: 0) {
+            ScrollView(.vertical) {
+            HStack(alignment: .top, spacing: 0) {
                 // 왼쪽 트랙 라벨 고정 열
                 VStack(alignment: .leading, spacing: 0) {
                     Color.clear.frame(height: rulerHeight)
                     Divider()
-                    if !editor.project.overlayClips.isEmpty {
+                    ForEach(layers, id: \.element.id) { index, layer in
                         HStack(spacing: 5) {
                             Image(systemName: "square.on.square")
                                 .font(.caption2)
                                 .foregroundStyle(.teal)
-                            Text("V2")
+                            Text("V\(index + 2)")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.teal)
                         }
@@ -2335,12 +2356,17 @@ private struct EditorTimelineView: View {
                     HStack(spacing: 5) {
                         Image(systemName: "film")
                             .foregroundStyle(.secondary)
-                        Text("V1 영상")
+                        Text("V1 · A1")
                             .font(.caption.weight(.medium))
                     }
                     .padding(.horizontal, 10)
                     .frame(width: trackHeaderWidth, height: videoLaneHeight, alignment: .leading)
                     Divider()
+                    ForEach(audio, id: \.element.id) { index, track in
+                        AudioTrackHeader(editor: editor, index: index, track: track)
+                            .frame(width: trackHeaderWidth, height: bgmLaneHeight)
+                        Divider()
+                    }
                     ForEach(editor.project.subtitleTracks) { track in
                         HStack(spacing: 4) {
                             Button {
@@ -2386,22 +2412,35 @@ private struct EditorTimelineView: View {
                 Divider()
 
                 // 오른쪽 스크롤 가능한 타임라인 캔버스
-                ScrollView([.horizontal, .vertical]) {
+                ScrollView(.horizontal) {
                     ZStack(alignment: .topLeading) {
                         VStack(alignment: .leading, spacing: 0) {
                             timelineRuler(totalDuration: totalDuration, pps: effectivePPS, width: contentWidth)
+                                .dropDestination(for: URL.self) { urls, _ in
+                                    for url in urls where url.isFileURL { editor.importSubtitleFile(url) }
+                                    return true
+                                }
                             Divider()
-                            if !editor.project.overlayClips.isEmpty {
+                            ForEach(layers, id: \.element.id) { _, layer in
                                 EditorOverlayTimelineLane(
                                     editor: editor,
                                     pixelsPerSecond: Double(effectivePPS),
                                     contentWidth: contentWidth,
-                                    onSelectOverlay: { _ in onSelectClip() }
+                                    onSelectOverlay: { _ in onSelectClip() },
+                                    ov: layer
                                 )
+                                .dropDestination(for: URL.self) { urls, point in
+                                    editor.dropLayers(urls, at: editor.layerStart(point.x / effectivePPS))
+                                    return true
+                                }
                                 Divider()
                             }
                             videoClipLane(pps: effectivePPS, width: contentWidth)
                             Divider()
+                            ForEach(audio, id: \.element.id) { _, track in
+                                bgmLane(pps: effectivePPS, width: contentWidth, additional: track)
+                                Divider()
+                            }
                             ForEach(editor.project.subtitleTracks) { track in
                                 subtitleLane(track: track, pps: effectivePPS, width: contentWidth)
                                 Divider()
@@ -2428,6 +2467,8 @@ private struct EditorTimelineView: View {
                 }
             }
         }
+    }
+
     }
 
     private func timelineRuler(totalDuration: TimeInterval, pps: CGFloat, width: CGFloat) -> some View {
@@ -2557,7 +2598,15 @@ private struct EditorTimelineView: View {
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .strokeBorder(isSelected ? Color.white : Color.white.opacity(0.28), lineWidth: isSelected ? 2 : 0.75)
                 }
-                .offset(x: x + 1)
+                .offset(x: x + 1 + (movingClip?.0 == placement.clip.id ? movingClip?.1 ?? 0 : 0))
+                .zIndex(movingClip?.0 == placement.clip.id ? 1 : 0)
+                .gesture(DragGesture(minimumDistance: 4)
+                    .updating($movingClip) { value, state, _ in state = (placement.clip.id, value.translation.width) }
+                    .onEnded { value in
+                        guard let index = editor.project.clips.firstIndex(where: { $0.id == placement.clip.id }) else { return }
+                        let target = editor.insertionIndex(at: placement.timelineStart + placement.clip.effectiveDuration / 2 + value.translation.width / pps)
+                        editor.moveClip(id: placement.clip.id, by: target - index - (target > index ? 1 : 0))
+                    })
                 .onTapGesture {
                     editor.selectedClipID = placement.clip.id
                     onSelectClip()
@@ -2575,6 +2624,10 @@ private struct EditorTimelineView: View {
             }
         }
         .frame(width: width, height: videoLaneHeight, alignment: .leading)
+        .dropDestination(for: URL.self) { urls, point in
+            editor.addClips(urls.filter(\.isFileURL), at: point.x / pps)
+            return true
+        }
     }
 
     private func subtitleLane(track: EditableSubtitleTrack, pps: CGFloat, width: CGFloat) -> some View {
@@ -2647,13 +2700,16 @@ private struct EditorTimelineView: View {
             }
         }
         .frame(width: width, height: subtitleLaneHeight, alignment: .leading)
+        .dropDestination(for: URL.self) { urls, _ in
+            for url in urls where url.isFileURL { editor.importSubtitleFile(url) }
+            return true
+        }
     }
 
-    private func bgmLane(pps: CGFloat, width: CGFloat) -> some View {
+    private func bgmLane(pps: CGFloat, width: CGFloat, additional: AudioBGMTrack? = nil) -> some View {
         ZStack(alignment: .leading) {
             Color(nsColor: .underPageBackgroundColor).opacity(0.18)
-            if let bgm = editor.project.bgmTrack {
-                let start = CGFloat(bgm.timelineStart) * pps
+            if let bgm = additional ?? editor.project.bgmTrack {
                 let span = bgm.isLooping ? max(0, editor.duration - bgm.timelineStart) : min(bgm.sourceDuration, max(0, editor.duration - bgm.timelineStart))
                 let w = max(36, CGFloat(span) * pps)
                 HStack(spacing: 6) {
@@ -2685,8 +2741,8 @@ private struct EditorTimelineView: View {
                     (bgm.isMuted ? Color.gray : Color.purple).opacity(0.72),
                     in: RoundedRectangle(cornerRadius: 5, style: .continuous)
                 )
-                .offset(x: start)
-                .onTapGesture { onSelectBGM() }
+                .modifier(AudioTrackDrag(editor: editor, track: bgm, pps: pps, additional: additional != nil))
+                .onTapGesture { if additional == nil { onSelectBGM() } }
             } else {
                 Button("+ BGM 오디오 추가…") {
                     editor.chooseBGMTrackWithPanel()
@@ -2699,6 +2755,10 @@ private struct EditorTimelineView: View {
             }
         }
         .frame(width: width, height: bgmLaneHeight, alignment: .leading)
+        .dropDestination(for: URL.self) { urls, point in
+            editor.addAudioLayers(urls, at: editor.layerStart(point.x / pps))
+            return true
+        }
     }
 }
 
@@ -4367,5 +4427,63 @@ struct EditorPrivacyBlurPreviewOverlay: View {
             }
             .allowsHitTesting(false)
         }
+    }
+}
+
+private struct AudioTrackDrag: ViewModifier {
+    let editor: VideoEditorModel
+    let track: AudioBGMTrack
+    let pps: CGFloat
+    let additional: Bool
+    @GestureState private var offset: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        content.offset(x: max(0, track.timelineStart * pps + offset))
+            .gesture(DragGesture(minimumDistance: 3)
+                .updating($offset) { drag, state, _ in state = drag.translation.width }
+                .onEnded { drag in
+                    let start = editor.layerStart(track.timelineStart + drag.translation.width / pps)
+                    if additional {
+                        editor.editAudio(track.id) { $0.timelineStart = start }
+                    } else {
+                        editor.updateBGMTrack { $0.timelineStart = start }
+                    }
+                })
+    }
+}
+
+private struct AudioTrackHeader: View {
+    let editor: VideoEditorModel
+    let index: Int
+    let track: AudioBGMTrack
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text("A\(index + 2)").font(.caption.weight(.medium))
+            Button(track.isMuted ? "음소거 해제" : "음소거", systemImage: track.isMuted ? "speaker.slash" : "speaker.wave.2") {
+                editor.editAudio(track.id) { $0.isMuted.toggle() }
+            }
+            .labelStyle(.iconOnly)
+            Menu {
+                Section("음량") {
+                    ForEach([10, 25, 50, 75, 100], id: \.self) { level in
+                        Button("\(level)%") { editor.editAudio(track.id) { $0.volume = Double(level) / 100 } }
+                    }
+                }
+                Button(track.isLooping ? "반복 끄기" : "끝까지 반복") {
+                    editor.editAudio(track.id) { $0.isLooping.toggle() }
+                }
+                Button("트랙 삭제", role: .destructive) {
+                    editor.mutateProject(rebuildComposition: !editor.isUsingMPVEngine) {
+                        $0.audioTracks.removeAll { $0.id == track.id }
+                    }
+                }
+            } label: { Image(systemName: "ellipsis.circle") }
+            .menuIndicator(.hidden)
+            .fixedSize()
+        }
+        .buttonStyle(.borderless)
+        .controlSize(.small)
+        .help(track.displayName)
     }
 }
