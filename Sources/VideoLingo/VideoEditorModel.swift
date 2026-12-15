@@ -143,7 +143,10 @@ final class VideoEditorModel {
 
     // AI 자동 편집 상태 (Phase 1 · 2 · 3 · 4)
     var aiEditPreference = AIEditLLMPreference.load() {
-        didSet { aiEditPreference.save() }
+        didSet {
+            do { try aiEditPreference.save(previous: oldValue) }
+            catch { errorMessage = error.localizedDescription }
+        }
     }
     var aiSilenceThresholdDB: Double = -35
     var aiMinSilenceDuration: TimeInterval = 0.7

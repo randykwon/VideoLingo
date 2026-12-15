@@ -2170,3 +2170,8 @@ import Testing
     let old = try JSONDecoder().decode(VideoEditProject.self, from: JSONSerialization.data(withJSONObject: legacy))
     #expect(old.mixTracks == [music])
 }
+
+@Test func modelCatalogOrdersDatedModelsAndDeduplicates() throws {
+    let data = Data(#"{"data":[{"id":"old","created":10},{"id":"new","created":30},{"id":"new"},{"id":"other","created":"unknown"},{"id":""}]}"#.utf8)
+    #expect(try ExternalLLMClient.parseModelList(data) == ["new", "old", "other"])
+}

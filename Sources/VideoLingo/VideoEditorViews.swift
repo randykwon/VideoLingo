@@ -4064,9 +4064,11 @@ private struct AIEditLLMSettingsPopover: View {
                             editor.aiEditPreference.customEndpoint = "http://localhost:1234/v1"
                             editor.aiEditPreference.customAPIKey = ""
                         }
+                        Button("OpenRouter") {
+                            editor.aiEditPreference.customEndpoint = "https://openrouter.ai/api/v1"
+                        }
                         Button("OpenAI") {
                             editor.aiEditPreference.customEndpoint = "https://api.openai.com/v1"
-                            editor.aiEditPreference.customModel = "gpt-4o-mini"
                         }
                     }
                     .buttonStyle(.bordered)
@@ -4079,7 +4081,9 @@ private struct AIEditLLMSettingsPopover: View {
                             .help("예: gemma3-4b, qwen2.5:14b, gpt-4o-mini")
                         SecureField("API 키 (로컬 서버는 비워둠)", text: $editor.aiEditPreference.customAPIKey)
                     }
-                    .formStyle(.grouped)
+                    .formStyle(.columns)
+                    EditorModelCatalog(preference: $editor.aiEditPreference)
+                        .id(editor.aiEditPreference.customEndpoint)
                 }
             }
 
@@ -4129,7 +4133,7 @@ private struct AIEditLLMSettingsPopover: View {
             }
         }
         .padding(16)
-        .frame(width: 400)
+        .frame(width: 460)
         .onAppear {
             runtime.refreshInstalled()
         }
@@ -4485,5 +4489,71 @@ private struct AudioTrackHeader: View {
         .buttonStyle(.borderless)
         .controlSize(.small)
         .help(track.displayName)
+    }
+}
+
+private struct EditorModelCatalog: View {
+    @Binding var preference: AIEditLLMPreference
+    @State private var ids: [String] = []
+    @State private var search = ""
+    @State private var message = ""
+    @State private var request: Task<Void, Never>?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Button("웹 모델 목록 새로고침", systemImage: "arrow.clockwise") {
+                    let endpoint = preference.customEndpoint
+                    let key = preference.customAPIKey
+                    message = ""
+                    request = Task {
+                        defer { request = nil }
+                        do {
+                            let result = try await ExternalLLMClient.fetchAvailableModels(endpoint: endpoint, apiKey: key)
+                            try Task.checkCancellation()
+                            ids = result
+                            message = result.isEmpty ? "사용 가능한 모델이 없습니다." : ""
+                        } catch is CancellationError {
+                        } catch {
+                            message = error.localizedDescription
+                        }
+                    }
+                }
+                .disabled(request != nil || preference.customEndpoint.isEmpty)
+                if let request {
+                    ProgressView().controlSize(.small)
+                    Button("취소") { request.cancel() }
+                } else if !ids.isEmpty {
+                    Text("\(ids.count)개 · 등록일이 있으면 최신순").foregroundStyle(.secondary)
+                }
+            }
+            if !message.isEmpty { Text(message).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
+            if !ids.isEmpty {
+                TextField("모델 검색", text: $search).textFieldStyle(.roundedBorder)
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 4) {
+                        ForEach(ids.filter { search.isEmpty || $0.localizedCaseInsensitiveContains(search) }, id: \.self) { id in
+                            Button {
+                                preference.customModel = id
+                            } label: {
+                                HStack {
+                                    Image(systemName: preference.customModel == id ? "checkmark.circle.fill" : "circle")
+                                    Text(id).lineLimit(1).truncationMode(.middle)
+                                    Spacer()
+                                }.contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .help(id)
+                        }
+                    }
+                }.frame(height: 104)
+            }
+            Text("채팅을 지원하는 모델을 선택하세요. 외부 모델로 편집을 실행하면 자막과 지시문이 해당 서버로 전송됩니다.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.caption)
+        .controlSize(.small)
+        .onChange(of: preference.customAPIKey) { request?.cancel(); ids = []; message = "" }
+        .onDisappear { request?.cancel() }
     }
 }

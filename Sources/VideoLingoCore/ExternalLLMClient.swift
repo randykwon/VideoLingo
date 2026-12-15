@@ -177,6 +177,7 @@ public struct ExternalLLMClient: Sendable {
         }
         var request = URLRequest(url: modelsURL)
         request.httpMethod = "GET"
+        request.cachePolicy = .reloadIgnoringLocalCacheData
         request.timeoutInterval = timeout
         let trimmedKey = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !trimmedKey.isEmpty {
@@ -218,10 +219,23 @@ public struct ExternalLLMClient: Sendable {
     }
 
     public static func parseModelList(_ data: Data) throws -> [String] {
-        struct ModelItem: Decodable { let id: String }
+        struct ModelItem: Decodable {
+            let id: String
+            let created: Int?
+            enum CodingKeys: CodingKey { case id, created }
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                id = try c.decode(String.self, forKey: .id)
+                created = try? c.decode(Int.self, forKey: .created)
+            }
+        }
         struct OpenAIResponse: Decodable { let data: [ModelItem] }
         if let openAI = try? JSONDecoder().decode(OpenAIResponse.self, from: data) {
-            return Array(Set(openAI.data.map(\.id).filter { !$0.isEmpty })).sorted()
+            var seen = Set<String>()
+            return openAI.data.sorted {
+                let lhs = $0.created ?? 0, rhs = $1.created ?? 0
+                return lhs == rhs ? $0.id < $1.id : lhs > rhs
+            }.compactMap { !$0.id.isEmpty && seen.insert($0.id).inserted ? $0.id : nil }
         }
         struct OllamaTag: Decodable { let name: String }
         struct OllamaResponse: Decodable { let models: [OllamaTag] }

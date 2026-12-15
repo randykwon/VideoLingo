@@ -31,29 +31,45 @@ struct AIEditLLMPreference: Sendable, Equatable {
     var mode: AIEditLLMMode
     /// `.managedLocal` 모드에서 사용할 GGUF 모델 ID (비어 있으면 자체 서버의 현재 선택 모델 사용).
     var managedModelID: String
-    var customEndpoint: String
+    var customEndpoint: String {
+        didSet {
+            guard oldValue != customEndpoint else { return }
+            customAPIKey = APIKeyStore.read(rawAccount: Self.account(customEndpoint))
+            customModel = ""
+        }
+    }
+
+    private static func account(_ endpoint: String) -> String { "aiEdit." + endpoint }
     var customModel: String
     var customAPIKey: String
 
     static func load() -> AIEditLLMPreference {
         let defaults = UserDefaults.standard
         let mode = AIEditLLMMode(rawValue: defaults.string(forKey: "aiEdit.llmMode") ?? "") ?? .inheritApp
+        let endpoint = defaults.string(forKey: "aiEdit.customEndpoint") ?? "https://api.openai.com/v1"
+        let legacy = defaults.string(forKey: "aiEdit.customAPIKey") ?? ""
+        if !legacy.isEmpty, (try? APIKeyStore.write(legacy, rawAccount: account(endpoint))) != nil {
+            defaults.removeObject(forKey: "aiEdit.customAPIKey")
+        }
         return AIEditLLMPreference(
             mode: mode,
             managedModelID: defaults.string(forKey: "aiEdit.managedModelID") ?? "",
-            customEndpoint: defaults.string(forKey: "aiEdit.customEndpoint") ?? "https://api.openai.com/v1",
+            customEndpoint: endpoint,
             customModel: defaults.string(forKey: "aiEdit.customModel") ?? "gpt-4o-mini",
-            customAPIKey: defaults.string(forKey: "aiEdit.customAPIKey") ?? ""
+            customAPIKey: legacy.isEmpty ? APIKeyStore.read(rawAccount: account(endpoint)) : legacy
         )
     }
 
-    func save() {
+    func save(previous: Self) throws {
         let defaults = UserDefaults.standard
         defaults.set(mode.rawValue, forKey: "aiEdit.llmMode")
         defaults.set(managedModelID, forKey: "aiEdit.managedModelID")
         defaults.set(customEndpoint, forKey: "aiEdit.customEndpoint")
         defaults.set(customModel, forKey: "aiEdit.customModel")
-        defaults.set(customAPIKey, forKey: "aiEdit.customAPIKey")
+        defaults.removeObject(forKey: "aiEdit.customAPIKey")
+        if previous.customAPIKey != customAPIKey && previous.customEndpoint == customEndpoint {
+            try APIKeyStore.write(customAPIKey, rawAccount: Self.account(customEndpoint))
+        }
     }
 }
 
