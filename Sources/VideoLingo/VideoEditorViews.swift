@@ -4070,12 +4070,9 @@ private struct AIEditLLMSettingsPopover: View {
                         }
                         Button("Ollama") {
                             editor.aiEditPreference.customEndpoint = "http://localhost:11434/v1"
-                            editor.aiEditPreference.customModel = "qwen2.5:14b"
-                            editor.aiEditPreference.customAPIKey = ""
                         }
                         Button("LM Studio") {
                             editor.aiEditPreference.customEndpoint = "http://localhost:1234/v1"
-                            editor.aiEditPreference.customAPIKey = ""
                         }
                         Button("OpenRouter") {
                             editor.aiEditPreference.customEndpoint = "https://openrouter.ai/api/v1"

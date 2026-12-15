@@ -35,7 +35,7 @@ struct AIEditLLMPreference: Sendable, Equatable {
         didSet {
             guard oldValue != customEndpoint else { return }
             customAPIKey = APIKeyStore.read(rawAccount: Self.account(customEndpoint))
-            customModel = ""
+            customModel = UserDefaults.standard.string(forKey: "aiEdit.model." + customEndpoint) ?? ""
         }
     }
 
@@ -62,14 +62,22 @@ struct AIEditLLMPreference: Sendable, Equatable {
 
     func save(previous: Self) throws {
         let defaults = UserDefaults.standard
+        if previous.customAPIKey != customAPIKey && previous.customEndpoint == customEndpoint {
+            try APIKeyStore.write(customAPIKey, rawAccount: Self.account(customEndpoint))
+            defaults.removeObject(forKey: "aiEdit.customAPIKey")
+        } else if previous.customEndpoint != customEndpoint,
+                  let legacy = defaults.string(forKey: "aiEdit.customAPIKey") {
+            // Keep the persisted endpoint paired with its key if migration failed at launch.
+            try APIKeyStore.write(legacy, rawAccount: Self.account(previous.customEndpoint))
+            defaults.removeObject(forKey: "aiEdit.customAPIKey")
+        }
+        if !previous.customModel.isEmpty && previous.customEndpoint != customEndpoint {
+            defaults.set(previous.customModel, forKey: "aiEdit.model." + previous.customEndpoint)
+        }
         defaults.set(mode.rawValue, forKey: "aiEdit.llmMode")
         defaults.set(managedModelID, forKey: "aiEdit.managedModelID")
         defaults.set(customEndpoint, forKey: "aiEdit.customEndpoint")
         defaults.set(customModel, forKey: "aiEdit.customModel")
-        defaults.removeObject(forKey: "aiEdit.customAPIKey")
-        if previous.customAPIKey != customAPIKey && previous.customEndpoint == customEndpoint {
-            try APIKeyStore.write(customAPIKey, rawAccount: Self.account(customEndpoint))
-        }
     }
 }
 
