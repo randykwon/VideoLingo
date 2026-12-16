@@ -96,10 +96,14 @@ struct PlaybackAddress {
 
     private var file: URL { directory.appending(path: "link-id") }
 
+    private func prepareDirectory() throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+    }
+
     func load() throws -> String {
         if !FileManager.default.fileExists(atPath: file.path) {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
-                                                    attributes: [.posixPermissions: 0o700])
+            try prepareDirectory()
             try Data(UUID().uuidString.utf8).write(to: file, options: .withoutOverwriting)
         }
         let value = try String(contentsOf: file, encoding: .utf8)
@@ -108,6 +112,7 @@ struct PlaybackAddress {
     }
 
     func rotate() throws {
+        try prepareDirectory()
         try Data(UUID().uuidString.utf8).write(to: file, options: .atomic)
     }
 }
@@ -115,6 +120,7 @@ struct PlaybackAddress {
 @MainActor @Observable
 final class LibraryWebServer {
     static let shared = LibraryWebServer()
+    private init() {}
     static let launchLibrary = CommandLine.arguments.contains("--share-library")
     private var launchPending = launchLibrary
 
@@ -134,7 +140,11 @@ final class LibraryWebServer {
         while active && link == nil {
             do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
         }
-        if let ipLink { NSWorkspace.shared.open(ipLink) }
+        // Bonjour 주소가 등록된 후 브라우저와 QR 코드에 같은 주소를 사용합니다.
+        for _ in 0..<30 where active && link == ipLink && !nameUnavailable {
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+        }
+        if let link { NSWorkspace.shared.open(link) }
     }
     enum Scope: String, CaseIterable { case open = "현재 열린 영상", library = "라이브러리 전체", selected = "선택한 파일" }
     var scope = Scope.open
@@ -173,11 +183,9 @@ final class LibraryWebServer {
         guard DNSServiceSetDispatchQueue(service, .main) == 0,
               DNSServiceRegisterRecord(service, &record, UInt32(kDNSServiceFlagsUnique), index,
                 PlaybackAddress.hostname + ".", UInt16(kDNSServiceType_A), UInt16(kDNSServiceClass_IN),
-                4, &ip, 60, { _, _, _, error, context in
-                    guard let context else { return }
-                    let server = Unmanaged<LibraryWebServer>.fromOpaque(context).takeUnretainedValue()
-                    MainActor.assumeIsolated { server.nameRegistered(error == 0) }
-                }, Unmanaged.passUnretained(self).toOpaque()) == 0 else {
+                4, &ip, 60, { _, _, _, error, _ in
+                    MainActor.assumeIsolated { LibraryWebServer.shared.nameRegistered(error == 0) }
+                }, nil) == 0 else {
             nameUnavailable = true
             DNSServiceRefDeallocate(service)
             registration = nil
