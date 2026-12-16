@@ -237,10 +237,9 @@ final class LibraryWebServer {
             }
             registration = service
         }
-        // 같은 이름에 주소가 여러 개면 서로 충돌로 처리되지 않도록 공유 레코드로 등록합니다.
-        let flags = sharedNetworks.count > 1 ? kDNSServiceFlagsShared : kDNSServiceFlagsUnique
+        // 공유 레코드는 IPv6 조회에 부재 응답을 보내지 않아 접속이 5초씩 지연되므로 고유 레코드를 사용합니다.
         guard index != 0, inet_pton(AF_INET, network.address, &ip) == 1,
-              DNSServiceRegisterRecord(registration, &record, UInt32(flags), index,
+              DNSServiceRegisterRecord(registration, &record, UInt32(kDNSServiceFlagsUnique), index,
                 PlaybackAddress.hostname + ".", UInt16(kDNSServiceType_A), UInt16(kDNSServiceClass_IN),
                 4, &ip, 60, { _, _, _, error, _ in
                     MainActor.assumeIsolated { LibraryWebServer.shared.nameRegistered(error == 0) }
