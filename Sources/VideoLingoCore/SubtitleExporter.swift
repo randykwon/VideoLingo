@@ -14,7 +14,7 @@ public enum SubtitleExporter {
         return "WEBVTT\n\n\(cues)\n"
     }
 
-    private static func displayCues(
+    static func displayCues(
         transcript: [TranscriptSegment],
         translations: [UUID: TranslationSegment]
     ) -> [TranscriptCue] {

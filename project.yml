@@ -101,6 +101,7 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSApplicationCategoryType: public.app-category.video
+        NSLocalNetworkUsageDescription: 같은 네트워크의 PC와 스마트폰에서 선택한 영상과 번역 자막을 재생합니다.
         NSMicrophoneUsageDescription: 음성 인식 기능에 필요합니다.
         NSSpeechRecognitionUsageDescription: 영상의 음성을 Apple 온디바이스 음성 인식으로 텍스트화하는 데 필요합니다.
         NSAppTransportSecurity:

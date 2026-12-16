@@ -167,6 +167,27 @@ public final class MediaSidecarStore: @unchecked Sendable {
         )
     }
 
+    /// 웹 플레이어는 최신 전사와 같은 작업에 속하는 언어별 최신 번역만 제공합니다.
+    public static func playbackCaptions(for url: URL, live: [TranscriptSegment] = [],
+                                        translated: [TranslationSegment] = []) -> PlaybackCaptions {
+        let files = resultDirectoryCandidates(for: url).flatMap { directory in
+            (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        }.filter { $0.pathExtension == "json" }
+        let latest = files.filter { $0.lastPathComponent.hasPrefix("stt-") }
+            .compactMap { try? WireCodec.decode(TranscriptDocument.self, from: Data(contentsOf: $0)) }
+            .max { $0.updatedAt < $1.updatedAt }
+        let transcript = live.isEmpty ? latest?.segments ?? [] : live
+        guard let job = transcript.first?.jobID else { return PlaybackCaptions(transcript: [], translations: []) }
+        var byLanguage: [String: TranslationDocument] = [:]
+        for file in files where file.lastPathComponent.hasPrefix("translation-") {
+            guard let doc = try? WireCodec.decode(TranslationDocument.self, from: Data(contentsOf: file)),
+                  doc.jobID == job, doc.updatedAt > (byLanguage[doc.language]?.updatedAt ?? .distantPast) else { continue }
+            byLanguage[doc.language] = doc
+        }
+        return PlaybackCaptions(transcript: transcript, translations: byLanguage.values.flatMap(\.segments)
+            + translated.filter { $0.jobID == job })
+    }
+
     /// 영상 라이브러리에서 전체 번역 결과 유무를 빠르게 표시하기 위한 요약입니다.
     public static func resultSummary(for mediaURL: URL) -> MediaSidecarSummary {
         resultSummary(in: resultDirectoryCandidates(for: mediaURL))

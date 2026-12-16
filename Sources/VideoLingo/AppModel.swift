@@ -426,6 +426,19 @@ final class AppModel {
         ManagedRuntimeManager.shared.refreshInstalled()
     }
 
+    static var openVideoURLs: [URL] {
+        liveModels.compactMap(\.model).flatMap { model in
+            [model.mediaURL].compactMap { $0 } + (model.isViewingMultiView ? model.multiView.tiles.map(\.url) : [])
+        }
+    }
+
+    static func liveCaptions(for url: URL) -> ([TranscriptSegment], [TranslationSegment]) {
+        guard let model = liveModels.compactMap(\.model).first(where: {
+            $0.mediaURL?.standardizedFileURL == url && !$0.transcript.isEmpty
+        }) else { return ([], []) }
+        return (model.transcript, Array(model.translations.values))
+    }
+
     static func firstPlayerModelWithMedia() -> AppModel? {
         liveModels.compactMap(\.model).first { $0.mediaURL != nil }
     }
