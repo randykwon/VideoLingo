@@ -30,3 +30,20 @@ public struct PlaybackCaptions: Encodable, Sendable {
         }
     }
 }
+
+/// 공유한 루트부터의 표시 이름만 제공합니다. 미등록 파일은 바로 위 폴더만 표시합니다.
+public enum PlaybackFolders {
+    public static func labels(for url: URL, root: URL?) -> [String] {
+        let parent = url.standardizedFileURL.deletingLastPathComponent()
+        let components = parent.pathComponents
+        let home = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL
+        let base = root?.standardizedFileURL ?? parent
+        let start = components.starts(with: base.pathComponents) ? base : parent
+        let safeName = start == home || start.path == home.path ? "홈" :
+            (start.path == "/" ? "Mac" : start.lastPathComponent)
+        return [safeName] + components.dropFirst(start.pathComponents.count).enumerated().map { index, value in
+            let depth = start.pathComponents.count + index + 1
+            return components.prefix(depth).elementsEqual(home.pathComponents) ? "홈" : value
+        }
+    }
+}

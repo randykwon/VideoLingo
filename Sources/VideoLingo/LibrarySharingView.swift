@@ -107,8 +107,7 @@ struct LibrarySharingView: View {
                     Spacer()
                     Button("공유 시작") {
                         guard let network else { return }
-                        let translated = Set(library.items.filter { $0.resultSummary.translationFileCount > 0 }.map(\.videoURL))
-                        let selection = urls.map { SharedMovie(url: $0, translated: translated.contains($0)) }
+                        let selection = SharedMovie.catalog(urls, library: library.items)
                         server.start(selection, on: network)
                     }
                     .buttonStyle(.borderedProminent)

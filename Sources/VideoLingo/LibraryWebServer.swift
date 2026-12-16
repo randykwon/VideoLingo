@@ -44,18 +44,43 @@ private extension Data {
 }
 
 struct SharedMovie: Encodable, Sendable {
-    var id: String {
-        SHA256.hash(data: Data(url.path.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
-    }
+    let id: String
     let url: URL
+    let title: String
     let translated: Bool
-    var title: String { url.deletingPathExtension().lastPathComponent }
-    enum CodingKeys: CodingKey { case id, title, translated }
-    func encode(to encoder: Encoder) throws {
-        var values = encoder.container(keyedBy: CodingKeys.self)
-        try values.encode(id, forKey: .id)
-        try values.encode(title, forKey: .title)
-        try values.encode(translated, forKey: .translated)
+    let folders: [String]
+    enum CodingKeys: CodingKey { case id, title, translated, folders }
+
+    init(url: URL, translated: Bool, root: URL? = nil, rootLabel: String? = nil) {
+        self.url = url
+        self.translated = translated
+        title = url.deletingPathExtension().lastPathComponent
+        id = SHA256.hash(data: Data(url.path.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
+        var labels = PlaybackFolders.labels(for: url, root: root)
+        if let rootLabel { labels[0] = rootLabel }
+        folders = labels
+    }
+
+    static func catalog(_ urls: [URL], library: [MediaLibraryItem]) -> [SharedMovie] {
+        let entries = Dictionary(library.map { ($0.videoURL.path, $0) }, uniquingKeysWith: { first, _ in first })
+        var aliases: [String: String] = [:]
+        var used = Set<String>()
+        return urls.map { url in
+            let item = entries[url.path]
+            let root = item?.rootURL ?? url.deletingLastPathComponent()
+            if aliases[root.path] == nil {
+                let base = PlaybackFolders.labels(for: url, root: root)[0]
+                var label = base
+                var suffix = 1
+                while !used.insert(label).inserted {
+                    suffix += 1
+                    label = "\(base) (\(suffix))"
+                }
+                aliases[root.path] = label
+            }
+            return SharedMovie(url: url, translated: (item?.resultSummary.translationFileCount ?? 0) > 0,
+                               root: root, rootLabel: aliases[root.path])
+        }
     }
 }
 
@@ -74,9 +99,8 @@ final class LibraryWebServer {
             do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
         }
         guard !active, let network = PlaybackNetwork.available.first else { return }
-        let selection = library.items.filter { library.isFolderEnabled($0.rootURL) }.map {
-            SharedMovie(url: $0.videoURL, translated: $0.resultSummary.translationFileCount > 0)
-        }
+        let items = library.items.filter { library.isFolderEnabled($0.rootURL) }
+        let selection = SharedMovie.catalog(items.map(\.videoURL), library: items)
         guard !selection.isEmpty else { failure = "공유할 라이브러리 영상이 없습니다."; return }
         start(selection, on: network)
         while active && link == nil {

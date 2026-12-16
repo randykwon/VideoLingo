@@ -2301,3 +2301,48 @@ import Testing
     let old = try JSONDecoder().decode(AudioBGMTrack.self, from: data)
     #expect(old.sourceTime(at: 6) == 1 && !old.canCut(at: 2))
 }
+
+@Test func webPlaybackHandlesSeekingAndFolderPrivacy() {
+    #expect(PlaybackRange.parse("bytes=0-1", length: 8000) == 0..<2)
+    #expect(PlaybackRange.parse("bytes=2-", length: 8000) == 2..<8000)
+    #expect(PlaybackRange.parse("bytes=-400", length: 8000) == 7600..<8000)
+    #expect(PlaybackRange.parse("bytes=7-9999", length: 10) == 7..<10)
+    for invalid in ["bytes=10-", "bytes=9-8", "bytes=0-3,4-5", "bytes=-", "bytes=-0", "bytes=+1-2"] {
+        #expect(PlaybackRange.parse(invalid, length: 10) == nil)
+    }
+    let file = URL(fileURLWithPath: "/Users/private/Films/Seoul/Day 2/sample.mp4")
+    #expect(PlaybackFolders.labels(for: file, root: URL(fileURLWithPath: "/Users/private/Films")) == ["Films", "Seoul", "Day 2"])
+    #expect(PlaybackFolders.labels(for: file, root: nil) == ["Day 2"])
+    #expect(PlaybackFolders.labels(for: file, root: URL(fileURLWithPath: "/Users/private/Film")) == ["Day 2"])
+}
+
+@Test func webPlaybackPairsTimedTranslationsAndFallsBackToOriginal() {
+    let job = UUID()
+    let source = TranscriptSegment(jobID: job, chunkIndex: 0, startTime: 0, endTime: 4, text: "Hi\nBye",
+        cues: [TranscriptCue(startTime: 0, endTime: 1, text: "Hi"), TranscriptCue(startTime: 3, endTime: 4, text: "Bye")])
+    let last = TranscriptSegment(jobID: job, chunkIndex: 1, startTime: 4, endTime: 6, text: "Last")
+    let ko = TranslationSegment(transcriptID: source.id, jobID: job, targetLanguage: "ko", text: "안녕\n잘 가")
+    let captions = PlaybackCaptions(transcript: [last, source], translations: [ko])
+    #expect(captions.original.map(\.text) == ["Hi", "Bye", "Last"])
+    #expect(captions.translations["ko"]?.map(\.text) == ["안녕", "잘 가", "Last"])
+    #expect(captions.translations["ko"]?.map(\.startTime) == [0, 3, 4])
+}
+
+@Test func multichannelVideoCutsAndAudioSoloPersist() throws {
+    let ov = VideoOverlayClip(sourcePath: "/overlay.mov", sourceDuration: 10, sourceStart: 1, sourceEnd: 9, timelineStart: 3)
+    var other = VideoOverlayClip(sourcePath: "/hide.mov", sourceDuration: 10, layerOrder: 1)
+    other.videoHidden = true
+    var a = AudioBGMTrack(sourcePath: "/one.wav", sourceDuration: 5)
+    a.isSolo = true
+    let b = AudioBGMTrack(sourcePath: "/two.wav", sourceDuration: 5)
+    let bgm = AudioBGMTrack(sourcePath: "/bgm.wav", sourceDuration: 5)
+    let project = VideoEditProject(overlayClips: [ov, other], audioTracks: [a, b], bgmTrack: bgm)
+    let split = EditTimelineEngine.cutOverlay(in: project, id: ov.id, at: 5, action: .split)
+    let saved = try JSONDecoder().decode(VideoEditProject.self, from: JSONEncoder().encode(split))
+    #expect(saved.videoLayers.map(\.timelineStart) == [3, 5, 0])
+    #expect(saved.videoLayers[1].sourceStart == 3)
+    #expect(saved.videoLayers[0].sourceEnd == 3)
+    #expect(saved.mixTracks.map(\.id) == [bgm.id, a.id])
+    #expect(MultiVideoEngine.activeOverlays(in: saved.videoLayers, at: 4).map(\.id) == [ov.id])
+    #expect(EditTimelineEngine.cutOverlay(in: project, id: ov.id, at: 3, action: .trimEnd) == project)
+}

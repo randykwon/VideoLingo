@@ -53,10 +53,19 @@ details{margin:12px 0;color:#d0d1d8}summary{cursor:pointer;padding:7px 0}details
 #more{display:block;margin:24px auto}
 @media(max-width:950px){#stage{grid-template-columns:1fr}aside{height:340px;min-height:0}#lines{max-height:240px}}
 @media(max-width:650px){#search{order:3;flex-basis:100%;max-width:none}nav{padding-block:9px}main{padding-top:15px}#grid{gap:22px}#filters{gap:7px}button,select{padding:8px 11px;min-height:42px}#stage{gap:8px}#title{font-size:17px}#count{order:4}}
+#trail{margin:17px 0 10px;gap:6px;color:var(--dim)}
+#trail button{border:0;background:none;min-height:36px;padding:4px 6px;max-width:280px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#trail button:hover{background:var(--line)}#trail button:last-of-type{color:#fff;font-weight:650}
+#folders{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(210px,100%),1fr));gap:10px;max-height:185px;overflow:auto}
+#folders button{display:flex;align-items:center;gap:11px;min-height:50px;text-align:left}
+#folders button:before{content:"";width:22px;height:16px;flex:none;border-radius:3px;background:#86baff;clip-path:polygon(0 0,40% 0,53% 16%,100% 16%,100% 100%,0 100%)}
+#folders span,.path{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+#folders small{margin-left:auto}.path{display:block;margin-top:3px}
+@media(max-width:650px){#folders{grid-template-columns:repeat(2,minmax(0,1fr));max-height:174px}#folders button{padding:8px;gap:7px;font-size:14px}}
 </style>
 <header><nav>
 <button id="brand" aria-label="라이브러리로"><i></i>VAutoLang</button>
-<input type="search" id="search" placeholder="영상 제목 검색" aria-label="영상 제목 검색">
+<input type="search" id="search" placeholder="영상 제목 또는 폴더 검색" aria-label="영상 제목 또는 폴더 검색">
 <small class="live" id="status">연결 중</small>
 </nav></header>
 <main>
@@ -89,6 +98,8 @@ details{margin:12px 0;color:#d0d1d8}summary{cursor:pointer;padding:7px 0}details
 </section>
 <div class="row"><h1 id="heading">영상 라이브러리</h1><span id="count" class="muted"></span><span class="space"></span>
 <select id="sort" aria-label="영상 정렬"><option value="default">기본 순서</option><option value="title">제목순</option><option value="recent">최근 시청순</option></select></div>
+<div id="trail" class="row" aria-label="현재 폴더"></div>
+<div id="folders" aria-label="하위 폴더"></div>
 <div id="filters" class="row"><button id="all" aria-pressed="true">전체</button><button id="translated">번역 있음</button><button id="resume">이어보기</button><span class="space"></span><button id="multi" aria-pressed="false" hidden>멀티 뷰 추가</button></div>
 <p id="notice" role="status"></p><div id="grid"></div><button id="more" hidden>더 보기</button>
 </main>
@@ -105,10 +116,35 @@ function save(){
 }
 const time=t=>[Math.floor(t/3600),Math.floor(t/60)%60,Math.floor(t)%60].slice(t>=3600?0:1).map(n=>String(n).padStart(2,"0")).join(":");
 function pressed(id,on){$(id).setAttribute("aria-pressed",String(on))}
+let folder=[],subfolders=true;
+function goFolder(path){
+ folder=path;subfolders=true;render()
+}
+function folderList(){
+ const trail=$("trail"),folders=$("folders");
+ trail.replaceChildren();folders.replaceChildren();
+ ["모든 폴더",...folder].forEach((label,i)=>{
+   if(i)trail.append(el("span","›"));
+   const item=el("button",label);item.title=label;item.onclick=()=>goFolder(folder.slice(0,i));trail.append(item)
+ });
+ const inside=movies.filter(m=>folder.every((name,i)=>name===m.folders[i]));
+ const children=new Map();
+ for(const m of inside){
+   const name=m.folders[folder.length];if(name)children.set(name,(children.get(name)||0)+1)
+ }
+ if(folder.length&&children.size){
+   const toggle=el("button","하위 폴더 포함");toggle.id="subs";trail.append(el("span"),toggle);pressed("subs",subfolders);
+   toggle.onclick=()=>{subfolders=!subfolders;render()}
+ }
+ for(const [name,count] of [...children].sort((a,b)=>a[0].localeCompare(b[0],"ko",{numeric:true}))){
+   const item=el("button");item.title=name;item.append(el("span",name),el("small",count));item.onclick=()=>goFolder([...folder,name]);folders.append(item)
+ }
+ return subfolders?inside:inside.filter(m=>m.folders.length===folder.length)
+}
 function render(reset=true){
  if(reset)limit=48;
  const query=$("search").value.trim().toLowerCase();
- filtered=movies.filter(m=>m.title.toLowerCase().includes(query)&&(filter==="all"|| (filter==="translated"?m.translated:m.progress.time>0)));
+ filtered=folderList().filter(m=>[m.title,...m.folders].some(t=>t.toLowerCase().includes(query))&&(filter==="all"|| (filter==="translated"?m.translated:m.progress.time>0)));
  if($("sort").value==="title")filtered.sort((x,y)=>x.title.localeCompare(y.title,"ko",{numeric:true}));
  if($("sort").value==="recent")filtered.sort((x,y)=>(y.progress.at||0)-(x.progress.at||0));
  $("count").textContent=filtered.length+"개";
@@ -120,6 +156,7 @@ function render(reset=true){
   if(m.translated)pic.append(el("small","번역 자막"));
   if(m.progress.time){let bar=el("progress");bar.max=m.progress.duration;bar.value=m.progress.time;pic.append(bar)}
   card.append(pic,el("strong",m.title));card.title=m.title;
+  const path=el("small",m.folders.join(" › "));path.className="path";path.title=path.textContent;card.append(path);
   if(m.progress.time)card.append(el("small",time(m.progress.time)+"부터 이어보기"));
   card.onclick=()=>multi?addExtra(m):play(m);$("grid").append(card)
  }
@@ -213,7 +250,7 @@ async function convert(){
 function speed(rate){let s=$("speed");if(![...s.options].some(o=>+o.value===rate))s.add(new Option(rate+"×",rate));s.value=rate;v.playbackRate=rate}
 for(const rate of [.25,.5,.75,1,1.25,1.5,1.75,2,2.5,3])$("speed").add(new Option(rate+"×",rate));
 speed(1);$("speed").onchange=()=>speed(+$("speed").value);
-v.ontimeupdate=update;v.onpause=save;v.onended=()=>{save();if(auto)advance(1)};
+v.ontimeupdate=update;v.onpause=()=>{if(v.paused&&v.readyState)save()};v.onended=()=>{save();if(auto)advance(1)};
 v.onerror=()=>{if(current){$("note").textContent="이 브라우저에서 재생되지 않으면 호환 MP4를 준비하세요.";$("options").open=true}};
 $("convert").onclick=convert;$("lang").onchange=setCaptions;$("refresh").onclick=loadCaptions;
 $("offset").onchange=setCaptions;$("size").onchange=()=>document.documentElement.style.setProperty("--size",$("size").value);

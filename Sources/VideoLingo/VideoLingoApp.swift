@@ -42,7 +42,7 @@ struct VideoLingoApp: App {
                 .controlSize(theme.controlSize)
                 .preferredColorScheme(theme.colorScheme)
         }
-        .defaultLaunchBehavior(LibraryWebServer.launchLibrary ? .suppressed : .automatic)
+        .defaultLaunchBehavior(LibraryWebServer.launchLibrary ? .presented : .automatic)
         .windowStyle(.hiddenTitleBar)
         .commands {
             VideoLingoCommands(shortcuts: shortcuts, batchProcessor: batchProcessor)
