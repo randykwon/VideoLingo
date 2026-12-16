@@ -420,6 +420,8 @@ actor VideoEditSignalAnalyzer {
                     let text = String(data: fullData, encoding: .utf8) ?? ""
                     if proc.terminationReason == .uncaughtSignal || Task.isCancelled {
                         continuation.resume(throwing: CancellationError())
+                    } else if proc.terminationStatus != 0 {
+                        continuation.resume(throwing: VideoLingoError.modelUnavailable("FFmpeg가 오디오를 분석하지 못했습니다. 음성 트랙과 원본 파일을 확인하세요."))
                     } else {
                         continuation.resume(returning: text)
                     }

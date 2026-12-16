@@ -737,7 +737,9 @@ public enum AIEditPromptBuilder {
         - Respect speech boundaries from the transcript timestamps so sentences are never cut mid-word.
         - Allowed aspect presets: "original", "landscape16x9", "shortForm9x16", "square1x1".
         - Allowed color presets: "original", "vivid", "warm", "cinema", "monochrome".
-        - Allowed speed rate: 0.25 to 3.0.
+        - Express all cut, keep and speed times on the ORIGINAL unedited timeline. Keep ranges play in the exact listed order.
+        - For a target duration, check the sum of the retained durations before replying. Do not count gaps between selections.
+        - Do not overlap speed ranges. Allowed speed rate: 0.25 to 3.0.
         - All reasons, summaries, and highlight titles MUST be written in natural Korean.
         """
 

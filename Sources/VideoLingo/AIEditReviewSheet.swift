@@ -103,7 +103,7 @@ struct AIEditReviewSheet: View {
                         .font(.caption).foregroundStyle(.secondary)
                     if let selected {
                         OperationInspector(operation: $plan.operations[selected], project: editor.project,
-                                           cues: editor.reviewCues)
+                                           cues: editor.reviewCues, sourcePlayer: after || loading ? nil : player)
                             .id(plan.operations[selected].id)
                     } else {
                         ContentUnavailableView("검토할 제안을 선택하세요", systemImage: "checklist")
@@ -276,6 +276,7 @@ private struct OperationInspector: View {
     @Binding var operation: AIEditOperation
     let project: VideoEditProject
     let cues: [EditableSubtitleCue]
+    let sourcePlayer: AVPlayer?
 
     var body: some View {
         GroupBox {
@@ -292,6 +293,18 @@ private struct OperationInspector: View {
                         boundary("OUT", start: false, range: range)
                         Button("대사 경계 맞춤") { snap(range) }.disabled(cues.isEmpty)
                             .help("1초 안의 가장 가까운 대사 경계에 맞춥니다.")
+                    }
+                    if let sourcePlayer {
+                        HStack {
+                            Button("현재 위치를 IN으로") {
+                                let time = sourcePlayer.currentTime().seconds
+                                if time.isFinite { update(max(0, min(time, range.end - 0.2)), range.end) }
+                            }
+                            Button("현재 위치를 OUT으로") {
+                                let time = sourcePlayer.currentTime().seconds
+                                if time.isFinite { update(range.start, min(project.totalDuration, max(time, range.start + 0.2))) }
+                            }
+                        }.disabled(sourcePlayer.currentItem == nil)
                     }
                     if case .setSpeed(let a, let b, let rate) = operation.kind {
                         Stepper(String(format: "배속 %.2f×", rate), value: Binding(get: { rate }, set: {

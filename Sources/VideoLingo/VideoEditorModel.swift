@@ -201,6 +201,7 @@ final class VideoEditorModel {
     @ObservationIgnored private nonisolated(unsafe) var endObserver: NSObjectProtocol?
     @ObservationIgnored private var compositionBuildTask: Task<Void, Never>?
     @ObservationIgnored private var saveTask: Task<Void, Never>?
+    @ObservationIgnored private var variantSave: Task<Void, Never>?
     @ObservationIgnored private var exportTask: Task<Void, Never>?
     @ObservationIgnored private var activeExporter: VideoEditExporter?
 
@@ -2058,7 +2059,7 @@ final class VideoEditorModel {
         let preference = aiEditPreference
         let target = recipe == .summaryRoughCut ? aiSummaryTargetSeconds : nil
         if let target, !target.isFinite || target < 0.2 || target > snapshot.totalDuration {
-            aiEditErrorMessage = "목표 길이를 0.2초 이상, 영상 길이 이하로 입력하세요."
+            aiEditErrorMessage = String(format: "목표 길이를 0.2초에서 %.2f초 사이로 입력하세요.", snapshot.totalDuration)
             return
         }
         let brief = aiBrief.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2078,7 +2079,7 @@ final class VideoEditorModel {
                 }
             }
             do {
-                let plan: AIEditPlan
+                var plan: AIEditPlan
                 if recipe == .audioMastering {
                     plan = AIEditAudioAdvisor.buildMasteringPlan(project: snapshot, signals: existing)
                 } else {
@@ -2125,6 +2126,9 @@ final class VideoEditorModel {
                         plan = try await AIEditPlannerService.shared.generatePlan(
                             project: input, signals: timeline, recipe: recipe, userInstruction: instruction,
                             targetDurationSeconds: target, styleProfile: style, llm: llm)
+                        if recipe != .polishSubtitles && recipe != .highlightKeywords && profiles.count < unique.count {
+                            plan.summary += " · 원본 \(unique.count - profiles.count)개의 음성 분석이 누락되어 해당 구간은 대본을 기준으로 제안했습니다."
+                        }
                     }
                 }
                 try Task.checkCancellation()
@@ -2139,6 +2143,7 @@ final class VideoEditorModel {
     func stageAIPlan(_ plan: AIEditPlan, for source: VideoEditProject, target: Double? = nil, cues: [EditableSubtitleCue]? = nil) {
         reviewCues = cues ?? source.subtitleTracks.first?.cues ?? []
         pendingSource = source
+        aiEditErrorMessage = nil
         pendingTarget = target
         pendingAIPlan = plan.reviewable
     }
@@ -2577,13 +2582,19 @@ final class VideoEditorModel {
         guard let mediaURL = primarySourceURL else { return }
         let fileURL = variantsFileURL(for: mediaURL)
         let snapshot = savedVariants
-        Task.detached(priority: .utility) {
-            let dir = fileURL.deletingLastPathComponent()
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            if let data = try? encoder.encode(snapshot) {
-                try? data.write(to: fileURL, options: .atomic)
+        let previous = variantSave
+        variantSave = Task { [weak self] in
+            await previous?.value
+            do {
+                try await Task.detached(priority: .utility) {
+                    let dir = fileURL.deletingLastPathComponent()
+                    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                    try JSONEncoder().encode(snapshot).write(to: fileURL, options: .atomic)
+                }.value
+            } catch {
+                guard let self, self.primarySourceURL == mediaURL else { return }
+                self.aiEditErrorMessage = "변형이 메모리에만 남아 있습니다. 파일 저장 실패 · " + error.localizedDescription
+                self.statusMessage = "변형 파일 저장 실패"
             }
         }
     }
