@@ -34,6 +34,7 @@ struct ManagedRuntimeServerStatus: Sendable {
 final class ManagedRuntimeManager {
     static let shared = ManagedRuntimeManager()
 
+    private static let hubKey = "VideoLingo.hubGGUF.v1"
     private static let customModelsKey = "VideoLingo.customManagedModelsV1"
     private static let editingKey = "aiEdit.managedModelID"
     private static let contextKey = "aiEdit.contextSize"
@@ -44,6 +45,7 @@ final class ManagedRuntimeManager {
     private static let selectedTranslationKey = "VideoLingo.managedTranslationModel"
 
     private(set) var installed: Set<String> = []
+    private(set) var hubFiles: [HubGGUF] = []
     private(set) var customModels: [CustomManagedRuntimeModel] = []
     private(set) var transfers: [String: ManagedRuntimeTransfer] = [:]
     private(set) var servers: [ManagedRuntimeRole: ManagedRuntimeServerStatus] = [:]
@@ -78,6 +80,11 @@ final class ManagedRuntimeManager {
            let loaded = try? JSONDecoder().decode([CustomManagedRuntimeModel].self, from: data) {
             self.customModels = loaded
         }
+        if let data = defaults.data(forKey: Self.hubKey),
+           let files = try? JSONDecoder().decode([HubGGUF].self, from: data) {
+            var seen = Set(ManagedRuntimeModelCatalog.all.map(\.sha256))
+            hubFiles = files.filter { $0.isValid && seen.insert($0.sha256).inserted }
+        }
         refreshInstalled()
         monitor = Task { [weak self] in
             while !Task.isCancelled {
@@ -89,7 +96,7 @@ final class ManagedRuntimeManager {
     }
 
     var allModels: [ManagedRuntimeModel] {
-        ManagedRuntimeModelCatalog.all + customModels.map(\.asManagedModel)
+        ManagedRuntimeModelCatalog.all + customModels.map(\.asManagedModel) + hubFiles.map(\.model)
     }
 
     func models(for role: ManagedRuntimeRole) -> [ManagedRuntimeModel] {
@@ -202,6 +209,27 @@ final class ManagedRuntimeManager {
         }
     }
 
+    func addHubModel(_ file: HubGGUF) async throws {
+        guard file.isValid else {
+            throw VideoLingoError.modelUnavailable("검증할 수 없는 모델 파일입니다.")
+        }
+        let model: ManagedRuntimeModel
+        if let existing = models(for: .editing).first(where: { $0.sha256 == file.sha256 }) {
+            model = existing
+        } else {
+            hubFiles.insert(file, at: 0)
+            saveHubFiles()
+            model = file.model
+        }
+        try await download(model)
+    }
+
+    private func saveHubFiles() {
+        if let data = try? JSONEncoder().encode(hubFiles) {
+            defaults.set(data, forKey: Self.hubKey)
+        }
+    }
+
     func download(_ model: ManagedRuntimeModel) async throws {
         guard downloads[model.id] == nil else {
             throw VideoLingoError.modelUnavailable("이미 다운로드 중입니다.")
@@ -209,6 +237,13 @@ final class ManagedRuntimeManager {
         if store.installed(model) {
             refreshInstalled()
             return
+        }
+        if model.remotePath != nil,
+           let free = try? FileManager.default.homeDirectoryForCurrentUser.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage,
+           free < model.bytes {
+            let error = VideoLingoError.modelUnavailable("저장 공간이 부족합니다. 모델 크기는 \(model.sizeLabel)입니다.")
+            lastError = error.localizedDescription
+            throw error
         }
         lastError = nil
         transfers[model.id] = ManagedRuntimeTransfer()
@@ -246,14 +281,20 @@ final class ManagedRuntimeManager {
     }
 
     func remove(_ model: ManagedRuntimeModel) async {
+        guard downloads[model.id] == nil else { return }
         for role in ManagedRuntimeRole.allCases where selected(role)?.id == model.id {
             await stop(role)
         }
         do {
             try store.remove(model)
-            if model.isCustom {
-                customModels.removeAll { $0.id == model.id }
-                saveCustomModels()
+            if model.isCustom || model.remotePath != nil {
+                if model.isCustom {
+                    customModels.removeAll { $0.id == model.id }
+                    saveCustomModels()
+                } else {
+                    hubFiles.removeAll { $0.id == model.id }
+                    saveHubFiles()
+                }
                 if model.role == .stt && selectedSTT == model.id {
                     selectedSTT = "whisper-large-v3-turbo-q5"
                     defaults.set(selectedSTT, forKey: Self.selectedSTTKey)

@@ -2202,3 +2202,35 @@ import Testing
     #expect(shorter.contains(last))
     #expect(AIEditPromptBuilder.reducedPrompt("=== EDIT TASK ===\n[사용자 요청]\n[그대로 유지]") == nil)
 }
+
+@Test func hubModelPageAndRepositoryInput() {
+    #expect(HuggingFaceGGUF.repositoryID(" a-b/Chat_GGUF ") == "a-b/Chat_GGUF")
+    #expect(HuggingFaceGGUF.repositoryID("https://huggingface.co/team/model/tree/main") == "team/model")
+    #expect(HuggingFaceGGUF.repositoryID("https://huggingface.co.example/team/model") == nil)
+    #expect(HuggingFaceGGUF.repositoryID("../test") == nil)
+    #expect(HuggingFaceGGUF.repositoryID("Chat") == nil)
+}
+
+@Test func hubGGUFFilesArePinnedVerifiedAndStoredByDigest() throws {
+    let sha = String(repeating: "a", count: 64)
+    let rev = String(repeating: "b", count: 40)
+    let names = ["../outside.gguf", "part-00001-of-00002.gguf", "mmproj-clip.gguf", "bad.txt",
+                 "weights/my model #1.gguf", "same-hash.gguf"]
+    var metadata: [String: Any] = [
+        "id": "team/Model", "sha": rev, "gated": false,
+        "siblings": names.map { ["rfilename": $0, "lfs": ["size": 123, "sha256": sha]] as [String: Any] }
+    ]
+    let files = try HuggingFaceGGUF.parseFiles(JSONSerialization.data(withJSONObject: metadata))
+    #expect(files.count == 1)
+    let file = try #require(files.first)
+    #expect(file.path == "weights/my model #1.gguf")
+    #expect(file.model.url.absoluteString == "https://huggingface.co/team/Model/resolve/\(rev)/weights/my%20model%20%231.gguf")
+    #expect(file.model.filename == "hf-\(sha).gguf")
+    #expect(file.model.role == .translation)
+    #expect(file.model.sha256 == sha)
+    #expect(try JSONDecoder().decode(HubGGUF.self, from: JSONEncoder().encode(file)) == file)
+    metadata["gated"] = "manual"
+    #expect(throws: (any Error).self) {
+        try HuggingFaceGGUF.parseFiles(JSONSerialization.data(withJSONObject: metadata))
+    }
+}

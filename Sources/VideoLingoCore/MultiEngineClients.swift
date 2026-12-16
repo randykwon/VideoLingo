@@ -40,6 +40,7 @@ public struct ManagedRuntimeModel: Identifiable, Equatable, Sendable {
     public let repository: String
     public let revision: String
     public let filename: String
+    public let remotePath: String?
     public let bytes: Int64
     public let sha256: String
     public let note: String
@@ -57,7 +58,8 @@ public struct ManagedRuntimeModel: Identifiable, Equatable, Sendable {
         sha256: String,
         note: String,
         badge: String? = nil,
-        isCustom: Bool = false
+        isCustom: Bool = false,
+        remotePath: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -65,6 +67,7 @@ public struct ManagedRuntimeModel: Identifiable, Equatable, Sendable {
         self.repository = repository
         self.revision = revision
         self.filename = filename
+        self.remotePath = remotePath
         self.bytes = bytes
         self.sha256 = sha256
         self.note = note
@@ -72,7 +75,11 @@ public struct ManagedRuntimeModel: Identifiable, Equatable, Sendable {
         self.isCustom = isCustom
     }
 
-    public var url: URL { URL(string: "https://huggingface.co/\(repository)/resolve/\(revision)/\(filename)")! }
+    public var url: URL {
+        URL(string: "https://huggingface.co")!
+            .appending(path: repository).appending(path: "resolve").appending(path: revision)
+            .appending(path: remotePath ?? filename)
+    }
     public var sizeLabel: String { ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) }
     public var sourceURL: URL? { repository.isEmpty ? nil : URL(string: "https://huggingface.co/\(repository)") }
 }
@@ -364,6 +371,12 @@ public struct ManagedRuntimeModelStore: Sendable {
         }
         let handle = try FileHandle(forReadingFrom: temporary)
         defer { try? handle.close() }
+        if model.remotePath != nil {
+            guard try handle.read(upToCount: 4) == Data("GGUF".utf8) else {
+                throw VideoLingoError.modelUnavailable("GGUF 모델 파일이 아닙니다.")
+            }
+            try handle.seek(toOffset: 0)
+        }
         var hash = SHA256()
         while let data = try handle.read(upToCount: 1024 * 1024), !data.isEmpty {
             if cancelled() { throw CancellationError() }
