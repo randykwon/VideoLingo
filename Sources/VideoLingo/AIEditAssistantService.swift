@@ -9,7 +9,7 @@ import Vision
 
 /// AI 자동 편집에서 사용할 LLM 백엔드 선택 모드입니다.
 enum AIEditLLMMode: String, CaseIterable, Identifiable, Sendable {
-    /// 앱에 내장된 자체 llama.cpp 서버(Metal GPU, 127.0.0.1:18883)를 직접 사용합니다.
+    /// 앱에 내장된 자체 llama.cpp 서버(Metal GPU, 127.0.0.1:18884)를 직접 사용합니다.
     case managedLocal
     /// 앱 번역 설정(자체 llama.cpp / 외부 LLM 서버 / 로컬 Ollama)을 자동으로 공유합니다.
     case inheritApp
@@ -29,8 +29,6 @@ enum AIEditLLMMode: String, CaseIterable, Identifiable, Sendable {
 
 struct AIEditLLMPreference: Sendable, Equatable {
     var mode: AIEditLLMMode
-    /// `.managedLocal` 모드에서 사용할 GGUF 모델 ID (비어 있으면 자체 서버의 현재 선택 모델 사용).
-    var managedModelID: String
     var customEndpoint: String {
         didSet {
             guard oldValue != customEndpoint else { return }
@@ -53,7 +51,6 @@ struct AIEditLLMPreference: Sendable, Equatable {
         }
         return AIEditLLMPreference(
             mode: mode,
-            managedModelID: defaults.string(forKey: "aiEdit.managedModelID") ?? "",
             customEndpoint: endpoint,
             customModel: defaults.string(forKey: "aiEdit.customModel") ?? "gpt-4o-mini",
             customAPIKey: legacy.isEmpty ? APIKeyStore.read(rawAccount: account(endpoint)) : legacy
@@ -75,7 +72,6 @@ struct AIEditLLMPreference: Sendable, Equatable {
             defaults.set(previous.customModel, forKey: "aiEdit.model." + previous.customEndpoint)
         }
         defaults.set(mode.rawValue, forKey: "aiEdit.llmMode")
-        defaults.set(managedModelID, forKey: "aiEdit.managedModelID")
         defaults.set(customEndpoint, forKey: "aiEdit.customEndpoint")
         defaults.set(customModel, forKey: "aiEdit.customModel")
     }
@@ -425,47 +421,67 @@ actor VideoEditSignalAnalyzer {
 struct ResolvedAIEditLLM: Sendable {
     let configuration: ExternalLLMClient.Configuration
     let displayLabel: String
-    let isManagedLocalServer: Bool
+    let contextSize: Int?
+    var isManagedLocalServer: Bool { contextSize != nil }
     let maxOutputTokens: Int
 
     init(
         configuration: ExternalLLMClient.Configuration,
         displayLabel: String,
-        isManagedLocalServer: Bool = false,
+        contextSize: Int? = nil,
         maxOutputTokens: Int = 4096
     ) {
         self.configuration = configuration
         self.displayLabel = displayLabel
-        self.isManagedLocalServer = isManagedLocalServer
+        self.contextSize = contextSize
         self.maxOutputTokens = maxOutputTokens
     }
+
+    /// llama.cpp의 토크나이저로 실제 모델의 입력 길이를 확인합니다.
+    func fittedPrompt(system: String, user: String) async throws -> String {
+        guard let contextSize else { return user }
+        let budget = contextSize - maxOutputTokens - 128
+        var candidate = user
+        for _ in 0..<10 {
+            try Task.checkCancellation()
+            let content = system + "\n" + candidate
+            let count = await tokenCount(content) ?? content.utf8.count
+            try Task.checkCancellation()
+            if count <= budget { return candidate }
+            guard let shorter = AIEditPromptBuilder.reducedPrompt(candidate) else { break }
+            candidate = shorter
+        }
+        throw VideoLingoError.modelUnavailable("편집 지시와 자료가 모델의 입력 한도를 초과합니다. 편집용 LLM 탭에서 컨텍스트를 늘리거나 지시문을 줄여주세요.")
+    }
+
+    private func tokenCount(_ text: String) async -> Int? {
+        struct Result: Decodable { let tokens: [Int] }
+        guard let port = configuration.endpoint.port,
+              let role = [ManagedRuntimeRole.editing, .translation].first(where: { $0.port == port }) else { return nil }
+        var request = URLRequest(url: role.baseURL.appending(path: "tokenize"), timeoutInterval: 5)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if let key = configuration.apiKey { request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
+        request.httpBody = try? JSONEncoder().encode(["content": text])
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        return try? JSONDecoder().decode(Result.self, from: data).tokens.count
+    }
+
 }
 
 actor AIEditPlannerService {
     static let shared = AIEditPlannerService()
 
-    /// 앱 내장 자체 llama.cpp 서버(127.0.0.1:18883)를 준비하고 OpenAI 호환 클라이언트를 구성합니다.
     @MainActor
     private static func resolveManagedLocalLLM(
-        preferredModelID: String?,
         requireExplicit: Bool
     ) async throws -> ResolvedAIEditLLM? {
         let manager = ManagedRuntimeManager.shared
         manager.refreshInstalled()
-        let installedModels = manager.models(for: .translation).filter { manager.store.installed($0) }
-
-        let targetModel: ManagedRuntimeModel? = {
-            if let preferred = preferredModelID?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !preferred.isEmpty,
-               let matched = installedModels.first(where: { $0.id == preferred }) {
-                return matched
-            }
-            if let selected = manager.selected(.translation), manager.store.installed(selected) {
-                return selected
-            }
-            return installedModels.first
-        }()
-
+        let role: ManagedRuntimeRole = requireExplicit ? .editing : .translation
+        let targetModel = manager.selected(role).flatMap { manager.installed.contains($0.id) ? $0 : nil }
+            ?? manager.models(for: role).first { manager.installed.contains($0.id) }
         guard let model = targetModel else {
             if requireExplicit {
                 throw VideoLingoError.modelUnavailable(
@@ -475,12 +491,12 @@ actor AIEditPlannerService {
             return nil
         }
 
-        if manager.selected(.translation)?.id != model.id {
-            await manager.select(model)
+        if manager.selected(role)?.id != model.id {
+            await manager.select(model, for: role)
         }
-        try await manager.ensureReady(.translation)
-        let auth = manager.authorization(for: .translation)
-        let endpoint = ManagedRuntimeRole.translation.baseURL.appending(path: "v1").absoluteString
+        try await manager.ensureReady(role)
+        let auth = manager.authorization(for: role)
+        let endpoint = role.baseURL.appending(path: "v1").absoluteString
         guard let config = ExternalLLMClient.Configuration(
             endpoint: endpoint,
             model: model.name,
@@ -491,12 +507,11 @@ actor AIEditPlannerService {
             }
             return nil
         }
-        // 자체 llama-server는 메모리 보호를 위해 4096 컨텍스트로 동작하므로 출력 토큰 상한을 1536으로 안전 조정합니다.
         return ResolvedAIEditLLM(
             configuration: config,
             displayLabel: "\(model.name) (자체 LLM)",
-            isManagedLocalServer: true,
-            maxOutputTokens: 1536
+            contextSize: role == .editing ? manager.editingContext : 4096,
+            maxOutputTokens: role == .editing ? 2048 : 1536
         )
     }
 
@@ -524,7 +539,6 @@ actor AIEditPlannerService {
         switch preference.mode {
         case .managedLocal:
             if let local = try await resolveManagedLocalLLM(
-                preferredModelID: preference.managedModelID,
                 requireExplicit: true
             ) {
                 return local
@@ -539,18 +553,20 @@ actor AIEditPlannerService {
             ) else {
                 throw VideoLingoError.modelUnavailable("외부·직접 지정 LLM 설정에서 API 주소와 모델 이름을 모두 입력해주세요.")
             }
-            let isLocalLlamaPort = preference.customEndpoint.contains(":\(ManagedRuntimeRole.translation.port)")
+            let local = ["127.0.0.1", "localhost"].contains(config.endpoint.host ?? "")
+            let isEditing = local && config.endpoint.port == ManagedRuntimeRole.editing.port
+            let isTranslation = local && config.endpoint.port == ManagedRuntimeRole.translation.port
             return ResolvedAIEditLLM(
                 configuration: config,
                 displayLabel: preference.customModel,
-                isManagedLocalServer: isLocalLlamaPort,
-                maxOutputTokens: isLocalLlamaPort ? 1536 : 4096
+                contextSize: isEditing ? ManagedRuntimeManager.shared.editingContext : (isTranslation ? 4096 : nil),
+                maxOutputTokens: isEditing ? 2048 : (isTranslation ? 1536 : 4096)
             )
 
         case .inheritApp:
             // 앱 번역 엔진이 '자체 llama.cpp'로 선택되어 있으면 자체 LLM 서버를 최우선 사용합니다.
             if appModel.translationEngine == .managedLlama {
-                if let local = try await resolveManagedLocalLLM(preferredModelID: nil, requireExplicit: false) {
+                if let local = try await resolveManagedLocalLLM(requireExplicit: false) {
                     return local
                 }
             }
@@ -563,7 +579,7 @@ actor AIEditPlannerService {
             }
 
             // 설치된 자체 LLM 서버(GGUF)가 있으면 자동 기동 후 사용합니다.
-            if let local = try? await resolveManagedLocalLLM(preferredModelID: nil, requireExplicit: false) {
+            if let local = try? await resolveManagedLocalLLM(requireExplicit: false) {
                 return local
             }
 
@@ -603,10 +619,7 @@ actor AIEditPlannerService {
             targetDurationSeconds: targetDurationSeconds,
             styleProfile: styleProfile
         )
-        // 자체 llama-server(4096 ctx)에서는 긴 대본 프롬프트가 컨텍스트를 넘지 않도록 안전 상한으로 압축합니다.
-        let effectiveUserPrompt = llm.isManagedLocalServer && promptPair.user.count > 6500
-            ? String(promptPair.user.prefix(6500)) + "\n...(truncated for local context)"
-            : promptPair.user
+        let effectiveUserPrompt = try await llm.fittedPrompt(system: promptPair.system, user: promptPair.user)
         let client = ExternalLLMClient(configuration: llm.configuration, timeout: 180, maxAttempts: 2)
         let rawResponse = try await client.complete(
             instructions: promptPair.system,
@@ -631,7 +644,7 @@ actor AIEditPlannerService {
             """
             let repairedResponse = try await client.complete(
                 instructions: promptPair.system,
-                prompt: repairPrompt,
+                prompt: try await llm.fittedPrompt(system: promptPair.system, user: repairPrompt),
                 maximumTokens: llm.maxOutputTokens
             )
             return try AIEditPlanParser.parse(

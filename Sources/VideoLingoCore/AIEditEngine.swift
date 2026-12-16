@@ -814,6 +814,19 @@ public enum AIEditPromptBuilder {
         return (system: system, user: lines.joined(separator: "\n"))
     }
 
+    /// 대본·장면·미디어 행을 고르게 줄이되 시간, 원래 자막 번호와 편집 지시는 유지합니다.
+    public static func reducedPrompt(_ prompt: String) -> String? {
+        var lines = prompt.components(separatedBy: "\n")
+        let end = lines.firstIndex(of: "=== EDIT TASK ===") ?? lines.endIndex
+        let rows = lines.indices.prefix(end).filter { lines[$0].hasPrefix("[") }
+        guard rows.count > 1 else { return nil }
+        let omitted = Set(rows.enumerated().compactMap { offset, index in
+            offset % 2 == 1 && (index != rows.last || rows.count == 2) ? index : nil
+        })
+        lines = lines.enumerated().compactMap { omitted.contains($0.offset) ? nil : $0.element }
+        return lines.joined(separator: "\n")
+    }
+
     private static func buildCompactTranscript(cues: [EditableSubtitleCue], maxChars: Int) -> String {
         var result: [String] = []
         var totalChars = 0

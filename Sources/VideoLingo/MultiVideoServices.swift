@@ -573,9 +573,7 @@ enum MultiClipAIAssemblerService {
             userPrompt: userPrompt,
             targetSeconds: targetSeconds
         )
-        let effectiveUser = llm.isManagedLocalServer && promptPair.user.count > 6500
-            ? String(promptPair.user.prefix(6500)) + "\n...(truncated for local context)"
-            : promptPair.user
+        let effectiveUser = try await llm.fittedPrompt(system: promptPair.system, user: promptPair.user)
         let client = ExternalLLMClient(configuration: llm.configuration, timeout: 180, maxAttempts: 2)
         let raw = try await client.complete(
             instructions: promptPair.system,
@@ -594,7 +592,7 @@ enum MultiClipAIAssemblerService {
             """
             if let repaired = try? await client.complete(
                 instructions: promptPair.system,
-                prompt: repair,
+                prompt: try await llm.fittedPrompt(system: promptPair.system, user: repair),
                 maximumTokens: llm.maxOutputTokens
             ), let parsed = try? MultiVideoEngine.parseMultiClipAssemblyPlan(rawText: repaired, assets: assets) {
                 return parsed

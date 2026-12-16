@@ -2175,3 +2175,30 @@ import Testing
     let data = Data(#"{"data":[{"id":"old","created":10},{"id":"new","created":30},{"id":"new"},{"id":"other","created":"unknown"},{"id":""}]}"#.utf8)
     #expect(try ExternalLLMClient.parseModelList(data) == ["new", "old", "other"])
 }
+
+@Test func editingRuntimeUsesIndependentServerAndSharedModelFiles() {
+    let editing = ManagedRuntimeRole.editing
+    #expect(Set(ManagedRuntimeRole.allCases.map(\.port)).count == ManagedRuntimeRole.allCases.count)
+    #expect(editing.port == 18884)
+    #expect(editing.catalogRole == .translation)
+    #expect(editing.executable == "llama-server")
+    #expect(editing.customFileExtension == "gguf")
+    #expect(ManagedRuntimeRole.translation.port == 18883)
+}
+
+@Test func editPromptReductionKeepsTaskAndTimelineCoverage() throws {
+    let cues = (0..<2616).map { i in
+        EditableSubtitleCue(startTime: Double(i), endTime: Double(i + 1), text: "테스트 문장 번호 \(i)")
+    }
+    let project = VideoEditProject(subtitleTracks: [EditableSubtitleTrack(name: "대본", cues: cues)])
+    let prompt = AIEditPromptBuilder.buildPrompt(project: project, signals: nil, recipe: .summaryRoughCut,
+        userInstruction: "마지막 장면을 꼭 포함해 주세요", targetDurationSeconds: 30)
+    let shorter = try #require(AIEditPromptBuilder.reducedPrompt(prompt.user))
+    #expect(shorter.count < prompt.user.count)
+    #expect(shorter.contains("[1 0.0-1.0]"))
+    #expect(shorter.contains("30 seconds"))
+    #expect(shorter.hasSuffix("마지막 장면을 꼭 포함해 주세요"))
+    let last = try #require(prompt.user.split(separator: "\n").last { $0.hasPrefix("[") })
+    #expect(shorter.contains(last))
+    #expect(AIEditPromptBuilder.reducedPrompt("=== EDIT TASK ===\n[사용자 요청]\n[그대로 유지]") == nil)
+}
