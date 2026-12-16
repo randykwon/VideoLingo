@@ -1005,18 +1005,24 @@ extension VideoEditorModel {
         }
         for track in tracks {
             let elapsed = time - track.timelineStart
-            guard !track.isMuted, elapsed >= 0, elapsed < track.sourceDuration || track.isLooping else {
+            guard !track.isMuted, time < duration, let position = track.sourceTime(at: time) else {
                 audioPlayers[track.id]?.pause()
                 continue
             }
             let player = audioPlayers[track.id] ?? AVPlayer(url: track.sourceURL)
-            audioPlayers[track.id] = player
-            let position = elapsed.truncatingRemainder(dividingBy: max(0.2, track.sourceDuration))
+            if audioPlayers[track.id] == nil {
+                player.currentItem?.audioTimePitchAlgorithm = .timeDomain
+                audioPlayers[track.id] = player
+            }
             if forceSeek || abs(player.currentTime().seconds - position) > 0.15 {
                 player.seek(to: CMTime(seconds: position, preferredTimescale: 600))
             }
-            player.volume = Float(track.volume)
-            if playing && player.rate == 0 { player.play() }
+            let span = min(duration - track.timelineStart, track.isLooping ? duration : track.effectiveDuration)
+            let fadeIn = min(track.fadeInDuration, span * 0.45)
+            let fadeOut = min(track.fadeOutDuration, span * 0.45)
+            let gain = min(1, fadeIn > 0.05 ? elapsed / fadeIn : 1, fadeOut > 0.05 ? (span - elapsed) / fadeOut : 1)
+            player.volume = Float(min(1, track.volume) * max(0, gain))
+            if playing && player.rate != Float(track.playbackRate) { player.rate = Float(track.playbackRate) }
             if !playing { player.pause() }
         }
     }

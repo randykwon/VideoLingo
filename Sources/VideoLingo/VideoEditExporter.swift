@@ -17,6 +17,128 @@ enum VideoEditCompositionBuilder {
         let nominalFrameRate: Float
     }
 
+    static func insertAudio(
+        _ tracks: [AudioBGMTrack], into composition: AVMutableComposition,
+        duration totalDurationSec: Double, subtitles: [EditableSubtitleTrack]
+    ) async throws -> [AVMutableAudioMixInputParameters] {
+        var allInputParameters: [AVMutableAudioMixInputParameters] = []
+        for bgm in tracks where !bgm.isMuted && bgm.volume > 0.001 && bgm.timelineStart < totalDurationSec {
+            try Task.checkCancellation()
+            guard let compBGMTrack = composition.addMutableTrack(
+                withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid
+            ) else { throw VideoLingoError.invalidPayload }
+            let bgmAsset = AVURLAsset(url: bgm.sourceURL)
+            if let srcBGM = (try? await bgmAsset.loadTracks(withMediaType: .audio))?.first {
+                let bgmAssetDuration = (try? await bgmAsset.load(.duration).seconds) ?? bgm.sourceDuration
+                let available = bgmAssetDuration.isFinite ? bgmAssetDuration : bgm.sourceDuration
+                let sourceEnd = min(bgm.sourceEnd, available)
+                let pieceDuration = (sourceEnd - bgm.sourceStart) / bgm.playbackRate
+                guard pieceDuration > 0 else { throw VideoLingoError.mediaHasNoAudio }
+                var bgmCursor = min(bgm.timelineStart, totalDurationSec)
+                var insertedBGM = false
+
+                while bgmCursor < totalDurationSec - 0.001 {
+                    let remaining = totalDurationSec - bgmCursor
+                    let pieceLen = min(pieceDuration, remaining)
+                    guard pieceLen >= 0.001 else { break }
+                    let pieceRange = CMTimeRange(
+                        start: CMTime(seconds: bgm.sourceStart, preferredTimescale: 48_000),
+                        duration: CMTime(seconds: pieceLen * bgm.playbackRate, preferredTimescale: 48_000)
+                    )
+                    let atTime = CMTime(seconds: bgmCursor, preferredTimescale: 48_000)
+                    try Task.checkCancellation()
+                    try compBGMTrack.insertTimeRange(pieceRange, of: srcBGM, at: atTime)
+                    if bgm.playbackRate != 1 {
+                        compBGMTrack.scaleTimeRange(
+                            CMTimeRange(start: atTime, duration: pieceRange.duration),
+                            toDuration: CMTime(seconds: pieceLen, preferredTimescale: 48_000)
+                        )
+                    }
+                    insertedBGM = true
+                    bgmCursor += pieceLen
+                    if !bgm.isLooping { break }
+                }
+
+                if insertedBGM {
+                    let bgmEnd = min(totalDurationSec, bgmCursor)
+                    let bgmStart = min(bgm.timelineStart, bgmEnd)
+                    let bgmSpan = bgmEnd - bgmStart
+                    let baseVol = Float(min(1.0, max(0.0, bgm.volume)))
+                    let bgmParams = AVMutableAudioMixInputParameters(track: compBGMTrack)
+
+                    let fadeIn = min(bgm.fadeInDuration, bgmSpan * (bgm.segment == nil ? 0.4 : 0.45))
+                    let fadeOut = min(bgm.fadeOutDuration, bgmSpan * (bgm.segment == nil ? 0.4 : 0.45))
+
+                    if fadeIn > 0.05 {
+                        bgmParams.setVolumeRamp(
+                            fromStartVolume: 0,
+                            toEndVolume: baseVol,
+                            timeRange: CMTimeRange(
+                                start: CMTime(seconds: bgmStart, preferredTimescale: 600),
+                                duration: CMTime(seconds: fadeIn, preferredTimescale: 600)
+                            )
+                        )
+                    } else {
+                        bgmParams.setVolume(baseVol, at: CMTime(seconds: bgmStart, preferredTimescale: 600))
+                    }
+
+                    // 자막(대사) 구간에서 BGM 음량을 부드럽게 낮추는 자동 덕킹
+                    if bgm.duckDuringSubtitles {
+                        let duckedVol = baseVol * Float(bgm.duckingFactor)
+                        let duckIntervals = EditTimelineEngine.bgmDuckingIntervals(
+                            tracks: subtitles,
+                            totalDuration: bgmEnd
+                        )
+                        let fadeInEnd = bgmStart + fadeIn
+                        let fadeOutStart = bgmEnd - fadeOut
+                        for interval in duckIntervals {
+                            let dStart = max(fadeInEnd, interval.lowerBound)
+                            let dEnd = min(fadeOutStart, interval.upperBound)
+                            guard dEnd - dStart >= 0.25 else { continue }
+                            let ramp = min(0.2, (dEnd - dStart) * 0.25)
+                            bgmParams.setVolumeRamp(
+                                fromStartVolume: baseVol,
+                                toEndVolume: duckedVol,
+                                timeRange: CMTimeRange(
+                                    start: CMTime(seconds: dStart, preferredTimescale: 600),
+                                    duration: CMTime(seconds: ramp, preferredTimescale: 600)
+                                )
+                            )
+                            bgmParams.setVolumeRamp(
+                                fromStartVolume: duckedVol,
+                                toEndVolume: baseVol,
+                                timeRange: CMTimeRange(
+                                    start: CMTime(seconds: dEnd - ramp, preferredTimescale: 600),
+                                    duration: CMTime(seconds: ramp, preferredTimescale: 600)
+                                )
+                            )
+                        }
+                    }
+
+                    if fadeOut > 0.05 {
+                        let outStart = max(bgmStart, bgmEnd - fadeOut)
+                        bgmParams.setVolumeRamp(
+                            fromStartVolume: baseVol,
+                            toEndVolume: 0,
+                            timeRange: CMTimeRange(
+                                start: CMTime(seconds: outStart, preferredTimescale: 600),
+                                duration: CMTime(seconds: bgmEnd - outStart, preferredTimescale: 600)
+                            )
+                        )
+                    }
+
+                    allInputParameters.append(bgmParams)
+                } else {
+                    composition.removeTrack(compBGMTrack)
+                }
+            } else {
+                throw VideoLingoError.modelUnavailable("오디오를 읽을 수 없습니다: \(bgm.displayName)")
+            }
+        }
+
+        return allInputParameters
+    }
+
     static func build(project: VideoEditProject, useProxies: Bool = false) async throws -> BuiltComposition {
         let clips = project.clips
         let proxyMap: [String: String] = (useProxies && project.useProxiesForPreview)
@@ -74,7 +196,7 @@ enum VideoEditCompositionBuilder {
                 capturedVideoProps = true
             }
 
-            if let compAudioTrack, let srcAudio {
+            if let compAudioTrack, let srcAudio, clip.detachedAudioID == nil {
                 try? compAudioTrack.insertTimeRange(timeRange, of: srcAudio, at: cursor)
                 hasAnyAudio = true
             }
@@ -83,7 +205,7 @@ enum VideoEditCompositionBuilder {
             let insertedRange = CMTimeRange(start: cursor, duration: rawLength)
             if abs(clip.playbackRate - 1.0) > 0.005 {
                 compVideoTrack.scaleTimeRange(insertedRange, toDuration: targetDuration)
-                if hasAnyAudio, let compAudioTrack {
+                if srcAudio != nil, clip.detachedAudioID == nil, let compAudioTrack {
                     compAudioTrack.scaleTimeRange(insertedRange, toDuration: targetDuration)
                 }
             }
@@ -132,110 +254,9 @@ enum VideoEditCompositionBuilder {
 
         // BGM 오디오 트랙 삽입 + 루프 + 페이드 + 자막 구간 자동 덕킹
         let totalDurationSec = cursor.seconds.isFinite ? max(0, cursor.seconds) : project.totalDuration
-        for bgm in project.mixTracks where !bgm.isMuted && bgm.volume > 0.001 && bgm.timelineStart < totalDurationSec {
-            try Task.checkCancellation()
-            guard let compBGMTrack = composition.addMutableTrack(
-                withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid
-            ) else { throw VideoLingoError.invalidPayload }
-            let bgmAsset = AVURLAsset(url: bgm.sourceURL)
-            if let srcBGM = (try? await bgmAsset.loadTracks(withMediaType: .audio))?.first {
-                let bgmAssetDuration = (try? await bgmAsset.load(.duration).seconds) ?? bgm.sourceDuration
-                let safeBGMDur = max(0.2, bgmAssetDuration.isFinite ? bgmAssetDuration : bgm.sourceDuration)
-                var bgmCursor = min(bgm.timelineStart, totalDurationSec)
-                var insertedBGM = false
-
-                while bgmCursor < totalDurationSec - 0.05 {
-                    let remaining = totalDurationSec - bgmCursor
-                    let pieceLen = min(safeBGMDur, remaining)
-                    guard pieceLen >= 0.05 else { break }
-                    let pieceRange = CMTimeRange(
-                        start: .zero,
-                        duration: CMTime(seconds: pieceLen, preferredTimescale: 600)
-                    )
-                    let atTime = CMTime(seconds: bgmCursor, preferredTimescale: 600)
-                    try Task.checkCancellation()
-                    try compBGMTrack.insertTimeRange(pieceRange, of: srcBGM, at: atTime)
-                    insertedBGM = true
-                    bgmCursor += pieceLen
-                    if !bgm.isLooping { break }
-                }
-
-                if insertedBGM {
-                    let bgmEnd = min(totalDurationSec, bgmCursor)
-                    let bgmStart = min(bgm.timelineStart, bgmEnd)
-                    let bgmSpan = max(0.1, bgmEnd - bgmStart)
-                    let baseVol = Float(min(1.0, max(0.0, bgm.volume)))
-                    let bgmParams = AVMutableAudioMixInputParameters(track: compBGMTrack)
-
-                    let fadeIn = min(bgm.fadeInDuration, bgmSpan * 0.4)
-                    let fadeOut = min(bgm.fadeOutDuration, bgmSpan * 0.4)
-
-                    if fadeIn > 0.05 {
-                        bgmParams.setVolumeRamp(
-                            fromStartVolume: 0,
-                            toEndVolume: baseVol,
-                            timeRange: CMTimeRange(
-                                start: CMTime(seconds: bgmStart, preferredTimescale: 600),
-                                duration: CMTime(seconds: fadeIn, preferredTimescale: 600)
-                            )
-                        )
-                    } else {
-                        bgmParams.setVolume(baseVol, at: CMTime(seconds: bgmStart, preferredTimescale: 600))
-                    }
-
-                    // 자막(대사) 구간에서 BGM 음량을 부드럽게 낮추는 자동 덕킹
-                    if bgm.duckDuringSubtitles {
-                        let duckedVol = baseVol * Float(bgm.duckingFactor)
-                        let duckIntervals = EditTimelineEngine.bgmDuckingIntervals(
-                            tracks: project.subtitleTracks,
-                            totalDuration: bgmEnd
-                        )
-                        let fadeInEnd = bgmStart + fadeIn
-                        let fadeOutStart = bgmEnd - fadeOut
-                        for interval in duckIntervals {
-                            let dStart = max(fadeInEnd, interval.lowerBound)
-                            let dEnd = min(fadeOutStart, interval.upperBound)
-                            guard dEnd - dStart >= 0.25 else { continue }
-                            let ramp = min(0.2, (dEnd - dStart) * 0.25)
-                            bgmParams.setVolumeRamp(
-                                fromStartVolume: baseVol,
-                                toEndVolume: duckedVol,
-                                timeRange: CMTimeRange(
-                                    start: CMTime(seconds: dStart, preferredTimescale: 600),
-                                    duration: CMTime(seconds: ramp, preferredTimescale: 600)
-                                )
-                            )
-                            bgmParams.setVolumeRamp(
-                                fromStartVolume: duckedVol,
-                                toEndVolume: baseVol,
-                                timeRange: CMTimeRange(
-                                    start: CMTime(seconds: dEnd - ramp, preferredTimescale: 600),
-                                    duration: CMTime(seconds: ramp, preferredTimescale: 600)
-                                )
-                            )
-                        }
-                    }
-
-                    if fadeOut > 0.05 {
-                        let outStart = max(bgmStart, bgmEnd - fadeOut)
-                        bgmParams.setVolumeRamp(
-                            fromStartVolume: baseVol,
-                            toEndVolume: 0,
-                            timeRange: CMTimeRange(
-                                start: CMTime(seconds: outStart, preferredTimescale: 600),
-                                duration: CMTime(seconds: bgmEnd - outStart, preferredTimescale: 600)
-                            )
-                        )
-                    }
-
-                    allInputParameters.append(bgmParams)
-                } else {
-                    composition.removeTrack(compBGMTrack)
-                }
-            } else {
-                throw VideoLingoError.modelUnavailable("오디오를 읽을 수 없습니다: \(bgm.displayName)")
-            }
-        }
+        let mixed = try await insertAudio(project.mixTracks, into: composition, duration: totalDurationSec,
+                                          subtitles: project.subtitleTracks)
+        allInputParameters.append(contentsOf: mixed)
 
         // 기능 #1: AI 다국어 더빙 오디오 트랙 삽입 + 원본 대사 자동 덕킹/음소거
         if let dub = project.dubbingTrack,
@@ -709,6 +730,48 @@ actor VideoEditExporter {
         }
     }
 
+    /// 별도 저장은 타임라인의 앞 무음과 반복을 제외한 편집 구간 한 번을 출력합니다.
+    func exportAudio(_ track: AudioBGMTrack, to destination: URL,
+                     onProgress: @escaping @Sendable (Double, String) -> Void) async throws -> URL {
+        guard track.sourceURL.resolvingSymlinksInPath() != destination.resolvingSymlinksInPath() else {
+            throw CocoaError(.fileWriteFileExists)
+        }
+        var solo = track
+        solo.timelineStart = 0
+        solo.isLooping = false
+        solo.isMuted = false
+        let composition = AVMutableComposition()
+        let inputs = try await VideoEditCompositionBuilder.insertAudio(
+            [solo], into: composition, duration: solo.effectiveDuration, subtitles: [])
+        try checkNotCancelled()
+        guard !inputs.isEmpty, let session = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetAppleM4A)
+        else { throw VideoLingoError.mediaHasNoAudio }
+        let mix = AVMutableAudioMix()
+        mix.inputParameters = inputs
+        session.audioMix = mix
+        let file = destination.deletingLastPathComponent().appending(path: ".\(UUID().uuidString).m4a")
+        activeExportSession = session
+        let poll = Task {
+            while !Task.isCancelled {
+                onProgress(Double(self.activeExportSession?.progress ?? 0), "음성 파일 저장 중…")
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+        }
+        defer {
+            poll.cancel()
+            activeExportSession = nil
+            try? FileManager.default.removeItem(at: file)
+        }
+        try await session.export(to: file, as: .m4a, isolation: self)
+        try checkNotCancelled()
+        if FileManager.default.fileExists(atPath: destination.path) {
+            _ = try FileManager.default.replaceItemAt(destination, withItemAt: file)
+        } else {
+            try FileManager.default.moveItem(at: file, to: destination)
+        }
+        return destination
+    }
+
     func export(
         project: VideoEditProject,
         to destinationURL: URL,
@@ -1015,7 +1078,7 @@ actor VideoEditExporter {
 
             let partURL = workDir.appending(path: String(format: "clip_%03d.mp4", idx))
             let info = await VideoCompatibilityInspector.shared.inspect(url: clip.sourceURL)?.info
-            let silence = clip.isMuted || info?.hasAudio == false
+            let silence = clip.detachedAudioID != nil || clip.isMuted || info?.hasAudio == false
             var args = ["-y", "-v", "error", "-ss", String(format: "%.6f", clip.sourceStart),
                         "-to", String(format: "%.6f", clip.sourceEnd), "-i", clip.sourcePath]
             if silence {
