@@ -77,6 +77,27 @@ struct AIEditLLMPreference: Sendable, Equatable {
     }
 }
 
+/// 설정 창과 각 편집 창은 서로 다른 AppModel을 사용하므로 연결 정보만 공유합니다.
+@MainActor
+@Observable
+final class EditingLLMSettings {
+    static let shared = EditingLLMSettings()
+    private init() {}
+
+    private(set) var saveError: String?
+    var preference = AIEditLLMPreference.load() {
+        didSet {
+            do {
+                try preference.save(previous: oldValue)
+                saveError = nil
+            } catch {
+                preference = oldValue
+                saveError = "편집용 LLM 설정을 저장하지 못했습니다. " + error.localizedDescription
+            }
+        }
+    }
+}
+
 // MARK: - 오디오 무음 · 장면 전환 · Apple Vision 얼굴 프레이밍 분석기
 
 actor VideoEditSignalAnalyzer {

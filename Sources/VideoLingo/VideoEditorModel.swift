@@ -144,11 +144,9 @@ final class VideoEditorModel {
     var lastExportedURL: URL?
 
     // AI 자동 편집 상태 (Phase 1 · 2 · 3 · 4)
-    var aiEditPreference = AIEditLLMPreference.load() {
-        didSet {
-            do { try aiEditPreference.save(previous: oldValue) }
-            catch { errorMessage = error.localizedDescription }
-        }
+    var aiEditPreference: AIEditLLMPreference {
+        get { EditingLLMSettings.shared.preference }
+        set { EditingLLMSettings.shared.preference = newValue }
     }
     var aiSilenceThresholdDB: Double = -35
     var aiMinSilenceDuration: TimeInterval = 0.7

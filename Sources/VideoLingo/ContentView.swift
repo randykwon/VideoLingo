@@ -3882,6 +3882,8 @@ struct SettingsView: View {
                 .tabItem { Label("데이터베이스", systemImage: "cylinder") }
             ServerSettingsView()
                 .tabItem { Label("LLM 서버", systemImage: "server.rack") }
+            EditingLLMSettingsTab()
+                .tabItem { Label("편집용 LLM", systemImage: "film.stack") }
             ModelFilesSettingsView()
                 .tabItem { Label("모델 파일", systemImage: "square.and.arrow.down") }
             AdvancedFeatureSettingsView()

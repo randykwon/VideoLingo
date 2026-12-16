@@ -446,7 +446,7 @@ struct ManagedRuntimeModelsSheet: View {
     }
 
     private var editingBusy: Bool {
-        importing || model.editor.isRunningAIEdit || model.editor.isRunningMultiClipAssembly || working.contains(.editing)
+        importing || AppModel.isEditingLLMBusy || working.contains(.editing)
     }
 
     var body: some View {

@@ -3976,7 +3976,75 @@ private struct AIEditAssistantSidebarView: View {
     }
 }
 
+struct EditingLLMSettingsTab: View {
+    var body: some View {
+        ScrollView {
+            EditingLLMControls()
+                .padding(20)
+                .background(.background, in: RoundedRectangle(cornerRadius: 12))
+                .padding(20)
+        }
+    }
+}
+
 private struct AIEditLLMSettingsPopover: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let editor = model.editor
+        VStack(alignment: .leading, spacing: 12) {
+            EditingLLMControls()
+            Divider()
+
+            // Phase 4: 외부 AI 에이전트(MCP / REST) 타임라인 연동
+            let apiServer = EmbeddedAPIServer.shared
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Label("외부 에이전트 MCP · REST API", systemImage: "network")
+                        .font(.subheadline.weight(.semibold))
+                    Spacer()
+                    Toggle("", isOn: Binding(
+                        get: { apiServer.isEnabled },
+                        set: { enabled in
+                            apiServer.isEnabled = enabled
+                            Task { await apiServer.apply() }
+                        }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                }
+                Text(apiServer.state == .running
+                     ? "실행 중: http://127.0.0.1:\(apiServer.port)/mcp"
+                     : "켜면 Claude·Antigravity 등 외부 에이전트가 로컬 MCP/REST로 타임라인을 직접 편집할 수 있습니다.")
+                    .font(.caption2)
+                    .foregroundStyle(apiServer.state == .running ? .green : .secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Button("MCP 연결 설정 JSON 복사", systemImage: "doc.on.doc") {
+                    let config = """
+                    {
+                      "mcpServers": {
+                        "vautolang-editor": {
+                          "url": "http://127.0.0.1:\(apiServer.port)/mcp"
+                        }
+                      }
+                    }
+                    """
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(config, forType: .string)
+                    editor.statusMessage = "MCP 연결 설정 JSON을 클립보드에 복사했습니다."
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        }
+        .padding(16)
+        .frame(width: 460)
+    }
+}
+
+private struct EditingLLMControls: View {
     @Environment(AppModel.self) private var model
     @State private var runtime = ManagedRuntimeManager.shared
     @State private var isShowingManagedModels = false
@@ -3985,12 +4053,13 @@ private struct AIEditLLMSettingsPopover: View {
 
     var body: some View {
         @Bindable var editor = model.editor
+        let busy = AppModel.isEditingLLMBusy
         let installedModels = runtime.models(for: .editing).filter { runtime.installed.contains($0.id) }
         let serverStatus = runtime.servers[.editing] ?? ManagedRuntimeServerStatus()
 
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("AI 편집 LLM 설정").font(.headline)
+                Text("편집용 LLM").font(.headline)
                 Spacer()
                 Button("자체 모델 · 서버 관리…", systemImage: "cpu") {
                     isShowingManagedModels = true
@@ -3999,12 +4068,18 @@ private struct AIEditLLMSettingsPopover: View {
                 .help("편집용 LLM 탭에서 모델과 컨텍스트를 관리합니다.")
             }
 
+            Text(busy ? "AI 편집이 진행 중입니다. 작업이 끝나면 연결 설정을 변경할 수 있습니다." : "모든 편집 창에 자동으로 적용됩니다. 번역용 모델은 별도로 설정할 수 있습니다.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
             Picker("연결 방식", selection: $editor.aiEditPreference.mode) {
                 ForEach(AIEditLLMMode.allCases) { mode in
                     Text(mode.title).tag(mode)
                 }
             }
             .pickerStyle(.radioGroup)
+            .disabled(busy || isTogglingServer)
 
             switch editor.aiEditPreference.mode {
             case .managedLocal:
@@ -4031,7 +4106,11 @@ private struct AIEditLLMSettingsPopover: View {
                             get: { runtime.selected(.editing)?.id ?? installedModels[0].id },
                             set: { newID in
                                 if let chosen = installedModels.first(where: { $0.id == newID }) {
-                                    Task { await runtime.select(chosen, for: .editing) }
+                                    isTogglingServer = true
+                                    Task {
+                                        await runtime.select(chosen, for: .editing)
+                                        isTogglingServer = false
+                                    }
                                 }
                             }
                         )) {
@@ -4040,7 +4119,7 @@ private struct AIEditLLMSettingsPopover: View {
                             }
                         }
                         .controlSize(.small)
-                        .disabled(isTogglingServer || editor.isRunningAIEdit || editor.isRunningMultiClipAssembly)
+                        .disabled(isTogglingServer || busy)
                     }
 
                     HStack(spacing: 6) {
@@ -4059,10 +4138,27 @@ private struct AIEditLLMSettingsPopover: View {
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
-                        .disabled(installedModels.isEmpty || isTogglingServer || editor.isRunningAIEdit || editor.isRunningMultiClipAssembly)
-                        Text("컨텍스트 \(runtime.editingContext.formatted()) 토큰")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        .disabled(installedModels.isEmpty || isTogglingServer || busy)
+                        Picker("컨텍스트", selection: Binding(
+                            get: { runtime.editingContext },
+                            set: { size in
+                                isTogglingServer = true
+                                startError = nil
+                                Task {
+                                    defer { isTogglingServer = false }
+                                    do { try await runtime.setEditingContext(size) }
+                                    catch { startError = error.localizedDescription }
+                                }
+                            }
+                        )) {
+                            ForEach(ManagedRuntimeManager.contextOptions, id: \.self) { size in
+                                Text("\(size.formatted()) 토큰").tag(size)
+                            }
+                        }
+                        .fixedSize()
+                        .controlSize(.small)
+                        .disabled(isTogglingServer || busy)
+                        .help("값이 클수록 메모리를 더 사용합니다. 변경하면 실행 중인 편집 서버가 재시작됩니다.")
                     }
 
                     if let err = serverStatus.error ?? startError, !err.isEmpty {
@@ -4113,55 +4209,14 @@ private struct AIEditLLMSettingsPopover: View {
                     EditorModelCatalog(preference: $editor.aiEditPreference)
                         .id(editor.aiEditPreference.customEndpoint)
                 }
+                .disabled(busy)
             }
 
-            Divider()
-
-            // Phase 4: 외부 AI 에이전트(MCP / REST) 타임라인 연동
-            let apiServer = EmbeddedAPIServer.shared
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Label("외부 에이전트 MCP · REST API", systemImage: "network")
-                        .font(.subheadline.weight(.semibold))
-                    Spacer()
-                    Toggle("", isOn: Binding(
-                        get: { apiServer.isEnabled },
-                        set: { enabled in
-                            apiServer.isEnabled = enabled
-                            Task { await apiServer.apply() }
-                        }
-                    ))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                }
-                Text(apiServer.state == .running
-                     ? "실행 중: http://127.0.0.1:\(apiServer.port)/mcp"
-                     : "켜면 Claude·Antigravity 등 외부 에이전트가 로컬 MCP/REST로 타임라인을 직접 편집할 수 있습니다.")
-                    .font(.caption2)
-                    .foregroundStyle(apiServer.state == .running ? .green : .secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                Button("MCP 연결 설정 JSON 복사", systemImage: "doc.on.doc") {
-                    let config = """
-                    {
-                      "mcpServers": {
-                        "vautolang-editor": {
-                          "url": "http://127.0.0.1:\(apiServer.port)/mcp"
-                        }
-                      }
-                    }
-                    """
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(config, forType: .string)
-                    editor.statusMessage = "MCP 연결 설정 JSON을 클립보드에 복사했습니다."
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+            if let error = EditingLLMSettings.shared.saveError {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.red).font(.caption)
             }
         }
-        .padding(16)
-        .frame(width: 460)
         .onAppear {
             runtime.refreshInstalled()
         }

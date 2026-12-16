@@ -781,6 +781,13 @@ final class AppModel {
 
     private static var liveModels: [WeakModelBox] = []
 
+    static var isEditingLLMBusy: Bool {
+        liveModels.contains { box in
+            guard let editor = box.model?.editor else { return false }
+            return editor.isRunningAIEdit || editor.isRunningMultiClipAssembly
+        }
+    }
+
     /// 모든 플레이어 창의 소리를 끕니다.
     static func muteAllWindows() {
         liveModels.removeAll { $0.model == nil }
