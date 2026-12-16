@@ -4602,7 +4602,6 @@ private struct ServerSettingsView: View {
         .padding()
         .task {
             await remotePool.refreshAll()
-            if remotePool.workers.isEmpty { workerAddressIsFocused = true }
         }
         .confirmationDialog(
             "이 추가 서버를 목록에서 제거할까요?",

@@ -1,4 +1,3 @@
-import CoreWLAN
 import SwiftUI
 import CoreImage.CIFilterBuiltins
 
@@ -18,11 +17,8 @@ struct LibrarySharingButton: View {
 struct LibrarySharingView: View {
     @State private var server = LibraryWebServer.shared
     @State private var library = MediaLibrary.shared
-    @State private var networks = PlaybackNetwork.available
-    @State private var network: PlaybackNetwork?
     @State private var copied: URL?
     @State private var confirmRotation = false
-    private let wifi = CWWiFiClient.shared().interface()?.interfaceName
 
     var body: some View {
         @Bindable var server = server
@@ -39,16 +35,11 @@ struct LibrarySharingView: View {
                     ForEach(LibraryWebServer.Scope.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }.pickerStyle(.segmented)
                 HStack {
-                    Picker("네트워크", selection: $network) {
-                        if networks.isEmpty { Text("연결 없음").tag(nil as PlaybackNetwork?) }
-                        ForEach(networks, id: \.self) { Text("\($0.name == wifi ? "Wi-Fi" : $0.name) · \($0.address)").tag(Optional($0)) }
-                    }
-                    Button("네트워크 새로 고침", systemImage: "arrow.clockwise") { refresh() }.labelStyle(.iconOnly)
+                    PlaybackNetworkPicker(server: server)
                     Spacer()
                     Button("파일 선택…") { server.chooseFiles() }
                 }
-                if network == nil { Text("Wi-Fi 또는 유선 사설 네트워크에 연결한 뒤 새로 고침하세요.").foregroundStyle(.orange) }
-                if let failure = server.failure { Text(failure).foregroundStyle(.red) }
+                if server.networks.isEmpty { Text("Wi-Fi 또는 유선 사설 네트워크에 연결한 뒤 새로 고침하세요.").foregroundStyle(.orange) }
             } else if let link = server.link {
                 HStack(spacing: 18) {
                     if let code = qrCode(link) {
@@ -62,8 +53,8 @@ struct LibrarySharingView: View {
                             .fixedSize(horizontal: false, vertical: true)
                         HStack {
                             Button(copied == link ? "복사됨" : "링크 복사") { copy(link) }
-                            if let ip = server.ipLink, ip != link {
-                                Button(copied == ip ? "IP 복사됨" : "IP 링크 복사") { copy(ip) }
+                            ForEach(server.sortedIPLinks.filter { $0 != link }, id: \.self) { ip in
+                                Button(copied == ip ? "복사됨" : ip.host() ?? "IP 링크 복사") { copy(ip) }
                                     .help("고정 이름을 찾지 못하는 기기에서 사용하세요. " + ip.absoluteString)
                             }
                             Button("브라우저에서 열기") { NSWorkspace.shared.open(link) }
@@ -74,6 +65,7 @@ struct LibrarySharingView: View {
                     }
                 }
             } else { ProgressView().controlSize(.small) }
+            if let failure = server.failure { Text(failure).foregroundStyle(.red) }
             Text("공유 영상 \(urls.count)개").font(.headline)
             if urls.isEmpty {
                 ContentUnavailableView("공유할 영상이 없습니다", systemImage: "film",
@@ -89,7 +81,7 @@ struct LibrarySharingView: View {
                 if server.active {
                     Text("공유를 다시 시작해도 같은 링크를 사용합니다.").font(.caption).foregroundStyle(.secondary)
                     Spacer()
-                    Button("공유 중지", role: .destructive) { server.stop(); copied = nil; refresh() }
+                    Button("공유 중지", role: .destructive) { server.stop(); copied = nil; server.refreshNetworks() }
                 } else {
                     Button("링크 재발급…") { confirmRotation = true }
                         .confirmationDialog("기존 링크를 만료하고 새 링크를 발급할까요?", isPresented: $confirmRotation, titleVisibility: .visible) {
@@ -101,28 +93,22 @@ struct LibrarySharingView: View {
                     if library.isScanning { ProgressView().controlSize(.small); Text("라이브러리 검색 중…") }
                     Spacer()
                     Button("공유 시작") {
-                        guard let network else { return }
-                        server.startCandidates(on: network)
+                        server.startCandidates()
                     }
                     .buttonStyle(.borderedProminent)
-                    .disabled(network == nil || urls.isEmpty || (server.scope == .library && library.isScanning))
+                    .disabled(server.networks.isEmpty || urls.isEmpty || (server.scope == .library && library.isScanning))
                 }
             }
         }
         .padding(22)
         .frame(minWidth: 540, minHeight: 520)
-        .onAppear { refresh() }
+        .onAppear { server.refreshNetworks() }
         .task { await server.launchIfRequested() }
     }
 
     private func copy(_ link: URL) {
         NSPasteboard.general.clearContents()
         if NSPasteboard.general.setString(link.absoluteString, forType: .string) { copied = link }
-    }
-
-    private func refresh() {
-        networks = PlaybackNetwork.available
-        if !networks.contains(where: { $0 == network }) { network = networks.first }
     }
 
     private func qrCode(_ url: URL) -> NSImage? {
@@ -134,16 +120,26 @@ struct LibrarySharingView: View {
     }
 }
 
+/// 접속을 받을 네트워크를 고릅니다. 기본값은 유선과 Wi-Fi를 모두 포함합니다.
+private struct PlaybackNetworkPicker: View {
+    @Bindable var server: LibraryWebServer
+
+    var body: some View {
+        Picker("네트워크", selection: $server.network) {
+            Text(server.networks.isEmpty ? "연결 없음" : "모든 네트워크").tag(nil as PlaybackNetwork?)
+            ForEach(server.networks, id: \.self) { Text(verbatim: $0.label).tag(Optional($0)) }
+        }
+        Button("네트워크 새로 고침", systemImage: "arrow.clockwise") { server.refreshNetworks() }.labelStyle(.iconOnly)
+    }
+}
+
 /// 설정에서 스트리밍 웹서버를 시작·중단하고 접속 주소를 확인하는 섹션입니다.
 struct StreamingServerSettingsSection: View {
     @Environment(\.openWindow) private var openWindow
     @State private var server = LibraryWebServer.shared
     @State private var library = MediaLibrary.shared
-    @State private var networks = PlaybackNetwork.available
-    @State private var network: PlaybackNetwork?
     @State private var videoCount = 0
     @State private var copied: URL?
-    private let wifi = CWWiFiClient.shared().interface()?.interfaceName
 
     private var isPreparingLibrary: Bool { server.scope == .library && library.isScanning }
 
@@ -159,10 +155,10 @@ struct StreamingServerSettingsSection: View {
                         .help("접속 중인 기기의 재생도 함께 끊깁니다.")
                 } else {
                     Button("서버 시작", systemImage: "play.fill") {
-                        if let network { server.startCandidates(on: network) }
+                        server.startCandidates()
                     }
                     .buttonStyle(.borderedProminent)
-                    .disabled(network == nil || videoCount == 0 || isPreparingLibrary)
+                    .disabled(server.networks.isEmpty || videoCount == 0 || isPreparingLibrary)
                 }
             }
             if let failure = server.failure {
@@ -171,7 +167,7 @@ struct StreamingServerSettingsSection: View {
             }
             if server.active {
                 if let link = server.link { linkRow("접속 주소", link) }
-                if let ip = server.ipLink, ip != server.link { linkRow("IP 주소", ip) }
+                ForEach(server.sortedIPLinks.filter { $0 != server.link }, id: \.self) { linkRow("IP 주소", $0) }
             } else {
                 Picker("공유 범위", selection: $server.scope) {
                     ForEach(LibraryWebServer.Scope.allCases, id: \.self) { Text(LocalizedStringKey($0.rawValue)).tag($0) }
@@ -180,15 +176,9 @@ struct StreamingServerSettingsSection: View {
                     Button("파일 선택…") { server.chooseFiles() }
                 }
                 HStack {
-                    Picker("네트워크", selection: $network) {
-                        if networks.isEmpty { Text("연결 없음").tag(nil as PlaybackNetwork?) }
-                        ForEach(networks, id: \.self) {
-                            Text(verbatim: "\($0.name == wifi ? "Wi-Fi" : $0.name) · \($0.address)").tag(Optional($0))
-                        }
-                    }
-                    Button("네트워크 새로 고침", systemImage: "arrow.clockwise") { refresh() }.labelStyle(.iconOnly)
+                    PlaybackNetworkPicker(server: server)
                 }
-                if network == nil {
+                if server.networks.isEmpty {
                     Text("Wi-Fi 또는 유선 사설 네트워크에 연결한 뒤 새로 고침하세요.")
                         .font(.caption).foregroundStyle(.orange)
                 }
@@ -231,8 +221,7 @@ struct StreamingServerSettingsSection: View {
     }
 
     private func refresh() {
-        networks = PlaybackNetwork.available
-        if !networks.contains(where: { $0 == network }) { network = networks.first }
+        server.refreshNetworks()
         videoCount = server.candidates.count
     }
 }

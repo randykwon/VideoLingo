@@ -723,6 +723,7 @@
 "파일 선택…" = "Choose Files…";
 "네트워크" = "Network";
 "연결 없음" = "Not Connected";
+"모든 네트워크" = "All Networks";
 "네트워크 새로 고침" = "Refresh Networks";
 "Wi-Fi 또는 유선 사설 네트워크에 연결한 뒤 새로 고침하세요." = "Connect to a private Wi-Fi or wired network, then refresh.";
 "공유 영상" = "Shared Videos";

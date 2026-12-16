@@ -38,6 +38,11 @@ struct PlaybackNetwork: Hashable {
         let wifi = CWWiFiClient.shared().interface()?.interfaceName
         return results.sorted { ($0.name == wifi ? 0 : 1, $0.name) < ($1.name == wifi ? 0 : 1, $1.name) }
     }
+
+    var label: String {
+        let wifi = CWWiFiClient.shared().interface()?.interfaceName
+        return "\(name == wifi ? "Wi-Fi" : name) · \(address)"
+    }
 }
 
 private extension Data {
@@ -132,16 +137,17 @@ final class LibraryWebServer {
         while library.isScanning {
             do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
         }
-        guard !active, let network = PlaybackNetwork.available.first else { return }
+        refreshNetworks()
+        guard !active, !networks.isEmpty else { return }
         let items = library.items.filter { library.isFolderEnabled($0.rootURL) }
         let selection = SharedMovie.catalog(items.map(\.videoURL), library: items)
         guard !selection.isEmpty else { failure = "공유할 라이브러리 영상이 없습니다."; return }
-        start(selection, on: network)
+        start(selection, on: networks)
         while active && link == nil {
             do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
         }
         // Bonjour 주소가 등록된 후 브라우저와 QR 코드에 같은 주소를 사용합니다.
-        for _ in 0..<30 where active && link == ipLink && !nameUnavailable {
+        for _ in 0..<30 where active && !hasRegisteredName && !nameUnavailable {
             do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
         }
         if let link { NSWorkspace.shared.open(link) }
@@ -171,8 +177,9 @@ final class LibraryWebServer {
         if panel.runModal() == .OK { prepare(panel.urls) }
     }
 
-    func startCandidates(on network: PlaybackNetwork) {
-        start(SharedMovie.catalog(candidates, library: MediaLibrary.shared.items), on: network)
+    func startCandidates() {
+        refreshNetworks()
+        start(SharedMovie.catalog(candidates, library: MediaLibrary.shared.items), on: network.map { [$0] } ?? networks)
     }
 
     func prepare(_ urls: [URL]) {
@@ -182,10 +189,24 @@ final class LibraryWebServer {
             scope = .selected
         }
     }
-    private(set) var ipLink: URL?
-    private(set) var link: URL?
+    /// 수신 중인 네트워크별 IP 주소입니다.
+    private(set) var ipLinks: [PlaybackNetwork: URL] = [:]
+    var sortedIPLinks: [URL] { sharedNetworks.compactMap { ipLinks[$0] } }
+    /// 고정 이름이 등록되면 이름 주소를, 아니면 첫 번째 IP 주소를 사용합니다.
+    var link: URL? {
+        guard let first = sortedIPLinks.first else { return nil }
+        guard hasRegisteredName, var parts = URLComponents(url: first, resolvingAgainstBaseURL: false) else { return first }
+        parts.host = PlaybackAddress.hostname
+        return parts.url ?? first
+    }
+    private(set) var networks = PlaybackNetwork.available
+    /// nil이면 사용할 수 있는 모든 네트워크에서 접속을 받습니다.
+    var network: PlaybackNetwork?
+    private var sharedNetworks: [PlaybackNetwork] = []
+    private var hasRegisteredName = false
     private(set) var nameUnavailable = false
     @ObservationIgnored private var registration: DNSServiceRef?
+    @ObservationIgnored private var records: [PlaybackNetwork: DNSRecordRef] = [:]
     private let address = PlaybackAddress()
 
     func rotateLink() {
@@ -196,94 +217,123 @@ final class LibraryWebServer {
         } catch { failure = error.localizedDescription }
     }
 
-    // 등록 범위를 선택한 LAN 인터페이스 하나로 한정합니다.
+    func refreshNetworks() {
+        networks = PlaybackNetwork.available
+        if let network, !networks.contains(network) { self.network = nil }
+    }
+
+    // 등록 범위를 실제로 수신 중인 LAN 인터페이스로 한정합니다.
     private func publishName(for network: PlaybackNetwork) {
         let index = if_nametoindex(network.name)
         var ip = in_addr()
-        var service: DNSServiceRef?
         var record: DNSRecordRef?
+        if registration == nil {
+            var service: DNSServiceRef?
+            guard DNSServiceCreateConnection(&service) == 0, let service else { nameUnavailable = true; return }
+            guard DNSServiceSetDispatchQueue(service, .main) == 0 else {
+                DNSServiceRefDeallocate(service)
+                nameUnavailable = true
+                return
+            }
+            registration = service
+        }
+        // 같은 이름에 주소가 여러 개면 서로 충돌로 처리되지 않도록 공유 레코드로 등록합니다.
+        let flags = sharedNetworks.count > 1 ? kDNSServiceFlagsShared : kDNSServiceFlagsUnique
         guard index != 0, inet_pton(AF_INET, network.address, &ip) == 1,
-              DNSServiceCreateConnection(&service) == 0, let service else { nameUnavailable = true; return }
-        registration = service
-        guard DNSServiceSetDispatchQueue(service, .main) == 0,
-              DNSServiceRegisterRecord(service, &record, UInt32(kDNSServiceFlagsUnique), index,
+              DNSServiceRegisterRecord(registration, &record, UInt32(flags), index,
                 PlaybackAddress.hostname + ".", UInt16(kDNSServiceType_A), UInt16(kDNSServiceClass_IN),
                 4, &ip, 60, { _, _, _, error, _ in
                     MainActor.assumeIsolated { LibraryWebServer.shared.nameRegistered(error == 0) }
                 }, nil) == 0 else {
-            nameUnavailable = true
-            DNSServiceRefDeallocate(service)
-            registration = nil
+            nameUnavailable = !hasRegisteredName
             return
         }
+        records[network] = record
     }
 
     private func nameRegistered(_ success: Bool) {
-        guard let ipLink else { return }
-        nameUnavailable = !success
-        var parts = URLComponents(url: ipLink, resolvingAgainstBaseURL: false)
-        parts?.host = PlaybackAddress.hostname
-        link = success ? parts?.url ?? ipLink : ipLink
+        guard active else { return }
+        if success { hasRegisteredName = true }
+        nameUnavailable = !hasRegisteredName
     }
     private(set) var active = false
     private(set) var failure: String?
     private(set) var movies: [SharedMovie] = []
-    @ObservationIgnored private var listener: NWListener?
+    @ObservationIgnored private var listeners: [PlaybackNetwork: NWListener] = [:]
     @ObservationIgnored private var clients: [UUID: NWConnection] = [:]
     @ObservationIgnored private let queue = DispatchQueue(label: "VideoLingo.LibraryWeb", qos: .utility)
     @ObservationIgnored private var session: PlaybackSession?
 
-    func start(_ selection: [SharedMovie], on network: PlaybackNetwork) {
-        guard !active, !selection.isEmpty else { return }
+    func start(_ selection: [SharedMovie], on networks: [PlaybackNetwork]) {
+        guard !active, !selection.isEmpty, !networks.isEmpty else { return }
         failure = nil
         do {
             let token = try address.load()
-            let params = NWParameters.tcp
-            params.allowLocalEndpointReuse = true
-            params.requiredLocalEndpoint = .hostPort(host: NWEndpoint.Host(network.address), port: PlaybackAddress.port)
-            let incoming = try NWListener(using: params)
             let session = PlaybackSession(movies: selection, token: token)
+            for network in networks {
+                listeners[network] = try listener(on: network, session: session, token: token)
+            }
             self.session = session
-            incoming.stateUpdateHandler = { [weak self, weak incoming] state in
-                Task { @MainActor in
-                    guard let self, let incoming, self.listener === incoming else { return }
-                    switch state {
-                    case .ready:
-                        guard let port = incoming.port else { self.stop(); return }
-                        guard self.ipLink == nil else { return }
-                        self.ipLink = URL(string: "http://\(network.address):\(port)/\(token)/")
-                        self.link = self.ipLink
-                        self.publishName(for: network)
-                    case .failed(let error), .waiting(let error):
-                        self.stop()
-                        self.failure = error == .posix(.EADDRINUSE)
-                            ? "고정 포트 54917을 다른 프로그램이 사용 중입니다. 해당 프로그램을 종료한 뒤 다시 시도하세요."
-                            : error.localizedDescription
-                    default: break
-                    }
-                }
-            }
-            incoming.newConnectionHandler = { [weak self, weak incoming] connection in
-                Task { @MainActor in
-                    guard let self, let incoming, self.listener === incoming, self.clients.count < 48,
-                          case .hostPort(.ipv4(let remote), _) = connection.endpoint, network.contains(remote),
-                          let port = incoming.port else { connection.cancel(); return }
-                    let id = UUID()
-                    self.clients[id] = connection
-                    connection.start(queue: self.queue)
-                    let host = "\(network.address):\(port)"
-                    Task.detached(priority: .utility) {
-                        await PlaybackClient(connection: connection).serve(session, host: host)
-                        connection.cancel()
-                        await self.finished(id)
-                    }
-                }
-            }
-            listener = incoming
+            sharedNetworks = networks
             movies = selection
             active = true
-            incoming.start(queue: queue)
-        } catch { failure = error.localizedDescription }
+            for listener in listeners.values { listener.start(queue: queue) }
+        } catch {
+            listeners.removeAll()
+            failure = error.localizedDescription
+        }
+    }
+
+    private func listener(on network: PlaybackNetwork, session: PlaybackSession, token: String) throws -> NWListener {
+        let params = NWParameters.tcp
+        params.allowLocalEndpointReuse = true
+        params.requiredLocalEndpoint = .hostPort(host: NWEndpoint.Host(network.address), port: PlaybackAddress.port)
+        let incoming = try NWListener(using: params)
+        incoming.stateUpdateHandler = { [weak self, weak incoming] state in
+            Task { @MainActor in
+                guard let self, let incoming, self.listeners[network] === incoming else { return }
+                switch state {
+                case .ready:
+                    guard let port = incoming.port, self.ipLinks[network] == nil else { return }
+                    self.ipLinks[network] = URL(string: "http://\(network.address):\(port)/\(token)/")
+                    self.publishName(for: network)
+                case .failed(let error), .waiting(let error):
+                    self.listenerFailed(on: network, error)
+                default: break
+                }
+            }
+        }
+        incoming.newConnectionHandler = { [weak self, weak incoming] connection in
+            Task { @MainActor in
+                guard let self, let incoming, self.listeners[network] === incoming, self.clients.count < 48,
+                      case .hostPort(.ipv4(let remote), _) = connection.endpoint, network.contains(remote),
+                      let port = incoming.port else { connection.cancel(); return }
+                let id = UUID()
+                self.clients[id] = connection
+                connection.start(queue: self.queue)
+                let host = "\(network.address):\(port)"
+                Task.detached(priority: .utility) {
+                    await PlaybackClient(connection: connection).serve(session, host: host)
+                    connection.cancel()
+                    await self.finished(id)
+                }
+            }
+        }
+        return incoming
+    }
+
+    /// 한 네트워크에서 실패해도 나머지 네트워크의 공유는 유지합니다.
+    private func listenerFailed(on network: PlaybackNetwork, _ error: NWError) {
+        listeners.removeValue(forKey: network)?.cancel()
+        ipLinks[network] = nil
+        if let registration, let record = records.removeValue(forKey: network) {
+            DNSServiceRemoveRecord(registration, record, 0)
+        }
+        if listeners.isEmpty { stop() }
+        let reason = error == .posix(.EADDRINUSE)
+            ? "고정 포트 \(PlaybackAddress.port)을 다른 프로그램이 사용 중입니다. 해당 프로그램을 종료한 뒤 다시 시도하세요."
+            : error.localizedDescription
+        failure = "\(network.address): \(reason)"
     }
 
     private func finished(_ id: UUID) { clients[id] = nil }
@@ -291,16 +341,19 @@ final class LibraryWebServer {
     func stop() {
         if let registration { DNSServiceRefDeallocate(registration) }
         registration = nil
-        ipLink = nil
+        records.removeAll()
+        ipLinks.removeAll()
+        sharedNetworks = []
+        hasRegisteredName = false
         nameUnavailable = false
-        listener?.cancel()
-        listener = nil
+        for listener in listeners.values { listener.cancel() }
+        listeners.removeAll()
         for client in clients.values { client.forceCancel() }
         clients.removeAll()
         session?.stop()
         session = nil
         movies = []
-        link = nil
+        failure = nil
         active = false
     }
 }
