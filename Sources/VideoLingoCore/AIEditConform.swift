@@ -221,11 +221,102 @@ public struct AIEditConform: Sendable {
             }
         }
         let groups = Set(project.audioTracks.compactMap { $0.segment?.detachedID })
-        for i in project.clips.indices where !groups.contains(project.clips[i].detachedAudioID ?? UUID()) {
+        for i in project.clips.indices where project.clips[i].detachedAudioID.map(groups.contains) == false {
             project.clips[i].detachedAudioID = nil
         }
-        for i in project.overlayClips.indices where !groups.contains(project.overlayClips[i].detachedAudioID ?? UUID()) {
+        for i in project.overlayClips.indices where project.overlayClips[i].detachedAudioID.map(groups.contains) == false {
             project.overlayClips[i].detachedAudioID = nil
         }
+    }
+}
+
+extension AIEditPlan {
+    /// 묶여 들어온 유지 지점도 각각 승인하고 순서를 바꿀 수 있게 만듭니다.
+    public var reviewable: AIEditPlan {
+        var plan = self
+        plan.operations = operations.flatMap { op -> [AIEditOperation] in
+            guard case .keepRanges(let ranges) = op.kind, ranges.count > 1 else { return [op] }
+            return ranges.map { AIEditOperation(isEnabled: op.isEnabled, kind: .keepRanges([$0]), reason: op.reason) }
+        }
+        return plan
+    }
+}
+
+extension AIEditOperation {
+    public var reviewRange: AITimeRange? {
+        switch kind {
+        case .cutRange(let start, let end), .setSpeed(let start, let end, _):
+            return AITimeRange(start: start, end: end)
+        case .keepRanges(let ranges): return ranges.first
+        default: return nil
+        }
+    }
+
+    public func reviewTime(in project: VideoEditProject) -> Double? {
+        switch kind {
+        case .refineSubtitle(let id, _, _), .highlightKeywords(let id, _):
+            for track in project.subtitleTracks {
+                if let cue = track.cues.first(where: { $0.id == id }) { return cue.startTime }
+            }
+            return nil
+        default: return previewTime
+        }
+    }
+}
+
+extension AIEditConform {
+    /// 스프레드시트에서 수식으로 평가될 수 있는 원본 이름은 텍스트로 내보냅니다.
+    public var cutListCSV: String {
+        var rows = ["순서,원본 파일,원본 IN(초),원본 OUT(초),결과 IN(초),결과 OUT(초),배속"]
+        func seconds(_ t: Double) -> String { String(format: "%.6f", locale: Locale(identifier: "en_US_POSIX"), t) }
+        for p in EditTimelineEngine.clipPlacements(in: clips) {
+            var name = p.clip.sourceURL.lastPathComponent
+            if let start = name.trimmingCharacters(in: .whitespacesAndNewlines).first, "=+-@".contains(start) { name = "'" + name }
+            let quoted = "\"" + name.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+            rows.append([String(p.clipIndex + 1), quoted, seconds(p.clip.sourceStart), seconds(p.clip.sourceEnd),
+                         seconds(p.timelineStart), seconds(p.timelineEnd), seconds(p.clip.playbackRate)].joined(separator: ","))
+        }
+        return "\u{feff}" + rows.joined(separator: "\r\n") + "\r\n"
+    }
+}
+
+extension AIEditPlanBuilder {
+    /// 오디오 분석은 파일별 원본 좌표로 수행한 후 각 V1 배치의 트림 및 배속을 반영합니다.
+    public static func timelineSignals(for project: VideoEditProject,
+                                       profiles: [String: VideoEditSignalProfile]) -> VideoEditSignalProfile {
+        var result = VideoEditSignalProfile(sourcePath: "", duration: project.totalDuration)
+        for placement in EditTimelineEngine.clipPlacements(in: project.clips) {
+            let clip = placement.clip
+            guard let profile = profiles[clip.sourcePath] else { continue }
+            func map(_ t: Double) -> Double { placement.timelineStart + (t - clip.sourceStart) / clip.playbackRate }
+            for silence in profile.silences {
+                let a = max(clip.sourceStart, silence.start), b = min(clip.sourceEnd, silence.end)
+                if b > a { result.silences.append(DetectedSilenceRange(start: map(a), end: map(b))) }
+            }
+            for scene in profile.sceneCuts where scene.time >= clip.sourceStart && scene.time < clip.sourceEnd {
+                result.sceneCuts.append(DetectedSceneCut(time: map(scene.time), score: scene.score))
+            }
+            for scene in profile.visualScenes where scene.time >= clip.sourceStart && scene.time < clip.sourceEnd {
+                result.visualScenes.append(VisualSceneIndexEntry(time: map(scene.time), description: scene.description, tags: scene.tags))
+            }
+            if profiles.count == 1 { result.detectedFaceFocusX = profile.detectedFaceFocusX }
+        }
+        return result
+    }
+
+    public static func silencePlan(signals: VideoEditSignalProfile, minimum: Double, padding: Double,
+                                   protectedCues: [EditableSubtitleCue]) -> AIEditPlan {
+        var operations: [AIEditOperation] = []
+        var protectedCount = 0
+        for silence in signals.silences where silence.duration >= minimum {
+            let a = silence.start + padding, b = silence.end - padding
+            guard b - a >= 0.25 else { continue }
+            let protected = protectedCues.contains { $0.startTime < b && $0.endTime > a }
+            if protected { protectedCount += 1 }
+            let reason = String(format: "무음 %.2f초", b - a) + (protected ? " · 대사와 겹쳐 제외" : "")
+            operations.append(AIEditOperation(isEnabled: !protected, kind: .cutRange(start: a, end: b), reason: reason))
+        }
+        return AIEditPlan(summary: "무음 후보 \(operations.count)곳 · 대사 보호 \(protectedCount)곳 · 앞뒤 여백 \(Int((padding * 1000).rounded()))ms",
+                          operations: operations, engineLabel: "원본별 무음 분석")
     }
 }
