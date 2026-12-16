@@ -28,6 +28,8 @@ final class VideoEditorModel {
             }
         }
     }
+    private(set) var detachingClipID: UUID?
+    @ObservationIgnored private var detachTask: Task<Void, Never>?
     var selectedClipID: UUID?
     var selectedTrackID: UUID?
     var selectedCueID: UUID?
@@ -256,6 +258,7 @@ final class VideoEditorModel {
         if !forceReload, primarySourceURL == mediaURL, !project.clips.isEmpty {
             return
         }
+        detachTask?.cancel()
         primarySourceURL = mediaURL
         mpvForcedPreference = nil
         activeMPVLoadedPath = nil
@@ -481,6 +484,7 @@ final class VideoEditorModel {
     }
 
     func teardown() {
+        detachTask?.cancel()
         pause()
         compositionBuildTask?.cancel()
         saveTask?.cancel()
@@ -1161,6 +1165,62 @@ final class VideoEditorModel {
         commitProject(updated, rebuildComposition: true)
     }
 
+    func detachAudio(from id: UUID) {
+        guard detachingClipID == nil else { return }
+        let snapshot = project
+        let candidate = EditTimelineEngine.detachAudio(in: snapshot, clipID: id)
+        guard candidate.audioTracks.count > snapshot.audioTracks.count,
+              let source = candidate.audioTracks.last else { return }
+        let root = projectFileURL(for: primarySourceURL ?? source.sourceURL).deletingLastPathComponent()
+        detachingClipID = id
+        statusMessage = "음성 트랙 준비 중…"
+        let exporter = VideoEditExporter()
+        detachTask = Task {
+            defer { detachingClipID = nil; detachTask = nil }
+            do {
+                let prepared = try await withTaskCancellationHandler {
+                    try await exporter.prepareAudio(source, directory: root.appending(path: "Audio"))
+                } onCancel: { Task { await exporter.cancel() } }
+                guard !Task.isCancelled, project.id == snapshot.id,
+                      project.clips.first(where: { $0.id == id }) == snapshot.clips.first(where: { $0.id == id }),
+                      project.overlayClips.first(where: { $0.id == id }) == snapshot.overlayClips.first(where: { $0.id == id }) else {
+                    if prepared.sourcePath != source.sourcePath { try? FileManager.default.removeItem(at: prepared.sourceURL) }
+                    throw CancellationError()
+                }
+                // 준비 중 다른 트랙에 적용한 변경은 그대로 둡니다.
+                var next = EditTimelineEngine.detachAudio(in: project, clipID: id)
+                let index = next.audioTracks.count - 1
+                var audio = prepared
+                audio.timelineStart = next.audioTracks[index].timelineStart
+                audio.segment?.detachedID = next.audioTracks[index].segment?.detachedID
+                next.audioTracks[index] = audio
+                commitProject(next, rebuildComposition: true)
+                statusMessage = "A\(index + 2) 음성 분리 완료" + (audio.isMuted ? " · 음소거 상태" : "")
+            } catch is CancellationError {
+                statusMessage = "음성 분리 취소"
+            } catch {
+                statusMessage = ""
+                errorMessage = "음성을 분리할 수 없습니다. \(error.localizedDescription)"
+            }
+        }
+    }
+
+    func cancelAudioSeparation() { detachTask?.cancel() }
+
+    func cutAudio(_ id: UUID, action: EditTimelineEngine.AudioCut) {
+        let next = EditTimelineEngine.cutAudio(in: project, trackID: id, at: currentTime, action: action)
+        guard next != project else { return }
+        commitProject(next, rebuildComposition: !isUsingMPVEngine)
+        statusMessage = action == .split ? "음성 트랙 분할 완료" : "음성 트랙 자르기 완료"
+    }
+
+    func removeAudio(_ id: UUID, restoreOriginal: Bool = false) {
+        let next = EditTimelineEngine.removeAudio(in: project, trackID: id, restoreOriginal: restoreOriginal)
+        guard next != project else { return }
+        commitProject(next, rebuildComposition: true)
+        statusMessage = restoreOriginal ? "영상의 원본 음성을 복원했습니다." : "오디오 트랙을 삭제했습니다."
+    }
+
     func deleteClip(id: UUID) {
         guard project.clips.count > 1 else {
             statusMessage = "마지막 남은 클립은 삭제할 수 없습니다."
@@ -1545,7 +1605,16 @@ final class VideoEditorModel {
         startExport(to: destinationURL)
     }
 
-    func startExport(to destinationURL: URL) {
+    func saveAudio(_ track: AudioBGMTrack) {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.mpeg4Audio]
+        let name = (track.displayName as NSString).deletingPathExtension
+        panel.nameFieldStringValue = "\(name)-audio.m4a"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        startExport(to: url, audioOnly: track)
+    }
+
+    func startExport(to destinationURL: URL, audioOnly: AudioBGMTrack? = nil) {
         guard !isExporting else { return }
         let snapshotProject = project
         let exporter = VideoEditExporter()
@@ -1564,7 +1633,12 @@ final class VideoEditorModel {
         }
         exportTask = Task { [weak self] in
             do {
-                let output = try await exporter.export(project: snapshotProject, to: destinationURL, onProgress: progressHandler)
+                let output: URL
+                if let audioOnly {
+                    output = try await exporter.exportAudio(audioOnly, to: destinationURL, onProgress: progressHandler)
+                } else {
+                    output = try await exporter.export(project: snapshotProject, to: destinationURL, onProgress: progressHandler)
+                }
                 guard let self else { return }
                 self.isExporting = false
                 self.exportProgress = 1.0

@@ -730,6 +730,44 @@ actor VideoEditExporter {
         }
     }
 
+    /// AVFoundation이 읽을 수 없는 컨테이너만 프로젝트 옆에 오디오 사본을 만듭니다.
+    func prepareAudio(_ track: AudioBGMTrack, directory: URL) async throws -> AudioBGMTrack {
+        let asset = AVURLAsset(url: track.sourceURL)
+        if let source = try? await asset.loadTracks(withMediaType: .audio).first,
+           (try? await source.load(.isDecodable)) == true {
+            return track
+        }
+        try checkNotCancelled()
+        guard let info = await VideoCompatibilityInspector.shared.inspect(url: track.sourceURL)?.info,
+              info.hasAudio else { throw VideoLingoError.mediaHasNoAudio }
+        guard let ffmpeg = FFmpegToolLocator.executable(named: "ffmpeg") else {
+            throw CocoaError(.fileReadUnsupportedScheme)
+        }
+        try checkNotCancelled()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let output = directory.appending(path: "audio-\(track.id).m4a")
+        let span = track.sourceEnd - track.sourceStart
+        do {
+            try await runFFmpeg(executable: ffmpeg, arguments: [
+                "-v", "error", "-nostdin", "-ss", String(track.sourceStart), "-i", track.sourcePath,
+                "-t", String(span), "-map", "0:a:0", "-vn", "-c:a", "aac", "-b:a", "256k", output.path
+            ])
+            try checkNotCancelled()
+            guard try await AVURLAsset(url: output).loadTracks(withMediaType: .audio).first != nil else {
+                throw VideoLingoError.mediaHasNoAudio
+            }
+            var converted = track
+            converted.sourcePath = output.path
+            converted.sourceDuration = span
+            converted.segment?.start = 0
+            converted.segment?.end = span
+            return converted
+        } catch {
+            try? FileManager.default.removeItem(at: output)
+            throw error
+        }
+    }
+
     /// 별도 저장은 타임라인의 앞 무음과 반복을 제외한 편집 구간 한 번을 출력합니다.
     func exportAudio(_ track: AudioBGMTrack, to destination: URL,
                      onProgress: @escaping @Sendable (Double, String) -> Void) async throws -> URL {
