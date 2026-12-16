@@ -1,6 +1,8 @@
 import AVFoundation
 import AppKit
 import Darwin
+import CryptoKit
+import CoreWLAN
 import Network
 import Observation
 import UniformTypeIdentifiers
@@ -32,7 +34,8 @@ struct PlaybackNetwork: Hashable {
             guard mask != 0, numeric >> 24 == 10 || numeric >> 20 == 0xac1 || numeric >> 16 == 0xc0a8 else { continue }
             results.append(Self(name: name, address: String(cString: inet_ntoa(ip)), mask: mask))
         }
-        return results.sorted { $0.name < $1.name }
+        let wifi = CWWiFiClient.shared().interface()?.interfaceName
+        return results.sorted { ($0.name == wifi ? 0 : 1, $0.name) < ($1.name == wifi ? 0 : 1, $1.name) }
     }
 }
 
@@ -41,7 +44,9 @@ private extension Data {
 }
 
 struct SharedMovie: Encodable, Sendable {
-    let id = UUID().uuidString
+    var id: String {
+        SHA256.hash(data: Data(url.path.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
+    }
     let url: URL
     let translated: Bool
     var title: String { url.deletingPathExtension().lastPathComponent }
@@ -177,18 +182,24 @@ private struct PlaybackClient: Sendable {
                 let pair = line.split(separator: ":", maxSplits: 1)
                 if pair.count == 2 { headers[pair[0].lowercased()] = pair[1].trimmingCharacters(in: .whitespaces) }
             }
-            guard first.count == 3, first[0] == "GET" || first[0] == "HEAD",
+            let conversion = first.first == "POST" && headers["x-playback"] == "convert"
+                && headers["origin"] == "http://" + host
+            guard first.count == 3, first[0] == "GET" || first[0] == "HEAD" || conversion,
                   headers["host"] == host, first[1].hasPrefix(session.prefix) else {
                 return try await reply("404 Not Found")
             }
             let head = first[0] == "HEAD"
             let path = String(first[1].dropFirst(session.prefix.count))
+            if conversion && !path.hasPrefix("compatible/") { return try await reply("405 Method Not Allowed") }
             if path.isEmpty {
                 return try await reply("200 OK", "text/html; charset=utf-8", Data(LibraryWebPage.html.utf8), head)
             }
             if path == "list" { return try await reply("200 OK", "application/json", session.index, head) }
             let route = path.split(separator: "/", omittingEmptySubsequences: false)
             guard route.count == 2, let url = session.movies[String(route[1])] else {
+                return try await reply("404 Not Found")
+            }
+            guard (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false else {
                 return try await reply("404 Not Found")
             }
             switch route[0] {
@@ -202,8 +213,10 @@ private struct PlaybackClient: Sendable {
                 let captions = MediaSidecarStore.playbackCaptions(for: url, live: live, translated: translated)
                 try await reply("200 OK", "application/json", JSONEncoder().encode(captions), head)
             case "compatible":
-                switch await session.previews.compatible(url, start: !head) {
-                case .ready(let result): try await stream(result, range: headers["range"], head: head)
+                switch await session.previews.compatible(url, start: conversion) {
+                case .ready(let result):
+                    if conversion { return try await reply("200 OK") }
+                    try await stream(result, range: headers["range"], head: head)
                 case .working: try await reply("202 Accepted")
                 case .busy: try await reply("409 Conflict")
                 case .failed: try await reply("422 Unprocessable Content")

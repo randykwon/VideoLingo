@@ -1,3 +1,4 @@
+import CoreWLAN
 import SwiftUI
 import CoreImage.CIFilterBuiltins
 import UniformTypeIdentifiers
@@ -21,6 +22,7 @@ struct LibrarySharingView: View {
     @State private var networks = PlaybackNetwork.available
     @State private var network: PlaybackNetwork?
     @State private var copied = false
+    private let wifi = CWWiFiClient.shared().interface()?.interfaceName
 
     private var candidates: [URL] {
         let urls: [URL]
@@ -50,7 +52,7 @@ struct LibrarySharingView: View {
                 HStack {
                     Picker("네트워크", selection: $network) {
                         if networks.isEmpty { Text("연결 없음").tag(nil as PlaybackNetwork?) }
-                        ForEach(networks, id: \.self) { Text("\($0.name) · \($0.address)").tag(Optional($0)) }
+                        ForEach(networks, id: \.self) { Text("\($0.name == wifi ? "Wi-Fi" : $0.name) · \($0.address)").tag(Optional($0)) }
                     }
                     Button("네트워크 새로 고침", systemImage: "arrow.clockwise") { refresh() }.labelStyle(.iconOnly)
                     Spacer()
