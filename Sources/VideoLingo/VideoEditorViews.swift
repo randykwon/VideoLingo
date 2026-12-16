@@ -2263,6 +2263,7 @@ private struct EditorTimelineView: View {
     let onSelectClip: () -> Void
     let onSelectBGM: () -> Void
 
+    @State private var showChannels = false
     @State private var visiblePixels: ClosedRange<CGFloat> = 0...2048
     @GestureState private var movingClip: (UUID, CGFloat)?
     private let trackHeaderWidth: CGFloat = 110
@@ -2285,12 +2286,10 @@ private struct EditorTimelineView: View {
         VStack(spacing: 0) {
             // 타임라인 줌/상태 바
             HStack(spacing: 10) {
-                Text("타임라인")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Text("클립 \(editor.project.clips.count) · 자막 \(editor.project.totalCueCount)")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.tertiary)
+                Button("채널 관리", systemImage: "slider.horizontal.3") { showChannels = true }
+                    .controlSize(.small)
+                    .help("영상 V2 이상과 오디오 A2 이상 채널을 추가하고 개별 조절합니다.")
+                    .sheet(isPresented: $showChannels) { EditorChannelManager(editor: editor) }
 
                 Divider().frame(height: 14)
 
@@ -2355,9 +2354,11 @@ private struct EditorTimelineView: View {
                         Divider()
                         ForEach(layers, id: \.element.id) { index, layer in
                             HStack(spacing: 5) {
-                                Image(systemName: "square.on.square")
-                                    .font(.caption2)
-                                    .foregroundStyle(.teal)
+                                Button(layer.videoHidden == true ? "영상 표시" : "영상 숨기기",
+                                       systemImage: layer.videoHidden == true ? "eye.slash" : "eye") {
+                                    editor.updateOverlay(id: layer.id) { $0.videoHidden = $0.videoHidden != true }
+                                }
+                                .buttonStyle(.borderless).labelStyle(.iconOnly).controlSize(.small)
                                 Text("V\(index + 2)")
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(.teal)
@@ -4565,6 +4566,7 @@ private struct AudioTrackHeader: View {
     var body: some View {
         HStack(spacing: 8) {
             Text("A\(index + 2)").font(.caption.weight(.medium))
+                .foregroundStyle(track.isSolo == true ? Color.orange : Color.primary)
             Button(track.isMuted ? "음소거 해제" : "음소거", systemImage: track.isMuted ? "speaker.slash" : "speaker.wave.2") {
                 editor.editAudio(track.id) { $0.isMuted.toggle() }
             }
@@ -4666,7 +4668,7 @@ struct ClipAudioAction: View {
     }
 }
 
-private struct AudioTrackActions: View {
+struct AudioTrackActions: View {
     let editor: VideoEditorModel
     let track: AudioBGMTrack
 
@@ -4687,6 +4689,9 @@ private struct AudioTrackActions: View {
                 }
             }
             .pickerStyle(.menu)
+        }
+        Button(track.isSolo == true ? "솔로 해제" : "보조 오디오 솔로") {
+            editor.editAudio(track.id) { $0.isSolo = $0.isSolo != true }
         }
         Menu("음량") {
             ForEach([10, 25, 50, 75, 100], id: \.self) { level in

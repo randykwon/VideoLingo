@@ -174,6 +174,8 @@ public enum VideoOverlayLayout: String, Codable, Sendable, CaseIterable, Identif
 
 /// 메인 타임라인(V1) 위에 얹히는 보조 영상(B-Roll, PiP, 분할 화면) 또는 그래픽 오버레이 클립입니다.
 public struct VideoOverlayClip: Codable, Sendable, Equatable, Identifiable, Hashable {
+    /// 영상만 숨깁니다. 연결된 소리의 음소거 상태는 독립적으로 유지합니다.
+    public var videoHidden: Bool?
     public var detachedAudioID: UUID?
     public var id: UUID
     public var sourcePath: String
@@ -446,7 +448,7 @@ public enum MultiVideoEngine {
     /// 현재 재생 시각 `time`에 표시되어야 할 활성 V2 오버레이 클립을 레이어 순서대로 반환합니다.
     public static func activeOverlays(in overlays: [VideoOverlayClip], at time: TimeInterval) -> [VideoOverlayClip] {
         overlays
-            .filter { time >= $0.timelineStart - 0.01 && time < $0.timelineEnd }
+            .filter { $0.videoHidden != true && time >= $0.timelineStart - 0.01 && time < $0.timelineEnd }
             .sorted {
                 if $0.layerOrder != $1.layerOrder { return $0.layerOrder < $1.layerOrder }
                 return $0.timelineStart < $1.timelineStart

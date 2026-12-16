@@ -945,10 +945,11 @@ actor VideoEditExporter {
         onProgress: @escaping @Sendable (Double, String) -> Void
     ) async throws {
         // V2 오버레이(B-Roll·PiP·분할 화면) · 클립 전환효과(xfade) 또는 hev1·MKV·WebM·AV1 소스가 포함된 경우 FFmpeg 리얼 코덱/멀티트랙 파이프라인으로 자동 전환합니다.
-        if let missing = project.overlayClips.first(where: { !FileManager.default.fileExists(atPath: $0.sourcePath) }) {
+        let usedLayers = project.overlayClips.filter { $0.videoHidden != true || (!$0.isImage && !$0.isMuted && $0.volume > 0) }
+        if let missing = usedLayers.first(where: { !FileManager.default.fileExists(atPath: $0.sourcePath) }) {
             throw VideoLingoError.modelUnavailable("영상 트랙 파일을 찾을 수 없습니다: \(missing.displayName)")
         }
-        let hasActiveOverlays = !project.overlayClips.isEmpty
+        let hasActiveOverlays = !usedLayers.isEmpty
         let hasActiveTransitions = project.clips.contains { $0.transitionIn.isActive }
         let needsFFmpeg = (hasActiveOverlays || hasActiveTransitions || project.exportOptions.codec.requiresFFmpeg) ? true : (await clipsRequireFFmpegExport(project.clips))
         if needsFFmpeg {
@@ -1226,10 +1227,10 @@ actor VideoEditExporter {
         }
 
         try checkNotCancelled()
-        let activeOverlays = project.videoLayers
+        let activeOverlays = project.videoLayers.filter { $0.videoHidden != true }
         let needsLoudnorm = project.exportOptions.normalizeLoudness
         let needsMix = !project.mixTracks.isEmpty || project.dubbingTrack != nil ||
-            activeOverlays.contains { !$0.isImage && !$0.isMuted && $0.volume > 0 }
+            project.overlayClips.contains { !$0.isImage && !$0.isMuted && $0.volume > 0 }
         var mixURL: URL?
         if needsMix {
             onProgress(0.74 * progressScale, "오디오 트랙 믹싱 중…")

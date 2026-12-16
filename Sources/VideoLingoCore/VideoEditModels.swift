@@ -16,7 +16,10 @@ public struct VideoEditProject: Codable, Sendable, Equatable, Identifiable {
     public var useProxiesForPreview: Bool
     public var subtitleTracks: [EditableSubtitleTrack]
     public var audioTracks: [AudioBGMTrack]
-    public var mixTracks: [AudioBGMTrack] { [bgmTrack].compactMap { $0 } + audioTracks }
+    public var mixTracks: [AudioBGMTrack] {
+        let solo = audioTracks.filter { $0.isSolo == true }
+        return [bgmTrack].compactMap { $0 } + (solo.isEmpty ? audioTracks : solo)
+    }
     public var videoLayers: [VideoOverlayClip] {
         overlayClips.sorted {
             if $0.layerOrder != $1.layerOrder { return $0.layerOrder < $1.layerOrder }
@@ -297,6 +300,8 @@ public struct AudioSourceRange: Codable, Sendable, Equatable {
 /// 편집 타임라인에 얹는 배경 음악(BGM) 또는 보조 오디오 트랙입니다.
 public struct AudioBGMTrack: Codable, Sendable, Equatable, Identifiable {
     /// 기존 프로젝트의 범위 없는 트랙은 원본 전체를 1배속으로 재생합니다.
+    /// 보조 오디오 채널끼리만 솔로를 적용합니다. V1과 BGM은 그대로 둡니다.
+    public var isSolo: Bool?
     public var segment: AudioSourceRange?
     public var sourceStart: Double { segment?.start ?? 0 }
     public var sourceEnd: Double { segment?.end ?? sourceDuration }

@@ -402,7 +402,7 @@ extension VideoEditorModel {
                 guard let p = overlayPlayers[ov.id] else { continue }
                 p.isMuted = ov.isMuted
                 p.volume = Float(ov.volume)
-                let isActive = time >= ov.timelineStart - 0.02 && time < ov.timelineEnd
+                let isActive = (ov.videoHidden != true || !ov.isMuted) && time >= ov.timelineStart - 0.02 && time < ov.timelineEnd
                 if isActive {
                     let targetSourceTime = min(ov.sourceEnd, max(ov.sourceStart, ov.sourceStart + (time - ov.timelineStart)))
                     let currentSec = p.currentTime().seconds
@@ -964,12 +964,15 @@ extension VideoEditorModel {
                     errorMessage = "미리보기에서 지원하지 않는 영상입니다. 변환 후 추가하세요."
                     continue
                 }
+                let occupied = MultiVideoEngine.activeOverlays(in: project.overlayClips, at: time).map(\.layout)
+                let corners: [VideoOverlayLayout] = [.pipTopRight, .pipTopLeft, .pipBottomRight, .pipBottomLeft]
+                let position = layout == .pipTopRight ? corners.first { !occupied.contains($0) } ?? layout : layout
                 if let source = project.mediaBin.first(where: { $0.sourcePath == asset.sourcePath }) {
-                    addBinAssetToV2Overlay(source, layout: layout, at: time)
+                    addBinAssetToV2Overlay(source, layout: position, at: time)
                 } else {
                     project.mediaBin.append(asset)
                     loadThumbnailForBinAsset(asset)
-                    addBinAssetToV2Overlay(asset, layout: layout, at: time)
+                    addBinAssetToV2Overlay(asset, layout: position, at: time)
                 }
             }
         }

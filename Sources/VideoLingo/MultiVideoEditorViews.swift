@@ -563,6 +563,7 @@ struct EditorOverlayTimelineLane: View {
                         .strokeBorder(isSelected ? Color.teal : Color.teal.opacity(0.6), lineWidth: isSelected ? 1.8 : 1)
                 )
                 .foregroundStyle(.primary)
+                .opacity(ov.videoHidden == true ? 0.45 : 1)
                 .offset(x: max(0, x + translation.width), y: translation.height)
                 .onTapGesture {
                     editor.selectedOverlayID = ov.id
@@ -570,6 +571,7 @@ struct EditorOverlayTimelineLane: View {
                 }
                 .contextMenu {
                     if !ov.isImage { ClipAudioAction(editor: editor, clipID: ov.id, detachedID: ov.detachedAudioID) }
+                    VideoChannelCuts(editor: editor, layer: ov)
                     Button("앞으로") { editor.reorderLayer(ov.id, by: 1) }
                     Button("뒤로") { editor.reorderLayer(ov.id, by: -1) }
                     Button("트랙 삭제", role: .destructive) { editor.deleteOverlay(id: ov.id) }
