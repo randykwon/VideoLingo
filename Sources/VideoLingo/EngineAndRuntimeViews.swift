@@ -437,6 +437,7 @@ struct ManagedRuntimeModelsSheet: View {
     @State private var removing: ManagedRuntimeModel?
     @State private var working: Set<ManagedRuntimeRole> = []
     @State private var importing = false
+    @State private var showingHub = false
     @State private var selectedTab: String
     @State private var roleFilter = "all"
 
@@ -537,9 +538,11 @@ struct ManagedRuntimeModelsSheet: View {
                         editingControls
                         serverCard(.editing)
                         let catalog = manager.models(for: .editing)
-                        let installed = catalog.filter { manager.installed.contains($0.id) }
-                        let available = catalog.filter { !manager.installed.contains($0.id) }
-                        ForEach(installed + available) { item in
+                        let added = catalog.filter { $0.remotePath != nil || manager.transfers[$0.id] != nil }
+                        let others = catalog.filter { $0.remotePath == nil && manager.transfers[$0.id] == nil }
+                        let installed = others.filter { manager.installed.contains($0.id) }
+                        let available = others.filter { !manager.installed.contains($0.id) }
+                        ForEach(added + installed + available) { item in
                             modelRow(item, for: .editing)
                         }
                     } else {
@@ -554,6 +557,9 @@ struct ManagedRuntimeModelsSheet: View {
         .padding(20)
         .frame(width: 880, height: 700)
         .onAppear { manager.refreshInstalled() }
+        .sheet(isPresented: $showingHub) {
+            HubGGUFPicker(manager: manager)
+        }
         .confirmationDialog(
             "모델 파일을 삭제할까요?",
             isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
@@ -596,6 +602,8 @@ struct ManagedRuntimeModelsSheet: View {
                 }
                 .fixedSize()
                 .disabled(editingBusy)
+                Button("오픈웨이트 모델 추가…", systemImage: "magnifyingglass") { showingHub = true }
+                    .help("Hugging Face에서 GGUF 검색 및 다운로드")
                 Button("로컬 GGUF 추가…", systemImage: "plus") { importCustomModel(role: .editing) }
                     .disabled(editingBusy)
             }
@@ -652,22 +660,26 @@ struct ManagedRuntimeModelsSheet: View {
                 }
                 if manager.transfers[item.id] != nil {
                     Button("취소") { manager.cancelDownload(item.id) }
-                } else if isInstalled {
-                    Button(isApplied ? "다시 적용" : (role == .editing ? "편집에 적용" : "적용")) {
-                        apply(item, for: role)
-                    }
-                    .disabled(busy)
-                    Button(role: .destructive) { removing = item } label: {
-                        Image(systemName: "trash")
-                    }
-                    .buttonStyle(.borderless)
-                    .help("모델 파일 삭제")
-                    .disabled(busy || (editingBusy && manager.selected(.editing)?.id == item.id))
                 } else {
-                    Button("다운로드") {
-                        Task { try? await manager.download(item) }
+                    if isInstalled {
+                        Button(isApplied ? "다시 적용" : (role == .editing ? "편집에 적용" : "적용")) {
+                            apply(item, for: role)
+                        }
+                        .disabled(busy)
+                    } else {
+                        Button("다운로드") {
+                            Task { try? await manager.download(item) }
+                        }
+                        .buttonStyle(.borderedProminent)
                     }
-                    .buttonStyle(.borderedProminent)
+                    if isInstalled || item.remotePath != nil {
+                        Button(role: .destructive) { removing = item } label: {
+                            Image(systemName: "trash")
+                        }
+                        .buttonStyle(.borderless)
+                        .help(isInstalled ? "모델 파일 삭제" : "목록에서 제거")
+                        .disabled(busy || (editingBusy && manager.selected(.editing)?.id == item.id))
+                    }
                 }
             }
 
