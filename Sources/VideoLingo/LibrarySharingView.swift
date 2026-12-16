@@ -119,6 +119,7 @@ struct LibrarySharingView: View {
         .padding(22)
         .frame(minWidth: 540, minHeight: 520)
         .onAppear { refresh() }
+        .task { await server.launchIfRequested() }
     }
 
     private func refresh() {

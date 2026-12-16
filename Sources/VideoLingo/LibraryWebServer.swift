@@ -62,6 +62,31 @@ struct SharedMovie: Encodable, Sendable {
 @MainActor @Observable
 final class LibraryWebServer {
     static let shared = LibraryWebServer()
+    static let launchLibrary = CommandLine.arguments.contains("--share-library")
+    private var launchPending = launchLibrary
+
+    func launchIfRequested() async {
+        guard launchPending else { return }
+        launchPending = false
+        scope = .library
+        let library = MediaLibrary.shared
+        while library.isScanning {
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+        }
+        guard !active, let network = PlaybackNetwork.available.first else { return }
+        let selection = library.items.filter { library.isFolderEnabled($0.rootURL) }.map {
+            SharedMovie(url: $0.videoURL, translated: $0.resultSummary.translationFileCount > 0)
+        }
+        guard !selection.isEmpty else { failure = "공유할 라이브러리 영상이 없습니다."; return }
+        start(selection, on: network)
+        while active && link == nil {
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+        }
+        if let link {
+            FileHandle.standardOutput.write(Data((link.absoluteString + "\n").utf8))
+            NSWorkspace.shared.open(link)
+        }
+    }
     enum Scope: String, CaseIterable { case open = "현재 열린 영상", library = "라이브러리 전체", selected = "선택한 파일" }
     var scope = Scope.open
     private(set) var selection: [URL] = []

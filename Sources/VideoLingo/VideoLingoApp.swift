@@ -42,6 +42,7 @@ struct VideoLingoApp: App {
                 .controlSize(theme.controlSize)
                 .preferredColorScheme(theme.colorScheme)
         }
+        .defaultLaunchBehavior(LibraryWebServer.launchLibrary ? .suppressed : .automatic)
         .windowStyle(.hiddenTitleBar)
         .commands {
             VideoLingoCommands(shortcuts: shortcuts, batchProcessor: batchProcessor)
@@ -51,6 +52,7 @@ struct VideoLingoApp: App {
                 .tint(theme.accentColor)
                 .preferredColorScheme(theme.colorScheme)
         }
+        .defaultLaunchBehavior(LibraryWebServer.launchLibrary ? .presented : .suppressed)
         .defaultSize(width: 590, height: 580)
         .restorationBehavior(.disabled)
         Window("대량 번역", id: "batch") {
