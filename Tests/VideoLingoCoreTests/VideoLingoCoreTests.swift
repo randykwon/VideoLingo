@@ -2250,3 +2250,54 @@ import Testing
     #expect(!store.installed(file.model))
     #expect(!FileManager.default.fileExists(atPath: store.file(file.model).path))
 }
+
+@Test func detachedAudioPreservesSourceRangeAndRestoresSplitClips() throws {
+    let lead = VideoClipSegment(sourcePath: "/lead.mp4", sourceDuration: 2)
+    var clip = VideoClipSegment(sourcePath: "/main.mp4", sourceDuration: 12, sourceStart: 3, sourceEnd: 11)
+    clip.playbackRate = 2
+    clip.volume = 0.7
+    typealias Engine = EditTimelineEngine
+    let project = VideoEditProject(clips: [lead, clip])
+    let result = Engine.detachAudio(in: project, clipID: clip.id)
+    let track = try #require(result.audioTracks.first)
+    #expect(result.clips[1].isMuted && !track.isMuted)
+    #expect(track.timelineStart == 2 && track.timelineEnd == 6)
+    #expect(track.sourceTime(at: 3) == 5 && track.sourceTime(at: 6) == nil)
+    #expect(track.volume == 0.7 && !track.isLooping)
+    #expect(Engine.detachAudio(in: result, clipID: clip.id) == result)
+    #expect(Engine.cutAudio(in: result, trackID: track.id, at: 2, action: .split) == result)
+    let split = Engine.cutAudio(in: result, trackID: track.id, at: 4, action: .split)
+    #expect(split.audioTracks.map(\.sourceStart) == [3, 7])
+    #expect(split.audioTracks.map(\.sourceEnd) == [7, 11])
+    #expect(split.audioTracks.map(\.timelineStart) == [2, 4])
+    let saved = try JSONDecoder().decode(VideoEditProject.self, from: JSONEncoder().encode(split))
+    let video = Engine.splitClip(in: saved, at: 3).project
+    let restored = Engine.removeAudio(in: video, trackID: track.id, restoreOriginal: true)
+    #expect(restored.clips.count == 3 && restored.audioTracks.isEmpty)
+    #expect(restored.clips.allSatisfy { $0.detachedAudioID == nil && !$0.isMuted })
+}
+
+@Test func overlayAudioTrimsAndDeletesIndependently() throws {
+    let image = VideoOverlayClip(sourcePath: "/still.png", sourceDuration: 3)
+    let layer = VideoOverlayClip(sourcePath: "/movie.mov", sourceDuration: 6, sourceStart: 1, timelineStart: 2)
+    typealias Engine = EditTimelineEngine
+    let project = VideoEditProject(overlayClips: [image, layer])
+    #expect(Engine.detachAudio(in: project, clipID: image.id) == project)
+    let detached = Engine.detachAudio(in: project, clipID: layer.id)
+    let track = try #require(detached.audioTracks.first)
+    #expect(track.isMuted && track.volume == 1)
+    let front = Engine.cutAudio(in: detached, trackID: track.id, at: 3, action: .trimStart)
+    let back = Engine.cutAudio(in: front, trackID: track.id, at: 5, action: .trimEnd)
+    #expect(back.audioTracks[0].sourceStart == 2 && back.audioTracks[0].sourceEnd == 4)
+    #expect(back.overlayClips == detached.overlayClips)
+    let deleted = Engine.removeAudio(in: back, trackID: track.id, restoreOriginal: false)
+    #expect(deleted.overlayClips[1].detachedAudioID == nil && deleted.overlayClips[1].isMuted)
+}
+
+@Test func legacyFullAudioTrackLoopsWithoutSourceRange() throws {
+    let track = AudioBGMTrack(sourcePath: "/old.wav", sourceDuration: 4, timelineStart: 1, isLooping: true)
+    let data = try JSONEncoder().encode(track)
+    #expect(!String(decoding: data, as: UTF8.self).contains("segment"))
+    let old = try JSONDecoder().decode(AudioBGMTrack.self, from: data)
+    #expect(old.sourceTime(at: 6) == 1 && !old.canCut(at: 2))
+}
