@@ -116,7 +116,8 @@ actor VideoEditSignalAnalyzer {
         onStatus: (@Sendable (String) -> Void)? = nil
     ) async throws -> VideoEditSignalProfile {
         let standardized = url.standardizedFileURL
-        let cacheKey = "\(standardized.path)|\(Int(noiseDB.rounded()))|\(Int((minSilenceDuration * 10).rounded()))"
+        let revision = (try? standardized.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate?.timeIntervalSince1970 ?? 0
+        let cacheKey = "\(standardized.path)|\(revision)|\(duration)|\(noiseDB)|\(minSilenceDuration)"
 
         if !forceRefresh, var cached = memoryCache[cacheKey] {
             if includeFaceFraming && cached.detectedFaceFocusX == nil {
