@@ -73,7 +73,7 @@ public enum EditTimelineEngine {
         leftClip.sourceEnd = splitSourceTime
         leftClip.fadeOutDuration = 0
 
-        let rightClip = VideoClipSegment(
+        var rightClip = VideoClipSegment(
             sourcePath: clip.sourcePath,
             displayName: clip.displayName,
             sourceDuration: clip.sourceDuration,
@@ -86,6 +86,7 @@ public enum EditTimelineEngine {
             fadeOutDuration: clip.fadeOutDuration
         )
 
+        rightClip.detachedAudioID = clip.detachedAudioID
         var updated = project
         updated.clips.replaceSubrange(target.clipIndex...target.clipIndex, with: [leftClip, rightClip])
         updated.updatedAt = .now
@@ -679,5 +680,92 @@ public enum EditTimelineEngine {
     ) -> [TimedPrivacyBox] {
         guard config.isEnabled, !config.boxes.isEmpty else { return [] }
         return config.boxes.filter { timelineTime >= $0.startTime && timelineTime <= $0.endTime }
+    }
+}
+
+extension EditTimelineEngine {
+    public enum AudioCut: Sendable { case trimStart, trimEnd, split }
+
+    /// 영상 원본은 보존하고 선택한 구간만 별도의 오디오 트랙으로 참조합니다.
+    public static func detachAudio(in project: VideoEditProject, clipID: UUID) -> VideoEditProject {
+        var next = project
+        let group = UUID()
+        var track: AudioBGMTrack
+        if let placement = clipPlacements(in: project.clips).first(where: { $0.clip.id == clipID }) {
+            let clip = placement.clip
+            guard clip.detachedAudioID == nil else { return project }
+            track = AudioBGMTrack(sourcePath: clip.sourcePath, displayName: clip.displayName,
+                sourceDuration: clip.sourceDuration, timelineStart: placement.timelineStart,
+                volume: clip.volume, isMuted: clip.isMuted, isLooping: false,
+                fadeInDuration: clip.fadeInDuration, fadeOutDuration: clip.fadeOutDuration,
+                duckDuringSubtitles: false)
+            track.segment = AudioSourceRange(start: clip.sourceStart, end: clip.sourceEnd,
+                rate: clip.playbackRate, detachedID: group, originallyMuted: clip.isMuted)
+            next.clips[placement.clipIndex].isMuted = true
+            next.clips[placement.clipIndex].detachedAudioID = group
+        } else if let index = project.overlayClips.firstIndex(where: { $0.id == clipID }) {
+            let layer = project.overlayClips[index]
+            guard !layer.isImage, layer.detachedAudioID == nil else { return project }
+            track = AudioBGMTrack(sourcePath: layer.sourcePath, displayName: layer.displayName,
+                sourceDuration: layer.sourceDuration, timelineStart: layer.timelineStart,
+                volume: layer.volume == 0 && layer.isMuted ? 1 : layer.volume, isMuted: layer.isMuted,
+                isLooping: false, fadeInDuration: 0, fadeOutDuration: 0, duckDuringSubtitles: false)
+            track.segment = AudioSourceRange(start: layer.sourceStart, end: layer.sourceEnd, rate: 1,
+                detachedID: group, originallyMuted: layer.isMuted)
+            next.overlayClips[index].isMuted = true
+            next.overlayClips[index].detachedAudioID = group
+        } else { return project }
+        next.audioTracks.append(track)
+        next.updatedAt = .now
+        return next
+    }
+
+    /// 같은 영상에서 분할된 조각도 함께 복원합니다. 트랙만 삭제하면 영상은 음소거 상태로 남습니다.
+    public static func removeAudio(in project: VideoEditProject, trackID: UUID, restoreOriginal: Bool) -> VideoEditProject {
+        guard let track = project.audioTracks.first(where: { $0.id == trackID }) else { return project }
+        var next = project
+        let group = track.segment?.detachedID
+        next.audioTracks.removeAll {
+            $0.id == trackID || (restoreOriginal && group != nil && $0.segment?.detachedID == group)
+        }
+        if let group, !next.audioTracks.contains(where: { $0.segment?.detachedID == group }) {
+            let mute = !restoreOriginal || track.segment?.originallyMuted == true
+            for i in next.clips.indices where next.clips[i].detachedAudioID == group {
+                next.clips[i].detachedAudioID = nil
+                next.clips[i].isMuted = mute
+            }
+            for i in next.overlayClips.indices where next.overlayClips[i].detachedAudioID == group {
+                next.overlayClips[i].detachedAudioID = nil
+                next.overlayClips[i].isMuted = mute
+            }
+        }
+        next.updatedAt = .now
+        return next
+    }
+
+    public static func cutAudio(in project: VideoEditProject, trackID: UUID, at time: Double, action: AudioCut) -> VideoEditProject {
+        guard let index = project.audioTracks.firstIndex(where: { $0.id == trackID }) else { return project }
+        let track = project.audioTracks[index]
+        guard track.canCut(at: time), let point = track.sourceTime(at: time) else { return project }
+        var next = project
+        var left = track, right = track
+        let segment = track.segment ?? AudioSourceRange(start: 0, end: track.sourceDuration, rate: 1,
+                                                        detachedID: nil, originallyMuted: track.isMuted)
+        left.segment = segment
+        right.segment = segment
+        left.segment?.end = point
+        right.segment?.start = point
+        right.timelineStart = time
+        switch action {
+        case .trimStart: next.audioTracks[index] = right
+        case .trimEnd: next.audioTracks[index] = left
+        case .split:
+            left.fadeOutDuration = 0
+            right.fadeInDuration = 0
+            right.id = UUID()
+            next.audioTracks.replaceSubrange(index...index, with: [left, right])
+        }
+        next.updatedAt = .now
+        return next
     }
 }

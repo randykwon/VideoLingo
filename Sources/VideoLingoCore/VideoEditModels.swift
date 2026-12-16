@@ -286,7 +286,34 @@ public struct PrivacyBlurConfig: Codable, Sendable, Equatable {
 }
 
 /// 편집 타임라인에 얹는 배경 음악(BGM) 또는 보조 오디오 트랙입니다.
+public struct AudioSourceRange: Codable, Sendable, Equatable {
+    public var start: Double
+    public var end: Double
+    public var rate: Double
+    public var detachedID: UUID?
+    public var originallyMuted: Bool
+}
+
 public struct AudioBGMTrack: Codable, Sendable, Equatable, Identifiable {
+    /// 기존 프로젝트의 범위 없는 트랙은 원본 전체를 1배속으로 재생합니다.
+    public var segment: AudioSourceRange?
+    public var sourceStart: Double { segment?.start ?? 0 }
+    public var sourceEnd: Double { segment?.end ?? sourceDuration }
+    public var playbackRate: Double { min(4, max(0.25, segment?.rate ?? 1)) }
+    public var effectiveDuration: Double { max(0, sourceEnd - sourceStart) / playbackRate }
+    public var timelineEnd: Double { timelineStart + effectiveDuration }
+
+    public func sourceTime(at time: Double) -> Double? {
+        let elapsed = time - timelineStart
+        guard elapsed >= 0, effectiveDuration > 0, isLooping || time < timelineEnd else { return nil }
+        return sourceStart + elapsed.truncatingRemainder(dividingBy: effectiveDuration) * playbackRate
+    }
+
+    public func canCut(at time: Double) -> Bool {
+        !isLooping && time - timelineStart >= EditTimelineEngine.minimumClipDuration
+            && timelineEnd - time >= EditTimelineEngine.minimumClipDuration
+    }
+
     public var id: UUID
     public var sourcePath: String
     public var displayName: String
@@ -452,6 +479,7 @@ public struct VideoCropGeometry: Sendable, Equatable {
 
 /// 타임라인에 배치된 개별 영상 클립 구간입니다.
 public struct VideoClipSegment: Codable, Sendable, Equatable, Identifiable, Hashable {
+    public var detachedAudioID: UUID?
     public var id: UUID
     public var sourcePath: String
     public var displayName: String
@@ -505,7 +533,7 @@ public struct VideoClipSegment: Codable, Sendable, Equatable, Identifiable, Hash
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, sourcePath, displayName, sourceDuration, sourceStart, sourceEnd, playbackRate, volume, isMuted, fadeInDuration, fadeOutDuration, transitionIn
+        case id, detachedAudioID, sourcePath, displayName, sourceDuration, sourceStart, sourceEnd, playbackRate, volume, isMuted, fadeInDuration, fadeOutDuration, transitionIn
     }
 
     public init(from decoder: Decoder) throws {
@@ -536,6 +564,7 @@ public struct VideoClipSegment: Codable, Sendable, Equatable, Identifiable, Hash
             fadeOutDuration: fadeOutDuration,
             transitionIn: transitionIn
         )
+        detachedAudioID = try c.decodeIfPresent(UUID.self, forKey: .detachedAudioID)
     }
 
     public var sourceURL: URL {

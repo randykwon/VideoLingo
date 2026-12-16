@@ -1362,6 +1362,7 @@ public enum AIEditPlanExecutor {
                     fadeInDuration: 0,
                     fadeOutDuration: 0
                 )
+                sliced.detachedAudioID = clip.detachedAudioID
                 // 경계 보존
                 if abs(newSourceStart - clip.sourceStart) < 0.01 { sliced.fadeInDuration = clip.fadeInDuration }
                 if abs(newSourceEnd - clip.sourceEnd) < 0.01 { sliced.fadeOutDuration = clip.fadeOutDuration }

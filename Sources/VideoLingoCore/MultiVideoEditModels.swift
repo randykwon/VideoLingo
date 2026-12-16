@@ -174,6 +174,7 @@ public enum VideoOverlayLayout: String, Codable, Sendable, CaseIterable, Identif
 
 /// 메인 타임라인(V1) 위에 얹히는 보조 영상(B-Roll, PiP, 분할 화면) 또는 그래픽 오버레이 클립입니다.
 public struct VideoOverlayClip: Codable, Sendable, Equatable, Identifiable, Hashable {
+    public var detachedAudioID: UUID?
     public var id: UUID
     public var sourcePath: String
     public var displayName: String
