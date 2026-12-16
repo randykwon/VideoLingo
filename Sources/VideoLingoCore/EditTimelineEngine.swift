@@ -769,3 +769,28 @@ extension EditTimelineEngine {
         return next
     }
 }
+
+extension EditTimelineEngine {
+    public static func cutOverlay(in project: VideoEditProject, id: UUID, at time: Double, action: AudioCut) -> VideoEditProject {
+        var layers = project.videoLayers
+        guard let i = layers.firstIndex(where: { $0.id == id }) else { return project }
+        var left = layers[i], right = layers[i]
+        guard time - left.timelineStart >= minimumClipDuration,
+              left.timelineEnd - time >= minimumClipDuration else { return project }
+        left.sourceEnd = left.sourceStart + (time - left.timelineStart)
+        right.sourceStart = left.sourceEnd
+        right.timelineStart = time
+        switch action {
+        case .trimStart: layers[i] = right
+        case .trimEnd: layers[i] = left
+        case .split:
+            right.id = UUID()
+            layers.replaceSubrange(i...i, with: [left, right])
+        }
+        for index in layers.indices { layers[index].layerOrder = index }
+        var next = project
+        next.overlayClips = layers
+        next.updatedAt = .now
+        return next
+    }
+}
