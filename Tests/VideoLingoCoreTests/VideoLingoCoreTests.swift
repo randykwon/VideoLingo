@@ -2346,3 +2346,85 @@ import Testing
     #expect(MultiVideoEngine.activeOverlays(in: saved.videoLayers, at: 4).map(\.id) == [ov.id])
     #expect(EditTimelineEngine.cutOverlay(in: project, id: ov.id, at: 3, action: .trimEnd) == project)
 }
+
+@Test func aiConformUsesOriginalCoordinatesForSpeedAudioCaptionsAndBlur() throws {
+    let clip = VideoClipSegment(sourcePath: "/dialogue.mp4", sourceDuration: 20, sourceStart: 4, sourceEnd: 16)
+    let cue = EditableSubtitleCue(startTime: 7, endTime: 9, text: "대사")
+    let box = TimedPrivacyBox(startTime: 7, endTime: 9, rect: .init(x: 0.1, y: 0.1, width: 0.2, height: 0.2))
+    var source = VideoEditProject(clips: [clip], subtitleTracks: [EditableSubtitleTrack(cues: [cue])])
+    source.privacyBlur.boxes = [box]
+    let base = EditTimelineEngine.detachAudio(in: source, clipID: clip.id)
+    let plan = AIEditPlan(summary: "원본 기준", operations: [
+        .init(kind: .cutRange(start: 1, end: 3), reason: "삭제"),
+        .init(kind: .setSpeed(start: 6, end: 10, rate: 2), reason: "배속")
+    ])
+    let conform = AIEditConform(plan, project: base)
+    #expect(conform.issue == nil && conform.duration == 8)
+    #expect(conform.outputTime(for: 8) == 5)
+    let result = AIEditPlanExecutor.apply(plan, to: base).project
+    #expect(result.totalDuration == conform.duration)
+    #expect(result.clips.map(\.sourceStart) == [4, 7, 10, 14])
+    #expect(result.audioTracks.map(\.sourceStart) == [4, 7, 10, 14])
+    #expect(result.audioTracks.map(\.timelineStart) == [0, 1, 4, 6])
+    #expect(result.audioTracks.map(\.playbackRate) == [1, 1, 2, 1])
+    #expect(result.subtitleTracks[0].cues.first?.startTime == 4.5)
+    #expect(result.privacyBlur.boxes.first?.endTime == 5.5)
+    let restored = EditTimelineEngine.removeAudio(in: result, trackID: result.audioTracks[0].id, restoreOriginal: true)
+    #expect(restored.audioTracks.isEmpty && restored.clips.allSatisfy { !$0.isMuted })
+}
+
+@Test func aiConformRespectsReorderedApprovalAndRejectsImpossibleEdits() {
+    let clip = VideoClipSegment(sourcePath: "/=demo,cut.mp4", sourceDuration: 20)
+    let layer = VideoOverlayClip(sourcePath: "/badge.mov", sourceDuration: 8, sourceStart: 2, sourceEnd: 7, timelineStart: 9)
+    let project = VideoEditProject(clips: [clip], overlayClips: [layer])
+    let ranges = [AITimeRange(start: 10, end: 15), AITimeRange(start: 1, end: 3), AITimeRange(start: 10, end: 12)]
+    var plan = AIEditPlan(summary: "훅", operations: [.init(kind: .keepRanges(ranges), reason: "훅")]).reviewable
+    #expect(plan.operations.count == 3)
+    plan.operations[1].isEnabled = false
+    let conform = AIEditConform(plan, project: project)
+    #expect(conform.keepOffsets == [0, 5])
+    #expect(!conform.warnings.isEmpty)
+    #expect(conform.cutListCSV.contains("\"'=demo,cut.mp4\""))
+    let result = AIEditPlanExecutor.apply(plan, to: project).project
+    #expect(result.totalDuration == 7)
+    #expect(result.overlayClips.map(\.timelineStart) == [0, 5])
+    #expect(result.overlayClips.map(\.sourceStart) == [3, 3])
+    #expect(Set(result.overlayClips.map(\.id)).count == 2)
+    plan.operations.append(.init(kind: .cutRange(start: 3, end: 5), reason: "충돌"))
+    #expect(AIEditConform(plan, project: project).issue != nil)
+    #expect(AIEditPlanExecutor.apply(plan, to: project).project == project)
+    let all = AIEditPlan(summary: "", operations: [.init(kind: .cutRange(start: 0, end: 20), reason: "")])
+    #expect(AIEditConform(all, project: project).issue != nil)
+    let overlap = AIEditPlan(summary: "", operations: [
+        .init(kind: .setSpeed(start: 1, end: 4, rate: 1.5), reason: ""),
+        .init(kind: .setSpeed(start: 3, end: 5, rate: 2), reason: "")])
+    #expect(AIEditConform(overlap, project: project).issue != nil)
+}
+
+@Test func aiTimelineAnalysisMapsEachSourceAndProtectsDialogue() {
+    let a = VideoClipSegment(sourcePath: "/a", sourceDuration: 8, sourceStart: 2, playbackRate: 2)
+    let b = VideoClipSegment(sourcePath: "/b", sourceDuration: 6)
+    let project = VideoEditProject(clips: [a, b])
+    let signals = AIEditPlanBuilder.timelineSignals(for: project, profiles: [
+        "/a": .init(sourcePath: "/a", duration: 8, silences: [.init(start: 4, end: 6)]),
+        "/b": .init(sourcePath: "/b", duration: 6, silences: [.init(start: 3, end: 5)])
+    ])
+    #expect(signals.silences.map(\.start) == [1, 6])
+    let plan = AIEditPlanBuilder.silencePlan(signals: signals, minimum: 0.5, padding: 0.1,
+        protectedCues: [EditableSubtitleCue(startTime: 1, endTime: 1.3, text: "조용한 대화")])
+    #expect(plan.operations.map(\.isEnabled) == [false, true])
+    #expect(abs(AIEditPlanExecutor.estimateResultDuration(for: plan, on: project) - 7.2) < 0.001)
+}
+
+@Test func aiRoughCutShortensAtSpeechBoundariesWithoutChangingRejectedSegments() throws {
+    var plan = AIEditPlan(summary: "", operations: [
+        .init(kind: .keepRanges([.init(start: 0, end: 24), .init(start: 24, end: 48), .init(start: 50, end: 60)]), reason: "")
+    ]).reviewable
+    plan.operations[2].isEnabled = false
+    let fitted = try #require(plan.shorteningKeeps(to: 30, cues: [.init(startTime: 14, endTime: 17, text: "경계")]))
+    #expect(fitted.operations.compactMap(\.reviewRange).map(\.end) == [14, 40, 60])
+    #expect(fitted.operations[2] == plan.operations[2])
+    let project = VideoEditProject(clips: [VideoClipSegment(sourcePath: "/demo", sourceDuration: 60)])
+    #expect(AIEditConform(fitted, project: project).duration == 30)
+    #expect(plan.shorteningKeeps(to: 49, cues: []) == nil)
+}
