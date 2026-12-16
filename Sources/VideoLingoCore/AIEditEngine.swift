@@ -1132,7 +1132,8 @@ public enum AIEditPlanParser {
 public enum AIEditPlanExecutor {
     /// 적용 전 예상 결과 길이(초)를 정확히 시뮬레이션합니다.
     public static func estimateResultDuration(for plan: AIEditPlan, on project: VideoEditProject) -> TimeInterval {
-        apply(plan, to: project, rippleSubtitles: false).project.totalDuration
+        let conform = AIEditConform(plan, project: project)
+        return conform.issue == nil ? conform.duration : project.totalDuration
     }
 
     /// 활성화된(`isEnabled == true`) 편집 연산들을 비파괴적으로 적용해 새 `VideoEditProject`를 반환합니다.
@@ -1182,49 +1183,10 @@ public enum AIEditPlanExecutor {
             }
         }
 
-        // 3) 핵심 구간 유지(keepRanges) 우선 적용 — 존재하면 cutRange 대신 keepRanges로 타임라인 재구성
-        let keepOps = enabledOps.compactMap { op -> [AITimeRange]? in
-            if case .keepRanges(let ranges) = op.kind { return ranges }
-            return nil
-        }
-        if let ranges = keepOps.first, !ranges.isEmpty {
-            let kept = rebuildProjectKeeping(ranges: ranges, from: updated, rippleSubtitles: rippleSubtitles)
-            if !kept.clips.isEmpty {
-                updated = kept
-                appliedCount += 1
-            }
-        } else {
-            // 4) 개별 삭제 구간(cutRange): 겹치는 구간을 병합하고 뒤에서 앞으로 역순 적용
-            let rawCuts = enabledOps.compactMap { op -> AITimeRange? in
-                if case .cutRange(let start, let end) = op.kind {
-                    return AITimeRange(start: start, end: end)
-                }
-                return nil
-            }
-            let mergedCuts = mergeOverlappingRanges(rawCuts)
-            if !mergedCuts.isEmpty {
-                for cut in mergedCuts.reversed() {
-                    let before = updated
-                    updated = removeTimelineRange(from: updated, start: cut.start, end: cut.end, rippleSubtitles: rippleSubtitles)
-                    if updated.clips != before.clips {
-                        appliedCount += 1
-                    }
-                }
-            }
-        }
-
-        // 5) 구간 배속 적용 (뒤에서 앞으로 분할 후 속도 변경)
-        let speedOps = enabledOps.compactMap { op -> (TimeInterval, TimeInterval, Double)? in
-            if case .setSpeed(let start, let end, let rate) = op.kind { return (start, end, rate) }
-            return nil
-        }.sorted { $0.0 > $1.0 }
-        for (start, end, rate) in speedOps {
-            let next = applySpeedRange(in: updated, start: start, end: end, rate: rate, rippleSubtitles: rippleSubtitles)
-            if next != updated {
-                updated = next
-                appliedCount += 1
-            }
-        }
+        let conform = AIEditConform(plan, project: project)
+        guard conform.issue == nil else { return (project, 0) }
+        conform.apply(to: &updated, rippleSubtitles: rippleSubtitles)
+        appliedCount += conform.changes
 
         // 6) 화면 비율 & 얼굴 중심 크롭
         for op in enabledOps {
@@ -1284,7 +1246,7 @@ public enum AIEditPlanExecutor {
     // MARK: - 내부 타임라인 조작 헬퍼
 
     static func mergeOverlappingRanges(_ ranges: [AITimeRange], gapTolerance: TimeInterval = 0.08) -> [AITimeRange] {
-        let sorted = ranges.filter { $0.duration >= EditTimelineEngine.minimumClipDuration }.sorted { $0.start < $1.start }
+        let sorted = ranges.filter { $0.duration >= EditTimelineEngine.minimumClipDuration - 0.000001 }.sorted { $0.start < $1.start }
         var merged: [AITimeRange] = []
         for r in sorted {
             if var last = merged.last, r.start <= last.end + gapTolerance {
@@ -1295,166 +1257,6 @@ public enum AIEditPlanExecutor {
             }
         }
         return merged
-    }
-
-    /// 현재 타임라인에서 `[start, end]` 구간을 잘라내고(분할 후 삭제) 남은 클립과 자막을 이어 붙입니다.
-    private static func removeTimelineRange(
-        from project: VideoEditProject,
-        start: TimeInterval,
-        end: TimeInterval,
-        rippleSubtitles: Bool
-    ) -> VideoEditProject {
-        let total = project.totalDuration
-        let cutStart = min(total, max(0, start))
-        let cutEnd = min(total, max(cutStart, end))
-        guard cutEnd - cutStart >= EditTimelineEngine.minimumClipDuration else { return project }
-        // 전체 영상을 다 지우는 실수는 방지합니다.
-        guard cutEnd - cutStart < total - EditTimelineEngine.minimumClipDuration else { return project }
-
-        var keepRanges: [AITimeRange] = []
-        if cutStart >= EditTimelineEngine.minimumClipDuration {
-            keepRanges.append(AITimeRange(start: 0, end: cutStart))
-        }
-        if total - cutEnd >= EditTimelineEngine.minimumClipDuration {
-            keepRanges.append(AITimeRange(start: cutEnd, end: total))
-        }
-        guard !keepRanges.isEmpty else { return project }
-        return rebuildProjectKeeping(ranges: keepRanges, from: project, rippleSubtitles: rippleSubtitles)
-    }
-
-    /// 지정된 타임라인 구간들(`ranges`)을 순서대로 추출해 새 클립 배열과 리매핑된 자막 트랙을 구성합니다.
-    /// (Hook Intro를 맨 앞에 두는 비순차적 순서도 지원합니다.)
-    private static func rebuildProjectKeeping(
-        ranges: [AITimeRange],
-        from project: VideoEditProject,
-        rippleSubtitles: Bool
-    ) -> VideoEditProject {
-        let placements = EditTimelineEngine.clipPlacements(in: project.clips)
-        guard !placements.isEmpty else { return project }
-
-        var newClips: [VideoClipSegment] = []
-        var segmentMappings: [(oldStart: TimeInterval, oldEnd: TimeInterval, newStart: TimeInterval)] = []
-        var newCursor: TimeInterval = 0
-
-        for range in ranges {
-            guard range.duration >= EditTimelineEngine.minimumClipDuration else { continue }
-            var rangeEmittedDuration: TimeInterval = 0
-            for placement in placements {
-                let overlapStart = max(range.start, placement.timelineStart)
-                let overlapEnd = min(range.end, placement.timelineEnd)
-                let overlapDur = overlapEnd - overlapStart
-                guard overlapDur >= EditTimelineEngine.minimumClipDuration else { continue }
-
-                let clip = placement.clip
-                let newSourceStart = clip.sourceStart + (overlapStart - placement.timelineStart) * clip.playbackRate
-                let newSourceEnd = min(clip.sourceEnd, clip.sourceStart + (overlapEnd - placement.timelineStart) * clip.playbackRate)
-                guard newSourceEnd - newSourceStart >= EditTimelineEngine.minimumClipDuration else { continue }
-
-                var sliced = VideoClipSegment(
-                    sourcePath: clip.sourcePath,
-                    displayName: clip.displayName,
-                    sourceDuration: clip.sourceDuration,
-                    sourceStart: newSourceStart,
-                    sourceEnd: newSourceEnd,
-                    playbackRate: clip.playbackRate,
-                    volume: clip.volume,
-                    isMuted: clip.isMuted,
-                    fadeInDuration: 0,
-                    fadeOutDuration: 0
-                )
-                sliced.detachedAudioID = clip.detachedAudioID
-                // 경계 보존
-                if abs(newSourceStart - clip.sourceStart) < 0.01 { sliced.fadeInDuration = clip.fadeInDuration }
-                if abs(newSourceEnd - clip.sourceEnd) < 0.01 { sliced.fadeOutDuration = clip.fadeOutDuration }
-
-                newClips.append(sliced)
-                segmentMappings.append((overlapStart, overlapEnd, newCursor + rangeEmittedDuration))
-                rangeEmittedDuration += sliced.effectiveDuration
-            }
-            newCursor += rangeEmittedDuration
-        }
-
-        guard !newClips.isEmpty else { return project }
-
-        var updated = project
-        updated.clips = newClips
-
-        if rippleSubtitles {
-            updated.subtitleTracks = project.subtitleTracks.map { track in
-                var remappedTrack = track
-                var remappedCues: [EditableSubtitleCue] = []
-                for mapping in segmentMappings {
-                    for cue in track.cues {
-                        let oStart = max(cue.startTime, mapping.oldStart)
-                        let oEnd = min(cue.endTime, mapping.oldEnd)
-                        guard oEnd - oStart >= EditTimelineEngine.minimumCueDuration else { continue }
-                        let newStart = mapping.newStart + (oStart - mapping.oldStart)
-                        let newEnd = mapping.newStart + (oEnd - mapping.oldStart)
-                        remappedCues.append(EditableSubtitleCue(
-                            startTime: newStart,
-                            endTime: newEnd,
-                            text: cue.text,
-                            speaker: cue.speaker,
-                            highlightedKeywords: cue.highlightedKeywords
-                        ))
-                    }
-                }
-                remappedTrack.cues = remappedCues.sorted { $0.startTime < $1.startTime }
-                return remappedTrack
-            }
-        }
-        return updated
-    }
-
-    private static func applySpeedRange(
-        in project: VideoEditProject,
-        start: TimeInterval,
-        end: TimeInterval,
-        rate: Double,
-        rippleSubtitles: Bool
-    ) -> VideoEditProject {
-        let clampedRate = min(3.0, max(0.25, rate))
-        var updated = project
-        if end < updated.totalDuration - EditTimelineEngine.minimumClipDuration {
-            updated = EditTimelineEngine.splitClip(in: updated, at: end).project
-        }
-        if start > EditTimelineEngine.minimumClipDuration {
-            updated = EditTimelineEngine.splitClip(in: updated, at: start).project
-        }
-
-        let placements = EditTimelineEngine.clipPlacements(in: updated.clips)
-        var changed = false
-        for placement in placements {
-            let mid = (placement.timelineStart + placement.timelineEnd) / 2
-            if mid >= start - 0.02 && mid <= end + 0.02 {
-                let oldDur = updated.clips[placement.clipIndex].effectiveDuration
-                updated.clips[placement.clipIndex].playbackRate = clampedRate
-                let newDur = updated.clips[placement.clipIndex].effectiveDuration
-                let delta = newDur - oldDur
-                changed = true
-                if rippleSubtitles, abs(delta) > 0.005 {
-                    let ratio = newDur / max(0.01, oldDur)
-                    updated.subtitleTracks = updated.subtitleTracks.map { track in
-                        var mod = track
-                        mod.cues = track.cues.map { cue in
-                            var c = cue
-                            if c.startTime >= placement.timelineEnd {
-                                c.startTime = max(0, c.startTime + delta)
-                                c.endTime = max(c.startTime + EditTimelineEngine.minimumCueDuration, c.endTime + delta)
-                            } else if c.endTime > placement.timelineStart && c.startTime < placement.timelineEnd {
-                                let localStart = max(0, c.startTime - placement.timelineStart) * ratio
-                                let localEnd = min(oldDur, c.endTime - placement.timelineStart) * ratio
-                                c.startTime = placement.timelineStart + localStart
-                                c.endTime = max(c.startTime + EditTimelineEngine.minimumCueDuration, placement.timelineStart + localEnd)
-                            }
-                            return c
-                        }
-                        return mod
-                    }
-                }
-            }
-        }
-        return changed ? updated : project
     }
 
     private static func splitLongCues(
