@@ -2962,6 +2962,8 @@ private struct AIEditAssistantSidebarView: View {
     @State private var showLLMSettings = false
     @State private var showStyleManager = false
     @State private var showSilenceOptions = false
+    @State private var reviewPresented = false
+    @State private var briefExpanded = false
 
     private var editor: VideoEditorModel { model.editor }
 
@@ -2971,6 +2973,21 @@ private struct AIEditAssistantSidebarView: View {
             VStack(alignment: .leading, spacing: 14) {
                 headerSection
                 styleProfileSection
+                DisclosureGroup("편집 브리프 · 기준 대본", isExpanded: $briefExpanded) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Picker("대본", selection: $editor.aiTranscriptID) {
+                            Text("자동 · 표시 자막 우선").tag(nil as UUID?)
+                            ForEach(editor.project.subtitleTracks) { track in
+                                Text("\(track.name) · \(track.cues.count)문장").tag(Optional(track.id))
+                            }
+                        }
+                        TextField("예: 결론을 먼저 배치하고 인터뷰 답변의 맥락 유지", text: $editor.aiBrief, axis: .vertical)
+                            .textFieldStyle(.roundedBorder).lineLimit(2...5)
+                        Text("선택한 대본과 브리프를 LLM 편집 지시에 포함합니다. 무음 컷과 오디오 마스터링은 로컬에서 처리합니다.")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }.padding(.top, 6).disabled(editor.isRunningAIEdit)
+                }
+                .font(.caption).controlSize(.small)
                 promptComposerSection
 
                 if editor.isRunningAIEdit {
@@ -3064,7 +3081,7 @@ private struct AIEditAssistantSidebarView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Label("AI 자동 편집", systemImage: "sparkles")
                         .font(.headline)
-                    Text("LLM이 편집 계획을 제안하고, 검토 후 1클릭으로 비파괴 적용합니다.")
+                    Text("컷 경계와 순서를 검토하고 가편집본을 별도 버전으로 저장할 수 있습니다.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -3130,7 +3147,7 @@ private struct AIEditAssistantSidebarView: View {
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 } else {
-                    Label("대본 \(editor.project.totalCueCount)문장 연동", systemImage: "checkmark.circle.fill")
+                    Label("대본 \(editor.aiTranscript?.cues.count ?? 0)문장 연동", systemImage: "checkmark.circle.fill")
                         .font(.caption2)
                         .foregroundStyle(.green)
                 }
@@ -3206,7 +3223,8 @@ private struct AIEditAssistantSidebarView: View {
 
     private func pendingPlanDiffSection(_ plan: AIEditPlan) -> some View {
         let beforeDur = editor.project.totalDuration
-        let afterDur = editor.estimatedPendingPlanDuration()
+        let conform = AIEditConform(plan, project: editor.project)
+        let afterDur = conform.issue == nil ? conform.duration : beforeDur
         let delta = afterDur - beforeDur
         let pct = beforeDur > 0 ? Int(((delta / beforeDur) * 100).rounded()) : 0
 
@@ -3249,6 +3267,22 @@ private struct AIEditAssistantSidebarView: View {
             .padding(.vertical, 6)
             .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
 
+            if editor.aiPlanIsStale {
+                Label("타임라인이 바뀌었습니다. 되돌리거나 새 계획을 생성하세요.", systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(.orange)
+            } else if let issue = conform.issue {
+                Label(issue, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+            }
+            if !plan.operations.isEmpty {
+                Button("정밀 검토 · 가편집 재생", systemImage: "play.rectangle") { reviewPresented = true }
+                    .controlSize(.regular)
+                    .disabled(editor.aiPlanIsStale || editor.isRunningAIEdit)
+                    .sheet(isPresented: $reviewPresented) { AIEditReviewSheet(editor: editor, plan: plan) }
+                if !conform.warnings.isEmpty {
+                    Text(conform.warnings.joined(separator: " ")).font(.caption2).foregroundStyle(.orange)
+                }
+            }
+
             // 숏폼 / 하이라이트 후보 카드 (Phase 2: OpusClip 스타일)
             if !plan.highlights.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
@@ -3274,11 +3308,11 @@ private struct AIEditAssistantSidebarView: View {
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.mini)
-                        .disabled(editor.isExporting || editor.isRunningAIEdit)
+                        .disabled(editor.isExporting || editor.isRunningAIEdit || editor.aiPlanIsStale)
                     }
 
                     ForEach(plan.highlights) { candidate in
-                        highlightCandidateCard(candidate)
+                        highlightCandidateCard(candidate).disabled(editor.aiPlanIsStale)
                     }
                 }
             }
@@ -3297,7 +3331,7 @@ private struct AIEditAssistantSidebarView: View {
                     .font(.caption2)
                 }
 
-                VStack(spacing: 6) {
+                LazyVStack(spacing: 6) {
                     ForEach(plan.operations) { op in
                         operationRow(op)
                     }
@@ -3314,7 +3348,7 @@ private struct AIEditAssistantSidebarView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
-                .disabled(plan.enabledOperationCount == 0 || editor.isRunningAIEdit)
+                .disabled(plan.enabledOperationCount == 0 || editor.isRunningAIEdit || editor.aiPlanIsStale || conform.issue != nil)
 
                 Button("폐기") {
                     editor.discardPendingAIPlan()
@@ -3549,6 +3583,10 @@ private struct AIEditAssistantSidebarView: View {
                                         .foregroundStyle(.secondary)
                                 }
                                 Slider(value: $editor.aiSilenceThresholdDB, in: -50...(-20), step: 1)
+                                Stepper("앞뒤 여백 \(Int((editor.aiSilencePadding * 1000).rounded()))ms",
+                                    value: $editor.aiSilencePadding, in: 0...0.8, step: 0.02)
+                                Toggle("대본과 겹치는 무음은 기본 해제", isOn: $editor.aiProtectSpeech)
+                                    .toggleStyle(.checkbox)
                             }
                             .font(.caption2)
                             .padding(.top, 4)
@@ -3558,9 +3596,10 @@ private struct AIEditAssistantSidebarView: View {
                         .padding(.horizontal, 4)
                     } else if recipe == .summaryRoughCut {
                         HStack(spacing: 4) {
-                            Text("목표 길이")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
+                            TextField("초", value: $editor.aiSummaryTargetSeconds, format: .number)
+                                .frame(width: 50).monospacedDigit()
+                                .help("요약 목표 길이(초)")
+                            Text("초").font(.caption)
                             Spacer()
                             ForEach([30.0, 60.0, 180.0], id: \.self) { sec in
                                 Button(sec < 60 ? "\(Int(sec))초" : "\(Int(sec / 60))분") {
