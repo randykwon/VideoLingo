@@ -285,7 +285,7 @@ public struct PrivacyBlurConfig: Codable, Sendable, Equatable {
     }
 }
 
-/// 편집 타임라인에 얹는 배경 음악(BGM) 또는 보조 오디오 트랙입니다.
+/// 타임라인 배치와 별도로 보존하는 원본 음성 구간 및 복원 정보입니다.
 public struct AudioSourceRange: Codable, Sendable, Equatable {
     public var start: Double
     public var end: Double
@@ -294,6 +294,7 @@ public struct AudioSourceRange: Codable, Sendable, Equatable {
     public var originallyMuted: Bool
 }
 
+/// 편집 타임라인에 얹는 배경 음악(BGM) 또는 보조 오디오 트랙입니다.
 public struct AudioBGMTrack: Codable, Sendable, Equatable, Identifiable {
     /// 기존 프로젝트의 범위 없는 트랙은 원본 전체를 1배속으로 재생합니다.
     public var segment: AudioSourceRange?

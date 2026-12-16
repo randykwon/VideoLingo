@@ -65,6 +65,7 @@ enum VideoEditCompositionBuilder {
                     let bgmSpan = bgmEnd - bgmStart
                     let baseVol = Float(min(1.0, max(0.0, bgm.volume)))
                     let bgmParams = AVMutableAudioMixInputParameters(track: compBGMTrack)
+                    if bgm.playbackRate != 1 { bgmParams.audioTimePitchAlgorithm = .timeDomain }
 
                     let fadeIn = min(bgm.fadeInDuration, bgmSpan * (bgm.segment == nil ? 0.4 : 0.45))
                     let fadeOut = min(bgm.fadeOutDuration, bgmSpan * (bgm.segment == nil ? 0.4 : 0.45))
@@ -787,6 +788,7 @@ actor VideoEditExporter {
         let mix = AVMutableAudioMix()
         mix.inputParameters = inputs
         session.audioMix = mix
+        session.timeRange = CMTimeRange(start: .zero, duration: composition.duration)
         let file = destination.deletingLastPathComponent().appending(path: ".\(UUID().uuidString).m4a")
         activeExportSession = session
         let poll = Task {
