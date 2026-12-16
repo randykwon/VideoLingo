@@ -282,7 +282,7 @@ document.addEventListener("keydown",e=>{
 window.addEventListener("pagehide",save);
 fetch("list").then(r=>r.json()).then(data=>{
  movies=data;for(let m of movies)m.progress=position(m);$("status").textContent="Mac 연결됨";render()
-}).catch(()=>{$("status").textContent="연결 끊김";$("notice").textContent="Mac에서 공유를 시작한 뒤 새 링크를 열어 주세요."})
+}).catch(()=>{$("status").textContent="연결 끊김";$("notice").textContent="Mac에서 공유를 시작한 뒤 이 페이지를 새로 고치세요."})
 </script>
 </html>
 """#

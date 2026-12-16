@@ -1,6 +1,7 @@
 import AVFoundation
 import AppKit
 import Darwin
+import dnssd
 import CryptoKit
 import CoreWLAN
 import Network
@@ -84,6 +85,33 @@ struct SharedMovie: Encodable, Sendable {
     }
 }
 
+/// 공유 주소의 비공개 경로는 사용자별로 한 번만 생성합니다.
+struct PlaybackAddress {
+    static let port: NWEndpoint.Port = 54917
+    static let hostname = "vautolang.local"
+    let directory: URL
+    init(directory: URL = URL.applicationSupportDirectory.appending(path: "VideoLingo/WebSharing", directoryHint: .isDirectory)) {
+        self.directory = directory
+    }
+
+    private var file: URL { directory.appending(path: "link-id") }
+
+    func load() throws -> String {
+        if !FileManager.default.fileExists(atPath: file.path) {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+            try Data(UUID().uuidString.utf8).write(to: file, options: .withoutOverwriting)
+        }
+        let value = try String(contentsOf: file, encoding: .utf8)
+        guard let id = UUID(uuidString: value) else { throw CocoaError(.fileReadCorruptFile) }
+        return id.uuidString
+    }
+
+    func rotate() throws {
+        try Data(UUID().uuidString.utf8).write(to: file, options: .atomic)
+    }
+}
+
 @MainActor @Observable
 final class LibraryWebServer {
     static let shared = LibraryWebServer()
@@ -106,10 +134,7 @@ final class LibraryWebServer {
         while active && link == nil {
             do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
         }
-        if let link {
-            FileHandle.standardOutput.write(Data((link.absoluteString + "\n").utf8))
-            NSWorkspace.shared.open(link)
-        }
+        if let ipLink { NSWorkspace.shared.open(ipLink) }
     }
     enum Scope: String, CaseIterable { case open = "현재 열린 영상", library = "라이브러리 전체", selected = "선택한 파일" }
     var scope = Scope.open
@@ -122,7 +147,51 @@ final class LibraryWebServer {
             scope = .selected
         }
     }
+    private(set) var ipLink: URL?
     private(set) var link: URL?
+    private(set) var nameUnavailable = false
+    @ObservationIgnored private var registration: DNSServiceRef?
+    private let address = PlaybackAddress()
+
+    func rotateLink() {
+        guard !active else { return }
+        do {
+            try address.rotate()
+            failure = nil
+        } catch { failure = error.localizedDescription }
+    }
+
+    // 등록 범위를 선택한 LAN 인터페이스 하나로 한정합니다.
+    private func publishName(for network: PlaybackNetwork) {
+        let index = if_nametoindex(network.name)
+        var ip = in_addr()
+        var service: DNSServiceRef?
+        var record: DNSRecordRef?
+        guard index != 0, inet_pton(AF_INET, network.address, &ip) == 1,
+              DNSServiceCreateConnection(&service) == 0, let service else { nameUnavailable = true; return }
+        registration = service
+        guard DNSServiceSetDispatchQueue(service, .main) == 0,
+              DNSServiceRegisterRecord(service, &record, UInt32(kDNSServiceFlagsUnique), index,
+                PlaybackAddress.hostname + ".", UInt16(kDNSServiceType_A), UInt16(kDNSServiceClass_IN),
+                4, &ip, 60, { _, _, _, error, context in
+                    guard let context else { return }
+                    let server = Unmanaged<LibraryWebServer>.fromOpaque(context).takeUnretainedValue()
+                    MainActor.assumeIsolated { server.nameRegistered(error == 0) }
+                }, Unmanaged.passUnretained(self).toOpaque()) == 0 else {
+            nameUnavailable = true
+            DNSServiceRefDeallocate(service)
+            registration = nil
+            return
+        }
+    }
+
+    private func nameRegistered(_ success: Bool) {
+        guard let ipLink else { return }
+        nameUnavailable = !success
+        var parts = URLComponents(url: ipLink, resolvingAgainstBaseURL: false)
+        parts?.host = PlaybackAddress.hostname
+        link = success ? parts?.url ?? ipLink : ipLink
+    }
     private(set) var active = false
     private(set) var failure: String?
     private(set) var movies: [SharedMovie] = []
@@ -135,10 +204,11 @@ final class LibraryWebServer {
         guard !active, !selection.isEmpty else { return }
         failure = nil
         do {
+            let token = try address.load()
             let params = NWParameters.tcp
-            params.requiredLocalEndpoint = .hostPort(host: NWEndpoint.Host(network.address), port: .any)
+            params.allowLocalEndpointReuse = true
+            params.requiredLocalEndpoint = .hostPort(host: NWEndpoint.Host(network.address), port: PlaybackAddress.port)
             let incoming = try NWListener(using: params)
-            let token = UUID().uuidString
             let session = PlaybackSession(movies: selection, token: token)
             self.session = session
             incoming.stateUpdateHandler = { [weak self, weak incoming] state in
@@ -147,10 +217,15 @@ final class LibraryWebServer {
                     switch state {
                     case .ready:
                         guard let port = incoming.port else { self.stop(); return }
-                        self.link = URL(string: "http://\(network.address):\(port)/\(token)/")
+                        guard self.ipLink == nil else { return }
+                        self.ipLink = URL(string: "http://\(network.address):\(port)/\(token)/")
+                        self.link = self.ipLink
+                        self.publishName(for: network)
                     case .failed(let error), .waiting(let error):
                         self.stop()
-                        self.failure = error.localizedDescription
+                        self.failure = error == .posix(.EADDRINUSE)
+                            ? "고정 포트 54917을 다른 프로그램이 사용 중입니다. 해당 프로그램을 종료한 뒤 다시 시도하세요."
+                            : error.localizedDescription
                     default: break
                     }
                 }
@@ -181,6 +256,10 @@ final class LibraryWebServer {
     private func finished(_ id: UUID) { clients[id] = nil }
 
     func stop() {
+        if let registration { DNSServiceRefDeallocate(registration) }
+        registration = nil
+        ipLink = nil
+        nameUnavailable = false
         listener?.cancel()
         listener = nil
         for client in clients.values { client.forceCancel() }
@@ -231,10 +310,14 @@ private struct PlaybackClient: Sendable {
                 let pair = line.split(separator: ":", maxSplits: 1)
                 if pair.count == 2 { headers[pair[0].lowercased()] = pair[1].trimmingCharacters(in: .whitespaces) }
             }
+            guard let authority = headers["host"]?.lowercased(),
+                  authority == host || authority == "\(PlaybackAddress.hostname):\(PlaybackAddress.port)" else {
+                return try await reply("404 Not Found")
+            }
             let conversion = first.first == "POST" && headers["x-playback"] == "convert"
-                && headers["origin"] == "http://" + host
+                && headers["origin"]?.lowercased() == "http://" + authority
             guard first.count == 3, first[0] == "GET" || first[0] == "HEAD" || conversion,
-                  headers["host"] == host, first[1].hasPrefix(session.prefix) else {
+                  first[1].hasPrefix(session.prefix) else {
                 return try await reply("404 Not Found")
             }
             let head = first[0] == "HEAD"
