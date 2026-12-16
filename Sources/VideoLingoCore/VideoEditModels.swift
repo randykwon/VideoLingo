@@ -27,6 +27,11 @@ public struct VideoEditProject: Codable, Sendable, Equatable, Identifiable {
         }
     }
 
+    /// 아래에서 위로 쌓이는 추가 영상 트랙(V2, V3…)입니다.
+    public var videoLanes: [TimelineLane<VideoOverlayClip>] { EditTimelineEngine.lanes(videoLayers) }
+    /// 추가 오디오 트랙(A2, A3…)입니다.
+    public var audioLanes: [TimelineLane<AudioBGMTrack>] { EditTimelineEngine.lanes(audioTracks) }
+
     public var bgmTrack: AudioBGMTrack?
     /// 기능 #1: 번역 자막 기반 AI 다국어 더빙 오디오 트랙입니다.
     public var dubbingTrack: AudioDubbingTrack?
@@ -302,6 +307,8 @@ public struct AudioBGMTrack: Codable, Sendable, Equatable, Identifiable {
     /// 기존 프로젝트의 범위 없는 트랙은 원본 전체를 1배속으로 재생합니다.
     /// 보조 오디오 채널끼리만 솔로를 적용합니다. V1과 BGM은 그대로 둡니다.
     public var isSolo: Bool?
+    /// 같은 값을 가진 클립은 한 트랙에 나란히 놓입니다. nil이면 이 클립만의 트랙입니다.
+    public var laneID: UUID?
     public var segment: AudioSourceRange?
     public var sourceStart: Double { segment?.start ?? 0 }
     public var sourceEnd: Double { segment?.end ?? sourceDuration }

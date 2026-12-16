@@ -193,6 +193,7 @@ public struct AIEditConform: Sendable {
                 guard let part = span.overlap(layer.timelineStart, layer.timelineEnd) else { return nil }
                 var copy = layer
                 copy.id = UUID()
+                copy.laneID = layer.lane
                 copy.timelineStart = span.map(part.lowerBound)
                 if layer.isImage {
                     copy.sourceStart = 0
@@ -211,6 +212,7 @@ public struct AIEditConform: Sendable {
                 guard let part = span.overlap(audio.timelineStart, audio.timelineEnd) else { return nil }
                 var copy = audio
                 copy.id = UUID()
+                copy.laneID = audio.lane
                 copy.timelineStart = span.map(part.lowerBound)
                 copy.segment = AudioSourceRange(
                     start: audio.sourceStart + (part.lowerBound - audio.timelineStart) * audio.playbackRate,

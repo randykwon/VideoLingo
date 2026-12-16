@@ -177,6 +177,8 @@ public struct VideoOverlayClip: Codable, Sendable, Equatable, Identifiable, Hash
     /// 영상만 숨깁니다. 연결된 소리의 음소거 상태는 독립적으로 유지합니다.
     public var videoHidden: Bool?
     public var detachedAudioID: UUID?
+    /// 같은 값을 가진 클립은 한 트랙에 나란히 놓입니다. nil이면 이 클립만의 트랙입니다.
+    public var laneID: UUID?
     public var id: UUID
     public var sourcePath: String
     public var displayName: String

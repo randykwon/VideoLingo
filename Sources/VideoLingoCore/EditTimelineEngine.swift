@@ -715,6 +715,13 @@ extension EditTimelineEngine {
             next.overlayClips[index].isMuted = true
             next.overlayClips[index].detachedAudioID = group
         } else { return project }
+        // 분리한 음성끼리는 겹치지 않는 한 한 트랙에 모읍니다.
+        if let lane = next.audioLanes.first(where: { lane in
+            lane.items.allSatisfy { $0.segment?.detachedID != nil } && isFree(track, among: lane.items)
+        }) {
+            track.laneID = lane.id
+            track.isSolo = lane.items.first?.isSolo
+        }
         next.audioTracks.append(track)
         next.updatedAt = .now
         return next
@@ -763,6 +770,7 @@ extension EditTimelineEngine {
             left.fadeOutDuration = 0
             right.fadeInDuration = 0
             right.id = UUID()
+            right.laneID = left.lane
             next.audioTracks.replaceSubrange(index...index, with: [left, right])
         }
         next.updatedAt = .now
@@ -785,12 +793,233 @@ extension EditTimelineEngine {
         case .trimEnd: layers[i] = left
         case .split:
             right.id = UUID()
+            right.laneID = left.lane
             layers.replaceSubrange(i...i, with: [left, right])
         }
-        for index in layers.indices { layers[index].layerOrder = index }
+        return replacingLayers(in: project, with: layers)
+    }
+}
+
+// MARK: - 한 트랙에 여러 클립 배치
+
+public protocol TimelineLaneItem: Identifiable, Sendable where ID == UUID {
+    var laneID: UUID? { get set }
+    var timelineStart: TimeInterval { get set }
+    /// 트랙에서 차지하는 끝 시각입니다.
+    var laneEnd: TimeInterval { get }
+}
+
+extension TimelineLaneItem {
+    public var lane: UUID { laneID ?? id }
+}
+
+extension VideoOverlayClip: TimelineLaneItem {
+    public var laneEnd: TimeInterval { timelineEnd }
+}
+
+extension AudioBGMTrack: TimelineLaneItem {
+    public var laneEnd: TimeInterval { isLooping ? .infinity : timelineEnd }
+}
+
+/// 시작 시각 순으로 정렬된 클립을 담은 타임라인 한 줄입니다.
+public struct TimelineLane<Item: TimelineLaneItem>: Identifiable, Sendable {
+    public let id: UUID
+    public var items: [Item]
+}
+
+extension EditTimelineEngine {
+    private static let laneTolerance = 0.000_5
+
+    /// 처음 나오는 순서대로 트랙을 묶습니다.
+    public static func lanes<Item: TimelineLaneItem>(_ items: [Item]) -> [TimelineLane<Item>] {
+        var result: [TimelineLane<Item>] = []
+        var indexes: [UUID: Int] = [:]
+        for item in items {
+            if let index = indexes[item.lane] {
+                result[index].items.append(item)
+            } else {
+                indexes[item.lane] = result.count
+                result.append(TimelineLane(id: item.lane, items: [item]))
+            }
+        }
+        for index in result.indices { result[index].items.sort { $0.timelineStart < $1.timelineStart } }
+        return result
+    }
+
+    static func isFree<Item: TimelineLaneItem>(_ item: Item, among others: [Item]) -> Bool {
+        !others.contains {
+            $0.id != item.id && $0.timelineStart < item.laneEnd - laneTolerance
+                && item.timelineStart < $0.laneEnd - laneTolerance
+        }
+    }
+
+    /// 원하는 시각에서 가장 가까운 빈자리에 놓은 클립을 반환합니다.
+    static func fitted<Item: TimelineLaneItem>(_ item: Item, near start: Double, among others: [Item], maxStart: Double) -> Item? {
+        let wanted = min(maxStart, max(0, start))
+        let length = item.laneEnd - item.timelineStart
+        return ([wanted] + others.map(\.laneEnd) + others.map { $0.timelineStart - length })
+            .filter { $0.isFinite && $0 >= 0 && $0 <= maxStart }
+            .sorted { abs($0 - wanted) < abs($1 - wanted) }
+            .lazy
+            .map { candidate -> Item in
+                var copy = item
+                copy.timelineStart = candidate
+                return copy
+            }
+            .first { isFree($0, among: others) }
+    }
+
+    /// 클립을 옮깁니다. `delta`는 이동할 트랙 수입니다. 대상 트랙에 자리가 없으면 그 너머에 새 트랙을 만듭니다.
+    static func moving<Item: TimelineLaneItem>(_ items: [Item], id: UUID, to start: Double, by delta: Int, maxStart: Double) -> [Item] {
+        var rows = lanes(items)
+        guard let from = rows.firstIndex(where: { $0.items.contains { $0.id == id } }),
+              let index = rows[from].items.firstIndex(where: { $0.id == id }) else { return items }
+        var item = rows[from].items.remove(at: index)
+        let target = from + delta
+        let isInside = rows.indices.contains(target)
+        if delta == 0 || (!isInside && rows[from].items.isEmpty && (from == 0 || from == rows.count - 1)
+                          && (delta < 0) == (from == 0 && delta < 0)) {
+            // 이미 가장자리에 있는 단독 트랙은 시각만 바꿉니다.
+            rows[from].items.append(fitted(item, near: start, among: rows[from].items, maxStart: maxStart) ?? item)
+        } else if isInside, let placed = fitted(item, near: start, among: rows[target].items, maxStart: maxStart),
+                  abs(placed.timelineStart - min(maxStart, max(0, start))) <= item.laneEnd - item.timelineStart {
+            item = placed
+            item.laneID = rows[target].id
+            rows[target].items.append(item)
+        } else {
+            item.timelineStart = min(maxStart, max(0, start))
+            item.laneID = UUID()
+            let row = TimelineLane(id: item.lane, items: [item])
+            let position = isInside ? (delta > 0 ? target + 1 : target) : (delta > 0 ? rows.count : 0)
+            rows.insert(row, at: position)
+        }
+        return flattened(rows)
+    }
+
+    private static func flattened<Item: TimelineLaneItem>(_ rows: [TimelineLane<Item>]) -> [Item] {
+        rows.flatMap { $0.items.sorted { $0.timelineStart < $1.timelineStart } }
+    }
+
+    /// 트랙에 클립을 추가합니다. 근처에 빈자리가 없거나 트랙을 지정하지 않으면 새 트랙을 맨 뒤에 만듭니다.
+    static func inserting<Item: TimelineLaneItem>(_ item: Item, into lane: UUID?, of items: [Item], maxStart: Double) -> [Item] {
+        var copy = item
+        copy.laneID = nil
+        var rows = lanes(items)
+        if let lane, let row = rows.firstIndex(where: { $0.id == lane }),
+           var placed = fitted(copy, near: copy.timelineStart, among: rows[row].items, maxStart: maxStart),
+           abs(placed.timelineStart - copy.timelineStart) <= copy.laneEnd - copy.timelineStart {
+            placed.laneID = lane
+            rows[row].items.append(placed)
+            return flattened(rows)
+        }
+        return items + [copy]
+    }
+
+    /// 길이가 늘어 이웃과 겹치게 된 클립을 바로 다음 새 트랙으로 옮깁니다.
+    static func settling<Item: TimelineLaneItem>(_ items: [Item], id: UUID) -> [Item] {
+        var rows = lanes(items)
+        guard let row = rows.firstIndex(where: { $0.items.contains { $0.id == id } }),
+              let index = rows[row].items.firstIndex(where: { $0.id == id }),
+              !isFree(rows[row].items[index], among: rows[row].items) else { return items }
+        var item = rows[row].items.remove(at: index)
+        item.laneID = UUID()
+        rows.insert(TimelineLane(id: item.lane, items: [item]), at: row + 1)
+        return flattened(rows)
+    }
+
+    static func movingLane<Item: TimelineLaneItem>(_ items: [Item], lane: UUID, by delta: Int) -> [Item] {
+        var rows = lanes(items)
+        guard let from = rows.firstIndex(where: { $0.id == lane }) else { return items }
+        rows.insert(rows.remove(at: from), at: min(rows.count, max(0, from + delta)))
+        return flattened(rows)
+    }
+
+    private static func maxStart(in project: VideoEditProject) -> Double { max(0, project.totalDuration - 0.1) }
+
+    /// 같은 트랙의 클립은 합성 순서를 공유합니다.
+    static func replacingLayers(in project: VideoEditProject, with clips: [VideoOverlayClip]) -> VideoEditProject {
         var next = project
-        next.overlayClips = layers
+        next.overlayClips = lanes(clips).enumerated().flatMap { order, row in
+            row.items.map { clip in
+                var copy = clip
+                copy.layerOrder = order
+                return copy
+            }
+        }
         next.updatedAt = .now
+        return next
+    }
+
+    private static func replacingAudio(in project: VideoEditProject, with tracks: [AudioBGMTrack]) -> VideoEditProject {
+        var next = project
+        next.audioTracks = tracks
+        next.updatedAt = .now
+        return next
+    }
+
+    public static func addOverlay(_ clip: VideoOverlayClip, to lane: UUID?, in project: VideoEditProject) -> VideoEditProject {
+        replacingLayers(in: project, with: inserting(clip, into: lane, of: project.videoLayers, maxStart: maxStart(in: project)))
+    }
+
+    public static func moveOverlay(in project: VideoEditProject, id: UUID, to start: Double, by delta: Int) -> VideoEditProject {
+        replacingLayers(in: project, with: moving(project.videoLayers, id: id, to: start, by: delta, maxStart: maxStart(in: project)))
+    }
+
+    public static func moveVideoLane(in project: VideoEditProject, lane: UUID, by delta: Int) -> VideoEditProject {
+        replacingLayers(in: project, with: movingLane(project.videoLayers, lane: lane, by: delta))
+    }
+
+    /// 시작 시각은 빈자리에 맞추고, 길이는 같은 트랙의 다음 클립 앞까지만 늘립니다.
+    public static func updateOverlay(in project: VideoEditProject, id: UUID, _ change: (inout VideoOverlayClip) -> Void) -> VideoEditProject {
+        guard let index = project.overlayClips.firstIndex(where: { $0.id == id }) else { return project }
+        let old = project.overlayClips[index]
+        var clip = old
+        change(&clip)
+        let start = clip.timelineStart
+        clip.timelineStart = old.timelineStart
+        let following = project.overlayClips.filter { $0.id != id && $0.lane == old.lane && $0.timelineStart >= old.timelineEnd - laneTolerance }
+        if let limit = following.map(\.timelineStart).min(), clip.timelineEnd > limit {
+            clip.sourceEnd = clip.sourceStart + limit - clip.timelineStart
+        }
+        var next = project
+        next.overlayClips[index] = clip
+        next.updatedAt = .now
+        return start == old.timelineStart ? next : moveOverlay(in: next, id: id, to: start, by: 0)
+    }
+
+    public static func addAudio(_ track: AudioBGMTrack, to lane: UUID?, in project: VideoEditProject) -> VideoEditProject {
+        matchingSolo(replacingAudio(in: project, with: inserting(track, into: lane, of: project.audioTracks, maxStart: maxStart(in: project))), id: track.id)
+    }
+
+    public static func moveAudio(in project: VideoEditProject, id: UUID, to start: Double, by delta: Int) -> VideoEditProject {
+        let next = replacingAudio(in: project, with: moving(project.audioTracks, id: id, to: start, by: delta, maxStart: maxStart(in: project)))
+        return delta == 0 ? next : matchingSolo(next, id: id)
+    }
+
+    public static func moveAudioLane(in project: VideoEditProject, lane: UUID, by delta: Int) -> VideoEditProject {
+        replacingAudio(in: project, with: movingLane(project.audioTracks, lane: lane, by: delta))
+    }
+
+    /// 배속·반복으로 길어져 이웃과 겹치면 새 트랙으로 옮깁니다.
+    public static func updateAudio(in project: VideoEditProject, id: UUID, _ change: (inout AudioBGMTrack) -> Void) -> VideoEditProject {
+        guard let index = project.audioTracks.firstIndex(where: { $0.id == id }) else { return project }
+        let oldStart = project.audioTracks[index].timelineStart
+        var track = project.audioTracks[index]
+        change(&track)
+        let start = track.timelineStart
+        track.timelineStart = oldStart
+        var next = project
+        next.audioTracks[index] = track
+        next = replacingAudio(in: next, with: settling(next.audioTracks, id: id))
+        return start == oldStart ? next : moveAudio(in: next, id: id, to: start, by: 0)
+    }
+
+    /// 솔로는 트랙 단위이므로 옮겨 온 클립이 트랙의 상태를 따릅니다.
+    private static func matchingSolo(_ project: VideoEditProject, id: UUID) -> VideoEditProject {
+        guard let index = project.audioTracks.firstIndex(where: { $0.id == id }),
+              let neighbor = project.audioTracks.first(where: { $0.id != id && $0.lane == project.audioTracks[index].lane }) else { return project }
+        var next = project
+        next.audioTracks[index].isSolo = neighbor.isSolo
         return next
     }
 }
