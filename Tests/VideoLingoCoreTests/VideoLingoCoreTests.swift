@@ -2234,3 +2234,19 @@ import Testing
         try HuggingFaceGGUF.parseFiles(JSONSerialization.data(withJSONObject: metadata))
     }
 }
+
+@Test func hubDownloadRequiresGGUFHeaderEvenWhenDigestMatches() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let temporary = root.appending(path: "fixture")
+    try Data("hello".utf8).write(to: temporary)
+    let file = HubGGUF(repository: "org/weights", revision: String(repeating: "1", count: 40),
+                       path: "model.gguf", bytes: 5,
+                       sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824")
+    let store = ManagedRuntimeModelStore(root: root)
+    #expect(file.isValid)
+    #expect(throws: VideoLingoError.self) { try store.finalize(temporary, model: file.model) }
+    #expect(!store.installed(file.model))
+    #expect(!FileManager.default.fileExists(atPath: store.file(file.model).path))
+}
