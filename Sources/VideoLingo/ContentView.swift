@@ -4403,6 +4403,9 @@ private struct ServerSettingsView: View {
 
     var body: some View {
         Form {
+            Section("영상과 번역 자막") {
+                LibrarySharingButton()
+            }
             EmbeddedAPIServerSettingsSections(server: embeddedServer)
             Section("내장 LLM 서버") {
                 HStack {

@@ -57,6 +57,17 @@ struct SharedMovie: Encodable, Sendable {
 @MainActor @Observable
 final class LibraryWebServer {
     static let shared = LibraryWebServer()
+    enum Scope: String, CaseIterable { case open = "현재 열린 영상", library = "라이브러리 전체", selected = "선택한 파일" }
+    var scope = Scope.open
+    private(set) var selection: [URL] = []
+
+    func prepare(_ urls: [URL]) {
+        guard !active else { return }
+        if !urls.isEmpty {
+            selection = urls
+            scope = .selected
+        }
+    }
     private(set) var link: URL?
     private(set) var active = false
     private(set) var failure: String?

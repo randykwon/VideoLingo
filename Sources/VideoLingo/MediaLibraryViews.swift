@@ -108,6 +108,7 @@ struct PlayerMediaLibraryView: View {
                     .labelStyle(.iconOnly)
                     .disabled(library.isScanning || library.folders.isEmpty)
                     .help("등록한 모든 폴더 다시 검색")
+                LibrarySharingButton(selection: items.map(\.videoURL)).labelStyle(.iconOnly)
                 Menu("라이브러리 폴더", systemImage: "folder") {
                     Button("영상 폴더 열기…", systemImage: "folder.badge.plus") { model.openVideoFolder() }
                     ForEach(library.folders, id: \.path) { folder in
@@ -686,6 +687,7 @@ struct BatchMediaLibraryView: View {
             }
             .frame(width: 130)
             Spacer(minLength: 8)
+            LibrarySharingButton(selection: (selection.isEmpty ? visibleItems : selectedItems).map(\.videoURL)).labelStyle(.iconOnly)
             if library.isScanning { ProgressView().controlSize(.small) }
             Picker("보기", selection: $presentation) {
                 ForEach(LibraryPresentation.allCases) { Label($0.title, systemImage: $0.symbol).tag($0) }

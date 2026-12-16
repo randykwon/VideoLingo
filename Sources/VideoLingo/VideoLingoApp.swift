@@ -15,6 +15,7 @@ extension FocusedValues {
 @MainActor
 private final class VideoLingoAppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
+        LibraryWebServer.shared.stop()
         ManagedRuntimeManager.shared.shutdown()
         LocalCodecStreamProxy.shared.shutdown()
     }
@@ -45,6 +46,13 @@ struct VideoLingoApp: App {
         .commands {
             VideoLingoCommands(shortcuts: shortcuts, batchProcessor: batchProcessor)
         }
+        Window("웹으로 영상 공유", id: "library-share") {
+            LibrarySharingView()
+                .tint(theme.accentColor)
+                .preferredColorScheme(theme.colorScheme)
+        }
+        .defaultSize(width: 590, height: 580)
+        .restorationBehavior(.disabled)
         Window("대량 번역", id: "batch") {
             BatchTranslationView()
                 .environment(batchProcessor)
@@ -153,6 +161,7 @@ private struct VideoLingoCommands: Commands {
             Button("영상 열기…") { model?.openVideo() }
                 .keyboardShortcut(shortcuts[.openVideo].keyEquivalent, modifiers: shortcuts[.openVideo].modifiers)
                 .disabled(model == nil)
+            LibrarySharingButton()
             Button("대량 번역…") {
                 if let model { batchProcessor.configure(options: model.currentProcessingOptions()) }
                 openWindow(id: "batch")
