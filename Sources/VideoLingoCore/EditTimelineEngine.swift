@@ -877,8 +877,8 @@ extension EditTimelineEngine {
         var item = rows[from].items.remove(at: index)
         let target = from + delta
         let isInside = rows.indices.contains(target)
-        if delta == 0 || (!isInside && rows[from].items.isEmpty && (from == 0 || from == rows.count - 1)
-                          && (delta < 0) == (from == 0 && delta < 0)) {
+        let isAtEdge = delta < 0 ? from == 0 : from == rows.count - 1
+        if delta == 0 || (!isInside && isAtEdge && rows[from].items.isEmpty) {
             // 이미 가장자리에 있는 단독 트랙은 시각만 바꿉니다.
             rows[from].items.append(fitted(item, near: start, among: rows[from].items, maxStart: maxStart) ?? item)
         } else if isInside, let placed = fitted(item, near: start, among: rows[target].items, maxStart: maxStart),

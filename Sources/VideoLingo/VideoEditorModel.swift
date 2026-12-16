@@ -1211,9 +1211,12 @@ final class VideoEditorModel {
                 var audio = prepared
                 audio.timelineStart = next.audioTracks[index].timelineStart
                 audio.segment?.detachedID = next.audioTracks[index].segment?.detachedID
+                audio.laneID = next.audioTracks[index].laneID
+                audio.isSolo = next.audioTracks[index].isSolo
                 next.audioTracks[index] = audio
+                let row = next.audioLanes.firstIndex { $0.id == audio.lane } ?? index
                 commitProject(next, rebuildComposition: true)
-                statusMessage = "A\(index + 2) 음성 분리 완료" + (audio.isMuted ? " · 음소거 상태" : "")
+                statusMessage = "A\(row + 2) 음성 분리 완료" + (audio.isMuted ? " · 음소거 상태" : "")
             } catch is CancellationError {
                 statusMessage = "음성 분리 취소"
             } catch {
@@ -1229,14 +1232,14 @@ final class VideoEditorModel {
         let next = EditTimelineEngine.cutAudio(in: project, trackID: id, at: currentTime, action: action)
         guard next != project else { return }
         commitProject(next, rebuildComposition: !isUsingMPVEngine)
-        statusMessage = action == .split ? "음성 트랙 분할 완료" : "음성 트랙 자르기 완료"
+        statusMessage = action == .split ? "음성 클립 분할 완료" : "음성 클립 자르기 완료"
     }
 
     func removeAudio(_ id: UUID, restoreOriginal: Bool = false) {
         let next = EditTimelineEngine.removeAudio(in: project, trackID: id, restoreOriginal: restoreOriginal)
         guard next != project else { return }
         commitProject(next, rebuildComposition: true)
-        statusMessage = restoreOriginal ? "영상의 원본 음성을 복원했습니다." : "오디오 트랙을 삭제했습니다."
+        statusMessage = restoreOriginal ? "영상의 원본 음성을 복원했습니다." : "오디오 클립을 삭제했습니다."
     }
 
     func deleteClip(id: UUID) {

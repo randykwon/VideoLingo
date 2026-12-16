@@ -2428,3 +2428,71 @@ import Testing
     #expect(AIEditConform(fitted, project: project).duration == 30)
     #expect(plan.shorteningKeeps(to: 49, cues: []) == nil)
 }
+
+@Test func overlayLanesKeepSplitsTogetherAndAvoidOverlap() throws {
+    typealias Engine = EditTimelineEngine
+    let main = VideoClipSegment(sourcePath: "/main.mov", sourceDuration: 100, sourceStart: 0, sourceEnd: 100)
+    let a = VideoOverlayClip(sourcePath: "/a.mov", sourceDuration: 20, sourceEnd: 10, timelineStart: 0)
+    let b = VideoOverlayClip(sourcePath: "/b.mov", sourceDuration: 20, sourceEnd: 10, timelineStart: 5, layerOrder: 1)
+    let project = VideoEditProject(clips: [main], overlayClips: [a, b])
+    #expect(project.videoLanes.count == 2)
+
+    // 분할한 조각은 같은 트랙과 합성 순서를 유지하고 저장 후에도 남습니다.
+    let split = Engine.cutOverlay(in: project, id: a.id, at: 4, action: .split)
+    let saved = try JSONDecoder().decode(VideoEditProject.self, from: JSONEncoder().encode(split))
+    #expect(saved.videoLanes.map(\.items.count) == [2, 1])
+    #expect(saved.videoLanes[0].items.map(\.layerOrder) == [0, 0] && saved.videoLanes[1].items[0].layerOrder == 1)
+
+    // 겹치는 위치는 가장 가까운 빈자리로, 자리가 있는 다른 트랙으로는 합쳐집니다.
+    let joined = Engine.moveOverlay(in: split, id: b.id, to: 30, by: -1)
+    #expect(joined.videoLanes.count == 1 && joined.videoLanes[0].items.map(\.timelineStart) == [0, 4, 30])
+    let snapped = Engine.moveOverlay(in: joined, id: b.id, to: 8, by: 0)
+    #expect(snapped.videoLanes[0].items.map(\.timelineStart) == [0, 4, 10])
+    let clamped = Engine.updateOverlay(in: snapped, id: split.videoLanes[0].items[1].id) { $0.sourceEnd = 20 }
+    #expect(clamped.videoLanes[0].items[1].timelineEnd == 10)
+
+    // 원래 트랙을 만든 클립을 꺼내도 남은 클립과 섞이지 않습니다.
+    let out = Engine.moveOverlay(in: joined, id: a.id, to: 0, by: 1)
+    #expect(out.videoLanes.map(\.items.count) == [2, 1] && out.videoLanes[1].items[0].id == a.id)
+
+    // 자리가 없는 트랙 쪽으로 옮기면 순서만 바뀝니다.
+    var full = a, cover = b
+    full.sourceDuration = 100; full.sourceEnd = 100
+    cover.sourceDuration = 100; cover.sourceEnd = 100; cover.timelineStart = 0
+    let reordered = Engine.moveOverlay(in: VideoEditProject(clips: [main], overlayClips: [full, cover]), id: a.id, to: 0, by: 1)
+    #expect(reordered.videoLanes.map(\.items.first?.id) == [b.id, a.id])
+    #expect(Engine.moveVideoLane(in: reordered, lane: reordered.videoLanes[0].id, by: 1).videoLanes.map(\.items.first?.id) == [a.id, b.id])
+    // 이미 맨 위·맨 아래인 단독 트랙은 시각만 바뀝니다.
+    let edge = Engine.moveOverlay(in: project, id: b.id, to: 20, by: 3)
+    #expect(edge.videoLanes.map(\.items.first?.timelineStart) == [0, 20] && edge.videoLanes[1].id == b.id)
+}
+
+@Test func audioLanesHoldSeveralClipsAndMoveLoopsOut() {
+    typealias Engine = EditTimelineEngine
+    let main = VideoClipSegment(sourcePath: "/main.mov", sourceDuration: 100, sourceStart: 0, sourceEnd: 100)
+    var one = AudioBGMTrack(sourcePath: "/1.wav", sourceDuration: 10, isLooping: false)
+    one.isSolo = true
+    let two = AudioBGMTrack(sourcePath: "/2.wav", sourceDuration: 10, timelineStart: 3, isLooping: false)
+    var project = VideoEditProject(clips: [main], audioTracks: [one])
+    project = Engine.addAudio(two, to: one.id, in: project)
+    #expect(project.audioLanes.count == 1 && project.audioTracks.map(\.timelineStart) == [0, 10])
+    #expect(project.mixTracks.count == 2)
+
+    let cut = Engine.cutAudio(in: project, trackID: one.id, at: 5, action: .split)
+    #expect(cut.audioLanes.count == 1 && cut.audioLanes[0].items.map(\.timelineStart) == [0, 5, 10])
+
+    // 반복하면 다음 클립과 겹치므로 새 트랙으로 분리됩니다. 마지막 클립은 그대로 둡니다.
+    let looped = Engine.updateAudio(in: project, id: one.id) { $0.isLooping = true }
+    #expect(looped.audioLanes.map(\.items.count) == [1, 1])
+    #expect(Engine.updateAudio(in: project, id: two.id) { $0.isLooping = true }.audioLanes.count == 1)
+
+    let separate = Engine.addAudio(AudioBGMTrack(sourcePath: "/3.wav", sourceDuration: 5, isLooping: false), to: nil, in: project)
+    #expect(separate.audioLanes.count == 2 && separate.audioLanes[1].items[0].timelineStart == 0)
+    #expect(Engine.moveAudio(in: separate, id: two.id, to: 40, by: 1).audioLanes.map(\.items.count) == [1, 2])
+}
+
+@Test func detachedVoicesFromSeveralClipsShareOneLane() {
+    let clips = (0..<3).map { VideoClipSegment(sourcePath: "/\($0).mov", sourceDuration: 5, sourceStart: 0, sourceEnd: 5) }
+    let detached = clips.reduce(VideoEditProject(clips: clips)) { EditTimelineEngine.detachAudio(in: $0, clipID: $1.id) }
+    #expect(detached.audioLanes.count == 1 && detached.audioTracks.map(\.timelineStart) == [0, 5, 10])
+}

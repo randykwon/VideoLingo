@@ -290,20 +290,20 @@ extension VideoEditorModel {
     // MARK: - Phase B: V2 멀티 비디오 오버레이 (B-Roll · PiP · 분할 화면)
 
     /// 파일 선택 패널로 V2 오버레이(B-Roll 영상 또는 PNG/JPG 이미지)를 현재 재생 위치에 즉시 추가합니다.
-    func addOverlayClipWithPanel(layout: VideoOverlayLayout = .pipTopRight) {
+    func addOverlayClipWithPanel(layout: VideoOverlayLayout = .pipTopRight, lane: UUID? = nil) {
         let panel = NSOpenPanel()
-        panel.title = "영상 또는 이미지 트랙 추가"
+        panel.title = lane == nil ? "영상 또는 이미지 트랙 추가" : "트랙에 영상 또는 이미지 추가"
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
         panel.allowedContentTypes = [.movie, .video, .mpeg4Movie, .quickTimeMovie, .image, .png, .jpeg]
         guard panel.runModal() == .OK else { return }
-        dropLayers(panel.urls, at: currentTime, layout: layout)
+        dropLayers(panel.urls, at: currentTime, layout: layout, lane: lane)
     }
 
     /// 미디어 빈 에셋을 현재 플레이헤드 위치의 V2 오버레이 트랙에 추가합니다.
-    func addBinAssetToV2Overlay(_ asset: MediaBinAsset, layout: VideoOverlayLayout = .fullCutaway, at time: Double? = nil) {
+    func addBinAssetToV2Overlay(_ asset: MediaBinAsset, layout: VideoOverlayLayout = .fullCutaway, at time: Double? = nil, lane: UUID? = nil) {
         let defaultLen = asset.isImage ? 5.0 : min(asset.selectedDuration, max(3.0, min(10.0, asset.selectedDuration)))
-        let overlay = VideoOverlayClip(
+        var overlay = VideoOverlayClip(
             sourcePath: asset.sourcePath,
             displayName: asset.displayName,
             isImage: asset.isImage,
@@ -317,18 +317,42 @@ extension VideoEditorModel {
             isMuted: true,
             layerOrder: (project.overlayClips.map(\.layerOrder).max() ?? -1) + 1
         )
-        mutateProject(rebuildComposition: false) { proj in
-            proj.overlayClips.append(overlay)
+        // 기존 트랙에 이어 붙이는 클립은 그 트랙의 화면 배치를 따릅니다.
+        if let lane, let sample = project.videoLanes.first(where: { $0.id == lane })?.items.first {
+            overlay.layout = sample.layout
+            overlay.pipScale = sample.pipScale
+            overlay.cornerRadius = sample.cornerRadius
+            overlay.opacity = sample.opacity
+            overlay.videoHidden = sample.videoHidden
         }
+        commitProject(EditTimelineEngine.addOverlay(overlay, to: lane, in: project), rebuildComposition: false)
         selectedOverlayID = overlay.id
-        statusMessage = "V\(project.overlayClips.count + 1) 트랙에 '\(asset.displayName)' (\(layout.shortTitle))를 추가했습니다."
+        let row = project.videoLanes.firstIndex { $0.items.contains { $0.id == overlay.id } } ?? 0
+        statusMessage = "V\(row + 2) 트랙에 '\(asset.displayName)' (\(overlay.layout.shortTitle))를 추가했습니다."
     }
 
     func updateOverlay(id: UUID, _ mutate: (inout VideoOverlayClip) -> Void) {
-        guard let idx = project.overlayClips.firstIndex(where: { $0.id == id }) else { return }
+        guard project.overlayClips.contains(where: { $0.id == id }) else { return }
+        commitProject(EditTimelineEngine.updateOverlay(in: project, id: id, mutate), rebuildComposition: false)
+    }
+
+    func toggleVideoLane(_ lane: TimelineLane<VideoOverlayClip>) {
+        let hide = lane.items.contains { $0.videoHidden != true }
         mutateProject(rebuildComposition: false) { proj in
-            mutate(&proj.overlayClips[idx])
+            for i in proj.overlayClips.indices where proj.overlayClips[i].lane == lane.id {
+                proj.overlayClips[i].videoHidden = hide
+            }
         }
+    }
+
+    func moveVideoLane(_ id: UUID, by delta: Int) {
+        commitProject(EditTimelineEngine.moveVideoLane(in: project, lane: id, by: delta), rebuildComposition: false)
+    }
+
+    func deleteVideoLane(_ id: UUID) {
+        mutateProject(rebuildComposition: false) { $0.overlayClips.removeAll { $0.lane == id } }
+        if selectedOverlay == nil { selectedOverlayID = project.overlayClips.first?.id }
+        statusMessage = "영상 트랙을 삭제했습니다."
     }
 
     func deleteOverlay(id: UUID) {
@@ -341,11 +365,19 @@ extension VideoEditorModel {
         if selectedOverlayID == id {
             selectedOverlayID = project.overlayClips.first?.id
         }
-        statusMessage = "영상 트랙을 삭제했습니다."
+        statusMessage = "영상 클립을 삭제했습니다."
     }
 
-    func refreshOverlayPlayerPool() {
-        let validIDs = Set(project.overlayClips.map(\.id))
+    /// 클립마다 디코더가 필요하므로 클립이 많으면 재생 헤드 근처의 것만 준비합니다.
+    private func overlaysNeedingPlayers(at time: Double) -> [VideoOverlayClip] {
+        let videos = project.overlayClips.filter { !$0.isImage }
+        guard videos.count > 8 else { return videos }
+        return videos.filter { time >= $0.timelineStart - 5 && time < $0.timelineEnd + 1 }
+    }
+
+    func refreshOverlayPlayerPool(at time: Double? = nil) {
+        let needed = overlaysNeedingPlayers(at: time ?? currentTime)
+        let validIDs = Set(needed.map(\.id))
         for (id, player) in overlayPlayers where !validIDs.contains(id) {
             player.pause()
             overlayPlayers.removeValue(forKey: id)
@@ -361,7 +393,7 @@ extension VideoEditorModel {
             )
             : [:]
 
-        for ov in project.overlayClips {
+        for ov in project.overlayClips.filter(\.isImage) + needed {
             if ov.isImage {
                 if overlayImageCache[ov.sourcePath] == nil,
                    let img = NSImage(contentsOf: ov.sourceURL) {
@@ -397,7 +429,9 @@ extension VideoEditorModel {
 
         // 1) V2 오버레이 플레이어 동기화
         if !project.overlayClips.isEmpty {
-
+            if Set(overlaysNeedingPlayers(at: time).map(\.id)) != Set(overlayPlayers.keys) {
+                refreshOverlayPlayerPool(at: time)
+            }
             for ov in project.overlayClips where !ov.isImage {
                 guard let p = overlayPlayers[ov.id] else { continue }
                 p.isMuted = ov.isMuted
@@ -892,14 +926,14 @@ extension VideoEditorModel {
         clipPlacements.firstIndex { time < $0.timelineStart + $0.clip.effectiveDuration / 2 } ?? project.clips.count
     }
 
-    func chooseAudioLayers() {
+    func chooseAudioLayers(lane: UUID? = nil) {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.audio, .movie]
         panel.allowsMultipleSelection = true
-        if panel.runModal() == .OK { addAudioLayers(panel.urls, at: currentTime) }
+        if panel.runModal() == .OK { addAudioLayers(panel.urls, at: currentTime, lane: lane) }
     }
 
-    func addAudioLayers(_ urls: [URL], at time: Double) {
+    func addAudioLayers(_ urls: [URL], at time: Double, lane: UUID? = nil) {
         let projectID = project.id
         Task {
             var tracks: [AudioBGMTrack] = []
@@ -915,20 +949,56 @@ extension VideoEditorModel {
             guard project.id == projectID else { return }
             if tracks.count != urls.count { errorMessage = "일부 파일에 재생 가능한 오디오가 없습니다." }
             guard !tracks.isEmpty else { return }
-            mutateProject(rebuildComposition: !isUsingMPVEngine) { $0.audioTracks += tracks }
-            statusMessage = "오디오 트랙 \(tracks.count)개 추가"
+            var next = project
+            var start = time
+            for var track in tracks {
+                track.timelineStart = start
+                if let sample = next.audioLanes.first(where: { $0.id == lane })?.items.first { track.isMuted = sample.isMuted }
+                next = EditTimelineEngine.addAudio(track, to: lane, in: next)
+                // 한 트랙에 넣는 여러 파일은 차례로 이어 붙입니다.
+                if lane != nil, let placed = next.audioTracks.first(where: { $0.id == track.id }) { start = placed.timelineEnd }
+            }
+            commitProject(next, rebuildComposition: !isUsingMPVEngine)
+            statusMessage = lane == nil ? "오디오 트랙 \(tracks.count)개 추가" : "오디오 클립 \(tracks.count)개 추가"
         }
     }
 
     func editAudio(_ id: UUID, _ change: (inout AudioBGMTrack) -> Void) {
-        guard let index = project.audioTracks.firstIndex(where: { $0.id == id }) else { return }
-        mutateProject(rebuildComposition: !isUsingMPVEngine) { change(&$0.audioTracks[index]) }
+        let next = EditTimelineEngine.updateAudio(in: project, id: id, change)
+        guard next.audioTracks != project.audioTracks else { return }
+        let added = next.audioLanes.count > project.audioLanes.count
+        commitProject(next, rebuildComposition: !isUsingMPVEngine)
+        if added { statusMessage = "다음 클립과 겹쳐 새 트랙으로 옮겼습니다." }
+    }
+
+    func moveAudio(_ id: UUID, to start: Double, by delta: Int) {
+        let next = EditTimelineEngine.moveAudio(in: project, id: id, to: start, by: delta)
+        guard next.audioTracks != project.audioTracks else { return }
+        commitProject(next, rebuildComposition: !isUsingMPVEngine)
+    }
+
+    func moveAudioLane(_ id: UUID, by delta: Int) {
+        commitProject(EditTimelineEngine.moveAudioLane(in: project, lane: id, by: delta), rebuildComposition: false)
+    }
+
+    func editAudioLane(_ id: UUID, _ change: (inout AudioBGMTrack) -> Void) {
+        mutateProject(rebuildComposition: !isUsingMPVEngine) { proj in
+            for i in proj.audioTracks.indices where proj.audioTracks[i].lane == id { change(&proj.audioTracks[i]) }
+        }
+    }
+
+    func deleteAudioLane(_ id: UUID) {
+        let clips = project.audioTracks.filter { $0.lane == id }
+        guard !clips.isEmpty else { return }
+        let next = clips.reduce(project) { EditTimelineEngine.removeAudio(in: $0, trackID: $1.id, restoreOriginal: false) }
+        commitProject(next, rebuildComposition: true)
+        statusMessage = "오디오 트랙을 삭제했습니다."
     }
 
     enum DropLane { case main, overlay, audio }
 
     @discardableResult
-    func acceptFiles(_ urls: [URL], at time: Double, lane: DropLane) -> Bool {
+    func acceptFiles(_ urls: [URL], at time: Double, lane: DropLane, track: UUID? = nil) -> Bool {
         var clips: [URL] = [], audio: [URL] = [], layers: [URL] = []
         let start = min(max(0, time), max(0, duration - 0.1))
         let files = urls.filter(\.isFileURL)
@@ -948,14 +1018,15 @@ extension VideoEditorModel {
             }
         }
         if !clips.isEmpty { addClips(clips, at: time) }
-        if !layers.isEmpty { dropLayers(layers, at: start) }
-        if !audio.isEmpty { addAudioLayers(audio, at: start) }
+        if !layers.isEmpty { dropLayers(layers, at: start, lane: lane == .overlay ? track : nil) }
+        if !audio.isEmpty { addAudioLayers(audio, at: start, lane: lane == .audio ? track : nil) }
         return !files.isEmpty
     }
 
-    private func dropLayers(_ urls: [URL], at time: Double, layout: VideoOverlayLayout = .pipTopRight) {
+    private func dropLayers(_ urls: [URL], at time: Double, layout: VideoOverlayLayout = .pipTopRight, lane: UUID? = nil) {
         let projectID = project.id
         Task {
+            var time = time
             for url in urls where url.isFileURL {
                 let asset = await MediaBinIndexerService.inspectAsset(url: url, preferredRole: .bRoll)
                 guard project.id == projectID else { return }
@@ -968,12 +1039,14 @@ extension VideoEditorModel {
                 let corners: [VideoOverlayLayout] = [.pipTopRight, .pipTopLeft, .pipBottomRight, .pipBottomLeft]
                 let position = layout == .pipTopRight ? corners.first { !occupied.contains($0) } ?? layout : layout
                 if let source = project.mediaBin.first(where: { $0.sourcePath == asset.sourcePath }) {
-                    addBinAssetToV2Overlay(source, layout: position, at: time)
+                    addBinAssetToV2Overlay(source, layout: position, at: time, lane: lane)
                 } else {
                     project.mediaBin.append(asset)
                     loadThumbnailForBinAsset(asset)
-                    addBinAssetToV2Overlay(asset, layout: position, at: time)
+                    addBinAssetToV2Overlay(asset, layout: position, at: time, lane: lane)
                 }
+                // 한 트랙에 넣는 여러 파일은 차례로 이어 붙입니다.
+                if lane != nil, let placed = selectedOverlay { time = placed.timelineEnd }
             }
         }
     }
@@ -983,20 +1056,10 @@ extension VideoEditorModel {
         return min(max(0, duration - 0.1), snapTimelineTime(seconds))
     }
 
-    func reorderLayer(_ id: UUID, by delta: Int) {
-        guard let layer = project.overlayClips.first(where: { $0.id == id }) else { return }
-        moveLayer(id, to: layer.timelineStart, by: delta)
-    }
-
     func moveLayer(_ id: UUID, to start: Double, by delta: Int) {
-        var layers = project.videoLayers
-        guard let from = layers.firstIndex(where: { $0.id == id }) else { return }
-        let to = min(layers.count - 1, max(0, from + delta))
-        guard from != to || layers[from].timelineStart != start else { return }
-        layers[from].timelineStart = start
-        layers.insert(layers.remove(at: from), at: to)
-        for i in layers.indices { layers[i].layerOrder = i }
-        mutateProject { $0.overlayClips = layers }
+        let next = EditTimelineEngine.moveOverlay(in: project, id: id, to: start, by: delta)
+        guard next.overlayClips != project.overlayClips else { return }
+        commitProject(next, rebuildComposition: false)
     }
 
     // libmpv plays V1 directly, bypassing the AVComposition audio mix.

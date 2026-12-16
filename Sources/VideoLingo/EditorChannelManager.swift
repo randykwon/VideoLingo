@@ -27,8 +27,8 @@ struct EditorChannelManager: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        let layers = editor.project.videoLayers
-        let audio = editor.project.audioTracks
+        let layers = editor.project.videoLanes
+        let audio = editor.project.audioLanes
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("채널 관리").font(.title2.bold())
@@ -37,7 +37,7 @@ struct EditorChannelManager: View {
                 Button("오디오 추가…", systemImage: "waveform.badge.plus") { editor.chooseAudioLayers() }
                 Button("완료") { dismiss() }.keyboardShortcut(.cancelAction)
             }
-            Text("여러 파일을 선택하거나 각 영역에 끌어 놓으면 재생 헤드 위치에 파일별 채널이 생깁니다. V1 · A1은 기본 영상과 음성입니다.")
+            Text("여러 파일을 선택하거나 각 영역에 끌어 놓으면 재생 헤드 위치에 파일별 트랙이 생깁니다. 한 트랙에 이어 넣으려면 트랙의 클립 추가를 누르세요. V1 · A1은 기본 영상과 음성입니다.")
                 .font(.callout).foregroundStyle(.secondary)
             HStack {
                 Text("재생 헤드")
@@ -53,7 +53,13 @@ struct EditorChannelManager: View {
                         VStack(spacing: 10) {
                             if layers.isEmpty { empty("영상 또는 이미지 파일을 여기에 놓으세요.") }
                             ForEach(Array(layers.enumerated().reversed()), id: \.element.id) { index, layer in
-                                videoRow(layer, index: index, count: layers.count)
+                                laneHeader("V\(index + 2)", color: .teal, count: layer.items.count,
+                                           add: { editor.addOverlayClipWithPanel(lane: layer.id) },
+                                           order: orderButtons(index: layers.count - 1 - index, count: layers.count) {
+                                               editor.moveVideoLane(layer.id, by: -$0)
+                                           }) { VideoLaneActions(editor: editor, lane: layer) }
+                                ForEach(layer.items) { videoRow($0) }
+                                Divider()
                             }
                         }.padding(6).frame(maxWidth: .infinity).contentShape(Rectangle())
                     }.dropDestination(for: URL.self) { urls, _ in
@@ -63,7 +69,13 @@ struct EditorChannelManager: View {
                         VStack(spacing: 10) {
                             if audio.isEmpty { empty("오디오 파일이나 음성을 가져올 영상을 여기에 놓으세요.") }
                             ForEach(Array(audio.enumerated()), id: \.element.id) { index, track in
-                                audioRow(track, index: index, count: audio.count)
+                                laneHeader("A\(index + 2)", color: .purple, count: track.items.count,
+                                           add: { editor.chooseAudioLayers(lane: track.id) },
+                                           order: orderButtons(index: index, count: audio.count) {
+                                               editor.moveAudioLane(track.id, by: $0)
+                                           }) { AudioLaneActions(editor: editor, lane: track) }
+                                ForEach(track.items) { audioRow($0, lane: track.id) }
+                                Divider()
                             }
                         }.padding(6).frame(maxWidth: .infinity).contentShape(Rectangle())
                     }.dropDestination(for: URL.self) { urls, _ in
@@ -76,7 +88,7 @@ struct EditorChannelManager: View {
                 Text("솔로는 추가 오디오끼리 적용되며 내보내기에도 반영됩니다.")
                     .foregroundStyle(.secondary).font(.caption)
                 Spacer()
-                if audio.contains(where: { $0.isSolo == true }) {
+                if editor.project.audioTracks.contains(where: { $0.isSolo == true }) {
                     Button("솔로 모두 해제") {
                         editor.mutateProject(rebuildComposition: !editor.isUsingMPVEngine) { project in
                             for i in project.audioTracks.indices { project.audioTracks[i].isSolo = nil }
@@ -92,10 +104,21 @@ struct EditorChannelManager: View {
         Text(title).foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 72)
     }
 
-    private func videoRow(_ layer: VideoOverlayClip, index: Int, count: Int) -> some View {
+    private func laneHeader(_ name: String, color: Color, count: Int, add: @escaping () -> Void, order: some View,
+                            @ViewBuilder actions: () -> some View) -> some View {
+        HStack {
+            Text(name).bold().foregroundStyle(color).frame(width: 30)
+            Text("클립 \(count)개").foregroundStyle(.secondary)
+            Spacer()
+            Button("클립 추가…", systemImage: "plus", action: add)
+            order
+            Menu(content: actions) { Image(systemName: "ellipsis.circle") }.fixedSize()
+        }
+    }
+
+    private func videoRow(_ layer: VideoOverlayClip) -> some View {
         VStack(spacing: 6) {
             HStack {
-                Text("V\(index + 2)").bold().foregroundStyle(.teal).frame(width: 30)
                 Text(layer.displayName).lineLimit(1).truncationMode(.middle).help(layer.sourcePath)
                 Spacer()
                 Picker("배치", selection: Binding(get: { layer.layout }, set: { layout in
@@ -103,11 +126,10 @@ struct EditorChannelManager: View {
                 })) {
                     ForEach(VideoOverlayLayout.allCases) { Text($0.shortTitle).tag($0) }
                 }.frame(width: 180)
-                orderButtons(index: count - 1 - index, count: count) { editor.reorderLayer(layer.id, by: -$0) }
                 Menu {
                     VideoChannelCuts(editor: editor, layer: layer)
                     if !layer.isImage { ClipAudioAction(editor: editor, clipID: layer.id, detachedID: layer.detachedAudioID) }
-                    Button("영상 채널 삭제", role: .destructive) { editor.deleteOverlay(id: layer.id) }
+                    Button("클립 삭제", role: .destructive) { editor.deleteOverlay(id: layer.id) }
                 } label: { Image(systemName: "ellipsis.circle") }.fixedSize()
             }
             HStack {
@@ -125,38 +147,28 @@ struct EditorChannelManager: View {
                     }, change: { value in editor.updateOverlay(id: layer.id) { $0.volume = value } })
                 } else if layer.detachedAudioID != nil { Text("음성 분리됨").foregroundStyle(.secondary) }
             }
-            Divider()
-        }
+        }.padding(.leading, 38)
     }
 
-    private func audioRow(_ track: AudioBGMTrack, index: Int, count: Int) -> some View {
+    private func audioRow(_ track: AudioBGMTrack, lane: UUID) -> some View {
         VStack(spacing: 6) {
             HStack {
-                Text("A\(index + 2)").bold().foregroundStyle(.purple).frame(width: 30)
                 Text(track.displayName).lineLimit(1).truncationMode(.middle).help(track.sourcePath)
                 Spacer()
                 Text(String(format: "%.2f초", track.effectiveDuration)).foregroundStyle(.secondary)
-                orderButtons(index: index, count: count) { delta in
-                    editor.mutateProject { project in
-                        guard let from = project.audioTracks.firstIndex(where: { $0.id == track.id }),
-                              project.audioTracks.indices.contains(from + delta) else { return }
-                        project.audioTracks.swapAt(from, from + delta)
-                    }
-                }
                 Menu { AudioTrackActions(editor: editor, track: track) } label: { Image(systemName: "ellipsis.circle") }.fixedSize()
             }
             HStack {
                 startField(track.timelineStart) { value in editor.editAudio(track.id) { $0.timelineStart = value } }
                 Toggle("솔로", isOn: Binding(get: { track.isSolo == true }, set: { value in
-                    editor.editAudio(track.id) { $0.isSolo = value }
+                    editor.editAudioLane(lane) { $0.isSolo = value }
                 })).toggleStyle(.button)
                 Spacer()
                 ChannelLevel(volume: track.volume, muted: track.isMuted, toggle: {
                     editor.editAudio(track.id) { $0.isMuted.toggle() }
                 }, change: { value in editor.editAudio(track.id) { $0.volume = value } })
             }
-            Divider()
-        }
+        }.padding(.leading, 38)
     }
 
     private func startField(_ time: Double, change: @escaping (Double) -> Void) -> some View {

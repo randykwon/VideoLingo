@@ -533,15 +533,16 @@ struct EditorOverlayTimelineLane: View {
     let contentWidth: CGFloat
     let onSelectOverlay: (UUID) -> Void
 
-    let ov: VideoOverlayClip
-    @GestureState private var translation = CGSize.zero
+    let lane: TimelineLane<VideoOverlayClip>
+    @GestureState private var dragging: (id: UUID, offset: CGSize)?
 
     var body: some View {
         ZStack(alignment: .leading) {
             Color(nsColor: .underPageBackgroundColor).opacity(0.55)
-            Group {
+            ForEach(lane.items) { ov in
+                let translation = dragging?.id == ov.id ? dragging?.offset ?? .zero : .zero
                 let x = CGFloat(ov.timelineStart * pixelsPerSecond)
-                let w = max(28, CGFloat(ov.duration * pixelsPerSecond))
+                let w = max(lane.items.count > 1 ? 6 : 28, CGFloat(ov.duration * pixelsPerSecond))
                 let isSelected = editor.selectedOverlayID == ov.id
 
                 HStack(spacing: 4) {
@@ -554,6 +555,7 @@ struct EditorOverlayTimelineLane: View {
                 }
                 .padding(.horizontal, 6)
                 .frame(width: w, height: 28, alignment: .leading)
+                .clipped()
                 .background(
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
                         .fill(isSelected ? Color.teal.opacity(0.55) : Color.teal.opacity(0.28))
@@ -564,7 +566,9 @@ struct EditorOverlayTimelineLane: View {
                 )
                 .foregroundStyle(.primary)
                 .opacity(ov.videoHidden == true ? 0.45 : 1)
+                .contentShape(Rectangle())
                 .offset(x: max(0, x + translation.width), y: translation.height)
+                .zIndex(dragging?.id == ov.id ? 1 : 0)
                 .onTapGesture {
                     editor.selectedOverlayID = ov.id
                     onSelectOverlay(ov.id)
@@ -572,12 +576,10 @@ struct EditorOverlayTimelineLane: View {
                 .contextMenu {
                     if !ov.isImage { ClipAudioAction(editor: editor, clipID: ov.id, detachedID: ov.detachedAudioID) }
                     VideoChannelCuts(editor: editor, layer: ov)
-                    Button("앞으로") { editor.reorderLayer(ov.id, by: 1) }
-                    Button("뒤로") { editor.reorderLayer(ov.id, by: -1) }
-                    Button("트랙 삭제", role: .destructive) { editor.deleteOverlay(id: ov.id) }
+                    Button("클립 삭제", role: .destructive) { editor.deleteOverlay(id: ov.id) }
                 }
                 .gesture(DragGesture(minimumDistance: 3)
-                    .updating($translation) { value, state, _ in state = value.translation }
+                    .updating($dragging) { value, state, _ in state = (ov.id, value.translation) }
                     .onEnded { value in
                         let start = abs(value.translation.width) < 3 ? ov.timelineStart : editor.layerStart(ov.timelineStart + value.translation.width / pixelsPerSecond)
                         let delta = -Int((value.translation.height / 35).rounded())
@@ -587,6 +589,22 @@ struct EditorOverlayTimelineLane: View {
             }
         }
         .frame(width: contentWidth, height: 34, alignment: .leading)
+        .zIndex(dragging == nil ? 0 : 1)
+    }
+}
+
+/// 영상 트랙 전체에 적용하는 메뉴입니다.
+struct VideoLaneActions: View {
+    let editor: VideoEditorModel
+    let lane: TimelineLane<VideoOverlayClip>
+
+    var body: some View {
+        let lanes = editor.project.videoLanes
+        Button("이 트랙에 클립 추가…", systemImage: "plus") { editor.addOverlayClipWithPanel(lane: lane.id) }
+        Button("트랙 앞으로") { editor.moveVideoLane(lane.id, by: 1) }.disabled(lanes.last?.id == lane.id)
+        Button("트랙 뒤로") { editor.moveVideoLane(lane.id, by: -1) }.disabled(lanes.first?.id == lane.id)
+        Divider()
+        Button("트랙 삭제", role: .destructive) { editor.deleteVideoLane(lane.id) }
     }
 }
 
@@ -623,7 +641,7 @@ struct EditorOverlayInspectorSection: View {
                         }
                         .labelStyle(.iconOnly)
                         .buttonStyle(.borderless)
-                        .help("선택한 영상 트랙 삭제")
+                        .help("선택한 영상 클립 삭제")
                     }
 
                     // 레이아웃 프리셋 2열 그리드
