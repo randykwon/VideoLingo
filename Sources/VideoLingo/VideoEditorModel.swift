@@ -146,7 +146,7 @@ final class VideoEditorModel {
     // AI 자동 편집 상태 (Phase 1 · 2 · 3 · 4)
     var aiEditPreference: AIEditLLMPreference {
         get { EditingLLMSettings.shared.preference }
-        set { EditingLLMSettings.shared.preference = newValue }
+        set { EditingLLMSettings.shared.update(newValue) }
     }
     var aiSilenceThresholdDB: Double = -35
     var aiMinSilenceDuration: TimeInterval = 0.7

@@ -85,15 +85,15 @@ final class EditingLLMSettings {
     private init() {}
 
     private(set) var saveError: String?
-    var preference = AIEditLLMPreference.load() {
-        didSet {
-            do {
-                try preference.save(previous: oldValue)
-                saveError = nil
-            } catch {
-                preference = oldValue
-                saveError = "편집용 LLM 설정을 저장하지 못했습니다. " + error.localizedDescription
-            }
+    private(set) var preference = AIEditLLMPreference.load()
+
+    func update(_ next: AIEditLLMPreference) {
+        do {
+            try next.save(previous: preference)
+            preference = next
+            saveError = nil
+        } catch {
+            saveError = "편집용 LLM 설정을 저장하지 못했습니다. " + error.localizedDescription
         }
     }
 }
