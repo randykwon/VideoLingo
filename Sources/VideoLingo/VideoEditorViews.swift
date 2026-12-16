@@ -358,6 +358,8 @@ struct EditorSidebarView: View {
                     .padding(.vertical, 2)
                     .tag(placement.clip.id)
                     .contextMenu {
+                        ClipAudioAction(editor: editor, clipID: placement.clip.id, detachedID: placement.clip.detachedAudioID)
+                        Divider()
                         Button("위로 이동", systemImage: "arrow.up") {
                             editor.moveClip(id: placement.clip.id, by: -1)
                         }
@@ -621,6 +623,10 @@ struct VideoEditorWorkspaceView: View {
 
             Spacer(minLength: 8)
 
+            if editor.detachingClipID != nil {
+                ProgressView().controlSize(.small)
+                Button("분리 취소") { editor.cancelAudioSeparation() }.controlSize(.small)
+            }
             if !editor.statusMessage.isEmpty && !editor.isExporting {
                 Text(editor.statusMessage)
                     .font(.caption)
@@ -1375,60 +1381,67 @@ private struct EditorInspectorPane: View {
                         }
                         .controlSize(.small)
 
-                        Toggle("음소거", isOn: Binding(
-                            get: { clip.isMuted },
-                            set: { muted in editor.updateClip(id: clip.id) { $0.isMuted = muted } }
-                        ))
-                        .controlSize(.small)
-
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack {
-                                Text("음량")
-                                Spacer()
-                                Text("\(Int((clip.volume * 100).rounded()))%")
-                                    .monospacedDigit().foregroundStyle(.secondary)
-                            }
-                            .font(.caption)
-                            Slider(
-                                value: Binding(
-                                    get: { clip.volume },
-                                    set: { vol in editor.updateClip(id: clip.id) { $0.volume = vol } }
-                                ),
-                                in: 0...1.5,
-                                step: 0.05
-                            )
+                        ClipAudioAction(editor: editor, clipID: clip.id, detachedID: clip.detachedAudioID)
                             .controlSize(.small)
-                            .disabled(clip.isMuted)
-                        }
+                        if clip.detachedAudioID != nil {
+                            Text("분리된 음성은 오디오 트랙의 … 메뉴에서 편집하세요.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        } else {
+                            Toggle("음소거", isOn: Binding(
+                                get: { clip.isMuted },
+                                set: { muted in editor.updateClip(id: clip.id) { $0.isMuted = muted } }
+                            ))
+                            .controlSize(.small)
 
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack {
-                                Text("페이드 인 / 아웃")
-                                Spacer()
-                                Text(String(format: "%.1fs / %.1fs", clip.fadeInDuration, clip.fadeOutDuration))
-                                    .monospacedDigit().foregroundStyle(.secondary)
-                            }
-                            .font(.caption)
-                            HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text("음량")
+                                    Spacer()
+                                    Text("\(Int((clip.volume * 100).rounded()))%")
+                                        .monospacedDigit().foregroundStyle(.secondary)
+                                }
+                                .font(.caption)
                                 Slider(
                                     value: Binding(
-                                        get: { clip.fadeInDuration },
-                                        set: { v in editor.updateClip(id: clip.id) { $0.fadeInDuration = v } }
+                                        get: { clip.volume },
+                                        set: { vol in editor.updateClip(id: clip.id) { $0.volume = vol } }
                                     ),
-                                    in: 0...3.0,
-                                    step: 0.2
+                                    in: 0...1.5,
+                                    step: 0.05
                                 )
-                                Slider(
-                                    value: Binding(
-                                        get: { clip.fadeOutDuration },
-                                        set: { v in editor.updateClip(id: clip.id) { $0.fadeOutDuration = v } }
-                                    ),
-                                    in: 0...3.0,
-                                    step: 0.2
-                                )
+                                .controlSize(.small)
+                                .disabled(clip.isMuted)
                             }
-                            .controlSize(.mini)
-                            .disabled(clip.isMuted)
+
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text("페이드 인 / 아웃")
+                                    Spacer()
+                                    Text(String(format: "%.1fs / %.1fs", clip.fadeInDuration, clip.fadeOutDuration))
+                                        .monospacedDigit().foregroundStyle(.secondary)
+                                }
+                                .font(.caption)
+                                HStack(spacing: 8) {
+                                    Slider(
+                                        value: Binding(
+                                            get: { clip.fadeInDuration },
+                                            set: { v in editor.updateClip(id: clip.id) { $0.fadeInDuration = v } }
+                                        ),
+                                        in: 0...3.0,
+                                        step: 0.2
+                                    )
+                                    Slider(
+                                        value: Binding(
+                                            get: { clip.fadeOutDuration },
+                                            set: { v in editor.updateClip(id: clip.id) { $0.fadeOutDuration = v } }
+                                        ),
+                                        in: 0...3.0,
+                                        step: 0.2
+                                    )
+                                }
+                                .controlSize(.mini)
+                                .disabled(clip.isMuted)
+                            }
                         }
                     }
                     .padding(.vertical, 4)
@@ -2562,7 +2575,7 @@ private struct EditorTimelineView: View {
                     }
 
                     // 기능 #2: 실시간 오디오 파형(Waveform) + 감지된 무음 구간 음영 표시
-                    if !waveform.isEmpty {
+                    if placement.clip.detachedAudioID == nil && !waveform.isEmpty {
                         EditorClipWaveformOverlay(peaks: waveform)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
@@ -2577,6 +2590,9 @@ private struct EditorTimelineView: View {
                     }
 
                     HStack(spacing: 4) {
+                        if placement.clip.isMuted {
+                            Image(systemName: "speaker.slash.fill").font(.caption2).foregroundStyle(.white)
+                        }
                         if placement.clip.transitionIn.isActive {
                             Label(placement.clip.transitionIn.type.shortTitle, systemImage: placement.clip.transitionIn.type.symbol)
                                 .font(.system(size: 9, weight: .bold))
@@ -2627,6 +2643,7 @@ private struct EditorTimelineView: View {
                     editor.selectedClipID = placement.clip.id
                     onSelectClip()
                 }
+                .contextMenu { ClipAudioAction(editor: editor, clipID: placement.clip.id, detachedID: placement.clip.detachedAudioID) }
                 .onChange(of: placement.clip, initial: true) { _, _ in
                     editor.ensureThumbnails(for: placement.clip, desiredCount: thumbCount)
                     editor.ensureWaveform(for: placement.clip, desiredBuckets: waveBuckets)
@@ -2724,10 +2741,10 @@ private struct EditorTimelineView: View {
         ZStack(alignment: .leading) {
             Color(nsColor: .underPageBackgroundColor).opacity(0.18)
             if let bgm = additional ?? editor.project.bgmTrack {
-                let span = bgm.isLooping ? max(0, editor.duration - bgm.timelineStart) : min(bgm.sourceDuration, max(0, editor.duration - bgm.timelineStart))
+                let span = bgm.isLooping ? max(0, editor.duration - bgm.timelineStart) : min(bgm.effectiveDuration, max(0, editor.duration - bgm.timelineStart))
                 let w = max(36, CGFloat(span) * pps)
                 HStack(spacing: 6) {
-                    Image(systemName: bgm.isMuted ? "speaker.slash.fill" : "music.note")
+                    Image(systemName: bgm.isMuted ? "speaker.slash.fill" : (bgm.segment?.detachedID != nil ? "waveform" : "music.note"))
                         .font(.caption2)
                     Text(bgm.displayName)
                         .font(.caption2)
@@ -2757,6 +2774,11 @@ private struct EditorTimelineView: View {
                 )
                 .modifier(AudioTrackDrag(editor: editor, track: bgm, pps: pps, additional: additional != nil))
                 .onTapGesture { if additional == nil { onSelectBGM() } }
+                .contextMenu {
+                    if let additional { AudioTrackActions(editor: editor, track: additional) }
+                    else { Button("BGM 설정") { onSelectBGM() } }
+                }
+                .help(additional == nil ? "BGM 설정" : "드래그로 이동 · 우클릭으로 자르기, 음량 조절 및 음성 저장")
             } else {
                 Button("+ BGM 오디오 추가…") {
                     editor.chooseBGMTrackWithPanel()
@@ -4470,19 +4492,7 @@ private struct AudioTrackHeader: View {
             }
             .labelStyle(.iconOnly)
             Menu {
-                Section("음량") {
-                    ForEach([10, 25, 50, 75, 100], id: \.self) { level in
-                        Button("\(level)%") { editor.editAudio(track.id) { $0.volume = Double(level) / 100 } }
-                    }
-                }
-                Button(track.isLooping ? "반복 끄기" : "끝까지 반복") {
-                    editor.editAudio(track.id) { $0.isLooping.toggle() }
-                }
-                Button("트랙 삭제", role: .destructive) {
-                    editor.mutateProject(rebuildComposition: !editor.isUsingMPVEngine) {
-                        $0.audioTracks.removeAll { $0.id == track.id }
-                    }
-                }
+                AudioTrackActions(editor: editor, track: track)
             } label: { Image(systemName: "ellipsis.circle") }
             .menuIndicator(.hidden)
             .fixedSize()
@@ -4556,5 +4566,56 @@ private struct EditorModelCatalog: View {
         .controlSize(.small)
         .onChange(of: preference.customAPIKey) { request?.cancel(); ids = []; message = "" }
         .onDisappear { request?.cancel() }
+    }
+}
+
+struct ClipAudioAction: View {
+    let editor: VideoEditorModel
+    let clipID: UUID
+    let detachedID: UUID?
+
+    var body: some View {
+        if let detachedID, let track = editor.project.audioTracks.first(where: { $0.segment?.detachedID == detachedID }) {
+            Button("원본 음성 복원", systemImage: "link") {
+                editor.removeAudio(track.id, restoreOriginal: true)
+            }
+            .help("이 클립에서 분리·분할한 음성을 모두 제거하고 원본 음성을 복원합니다. ⌘Z로 되돌릴 수 있습니다.")
+        } else {
+            Button("음성 분리", systemImage: "waveform") { editor.detachAudio(from: clipID) }
+                .disabled(editor.detachingClipID != nil)
+                .help("영상은 음소거하고 같은 위치에 별도 음성 트랙을 만듭니다.")
+        }
+    }
+}
+
+private struct AudioTrackActions: View {
+    let editor: VideoEditorModel
+    let track: AudioBGMTrack
+
+    var body: some View {
+        Section(track.isLooping ? "반복을 끄면 자를 수 있습니다" : "재생 헤드에서") {
+            Button("음성 분할", systemImage: "scissors") { editor.cutAudio(track.id, action: .split) }
+            Button("앞부분 자르기") { editor.cutAudio(track.id, action: .trimStart) }
+            Button("뒷부분 자르기") { editor.cutAudio(track.id, action: .trimEnd) }
+        }
+        .disabled(!track.canCut(at: editor.currentTime))
+        Section("음량") {
+            ForEach([10, 25, 50, 75, 100], id: \.self) { level in
+                Button("\(level)%") { editor.editAudio(track.id) { $0.volume = Double(level) / 100 } }
+            }
+        }
+        Button(track.isLooping ? "반복 끄기" : "끝까지 반복") {
+            editor.editAudio(track.id) { $0.isLooping.toggle() }
+        }
+        Divider()
+        Button("음성만 저장…", systemImage: "square.and.arrow.up") { editor.saveAudio(track) }
+            .disabled(editor.isExporting || track.volume <= 0)
+            .help("음소거와 반복을 제외하고 편집한 구간을 M4A로 저장합니다.")
+        if let group = track.segment?.detachedID,
+           editor.project.clips.contains(where: { $0.detachedAudioID == group }) ||
+           editor.project.overlayClips.contains(where: { $0.detachedAudioID == group }) {
+            ClipAudioAction(editor: editor, clipID: track.id, detachedID: group)
+        }
+        Button("트랙 삭제", role: .destructive) { editor.removeAudio(track.id) }
     }
 }

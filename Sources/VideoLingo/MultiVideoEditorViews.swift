@@ -569,6 +569,7 @@ struct EditorOverlayTimelineLane: View {
                     onSelectOverlay(ov.id)
                 }
                 .contextMenu {
+                    if !ov.isImage { ClipAudioAction(editor: editor, clipID: ov.id, detachedID: ov.detachedAudioID) }
                     Button("앞으로") { editor.reorderLayer(ov.id, by: 1) }
                     Button("뒤로") { editor.reorderLayer(ov.id, by: -1) }
                     Button("트랙 삭제", role: .destructive) { editor.deleteOverlay(id: ov.id) }
@@ -733,6 +734,7 @@ struct EditorOverlayInspectorSection: View {
                     }
 
                     if !ov.isImage {
+                        ClipAudioAction(editor: editor, clipID: ov.id, detachedID: ov.detachedAudioID).controlSize(.small)
                         Toggle("오버레이 오디오 음소거 (메인 음성 유지)", isOn: Binding(
                             get: { ov.isMuted },
                             set: { m in editor.updateOverlay(id: ov.id) {
@@ -740,6 +742,7 @@ struct EditorOverlayInspectorSection: View {
                                 if !m && $0.volume == 0 { $0.volume = 1 }
                             } }
                         ))
+                        .disabled(ov.detachedAudioID != nil)
                         .controlSize(.mini)
                         .font(.caption2)
                     }
