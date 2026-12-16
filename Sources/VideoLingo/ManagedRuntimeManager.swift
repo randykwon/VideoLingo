@@ -140,7 +140,7 @@ final class ManagedRuntimeManager {
     }
 
     @discardableResult
-    func importCustomModel(from sourceURL: URL, role: ManagedRuntimeRole) throws -> ManagedRuntimeModel {
+    func importCustomModel(from sourceURL: URL, role: ManagedRuntimeRole) async throws -> ManagedRuntimeModel {
         let role = role.catalogRole
         let ext = sourceURL.pathExtension.lowercased()
         let required = role.customFileExtension
@@ -159,7 +159,9 @@ final class ManagedRuntimeManager {
             .replacingOccurrences(of: "[^A-Za-z0-9._-]", with: "_", options: .regularExpression)
         let uniqueFilename = "\(sanitizedBase.isEmpty ? "model" : sanitizedBase)-\(UUID().uuidString.prefix(6)).\(required)"
         let destination = customFolder.appendingPathComponent(uniqueFilename)
-        try FileManager.default.copyItem(at: sourceURL, to: destination)
+        try await Task.detached(priority: .userInitiated) {
+            try FileManager.default.copyItem(at: sourceURL, to: destination)
+        }.value
 
         let entry = CustomManagedRuntimeModel(
             id: "custom-\(role.rawValue)-\(UUID().uuidString.prefix(8).lowercased())",

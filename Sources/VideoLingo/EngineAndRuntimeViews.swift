@@ -436,6 +436,7 @@ struct ManagedRuntimeModelsSheet: View {
     @State private var manager = ManagedRuntimeManager.shared
     @State private var removing: ManagedRuntimeModel?
     @State private var working: Set<ManagedRuntimeRole> = []
+    @State private var importing = false
     @State private var selectedTab: String
     @State private var roleFilter = "all"
 
@@ -444,7 +445,7 @@ struct ManagedRuntimeModelsSheet: View {
     }
 
     private var editingBusy: Bool {
-        model.editor.isRunningAIEdit || model.editor.isRunningMultiClipAssembly || working.contains(.editing)
+        importing || model.editor.isRunningAIEdit || model.editor.isRunningMultiClipAssembly || working.contains(.editing)
     }
 
     var body: some View {
@@ -472,6 +473,9 @@ struct ManagedRuntimeModelsSheet: View {
             }
             .pickerStyle(.segmented)
 
+            if importing {
+                ProgressView("모델 파일을 복사하는 중…").controlSize(.small)
+            }
             if let error = manager.lastError {
                 HStack(spacing: 8) {
                     Label(error, systemImage: "exclamationmark.triangle.fill")
@@ -500,9 +504,11 @@ struct ManagedRuntimeModelsSheet: View {
                         .monospacedDigit()
                     Button("로컬 STT (.bin)", systemImage: "plus") { importCustomModel(role: .stt) }
                         .controlSize(.small)
+                        .disabled(importing)
                         .help("직접 내려받은 Whisper GGML .bin 모델 파일 추가")
                     Button("로컬 번역 (.gguf)", systemImage: "plus") { importCustomModel(role: .translation) }
                         .controlSize(.small)
+                        .disabled(importing)
                         .help("직접 내려받은 llama.cpp .gguf 번역 모델 파일 추가")
                 }
             }
@@ -530,7 +536,10 @@ struct ManagedRuntimeModelsSheet: View {
                     } else if selectedTab == "editing" {
                         editingControls
                         serverCard(.editing)
-                        ForEach(manager.models(for: .editing)) { item in
+                        let catalog = manager.models(for: .editing)
+                        let installed = catalog.filter { manager.installed.contains($0.id) }
+                        let available = catalog.filter { !manager.installed.contains($0.id) }
+                        ForEach(installed + available) { item in
                             modelRow(item, for: .editing)
                         }
                     } else {
@@ -697,6 +706,7 @@ struct ManagedRuntimeModelsSheet: View {
                 Button("중지") { Task { await manager.stop(role) } }
                     .disabled(status.pid == nil || status.phase == .stopping)
             }
+            .disabled(role == .editing && (editingBusy || manager.selected(.editing) == nil))
             Text("모델: \(manager.selected(role)?.name ?? "미선택") · \(role.baseURL.absoluteString)")
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -728,7 +738,6 @@ struct ManagedRuntimeModelsSheet: View {
             }
             .font(.caption)
         }
-        .disabled(role == .editing && editingBusy)
         .padding(14)
         .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 10))
     }
@@ -743,12 +752,15 @@ struct ManagedRuntimeModelsSheet: View {
             panel.allowedContentTypes = [type]
         }
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            let added = try manager.importCustomModel(from: url, role: role)
-            manager.lastError = nil
-            apply(added, for: role)
-        } catch {
-            manager.lastError = error.localizedDescription
+        importing = true
+        Task {
+            defer { importing = false }
+            do {
+                let added = try await manager.importCustomModel(from: url, role: role)
+                apply(added, for: role)
+            } catch {
+                manager.lastError = error.localizedDescription
+            }
         }
     }
 

@@ -1140,12 +1140,16 @@ struct UnifiedModelManagerSheet: View {
             panel.allowedContentTypes = [type]
         }
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            let added = try runtime.importCustomModel(from: url, role: role)
-            runtime.lastError = nil
-            applyManagedModel(added)
-        } catch {
-            runtime.lastError = error.localizedDescription
+        busyServerRoles.insert(role)
+        Task {
+            do {
+                let added = try await runtime.importCustomModel(from: url, role: role)
+                runtime.lastError = nil
+                applyManagedModel(added)
+            } catch {
+                busyServerRoles.remove(role)
+                runtime.lastError = error.localizedDescription
+            }
         }
     }
 

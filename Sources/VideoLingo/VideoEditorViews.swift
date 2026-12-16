@@ -3953,6 +3953,7 @@ private struct AIEditLLMSettingsPopover: View {
     @State private var runtime = ManagedRuntimeManager.shared
     @State private var isShowingManagedModels = false
     @State private var isTogglingServer = false
+    @State private var startError: String?
 
     var body: some View {
         @Bindable var editor = model.editor
@@ -3960,8 +3961,15 @@ private struct AIEditLLMSettingsPopover: View {
         let serverStatus = runtime.servers[.editing] ?? ManagedRuntimeServerStatus()
 
         VStack(alignment: .leading, spacing: 12) {
-            Text("AI 편집 LLM 설정")
-                .font(.headline)
+            HStack {
+                Text("AI 편집 LLM 설정").font(.headline)
+                Spacer()
+                Button("자체 모델 · 서버 관리…", systemImage: "cpu") {
+                    isShowingManagedModels = true
+                }
+                .controlSize(.small)
+                .help("편집용 LLM 탭에서 모델과 컨텍스트를 관리합니다.")
+            }
 
             Picker("연결 방식", selection: $editor.aiEditPreference.mode) {
                 ForEach(AIEditLLMMode.allCases) { mode in
@@ -3986,15 +3994,13 @@ private struct AIEditLLMSettingsPopover: View {
                     }
 
                     if installedModels.isEmpty {
-                        Text("설치된 GGUF 모델이 없습니다. 아래 '자체 모델 · 서버 관리…'에서 모델을 다운로드하면 인터넷 없이 로컬 Metal GPU로 AI 편집을 실행할 수 있습니다.")
+                        Text("설치된 GGUF 모델이 없습니다. '자체 모델 · 서버 관리…'에서 모델을 다운로드하면 인터넷 없이 로컬 Metal GPU로 AI 편집을 실행할 수 있습니다.")
                             .font(.caption)
                             .foregroundStyle(.orange)
                             .fixedSize(horizontal: false, vertical: true)
                     } else {
                         Picker("사용 모델", selection: Binding(
-                            get: {
-                                return runtime.selected(.editing)?.id ?? installedModels[0].id
-                            },
+                            get: { runtime.selected(.editing)?.id ?? installedModels[0].id },
                             set: { newID in
                                 if let chosen = installedModels.first(where: { $0.id == newID }) {
                                     Task { await runtime.select(chosen, for: .editing) }
@@ -4006,33 +4012,32 @@ private struct AIEditLLMSettingsPopover: View {
                             }
                         }
                         .controlSize(.small)
+                        .disabled(isTogglingServer || editor.isRunningAIEdit || editor.isRunningMultiClipAssembly)
                     }
 
                     HStack(spacing: 6) {
                         Button(serverStatus.phase == .ready ? "서버 중지" : "서버 미리 시작") {
+                            startError = nil
                             isTogglingServer = true
                             Task {
                                 if serverStatus.phase == .ready {
                                     await runtime.stop(.editing)
                                 } else {
                                     do { try await runtime.ensureReady(.editing) }
-                                    catch { runtime.lastError = error.localizedDescription }
+                                    catch { startError = error.localizedDescription }
                                 }
                                 isTogglingServer = false
                             }
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
-                        .disabled(installedModels.isEmpty || isTogglingServer)
-
-                        Button("자체 모델 · 서버 관리…", systemImage: "cpu") {
-                            isShowingManagedModels = true
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        .disabled(installedModels.isEmpty || isTogglingServer || editor.isRunningAIEdit || editor.isRunningMultiClipAssembly)
+                        Text("컨텍스트 \(runtime.editingContext.formatted()) 토큰")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
 
-                    if let err = serverStatus.error, !err.isEmpty {
+                    if let err = serverStatus.error ?? startError, !err.isEmpty {
                         Text(err)
                             .font(.caption2)
                             .foregroundStyle(.red)
@@ -4048,20 +4053,11 @@ private struct AIEditLLMSettingsPopover: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
 
-                    Button("자체 모델 · 서버 관리…", systemImage: "cpu") {
-                        isShowingManagedModels = true
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
                 }
 
             case .customEndpoint:
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 4) {
-                        Button("자체 llama") {
-                            editor.aiEditPreference.mode = .managedLocal
-                            isShowingManagedModels = true
-                        }
                         Button("Ollama") {
                             editor.aiEditPreference.customEndpoint = "http://localhost:11434/v1"
                         }
