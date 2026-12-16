@@ -18,14 +18,21 @@ struct AIEditReviewSheet: View {
     @State private var name = ""
     @State private var exportError: String?
     @State private var approvedOnly = false
+    @State private var beforeFit: AIEditPlan?
+    @State private var target: Double
     @State private var conform: AIEditConform
 
     init(editor: VideoEditorModel, plan: AIEditPlan) {
         self.editor = editor
         self.original = plan
         _plan = State(initialValue: plan)
+        _target = State(initialValue: editor.pendingTarget ?? min(60, editor.project.totalDuration))
         _selection = State(initialValue: plan.operations.first?.id)
         _conform = State(initialValue: AIEditConform(plan, project: editor.project))
+    }
+
+    private var hasKeeps: Bool {
+        plan.operations.contains { if case .keepRanges = $0.kind { return true }; return false }
     }
 
     private var selected: Int? { plan.operations.firstIndex { $0.id == selection } }
@@ -43,9 +50,31 @@ struct AIEditReviewSheet: View {
                 Spacer()
                 Text(String(format: "%.2f초 → %.2f초", editor.project.totalDuration, conform.duration))
                     .font(.headline.monospacedDigit())
-                if let target = editor.pendingTarget {
+                if editor.pendingTarget != nil || hasKeeps {
                     Text(String(format: "목표 %.0f초 · %+.2f초", target, conform.duration - target))
                         .foregroundStyle(.secondary).monospacedDigit()
+                }
+            }
+            if hasKeeps {
+                HStack {
+                    Text("목표(초)")
+                    TextField("목표 길이", value: $target, format: .number)
+                        .frame(width: 70).monospacedDigit()
+                    Button("목표 길이로 단축") {
+                        if let fitted = plan.shorteningKeeps(to: target, cues: editor.reviewCues) {
+                            beforeFit = plan
+                            plan = fitted
+                            exportError = nil
+                        } else {
+                            exportError = "배속 지시, 최소 구간 길이 또는 대사 경계 때문에 더 줄일 수 없습니다."
+                        }
+                    }
+                    .disabled(target < 0.2 || target >= conform.duration || issue != nil)
+                    if let previous = beforeFit {
+                        Button("단축 전으로") { plan = previous; beforeFit = nil }
+                    }
+                    Text("IN은 유지하고 대사 경계에 맞춰 OUT을 당깁니다. 실제 길이는 목표와 다를 수 있습니다.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
             HStack(alignment: .top, spacing: 16) {
@@ -74,7 +103,7 @@ struct AIEditReviewSheet: View {
                         .font(.caption).foregroundStyle(.secondary)
                     if let selected {
                         OperationInspector(operation: $plan.operations[selected], project: editor.project,
-                                           cues: editor.aiTranscript?.cues ?? [])
+                                           cues: editor.reviewCues)
                             .id(plan.operations[selected].id)
                     } else {
                         ContentUnavailableView("검토할 제안을 선택하세요", systemImage: "checklist")
@@ -114,7 +143,10 @@ struct AIEditReviewSheet: View {
         .controlSize(.small).padding(20).frame(minWidth: 890, idealWidth: 980, minHeight: 650, idealHeight: 730)
         .onAppear { editor.pause() }
         .onChange(of: selection) { _, _ in cueSelection(play: false) }
-        .onChange(of: plan) { _, value in conform = AIEditConform(value, project: editor.project) }
+        .onChange(of: plan) { _, value in
+            conform = AIEditConform(value, project: editor.project)
+            exportError = nil
+        }
         .task(id: PreviewRequest(plan: after ? plan : nil, stale: editor.aiPlanIsStale)) { await preparePreview() }
         .onDisappear { player.pause(); player.replaceCurrentItem(with: nil) }
     }
@@ -157,7 +189,7 @@ struct AIEditReviewSheet: View {
                 Button("아래로", systemImage: "chevron.down") { move(1) }
                     .disabled((selected ?? plan.operations.count) >= plan.operations.count - 1)
                 Spacer()
-                Button("초기화") { plan = original; selection = original.operations.first?.id; search = ""; approvedOnly = false }
+                Button("초기화") { plan = original; selection = original.operations.first?.id; search = ""; approvedOnly = false; beforeFit = nil; exportError = nil }
             }
             Text("유지 구간은 위에서 아래 순서로 이어집니다. 삭제와 배속은 편집 전 시각을 기준으로 합니다.")
                 .font(.caption).foregroundStyle(.secondary)
@@ -214,7 +246,14 @@ struct AIEditReviewSheet: View {
     private func cueSelection(play: Bool) {
         guard player.currentItem != nil else { return }
         let time = selected.flatMap { plan.operations[$0].reviewTime(in: editor.project) } ?? 0
-        let target = after ? conform.outputTime(for: time) : time
+        let target: Double
+        if after, let selected, case .keepRanges = plan.operations[selected].kind, plan.operations[selected].isEnabled {
+            let index = plan.operations[..<selected].filter { op in
+                if case .keepRanges = op.kind { return op.isEnabled }
+                return false
+            }.count
+            target = conform.keepOffsets.indices.contains(index) ? conform.keepOffsets[index] : conform.outputTime(for: time)
+        } else { target = after ? conform.outputTime(for: time) : time }
         player.pause()
         player.seek(to: CMTime(seconds: max(0, target - (play ? 2 : 0)), preferredTimescale: 600),
                     toleranceBefore: .zero, toleranceAfter: .zero)

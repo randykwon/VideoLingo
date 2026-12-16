@@ -16,6 +16,7 @@ public struct AIEditConform: Sendable {
     }
 
     public private(set) var spans: [Span] = []
+    public private(set) var keepOffsets: [Double] = []
     public private(set) var clips: [VideoClipSegment] = []
     public private(set) var duration: Double = 0
     public private(set) var issue: String?
@@ -85,6 +86,7 @@ public struct AIEditConform: Sendable {
         var usedRates = Set<Int>()
         var skipped = 0.0
         for range in ranges {
+            if !keeps.isEmpty { keepOffsets.append(duration) }
             for placement in placements where placement.timelineStart < range.end && placement.timelineEnd > range.start {
                 let a = max(range.start, placement.timelineStart), b = min(range.end, placement.timelineEnd)
                 let points = [a] + speeds.flatMap { [$0.range.start, $0.range.end] }.filter { $0 > a && $0 < b } + [b]
@@ -318,5 +320,49 @@ extension AIEditPlanBuilder {
         }
         return AIEditPlan(summary: "무음 후보 \(operations.count)곳 · 대사 보호 \(protectedCount)곳 · 앞뒤 여백 \(Int((padding * 1000).rounded()))ms",
                           operations: operations, engineLabel: "원본별 무음 분석")
+    }
+}
+
+extension AIEditPlan {
+    /// 유지 구간마다 앞부분은 보존하고, 줄일 수 있는 길이에 비례해 OUT 지점을 당깁니다.
+    /// 대사 중간이면 시작 또는 끝으로 이동하고 실제 오차는 다음 구간에서 보정합니다.
+    public func shorteningKeeps(to target: Double, cues: [EditableSubtitleCue]) -> AIEditPlan? {
+        guard target.isFinite, target > 0 else { return nil }
+        var next = reviewable
+        var indices: [Int] = []
+        var length = 0.0
+        for (index, op) in next.operations.enumerated() where op.isEnabled {
+            switch op.kind {
+            case .cutRange, .setSpeed: return nil
+            case .keepRanges(let ranges):
+                guard let range = ranges.first else { return nil }
+                length += range.duration
+                indices.append(index)
+            default: break
+            }
+        }
+        let minimum = EditTimelineEngine.minimumClipDuration
+        var available = length - minimum * Double(indices.count)
+        var excess = length - target
+        guard excess > 0, available >= excess else { return nil }
+        let speech = cues.sorted { $0.startTime < $1.startTime }.reduce(into: [AITimeRange]()) { spans, cue in
+            if let last = spans.last, cue.startTime < last.end {
+                spans[spans.count - 1].end = max(last.end, cue.endTime)
+            } else { spans.append(AITimeRange(start: cue.startTime, end: cue.endTime)) }
+        }
+        for i in indices {
+            guard let range = next.operations[i].reviewRange, available > 0, excess > 0 else { break }
+            let room = max(0, range.duration - minimum)
+            let wanted = max(range.start + minimum, range.end - excess * room / available)
+            var end = wanted
+            if let line = speech.first(where: { $0.start < wanted && $0.end > wanted }) {
+                let options = [line.start, line.end, range.end].filter { $0 >= range.start + minimum && $0 <= range.end }
+                end = options.min { abs($0 - wanted) < abs($1 - wanted) } ?? range.end
+            }
+            next.operations[i].kind = .keepRanges([AITimeRange(start: range.start, end: min(range.end, end))])
+            excess -= range.end - end
+            available -= room
+        }
+        return abs(excess) < length - target ? next : nil
     }
 }

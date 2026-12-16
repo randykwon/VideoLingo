@@ -162,11 +162,12 @@ final class VideoEditorModel {
     var aiBrief = ""
     var pendingAIPlan: AIEditPlan? {
         didSet {
-            if pendingAIPlan == nil { pendingSource = nil; pendingTarget = nil }
+            if pendingAIPlan == nil { pendingSource = nil; pendingTarget = nil; reviewCues = [] }
         }
     }
     private var pendingSource: VideoEditProject?
     private(set) var pendingTarget: Double?
+    private(set) var reviewCues: [EditableSubtitleCue] = []
     var aiPlanIsStale: Bool { pendingSource.map { $0 != project } ?? false }
     var aiTranscript: EditableSubtitleTrack? {
         project.subtitleTracks.first { $0.id == aiTranscriptID } ??
@@ -2056,6 +2057,10 @@ final class VideoEditorModel {
         let style = selectedStyleProfile
         let preference = aiEditPreference
         let target = recipe == .summaryRoughCut ? aiSummaryTargetSeconds : nil
+        if let target, !target.isFinite || target < 0.2 || target > snapshot.totalDuration {
+            aiEditErrorMessage = "목표 길이를 0.2초 이상, 영상 길이 이하로 입력하세요."
+            return
+        }
         let brief = aiBrief.trimmingCharacters(in: .whitespacesAndNewlines)
         let instruction = [prompt, brief.isEmpty ? "" : "편집 브리프 · " + brief].filter { !$0.isEmpty }.joined(separator: "\n")
         let needsFace = recipe == .shortFormHighlights || ["숏폼","쇼츠","9:16","세로"].contains(where: instruction.contains)
@@ -2124,14 +2129,15 @@ final class VideoEditorModel {
                 }
                 try Task.checkCancellation()
                 guard let self else { return }
-                self.stageAIPlan(plan, for: snapshot, target: target)
+                self.stageAIPlan(plan, for: snapshot, target: target, cues: track?.cues)
             } catch {
                 if !Task.isCancelled { self?.aiEditErrorMessage = error.localizedDescription }
             }
         }
     }
 
-    func stageAIPlan(_ plan: AIEditPlan, for source: VideoEditProject, target: Double? = nil) {
+    func stageAIPlan(_ plan: AIEditPlan, for source: VideoEditProject, target: Double? = nil, cues: [EditableSubtitleCue]? = nil) {
+        reviewCues = cues ?? source.subtitleTracks.first?.cues ?? []
         pendingSource = source
         pendingTarget = target
         pendingAIPlan = plan.reviewable
@@ -2188,6 +2194,7 @@ final class VideoEditorModel {
         let needsRebuild = needsPreviewRebuild(from: project, to: result.project)
         commitProject(result.project, rebuildComposition: needsRebuild, targetTime: 0)
         selectedClipID = project.clips.first?.id
+        selectedOverlayID = project.videoLayers.first?.id
         selectedCueID = selectedTrack?.cues.first?.id
         pendingAIPlan = nil
         aiEditErrorMessage = nil

@@ -2583,8 +2583,8 @@ private struct EditorTimelineView: View {
                             .allowsHitTesting(false)
                     }
 
-                    if let silences = editor.lastSignalProfile?.silences, !silences.isEmpty {
-                        EditorClipSilenceShadingOverlay(clip: placement.clip, silences: silences)
+                    if let signals = editor.lastSignalProfile, signals.sourcePath == placement.clip.sourcePath, !signals.silences.isEmpty {
+                        EditorClipSilenceShadingOverlay(clip: placement.clip, silences: signals.silences)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                             .allowsHitTesting(false)
