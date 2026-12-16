@@ -2646,13 +2646,13 @@ private struct EditorTimelineView: View {
                 .contextMenu { ClipAudioAction(editor: editor, clipID: placement.clip.id, detachedID: placement.clip.detachedAudioID) }
                 .onChange(of: placement.clip, initial: true) { _, _ in
                     editor.ensureThumbnails(for: placement.clip, desiredCount: thumbCount)
-                    editor.ensureWaveform(for: placement.clip, desiredBuckets: waveBuckets)
+                    if placement.clip.detachedAudioID == nil { editor.ensureWaveform(for: placement.clip, desiredBuckets: waveBuckets) }
                 }
                 .onChange(of: thumbCount) { _, newCount in
                     editor.ensureThumbnails(for: placement.clip, desiredCount: newCount)
                 }
                 .onChange(of: waveBuckets) { _, newBuckets in
-                    editor.ensureWaveform(for: placement.clip, desiredBuckets: newBuckets)
+                    if placement.clip.detachedAudioID == nil { editor.ensureWaveform(for: placement.clip, desiredBuckets: newBuckets) }
                 }
             }
         }
@@ -2772,12 +2772,18 @@ private struct EditorTimelineView: View {
                     (bgm.isMuted ? Color.gray : Color.purple).opacity(0.72),
                     in: RoundedRectangle(cornerRadius: 5, style: .continuous)
                 )
-                .modifier(AudioTrackDrag(editor: editor, track: bgm, pps: pps, additional: additional != nil))
+                .overlay {
+                    if bgm.segment != nil, !bgm.isLooping, span > 0 {
+                        AudioSegmentWaveform(editor: editor, track: bgm, span: span, buckets: Int(w / 3))
+                            .allowsHitTesting(false)
+                    }
+                }
                 .onTapGesture { if additional == nil { onSelectBGM() } }
                 .contextMenu {
                     if let additional { AudioTrackActions(editor: editor, track: additional) }
                     else { Button("BGM 설정") { onSelectBGM() } }
                 }
+                .modifier(AudioTrackDrag(editor: editor, track: bgm, pps: pps, additional: additional != nil))
                 .help(additional == nil ? "BGM 설정" : "드래그로 이동 · 우클릭으로 자르기, 음량 조절 및 음성 저장")
             } else {
                 Button("+ BGM 오디오 추가…") {
@@ -4457,6 +4463,23 @@ struct EditorPrivacyBlurPreviewOverlay: View {
     }
 }
 
+private struct AudioSegmentWaveform: View {
+    let editor: VideoEditorModel
+    let track: AudioBGMTrack
+    let span: Double
+    let buckets: Int
+
+    var body: some View {
+        let clip = VideoClipSegment(id: track.id, sourcePath: track.sourcePath,
+            sourceDuration: track.sourceDuration, sourceStart: track.sourceStart,
+            sourceEnd: min(track.sourceEnd, track.sourceStart + span * track.playbackRate))
+        EditorClipWaveformOverlay(peaks: editor.clipWaveforms[track.id] ?? [])
+            .opacity(0.55)
+            .onChange(of: clip, initial: true) { _, _ in editor.ensureWaveform(for: clip, desiredBuckets: buckets) }
+            .onChange(of: buckets) { _, count in editor.ensureWaveform(for: clip, desiredBuckets: count) }
+    }
+}
+
 private struct AudioTrackDrag: ViewModifier {
     let editor: VideoEditorModel
     let track: AudioBGMTrack
@@ -4599,9 +4622,27 @@ private struct AudioTrackActions: View {
             Button("뒷부분 자르기") { editor.cutAudio(track.id, action: .trimEnd) }
         }
         .disabled(!track.canCut(at: editor.currentTime))
-        Section("음량") {
+        if track.segment != nil {
+            Picker("음성 배속", selection: Binding(
+                get: { track.playbackRate },
+                set: { rate in editor.editAudio(track.id) { $0.segment?.rate = rate } }
+            )) {
+                ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { rate in
+                    Text(String(format: "%.3g×", rate)).tag(rate)
+                }
+            }
+            .pickerStyle(.menu)
+        }
+        Menu("음량") {
             ForEach([10, 25, 50, 75, 100], id: \.self) { level in
                 Button("\(level)%") { editor.editAudio(track.id) { $0.volume = Double(level) / 100 } }
+            }
+        }
+        Menu("페이드 인 / 아웃") {
+            ForEach([0.0, 0.5, 1.0, 2.0, 3.0], id: \.self) { seconds in
+                Button(seconds == 0 ? "없음" : String(format: "%.1f초", seconds)) {
+                    editor.editAudio(track.id) { $0.fadeInDuration = seconds; $0.fadeOutDuration = seconds }
+                }
             }
         }
         Button(track.isLooping ? "반복 끄기" : "끝까지 반복") {
