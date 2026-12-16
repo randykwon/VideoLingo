@@ -705,3 +705,31 @@
 "삭제…" = "Delete…";
 
 "자막·화면 설정" = "Subtitle & Display Settings";
+
+/* Settings — Streaming web server */
+"스트리밍 웹서버" = "Streaming Web Server";
+"서버 시작" = "Start Server";
+"서버 중단" = "Stop Server";
+"실행 중" = "Running";
+"시작 중…" = "Starting…";
+"중지됨" = "Stopped";
+"접속 중인 기기의 재생도 함께 끊깁니다." = "This also ends playback on connected devices.";
+"접속 주소" = "Address";
+"IP 주소" = "IP Address";
+"공유 범위" = "Share";
+"현재 열린 영상" = "Open Videos";
+"라이브러리 전체" = "Entire Library";
+"선택한 파일" = "Selected Files";
+"파일 선택…" = "Choose Files…";
+"네트워크" = "Network";
+"연결 없음" = "Not Connected";
+"네트워크 새로 고침" = "Refresh Networks";
+"Wi-Fi 또는 유선 사설 네트워크에 연결한 뒤 새로 고침하세요." = "Connect to a private Wi-Fi or wired network, then refresh.";
+"공유 영상" = "Shared Videos";
+"라이브러리 검색 중…" = "Scanning library…";
+"%lld개" = "%lld";
+"QR 코드 및 공유 목록…" = "QR Code and Shared List…";
+"복사됨" = "Copied";
+"링크 복사" = "Copy Link";
+"브라우저에서 열기" = "Open in Browser";
+"설정 창을 닫아도 서버는 계속 실행되며 앱을 종료하면 중단됩니다. 링크를 아는 같은 네트워크의 사용자가 영상과 자막을 볼 수 있으므로 신뢰하는 네트워크에서만 사용하세요." = "The server keeps running after you close Settings and stops when you quit the app. Anyone on the same network with the link can view the videos and subtitles, so use it only on networks you trust.";

@@ -150,6 +150,31 @@ final class LibraryWebServer {
     var scope = Scope.open
     private(set) var selection: [URL] = []
 
+    /// 현재 공유 범위에 해당하는 영상입니다. 공유 창과 설정에서 함께 사용합니다.
+    var candidates: [URL] {
+        let urls: [URL]
+        switch scope {
+        case .open: urls = AppModel.openVideoURLs
+        case .library:
+            let library = MediaLibrary.shared
+            urls = library.items.filter { library.isFolderEnabled($0.rootURL) }.map(\.videoURL)
+        case .selected: urls = selection
+        }
+        var seen = Set<URL>()
+        return urls.map(\.standardizedFileURL).filter { $0.isFileURL && seen.insert($0).inserted }
+    }
+
+    func chooseFiles() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.movie, .video]
+        panel.allowsMultipleSelection = true
+        if panel.runModal() == .OK { prepare(panel.urls) }
+    }
+
+    func startCandidates(on network: PlaybackNetwork) {
+        start(SharedMovie.catalog(candidates, library: MediaLibrary.shared.items), on: network)
+    }
+
     func prepare(_ urls: [URL]) {
         guard !active else { return }
         if !urls.isEmpty {
