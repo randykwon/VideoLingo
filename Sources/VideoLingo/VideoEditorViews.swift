@@ -3012,9 +3012,8 @@ private struct AIEditAssistantSidebarView: View {
         let badgeText: String = {
             switch editor.aiEditPreference.mode {
             case .managedLocal:
-                let target = runtime.models(for: .translation).first { $0.id == editor.aiEditPreference.managedModelID }
-                    ?? runtime.selected(.translation)
-                let phase = runtime.servers[.translation]?.phase ?? .stopped
+                let target = runtime.selected(.editing)
+                let phase = runtime.servers[.editing]?.phase ?? .stopped
                 let stateTag = phase == .ready ? "실행 중" : (phase == .starting ? "로딩 중" : "자동 시작")
                 return "자체 LLM · \(target?.name ?? "모델 미설치") (\(stateTag))"
             case .inheritApp:
@@ -3957,8 +3956,8 @@ private struct AIEditLLMSettingsPopover: View {
 
     var body: some View {
         @Bindable var editor = model.editor
-        let installedModels = runtime.models(for: .translation).filter { runtime.installed.contains($0.id) }
-        let serverStatus = runtime.servers[.translation] ?? ManagedRuntimeServerStatus()
+        let installedModels = runtime.models(for: .editing).filter { runtime.installed.contains($0.id) }
+        let serverStatus = runtime.servers[.editing] ?? ManagedRuntimeServerStatus()
 
         VStack(alignment: .leading, spacing: 12) {
             Text("AI 편집 LLM 설정")
@@ -3978,7 +3977,7 @@ private struct AIEditLLMSettingsPopover: View {
                         Circle()
                             .fill(serverStatusColor(serverStatus.phase))
                             .frame(width: 8, height: 8)
-                        Text("자체 llama.cpp 서버 (127.0.0.1:\(ManagedRuntimeRole.translation.port))")
+                        Text("자체 llama.cpp 서버 (127.0.0.1:\(ManagedRuntimeRole.editing.port))")
                             .font(.caption.weight(.semibold))
                         Spacer()
                         Text(serverStatus.phase.rawValue)
@@ -3994,16 +3993,11 @@ private struct AIEditLLMSettingsPopover: View {
                     } else {
                         Picker("사용 모델", selection: Binding(
                             get: {
-                                let current = editor.aiEditPreference.managedModelID
-                                if !current.isEmpty, installedModels.contains(where: { $0.id == current }) {
-                                    return current
-                                }
-                                return runtime.selected(.translation)?.id ?? installedModels[0].id
+                                return runtime.selected(.editing)?.id ?? installedModels[0].id
                             },
                             set: { newID in
-                                editor.aiEditPreference.managedModelID = newID
                                 if let chosen = installedModels.first(where: { $0.id == newID }) {
-                                    Task { await runtime.select(chosen) }
+                                    Task { await runtime.select(chosen, for: .editing) }
                                 }
                             }
                         )) {
@@ -4019,9 +4013,10 @@ private struct AIEditLLMSettingsPopover: View {
                             isTogglingServer = true
                             Task {
                                 if serverStatus.phase == .ready {
-                                    await runtime.stop(.translation)
+                                    await runtime.stop(.editing)
                                 } else {
-                                    try? await runtime.ensureReady(.translation)
+                                    do { try await runtime.ensureReady(.editing) }
+                                    catch { runtime.lastError = error.localizedDescription }
                                 }
                                 isTogglingServer = false
                             }
@@ -4064,9 +4059,8 @@ private struct AIEditLLMSettingsPopover: View {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 4) {
                         Button("자체 llama") {
-                            editor.aiEditPreference.customEndpoint = "http://127.0.0.1:\(ManagedRuntimeRole.translation.port)/v1"
-                            editor.aiEditPreference.customModel = runtime.selected(.translation)?.name ?? "local-model"
-                            editor.aiEditPreference.customAPIKey = runtime.authorization(for: .translation)
+                            editor.aiEditPreference.mode = .managedLocal
+                            isShowingManagedModels = true
                         }
                         Button("Ollama") {
                             editor.aiEditPreference.customEndpoint = "http://localhost:11434/v1"
@@ -4148,7 +4142,8 @@ private struct AIEditLLMSettingsPopover: View {
             runtime.refreshInstalled()
         }
         .sheet(isPresented: $isShowingManagedModels) {
-            ManagedRuntimeModelsSheet()
+            ManagedRuntimeModelsSheet(openEditing: true)
+                .environment(model)
         }
     }
 

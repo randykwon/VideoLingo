@@ -28,14 +28,18 @@ struct ManagedRuntimeServerStatus: Sendable {
     var error: String?
 }
 
-/// SpikDoum의 ManagedModelManager와 동일한 방식으로
-/// 자체 whisper-server(18882) · llama-server(18883)와 19종 검증 모델 + 로컬 .bin/.gguf 모델을 관리합니다.
+/// STT, 번역 및 편집 서버의 수명과 공용 모델 저장소를 관리합니다.
 @MainActor
 @Observable
 final class ManagedRuntimeManager {
     static let shared = ManagedRuntimeManager()
 
     private static let customModelsKey = "VideoLingo.customManagedModelsV1"
+    private static let editingKey = "aiEdit.managedModelID"
+    private static let contextKey = "aiEdit.contextSize"
+    static let contextOptions = [8192, 16384, 32768]
+    private(set) var editingContext: Int
+    private(set) var selectedEditing: String
     private static let selectedSTTKey = "VideoLingo.managedSTTModel"
     private static let selectedTranslationKey = "VideoLingo.managedTranslationModel"
 
@@ -65,6 +69,9 @@ final class ManagedRuntimeManager {
             ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
         let defaultRoot = appSupport.appendingPathComponent("VideoLingo/ManagedModels", isDirectory: true)
         self.store = ManagedRuntimeModelStore(root: root ?? defaultRoot)
+        self.selectedEditing = defaults.string(forKey: Self.editingKey) ?? ""
+        let context = defaults.integer(forKey: Self.contextKey)
+        self.editingContext = Self.contextOptions.contains(context) ? context : 8192
         self.selectedSTT = defaults.string(forKey: Self.selectedSTTKey) ?? "whisper-large-v3-turbo-q5"
         self.selectedTranslation = defaults.string(forKey: Self.selectedTranslationKey) ?? "gemma3-4b-q4"
         if let data = defaults.data(forKey: Self.customModelsKey),
@@ -86,16 +93,34 @@ final class ManagedRuntimeManager {
     }
 
     func models(for role: ManagedRuntimeRole) -> [ManagedRuntimeModel] {
-        allModels.filter { $0.role == role }
+        allModels.filter { $0.role == role.catalogRole }
     }
 
     func selected(_ role: ManagedRuntimeRole) -> ManagedRuntimeModel? {
+        let catalog = models(for: role)
+        if role == .editing {
+            let available = catalog.filter { installed.contains($0.id) }
+            return available.first { $0.id == selectedEditing }
+                ?? available.first { $0.id == selectedTranslation }
+                ?? available.first
+        }
         let id = role == .stt ? selectedSTT : selectedTranslation
-        return allModels.first { $0.id == id }
+        return catalog.first { $0.id == id }
+    }
+
+    func setEditingContext(_ size: Int) async throws {
+        guard Self.contextOptions.contains(size), size != editingContext else { return }
+        editingContext = size
+        defaults.set(size, forKey: Self.contextKey)
+        if processes[.editing] != nil { try await restart(.editing) }
     }
 
     func refreshInstalled() {
         installed = Set(allModels.filter { store.installed($0) }.map(\.id))
+        if !installed.contains(selectedEditing), let fallback = selected(.editing) {
+            selectedEditing = fallback.id
+            defaults.set(fallback.id, forKey: Self.editingKey)
+        }
     }
 
     func executableURL(for role: ManagedRuntimeRole) -> URL? {
@@ -104,6 +129,7 @@ final class ManagedRuntimeManager {
         let candidates: [URL] = [
             (Bundle.main.resourceURL ?? URL(fileURLWithPath: ".")).appendingPathComponent("ManagedRuntime/\(role.executable)"),
             appSupport.appendingPathComponent("VideoLingo/ManagedRuntime/\(role.executable)"),
+            URL(fileURLWithPath: "/Applications/VAutoLang.app/Contents/Resources/ManagedRuntime/\(role.executable)"),
             URL(fileURLWithPath: "/Applications/SpikDoum.app/Contents/Resources/ManagedRuntime/\(role.executable)")
         ]
         return candidates.first { FileManager.default.isExecutableFile(atPath: $0.path) }
@@ -115,6 +141,7 @@ final class ManagedRuntimeManager {
 
     @discardableResult
     func importCustomModel(from sourceURL: URL, role: ManagedRuntimeRole) throws -> ManagedRuntimeModel {
+        let role = role.catalogRole
         let ext = sourceURL.pathExtension.lowercased()
         let required = role.customFileExtension
         guard ext == required else {
@@ -153,15 +180,18 @@ final class ManagedRuntimeManager {
         }
     }
 
-    func select(_ model: ManagedRuntimeModel) async {
+    func select(_ model: ManagedRuntimeModel, for target: ManagedRuntimeRole? = nil) async {
+        let role = target ?? model.role
+        guard role.catalogRole == model.role else { return }
         guard installed.contains(model.id) else {
             lastError = "모델을 먼저 다운로드해주세요."
             return
         }
-        if selected(model.role)?.id != model.id {
-            await stop(model.role)
-        }
-        if model.role == .stt {
+        if selected(role)?.id != model.id { await stop(role) }
+        if role == .editing {
+            selectedEditing = model.id
+            defaults.set(model.id, forKey: Self.editingKey)
+        } else if role == .stt {
             selectedSTT = model.id
             defaults.set(model.id, forKey: Self.selectedSTTKey)
         } else {
@@ -214,8 +244,8 @@ final class ManagedRuntimeManager {
     }
 
     func remove(_ model: ManagedRuntimeModel) async {
-        if selected(model.role)?.id == model.id {
-            await stop(model.role)
+        for role in ManagedRuntimeRole.allCases where selected(role)?.id == model.id {
+            await stop(role)
         }
         do {
             try store.remove(model)
@@ -285,7 +315,7 @@ final class ManagedRuntimeManager {
 
         let process = Process()
         process.executableURL = executable
-        process.arguments = Self.arguments(role: role, model: store.file(model))
+        process.arguments = Self.arguments(role: role, model: store.file(model), editingContext: editingContext)
         let key = UUID().uuidString + UUID().uuidString
         keys[role] = key
 
@@ -357,12 +387,12 @@ final class ManagedRuntimeManager {
         }
     }
 
-    nonisolated static func arguments(role: ManagedRuntimeRole, model: URL) -> [String] {
+    nonisolated static func arguments(role: ManagedRuntimeRole, model: URL, editingContext: Int = 8192) -> [String] {
         let common = ["-m", model.path, "--host", "127.0.0.1", "--port", String(role.port)]
         // 자막 청크 번역에는 4096 컨텍스트면 충분하며, 8192 대비 KV 캐시 메모리 점유를 절반으로 줄여 Jetsam OOM을 방지합니다.
         return role == .stt
             ? common + ["-l", "auto", "-t", "4"]
-            : common + ["-c", "4096", "-ngl", "99", "-t", "4", "--parallel", "1", "--reasoning", "off"]
+            : common + ["-c", role == .editing ? String(editingContext) : "4096", "-ngl", "99", "-t", "4", "--parallel", "1", "--reasoning", "off"]
     }
 
     func stop(_ role: ManagedRuntimeRole) async {

@@ -6,11 +6,28 @@ import Foundation
 public enum ManagedRuntimeRole: String, CaseIterable, Codable, Identifiable, Sendable {
     case stt
     case translation
+    case editing
 
     public var id: String { rawValue }
-    public var title: String { self == .stt ? "STT" : "번역" }
-    /// SpikDoum(18880/18881)과 동시 실행해도 포트가 충돌하지 않도록 18882/18883을 사용합니다.
-    public var port: Int { self == .stt ? 18882 : 18883 }
+    public var title: String {
+        switch self {
+        case .stt: "STT"
+        case .translation: "번역"
+        case .editing: "편집용 LLM"
+        }
+    }
+
+    public var port: Int {
+        switch self {
+        case .stt: 18882
+        case .translation: 18883
+        case .editing: 18884
+        }
+    }
+
+    /// 번역과 편집 서버는 같은 GGUF 파일과 검증 기록을 사용합니다.
+    public var catalogRole: Self { self == .editing ? .translation : self }
+
     public var executable: String { self == .stt ? "whisper-server" : "llama-server" }
     public var baseURL: URL { URL(string: "http://127.0.0.1:\(port)")! }
     public var customFileExtension: String { self == .stt ? "bin" : "gguf" }

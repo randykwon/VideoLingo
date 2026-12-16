@@ -436,8 +436,16 @@ struct ManagedRuntimeModelsSheet: View {
     @State private var manager = ManagedRuntimeManager.shared
     @State private var removing: ManagedRuntimeModel?
     @State private var working: Set<ManagedRuntimeRole> = []
-    @State private var selectedTab = "models"
+    @State private var selectedTab: String
     @State private var roleFilter = "all"
+
+    init(openEditing: Bool = false) {
+        _selectedTab = State(initialValue: openEditing ? "editing" : "models")
+    }
+
+    private var editingBusy: Bool {
+        model.editor.isRunningAIEdit || model.editor.isRunningMultiClipAssembly || working.contains(.editing)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -459,6 +467,7 @@ struct ManagedRuntimeModelsSheet: View {
 
             Picker("관리 화면", selection: $selectedTab) {
                 Text("모델 다운로드 · 적용").tag("models")
+                Text("편집용 LLM").tag("editing")
                 Text("서버 모니터 · 로그").tag("servers")
             }
             .pickerStyle(.segmented)
@@ -501,7 +510,7 @@ struct ManagedRuntimeModelsSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     if selectedTab == "models" {
-                        let visibleRoles = ManagedRuntimeRole.allCases.filter { roleFilter == "all" || roleFilter == $0.rawValue }
+                        let visibleRoles = [ManagedRuntimeRole.stt, .translation].filter { roleFilter == "all" || roleFilter == $0.rawValue }
                         ForEach(visibleRoles) { role in
                             VStack(alignment: .leading, spacing: 8) {
                                 HStack(spacing: 8) {
@@ -518,6 +527,12 @@ struct ManagedRuntimeModelsSheet: View {
                         Text("다운로드는 Hugging Face 고정 리비전의 파일 크기와 SHA-256을 검증한 뒤 설치합니다.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                    } else if selectedTab == "editing" {
+                        editingControls
+                        serverCard(.editing)
+                        ForEach(manager.models(for: .editing)) { item in
+                            modelRow(item, for: .editing)
+                        }
                     } else {
                         ForEach(ManagedRuntimeRole.allCases) { role in
                             serverCard(role)
@@ -529,6 +544,7 @@ struct ManagedRuntimeModelsSheet: View {
         }
         .padding(20)
         .frame(width: 880, height: 700)
+        .onAppear { manager.refreshInstalled() }
         .confirmationDialog(
             "모델 파일을 삭제할까요?",
             isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
@@ -540,14 +556,63 @@ struct ManagedRuntimeModelsSheet: View {
             }
             Button("취소", role: .cancel) { removing = nil }
         } message: { target in
-            Text("\(target.name) 파일만 삭제합니다. 저장된 전사·번역 결과는 유지됩니다.")
+            if target.role == .translation {
+                Text("\(target.name)은 번역과 편집이 공유하는 파일입니다. 이 모델을 사용하는 서버는 중지되고 두 목록에서 모두 삭제됩니다.")
+            } else {
+                Text("\(target.name) 파일만 삭제합니다. 저장된 전사·번역 결과는 유지됩니다.")
+            }
         }
     }
 
-    private func modelRow(_ item: ManagedRuntimeModel) -> some View {
+    private var editingControls: some View {
+        let running = manager.servers[.editing]?.pid != nil
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("편집용 GGUF 모델", systemImage: "film.stack").font(.headline)
+                Spacer()
+                Picker("컨텍스트", selection: Binding(
+                    get: { manager.editingContext },
+                    set: { size in
+                        working.insert(.editing)
+                        Task {
+                            defer { working.remove(.editing) }
+                            do { try await manager.setEditingContext(size) }
+                            catch { manager.lastError = error.localizedDescription }
+                        }
+                    }
+                )) {
+                    ForEach(ManagedRuntimeManager.contextOptions, id: \.self) { size in
+                        Text("\(size.formatted()) 토큰").tag(size)
+                    }
+                }
+                .fixedSize()
+                .disabled(editingBusy)
+                Button("로컬 GGUF 추가…", systemImage: "plus") { importCustomModel(role: .editing) }
+                    .disabled(editingBusy)
+            }
+            Text("번역과 모델 파일을 공유합니다. ‘편집에 적용’을 누르면 번역 설정을 유지한 채 편집 전용 서버를 시작합니다.")
+            Text(running ? "컨텍스트를 변경하면 편집 서버가 재시작됩니다. 값이 클수록 메모리를 더 사용합니다." : "긴 대본에는 더 큰 컨텍스트를 선택하세요. 두 서버를 함께 실행하면 메모리 사용량이 늘어납니다.")
+                .foregroundStyle(.secondary)
+            if model.editor.aiEditPreference.mode != .managedLocal {
+                Text("현재 연결 · " + model.editor.aiEditPreference.mode.title)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .font(.caption)
+        .controlSize(.small)
+    }
+
+    private func modelRow(_ item: ManagedRuntimeModel, for target: ManagedRuntimeRole? = nil) -> some View {
+        let role = target ?? item.role
         let isInstalled = manager.installed.contains(item.id)
-        let isSelected = manager.selected(item.role)?.id == item.id
-        let isApplied = isSelected && (item.role == .stt ? model.sttEngine == .managedWhisper : model.translationEngine == .managedLlama)
+        let isSelected = manager.selected(role)?.id == item.id
+        let enabled = switch role {
+        case .editing: model.editor.aiEditPreference.mode == .managedLocal
+        case .stt: model.sttEngine == .managedWhisper
+        case .translation: model.translationEngine == .managedLlama
+        }
+        let isApplied = isInstalled && isSelected && enabled
+        let busy = role == .editing ? editingBusy : working.contains(role)
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
@@ -579,14 +644,16 @@ struct ManagedRuntimeModelsSheet: View {
                 if manager.transfers[item.id] != nil {
                     Button("취소") { manager.cancelDownload(item.id) }
                 } else if isInstalled {
-                    Button(isApplied ? "다시 적용" : "적용") { apply(item) }
-                        .disabled(working.contains(item.role))
+                    Button(isApplied ? "다시 적용" : (role == .editing ? "편집에 적용" : "적용")) {
+                        apply(item, for: role)
+                    }
+                    .disabled(busy)
                     Button(role: .destructive) { removing = item } label: {
                         Image(systemName: "trash")
                     }
                     .buttonStyle(.borderless)
                     .help("모델 파일 삭제")
-                    .disabled(working.contains(item.role))
+                    .disabled(busy || (editingBusy && manager.selected(.editing)?.id == item.id))
                 } else {
                     Button("다운로드") {
                         Task { try? await manager.download(item) }
@@ -661,6 +728,7 @@ struct ManagedRuntimeModelsSheet: View {
             }
             .font(.caption)
         }
+        .disabled(role == .editing && editingBusy)
         .padding(14)
         .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 10))
     }
@@ -670,7 +738,7 @@ struct ManagedRuntimeModelsSheet: View {
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
-        panel.title = role == .stt ? "로컬 Whisper STT 모델(.bin) 선택" : "로컬 GGUF 번역 모델(.gguf) 선택"
+        panel.title = "로컬 \(role.title) 모델(.\(role.customFileExtension)) 선택"
         if let type = UTType(filenameExtension: role.customFileExtension) {
             panel.allowedContentTypes = [type]
         }
@@ -678,25 +746,28 @@ struct ManagedRuntimeModelsSheet: View {
         do {
             let added = try manager.importCustomModel(from: url, role: role)
             manager.lastError = nil
-            apply(added)
+            apply(added, for: role)
         } catch {
             manager.lastError = error.localizedDescription
         }
     }
 
-    private func apply(_ item: ManagedRuntimeModel) {
-        working.insert(item.role)
+    private func apply(_ item: ManagedRuntimeModel, for role: ManagedRuntimeRole) {
+        manager.lastError = nil
+        working.insert(role)
         Task {
-            defer { working.remove(item.role) }
-            await manager.select(item)
-            if item.role == .stt {
+            defer { working.remove(role) }
+            await manager.select(item, for: role)
+            if role == .editing {
+                model.editor.aiEditPreference.mode = .managedLocal
+            } else if role == .stt {
                 model.sttEngine = .managedWhisper
             } else {
                 model.translationEngine = .managedLlama
                 model.syncTranslationModelForEngine()
             }
             do {
-                try await manager.ensureReady(item.role)
+                try await manager.ensureReady(role)
             } catch {
                 manager.lastError = error.localizedDescription
             }
@@ -704,6 +775,7 @@ struct ManagedRuntimeModelsSheet: View {
     }
 
     private func serverAction(_ role: ManagedRuntimeRole, restart: Bool) {
+        manager.lastError = nil
         working.insert(role)
         Task {
             defer { working.remove(role) }
