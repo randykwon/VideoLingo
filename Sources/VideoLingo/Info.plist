@@ -40,6 +40,8 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>같은 네트워크의 PC와 스마트폰에서 선택한 영상과 번역 자막을 재생합니다.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>음성 인식 기능에 필요합니다.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
