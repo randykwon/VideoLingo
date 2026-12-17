@@ -163,6 +163,15 @@ final class LibraryWebServer {
         let library = MediaLibrary.shared
         let config = daemon.loadConfig()
 
+        daemon.writeDaemonStatus(StreamingDaemonStatus(
+            pid: getpid(),
+            link: nil,
+            ipLinks: [],
+            movieCount: 0,
+            moviePaths: [],
+            failure: nil
+        ))
+
         // 1) 라이브러리 스캔 완료 대기
         while library.isScanning {
             try? await Task.sleep(for: .milliseconds(250))

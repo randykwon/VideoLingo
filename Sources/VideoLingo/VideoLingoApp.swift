@@ -12,34 +12,47 @@ extension FocusedValues {
     }
 }
 
-@MainActor
-private final class VideoLingoAppDelegate: NSObject, NSApplicationDelegate {
-    func applicationWillFinishLaunching(_ notification: Notification) {
+@main
+enum VideoLingoEntryPoint {
+    @MainActor
+    static func main() {
         if LibraryWebServer.isDaemonProcess {
-            NSApp.setActivationPolicy(.prohibited)
-        }
-    }
-
-    func applicationDidFinishLaunching(_ notification: Notification) {
-        if LibraryWebServer.isDaemonProcess {
+            // 순수 헤드리스 백그라운드 데몬 모드: SwiftUI/AppKit 창·XPC 없이 최소 메모리로 스트리밍 서버만 실행합니다.
+            signal(SIGTERM, SIG_IGN)
+            signal(SIGINT, SIG_IGN)
+            let termSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+            termSource.setEventHandler {
+                LibraryWebServer.shared.stop()
+                StreamingDaemonManager.shared.clearDaemonStatus()
+                exit(0)
+            }
+            termSource.resume()
+            let intSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
+            intSource.setEventHandler {
+                LibraryWebServer.shared.stop()
+                StreamingDaemonManager.shared.clearDaemonStatus()
+                exit(0)
+            }
+            intSource.resume()
             Task { @MainActor in
                 await LibraryWebServer.shared.runDaemonLoop()
             }
+            RunLoop.main.run()
+        } else {
+            VideoLingoApp.main()
         }
     }
+}
 
+@MainActor
+private final class VideoLingoAppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         LibraryWebServer.shared.stop()
-        if LibraryWebServer.isDaemonProcess {
-            StreamingDaemonManager.shared.clearDaemonStatus()
-            return
-        }
         ManagedRuntimeManager.shared.shutdown()
         LocalCodecStreamProxy.shared.shutdown()
     }
 }
 
-@main
 struct VideoLingoApp: App {
     @NSApplicationDelegateAdaptor(VideoLingoAppDelegate.self) private var appDelegate
     @State private var shortcuts = ShortcutSettings()
