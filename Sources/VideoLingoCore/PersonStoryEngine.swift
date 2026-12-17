@@ -1,0 +1,874 @@
+import Foundation
+
+// MARK: - 인물 얼굴 인식 & 스토리 편집 모델 (VideoLingoCore)
+
+/// 영상 프레임에서 감지된 단일 얼굴 샘플입니다.
+public struct FaceSample: Codable, Sendable, Equatable, Identifiable {
+    public var id: UUID
+    public var sourcePath: String
+    public var sourceDuration: TimeInterval
+    public var timestamp: TimeInterval
+    /// 좌하단 원점(Vision) 또는 정규화 좌표의 가로 중심(0.0 왼쪽 ~ 1.0 오른쪽).
+    public var faceCenterX: Double
+    /// 얼굴 영역 크기 비중 (width * height, 0.0 ~ 1.0).
+    public var faceArea: Double
+    /// Apple Vision 얼굴 캡처 품질(0.0 ~ 1.0). 높을수록 정면·선명한 얼굴.
+    public var captureQuality: Double
+    /// L2 정규화된 Vision FeaturePrint 임베딩 벡터.
+    public var embedding: [Float]
+    /// 대표 썸네일 후보용 경량 JPEG 데이터 (선택).
+    public var thumbnailJPEGData: Data?
+
+    public init(
+        id: UUID = UUID(),
+        sourcePath: String,
+        sourceDuration: TimeInterval,
+        timestamp: TimeInterval,
+        faceCenterX: Double = 0.5,
+        faceArea: Double = 0.05,
+        captureQuality: Double = 0.5,
+        embedding: [Float],
+        thumbnailJPEGData: Data? = nil
+    ) {
+        self.id = id
+        self.sourcePath = sourcePath
+        self.sourceDuration = max(0.1, sourceDuration.isFinite ? sourceDuration : 0.1)
+        self.timestamp = max(0, timestamp.isFinite ? timestamp : 0)
+        self.faceCenterX = min(1, max(0, faceCenterX.isFinite ? faceCenterX : 0.5))
+        self.faceArea = min(1, max(0, faceArea.isFinite ? faceArea : 0.05))
+        self.captureQuality = min(1, max(0, captureQuality.isFinite ? captureQuality : 0.5))
+        self.embedding = PersonStoryEngine.l2Normalize(embedding)
+        self.thumbnailJPEGData = thumbnailJPEGData
+    }
+}
+
+/// 특정 인물이 한 영상 소스에서 연속 출연하는 구간입니다.
+public struct PersonAppearanceSegment: Codable, Sendable, Equatable, Identifiable, Hashable {
+    public var id: UUID
+    public var sourcePath: String
+    public var sourceDuration: TimeInterval
+    public var startTime: TimeInterval
+    public var endTime: TimeInterval
+    public var averageFaceFocusX: Double
+    public var peakQuality: Double
+    public var sampleCount: Int
+    public var transcriptSnippet: String
+
+    public init(
+        id: UUID = UUID(),
+        sourcePath: String,
+        sourceDuration: TimeInterval,
+        startTime: TimeInterval,
+        endTime: TimeInterval,
+        averageFaceFocusX: Double = 0.5,
+        peakQuality: Double = 0.5,
+        sampleCount: Int = 1,
+        transcriptSnippet: String = ""
+    ) {
+        let safeDur = max(0.1, sourceDuration.isFinite ? sourceDuration : 0.1)
+        let s = min(max(0, startTime.isFinite ? startTime : 0), max(0, safeDur - 0.1))
+        let e = min(safeDur, max(s + 0.1, endTime.isFinite ? endTime : safeDur))
+        self.id = id
+        self.sourcePath = sourcePath
+        self.sourceDuration = safeDur
+        self.startTime = s
+        self.endTime = e
+        self.averageFaceFocusX = min(1, max(0, averageFaceFocusX.isFinite ? averageFaceFocusX : 0.5))
+        self.peakQuality = min(1, max(0, peakQuality.isFinite ? peakQuality : 0.5))
+        self.sampleCount = max(1, sampleCount)
+        self.transcriptSnippet = transcriptSnippet
+    }
+
+    public var duration: TimeInterval { max(0.1, endTime - startTime) }
+}
+
+/// 얼굴 임베딩 클러스터링으로 구분된 인물 프로필입니다.
+public struct RecognizedPerson: Codable, Sendable, Equatable, Identifiable {
+    public var id: UUID
+    public var name: String
+    public var colorHex: String
+    public var thumbnailJPEGData: Data?
+    public var appearances: [PersonAppearanceSegment]
+    public var centroidEmbedding: [Float]
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        colorHex: String,
+        thumbnailJPEGData: Data? = nil,
+        appearances: [PersonAppearanceSegment] = [],
+        centroidEmbedding: [Float] = []
+    ) {
+        self.id = id
+        self.name = name
+        self.colorHex = colorHex
+        self.thumbnailJPEGData = thumbnailJPEGData
+        self.appearances = appearances.sorted {
+            if $0.sourcePath != $1.sourcePath { return $0.sourcePath < $1.sourcePath }
+            return $0.startTime < $1.startTime
+        }
+        self.centroidEmbedding = PersonStoryEngine.l2Normalize(centroidEmbedding)
+    }
+
+    public var totalScreenTime: TimeInterval {
+        appearances.reduce(0) { $0 + $1.duration }
+    }
+
+    public var averageFocusX: Double {
+        guard !appearances.isEmpty else { return 0.5 }
+        let weighted = appearances.reduce(0.0) { $0 + $1.averageFaceFocusX * $1.duration }
+        let total = max(0.001, totalScreenTime)
+        return min(1, max(0, weighted / total))
+    }
+}
+
+/// 인물 기반 스토리 자동 편성 템플릿입니다.
+public enum PersonStoryTemplate: String, Codable, Sendable, CaseIterable, Identifiable {
+    case spotlight
+    case dialogue
+    case chronological
+    case aiNarrative
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .spotlight: "주인공 하이라이트"
+        case .dialogue: "인물 교차 대화"
+        case .chronological: "시간순 스토리"
+        case .aiNarrative: "AI 기승전결"
+        }
+    }
+
+    public var shortTitle: String {
+        switch self {
+        case .spotlight: "하이라이트"
+        case .dialogue: "교차 대화"
+        case .chronological: "시간순"
+        case .aiNarrative: "AI 스토리"
+        }
+    }
+
+    public var symbol: String {
+        switch self {
+        case .spotlight: "star.circle"
+        case .dialogue: "person.2.wave.2"
+        case .chronological: "clock.arrow.circlepath"
+        case .aiNarrative: "sparkles"
+        }
+    }
+
+    public var description: String {
+        switch self {
+        case .spotlight: "선택한 인물이 가장 돋보이는 핵심 장면만 모아 하이라이트를 만듭니다."
+        case .dialogue: "선택한 2명 이상의 인물을 번갈아 교차 편집해 대화 흐름을 살립니다."
+        case .chronological: "선택한 인물의 출연 장면을 원래 시간 순서대로 깔끔하게 이어 붙입니다."
+        case .aiNarrative: "인물 출연 구간과 자막 대사를 LLM이 분석해 기승전결 스토리를 편성합니다."
+        }
+    }
+}
+
+/// 스토리보드의 개별 장면(비트)입니다.
+public struct PersonStoryBeat: Codable, Sendable, Equatable, Identifiable {
+    public var id: UUID
+    public var personID: UUID?
+    public var personName: String
+    public var colorHex: String
+    public var sourcePath: String
+    public var sourceDuration: TimeInterval
+    public var startTime: TimeInterval
+    public var endTime: TimeInterval
+    public var title: String
+    public var note: String
+    public var transition: VideoTransitionType
+    public var faceFocusX: Double
+
+    public init(
+        id: UUID = UUID(),
+        personID: UUID? = nil,
+        personName: String,
+        colorHex: String = "#3B82F6",
+        sourcePath: String,
+        sourceDuration: TimeInterval,
+        startTime: TimeInterval,
+        endTime: TimeInterval,
+        title: String,
+        note: String = "",
+        transition: VideoTransitionType = .none,
+        faceFocusX: Double = 0.5
+    ) {
+        let safeDur = max(0.1, sourceDuration.isFinite ? sourceDuration : 0.1)
+        let s = min(max(0, startTime.isFinite ? startTime : 0), max(0, safeDur - 0.1))
+        let e = min(safeDur, max(s + 0.1, endTime.isFinite ? endTime : safeDur))
+        self.id = id
+        self.personID = personID
+        self.personName = personName
+        self.colorHex = colorHex
+        self.sourcePath = sourcePath
+        self.sourceDuration = safeDur
+        self.startTime = s
+        self.endTime = e
+        self.title = title
+        self.note = note
+        self.transition = transition
+        self.faceFocusX = min(1, max(0, faceFocusX.isFinite ? faceFocusX : 0.5))
+    }
+
+    public var duration: TimeInterval { max(0.1, endTime - startTime) }
+}
+
+/// 편집 타임라인에 적용하기 전에 검토·순서 조정할 수 있는 인물 스토리 초안입니다.
+public struct PersonStoryDraft: Codable, Sendable, Equatable {
+    public var title: String
+    public var template: PersonStoryTemplate
+    public var summary: String
+    public var beats: [PersonStoryBeat]
+
+    public init(
+        title: String = "인물 스토리",
+        template: PersonStoryTemplate = .spotlight,
+        summary: String = "",
+        beats: [PersonStoryBeat] = []
+    ) {
+        self.title = title
+        self.template = template
+        self.summary = summary
+        self.beats = beats
+    }
+
+    public var totalDuration: TimeInterval {
+        beats.reduce(0) { $0 + $1.duration }
+    }
+}
+
+// MARK: - 순수 함수 인물 클러스터링 & 스토리 편성 엔진
+
+public enum PersonStoryEngine {
+    public static let personPaletteHexes: [String] = [
+        "#3B82F6", // Blue
+        "#EC4899", // Pink
+        "#10B981", // Emerald
+        "#F59E0B", // Amber
+        "#8B5CF6", // Violet
+        "#06B6D4", // Cyan
+        "#EF4444", // Red
+        "#84CC16"  // Lime
+    ]
+
+    public static func l2Normalize(_ vector: [Float]) -> [Float] {
+        guard !vector.isEmpty else { return [] }
+        var sumSq: Float = 0
+        for v in vector where v.isFinite {
+            sumSq += v * v
+        }
+        guard sumSq > 1e-12 else { return vector.map { _ in 0 } }
+        let inv = 1.0 / sqrt(sumSq)
+        return vector.map { $0.isFinite ? $0 * inv : 0 }
+    }
+
+    /// 두 L2 정규화 임베딩 벡터 사이의 코사인 거리 (0.0 동일 ~ 2.0 정반대).
+    public static func cosineDistance(_ a: [Float], _ b: [Float]) -> Float {
+        guard !a.isEmpty, a.count == b.count else { return 2.0 }
+        var dot: Float = 0
+        for i in 0..<a.count {
+            dot += a[i] * b[i]
+        }
+        return max(0, min(2, 1 - dot))
+    }
+
+    /// 감지된 얼굴 샘플을 인물별로 클러스터링하고 연속 출연 구간으로 병합합니다.
+    public static func clusterFaces(
+        _ samples: [FaceSample],
+        distanceThreshold: Float = 0.24,
+        mergeGapSeconds: TimeInterval = 2.5,
+        minAppearanceDuration: TimeInterval = 0.8,
+        padSeconds: TimeInterval = 0.4,
+        transcriptsBySource: [String: [EditableSubtitleCue]] = [:]
+    ) -> [RecognizedPerson] {
+        let validSamples = samples.filter { !$0.embedding.isEmpty }
+        guard !validSamples.isEmpty else { return [] }
+
+        // 선명한 정면 얼굴부터 시드(Centroid)를 잡아 클러스터 품질을 높입니다.
+        let ordered = validSamples.sorted {
+            let scoreA = $0.captureQuality * 0.7 + min(1.0, $0.faceArea * 6.0) * 0.3
+            let scoreB = $1.captureQuality * 0.7 + min(1.0, $1.faceArea * 6.0) * 0.3
+            return scoreA > scoreB
+        }
+
+        struct ClusterBucket {
+            var samples: [FaceSample]
+            var centroid: [Float]
+            var bestThumbnail: Data?
+            var bestScore: Double
+        }
+
+        var clusters: [ClusterBucket] = []
+        let clampedThreshold = max(0.04, min(1.2, distanceThreshold))
+
+        for sample in ordered {
+            var bestIndex: Int?
+            var bestDist: Float = .greatestFiniteMagnitude
+
+            for idx in clusters.indices {
+                let d = cosineDistance(sample.embedding, clusters[idx].centroid)
+                if d < bestDist {
+                    bestDist = d
+                    bestIndex = idx
+                }
+            }
+
+            let sampleScore = sample.captureQuality * 0.7 + min(1.0, sample.faceArea * 6.0) * 0.3
+            if let idx = bestIndex, bestDist <= clampedThreshold {
+                let count = Float(clusters[idx].samples.count)
+                var updated = clusters[idx].centroid
+                if updated.count == sample.embedding.count {
+                    for i in 0..<updated.count {
+                        updated[i] = (updated[i] * count + sample.embedding[i]) / (count + 1)
+                    }
+                    clusters[idx].centroid = l2Normalize(updated)
+                }
+                clusters[idx].samples.append(sample)
+                if let thumb = sample.thumbnailJPEGData,
+                   clusters[idx].bestThumbnail == nil || sampleScore > clusters[idx].bestScore {
+                    clusters[idx].bestThumbnail = thumb
+                    clusters[idx].bestScore = sampleScore
+                }
+            } else {
+                clusters.append(ClusterBucket(
+                    samples: [sample],
+                    centroid: sample.embedding,
+                    bestThumbnail: sample.thumbnailJPEGData,
+                    bestScore: sampleScore
+                ))
+            }
+        }
+
+        var people: [RecognizedPerson] = []
+        for cluster in clusters {
+            let segments = buildAppearanceSegments(
+                from: cluster.samples,
+                mergeGapSeconds: mergeGapSeconds,
+                minDuration: minAppearanceDuration,
+                padSeconds: padSeconds,
+                transcriptsBySource: transcriptsBySource
+            )
+            guard !segments.isEmpty else { continue }
+            people.append(RecognizedPerson(
+                name: "",
+                colorHex: "#3B82F6",
+                thumbnailJPEGData: cluster.bestThumbnail,
+                appearances: segments,
+                centroidEmbedding: cluster.centroid
+            ))
+        }
+
+        // 총 출연 시간이 긴 주연 인물부터 정렬하고 번호·색상을 부여합니다.
+        people.sort {
+            if abs($0.totalScreenTime - $1.totalScreenTime) > 0.05 {
+                return $0.totalScreenTime > $1.totalScreenTime
+            }
+            return $0.appearances.count > $1.appearances.count
+        }
+        for i in people.indices {
+            people[i].name = "인물 \(i + 1)"
+            people[i].colorHex = personPaletteHexes[i % personPaletteHexes.count]
+        }
+        return people
+    }
+
+    private static func buildAppearanceSegments(
+        from samples: [FaceSample],
+        mergeGapSeconds: TimeInterval,
+        minDuration: TimeInterval,
+        padSeconds: TimeInterval,
+        transcriptsBySource: [String: [EditableSubtitleCue]]
+    ) -> [PersonAppearanceSegment] {
+        let grouped = Dictionary(grouping: samples, by: \.sourcePath)
+        var result: [PersonAppearanceSegment] = []
+
+        for (sourcePath, sourceSamples) in grouped {
+            let sorted = sourceSamples.sorted { $0.timestamp < $1.timestamp }
+            guard let first = sorted.first else { continue }
+            let sourceDuration = sorted.map(\.sourceDuration).max() ?? first.sourceDuration
+
+            var run: [FaceSample] = [first]
+            func flush(_ items: [FaceSample]) {
+                guard let head = items.first, let tail = items.last else { return }
+                let rawStart = max(0, head.timestamp - padSeconds)
+                let rawEnd = min(sourceDuration, max(tail.timestamp + padSeconds, rawStart + minDuration))
+                let avgX = items.reduce(0.0) { $0 + $1.faceCenterX } / Double(items.count)
+                let peakQ = items.map(\.captureQuality).max() ?? 0.5
+                let snippet = matchingSnippet(
+                    in: transcriptsBySource[sourcePath] ?? [],
+                    start: rawStart,
+                    end: rawEnd
+                )
+                result.append(PersonAppearanceSegment(
+                    sourcePath: sourcePath,
+                    sourceDuration: sourceDuration,
+                    startTime: rawStart,
+                    endTime: rawEnd,
+                    averageFaceFocusX: avgX,
+                    peakQuality: peakQ,
+                    sampleCount: items.count,
+                    transcriptSnippet: snippet
+                ))
+            }
+
+            for sample in sorted.dropFirst() {
+                if let last = run.last, sample.timestamp - last.timestamp <= mergeGapSeconds {
+                    run.append(sample)
+                } else {
+                    flush(run)
+                    run = [sample]
+                }
+            }
+            flush(run)
+        }
+
+        return result.sorted {
+            if $0.sourcePath != $1.sourcePath { return $0.sourcePath < $1.sourcePath }
+            return $0.startTime < $1.startTime
+        }
+    }
+
+    private static func matchingSnippet(
+        in cues: [EditableSubtitleCue],
+        start: TimeInterval,
+        end: TimeInterval
+    ) -> String {
+        guard !cues.isEmpty else { return "" }
+        let hits = cues.filter { $0.endTime > start && $0.startTime < end }
+            .map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !hits.isEmpty else { return "" }
+        let joined = hits.prefix(2).joined(separator: " ")
+        return joined.count > 72 ? String(joined.prefix(71)) + "…" : joined
+    }
+
+    /// 같은 인물이 두 클러스터로 나뉜 경우 하나로 병합합니다.
+    public static func mergePeople(
+        sourceID: UUID,
+        into targetID: UUID,
+        in people: [RecognizedPerson],
+        mergeGapSeconds: TimeInterval = 2.5
+    ) -> [RecognizedPerson] {
+        guard sourceID != targetID,
+              let source = people.first(where: { $0.id == sourceID }),
+              let targetIndex = people.firstIndex(where: { $0.id == targetID })
+        else { return people }
+
+        var updated = people
+        var target = updated[targetIndex]
+
+        // 출연 구간 병합
+        let combined = (target.appearances + source.appearances).sorted {
+            if $0.sourcePath != $1.sourcePath { return $0.sourcePath < $1.sourcePath }
+            return $0.startTime < $1.startTime
+        }
+        var merged: [PersonAppearanceSegment] = []
+        for seg in combined {
+            if let last = merged.last,
+               last.sourcePath == seg.sourcePath,
+               seg.startTime - last.endTime <= mergeGapSeconds {
+                let totalCount = last.sampleCount + seg.sampleCount
+                let avgX = (last.averageFaceFocusX * Double(last.sampleCount) + seg.averageFaceFocusX * Double(seg.sampleCount)) / Double(max(1, totalCount))
+                let snippet = last.transcriptSnippet.isEmpty ? seg.transcriptSnippet : last.transcriptSnippet
+                merged[merged.count - 1] = PersonAppearanceSegment(
+                    id: last.id,
+                    sourcePath: last.sourcePath,
+                    sourceDuration: max(last.sourceDuration, seg.sourceDuration),
+                    startTime: min(last.startTime, seg.startTime),
+                    endTime: max(last.endTime, seg.endTime),
+                    averageFaceFocusX: avgX,
+                    peakQuality: max(last.peakQuality, seg.peakQuality),
+                    sampleCount: totalCount,
+                    transcriptSnippet: snippet
+                )
+            } else {
+                merged.append(seg)
+            }
+        }
+        target.appearances = merged
+
+        // Centroid 가중 평균
+        if !target.centroidEmbedding.isEmpty,
+           target.centroidEmbedding.count == source.centroidEmbedding.count {
+            let w1 = Float(max(1, target.appearances.count))
+            let w2 = Float(max(1, source.appearances.count))
+            let avg = zip(target.centroidEmbedding, source.centroidEmbedding).map { ($0 * w1 + $1 * w2) / (w1 + w2) }
+            target.centroidEmbedding = l2Normalize(avg)
+        }
+        if target.thumbnailJPEGData == nil {
+            target.thumbnailJPEGData = source.thumbnailJPEGData
+        }
+
+        updated[targetIndex] = target
+        updated.removeAll { $0.id == sourceID }
+        return updated
+    }
+
+    // MARK: - 결정론적 스토리 자동 편성
+
+    /// 선택된 인물과 템플릿에 따라 스토리보드 초안을 즉시 생성합니다.
+    public static func buildStoryDraft(
+        from people: [RecognizedPerson],
+        selectedPersonIDs: Set<UUID>,
+        template: PersonStoryTemplate,
+        targetDuration: TimeInterval = 60,
+        transition: VideoTransitionType = .crossDissolve
+    ) -> PersonStoryDraft {
+        let activePeople = people.filter { selectedPersonIDs.isEmpty || selectedPersonIDs.contains($0.id) }
+        guard !activePeople.isEmpty else {
+            return PersonStoryDraft(title: "인물 스토리", template: template, summary: "선택된 인물이 없습니다.", beats: [])
+        }
+
+        struct Candidate {
+            let person: RecognizedPerson
+            let segment: PersonAppearanceSegment
+            let score: Double
+        }
+
+        var candidates: [Candidate] = []
+        for person in activePeople {
+            for seg in person.appearances {
+                let speechBonus = seg.transcriptSnippet.isEmpty ? 0.0 : 0.35
+                let durationScore = min(1.0, seg.duration / 8.0) * 0.4
+                let qualityScore = seg.peakQuality * 0.25
+                candidates.append(Candidate(person: person, segment: seg, score: speechBonus + durationScore + qualityScore))
+            }
+        }
+        guard !candidates.isEmpty else {
+            return PersonStoryDraft(title: "인물 스토리", template: template, summary: "출연 구간이 없습니다.", beats: [])
+        }
+
+        let budget = targetDuration > 0 ? targetDuration : .greatestFiniteMagnitude
+        var chosen: [Candidate] = []
+        var accumulated: TimeInterval = 0
+
+        switch template {
+        case .spotlight:
+            // 고품질·대사 포함 핵심 장면을 우선 선별한 뒤 시간순으로 정렬합니다.
+            let ranked = candidates.sorted { $0.score > $1.score }
+            var picked: [Candidate] = []
+            for item in ranked {
+                if !picked.isEmpty && accumulated + item.segment.duration > budget * 1.15 {
+                    continue
+                }
+                picked.append(item)
+                accumulated += item.segment.duration
+                if accumulated >= budget { break }
+            }
+            chosen = picked.sorted {
+                if $0.segment.sourcePath != $1.segment.sourcePath { return $0.segment.sourcePath < $1.segment.sourcePath }
+                return $0.segment.startTime < $1.segment.startTime
+            }
+
+        case .dialogue:
+            // 2명 이상일 때 시간순으로 인물이 번갈아 나오도록 교차 선택합니다.
+            let chronological = candidates.sorted {
+                if $0.segment.sourcePath != $1.segment.sourcePath { return $0.segment.sourcePath < $1.segment.sourcePath }
+                return $0.segment.startTime < $1.segment.startTime
+            }
+            var lastPersonID: UUID?
+            for item in chronological {
+                if activePeople.count > 1, item.person.id == lastPersonID, chosen.count < chronological.count - 1 {
+                    // 같은 인물이 연속될 경우 다음 다른 인물 구간이 남아 있으면 스킵하여 교차감 확보
+                    let hasOtherAhead = chronological.contains {
+                        $0.person.id != lastPersonID &&
+                        ($0.segment.sourcePath > item.segment.sourcePath ||
+                         ($0.segment.sourcePath == item.segment.sourcePath && $0.segment.startTime > item.segment.startTime))
+                    }
+                    if hasOtherAhead { continue }
+                }
+                if !chosen.isEmpty && accumulated + item.segment.duration > budget * 1.15 { break }
+                chosen.append(item)
+                accumulated += item.segment.duration
+                lastPersonID = item.person.id
+                if accumulated >= budget { break }
+            }
+            if chosen.isEmpty, let first = chronological.first {
+                chosen = [first]
+            }
+
+        case .chronological, .aiNarrative:
+            let chronological = candidates.sorted {
+                if $0.segment.sourcePath != $1.segment.sourcePath { return $0.segment.sourcePath < $1.segment.sourcePath }
+                return $0.segment.startTime < $1.segment.startTime
+            }
+            for item in chronological {
+                if !chosen.isEmpty && accumulated + item.segment.duration > budget * 1.15 { break }
+                chosen.append(item)
+                accumulated += item.segment.duration
+                if accumulated >= budget { break }
+            }
+        }
+
+        // 동일 소스에서 겹치는 시간 구간은 앞선 비트를 우선하고 중복을 제거합니다.
+        var deduped: [Candidate] = []
+        for item in chosen {
+            let overlaps = deduped.contains { existing in
+                existing.segment.sourcePath == item.segment.sourcePath &&
+                existing.segment.endTime > item.segment.startTime + 0.15 &&
+                existing.segment.startTime < item.segment.endTime - 0.15
+            }
+            if !overlaps {
+                deduped.append(item)
+            }
+        }
+
+        let beats: [PersonStoryBeat] = deduped.enumerated().map { idx, item in
+            let roleLabel: String = {
+                if deduped.count >= 4 {
+                    if idx == 0 { return "도입" }
+                    if idx == deduped.count - 1 { return "마무리" }
+                    if idx == deduped.count - 2 { return "클라이맥스" }
+                    return "전개 \(idx)"
+                }
+                return "장면 \(idx + 1)"
+            }()
+            return PersonStoryBeat(
+                personID: item.person.id,
+                personName: item.person.name,
+                colorHex: item.person.colorHex,
+                sourcePath: item.segment.sourcePath,
+                sourceDuration: item.segment.sourceDuration,
+                startTime: item.segment.startTime,
+                endTime: item.segment.endTime,
+                title: "\(roleLabel) · \(item.person.name)",
+                note: item.segment.transcriptSnippet,
+                transition: idx == 0 ? .none : transition,
+                faceFocusX: item.segment.averageFaceFocusX
+            )
+        }
+
+        let names = activePeople.map(\.name).joined(separator: ", ")
+        let title = "\(names) \(template.shortTitle)"
+        let total = beats.reduce(0) { $0 + $1.duration }
+        let summary = "\(beats.count)개 장면 · 약 \(Int(total.rounded()))초 (\(template.title))"
+        return PersonStoryDraft(title: title, template: template, summary: summary, beats: beats)
+    }
+
+    // MARK: - LLM 기반 인물 스토리 편성 프롬프트 & 파서
+
+    public struct IndexedAppearance: Sendable {
+        public let refID: String
+        public let person: RecognizedPerson
+        public let segment: PersonAppearanceSegment
+    }
+
+    public static func indexedAppearances(
+        from people: [RecognizedPerson],
+        selectedPersonIDs: Set<UUID>
+    ) -> [IndexedAppearance] {
+        let active = people.filter { selectedPersonIDs.isEmpty || selectedPersonIDs.contains($0.id) }
+        var list: [IndexedAppearance] = []
+        for (pIdx, person) in active.enumerated() {
+            for (sIdx, seg) in person.appearances.prefix(24).enumerated() {
+                list.append(IndexedAppearance(
+                    refID: "P\(pIdx + 1)-S\(sIdx + 1)",
+                    person: person,
+                    segment: seg
+                ))
+            }
+        }
+        return list
+    }
+
+    public static func buildAIStoryPrompt(
+        people: [RecognizedPerson],
+        selectedPersonIDs: Set<UUID>,
+        userInstruction: String,
+        targetDuration: TimeInterval
+    ) -> String {
+        let indexed = indexedAppearances(from: people, selectedPersonIDs: selectedPersonIDs)
+        let lines = indexed.map { item -> String in
+            let snippet = item.segment.transcriptSnippet.isEmpty ? "(대사 없음)" : "\"\(item.segment.transcriptSnippet)\""
+            return "[\(item.refID)] \(item.person.name) | \(String(format: "%.1f", item.segment.startTime))s-\(String(format: "%.1f", item.segment.endTime))s (\(String(format: "%.1f", item.segment.duration))s) | \(snippet)"
+        }.joined(separator: "\n")
+
+        let goal = userInstruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "선택된 인물들의 매력이 돋보이는 기승전결 스토리를 자연스럽게 구성해줘."
+            : userInstruction.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        return """
+        당신은 숙련된 영상 스토리 편집자입니다.
+        아래의 인물별 출연 구간 목록만 사용하여 목표 길이 약 \(Int(max(10, targetDuration)))초의 영상 스토리보드를 JSON으로 작성하세요.
+        절대 목록에 없는 refID를 지어내지 마세요.
+
+        [편집 지시]
+        \(goal)
+
+        [인물 출연 구간 목록]
+        \(lines)
+
+        [출력 JSON 형식 — 마크다운 설명 없이 JSON만 출력]
+        {
+          "title": "스토리 제목",
+          "summary": "1줄 구성 의도",
+          "beats": [
+            { "refID": "P1-S1", "title": "도입 · 인물 등장", "note": "선정 이유", "transition": "none" }
+          ]
+        }
+        transition 허용값: none, crossDissolve, fadeToBlack, slideLeft, zoomIn
+        """
+    }
+
+    private struct AIStoryResponsePayload: Decodable {
+        struct BeatPayload: Decodable {
+            let refID: String
+            let title: String?
+            let note: String?
+            let transition: String?
+        }
+        let title: String?
+        let summary: String?
+        let beats: [BeatPayload]
+    }
+
+    public static func parseAIStoryResponse(
+        _ raw: String,
+        people: [RecognizedPerson],
+        selectedPersonIDs: Set<UUID>,
+        fallbackDraft: PersonStoryDraft
+    ) -> PersonStoryDraft {
+        let indexed = indexedAppearances(from: people, selectedPersonIDs: selectedPersonIDs)
+        let lookup = Dictionary(uniqueKeysWithValues: indexed.map { ($0.refID.uppercased(), $0) })
+
+        guard let jsonString = extractJSONObject(from: raw),
+              let data = jsonString.data(using: .utf8),
+              let payload = try? JSONDecoder().decode(AIStoryResponsePayload.self, from: data)
+        else {
+            return fallbackDraft
+        }
+
+        var beats: [PersonStoryBeat] = []
+        var usedRefs = Set<String>()
+        for (idx, item) in payload.beats.enumerated() {
+            let key = item.refID.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            guard !usedRefs.contains(key), let match = lookup[key] else { continue }
+            usedRefs.insert(key)
+            let transition = VideoTransitionType(rawValue: item.transition ?? "") ?? (idx == 0 ? .none : .crossDissolve)
+            beats.append(PersonStoryBeat(
+                personID: match.person.id,
+                personName: match.person.name,
+                colorHex: match.person.colorHex,
+                sourcePath: match.segment.sourcePath,
+                sourceDuration: match.segment.sourceDuration,
+                startTime: match.segment.startTime,
+                endTime: match.segment.endTime,
+                title: (item.title?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                    ? item.title!.trimmingCharacters(in: .whitespacesAndNewlines)
+                    : "장면 \(idx + 1) · \(match.person.name)",
+                note: item.note?.trimmingCharacters(in: .whitespacesAndNewlines) ?? match.segment.transcriptSnippet,
+                transition: idx == 0 ? .none : transition,
+                faceFocusX: match.segment.averageFaceFocusX
+            ))
+        }
+
+        guard !beats.isEmpty else { return fallbackDraft }
+        return PersonStoryDraft(
+            title: payload.title?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? payload.title! : fallbackDraft.title,
+            template: .aiNarrative,
+            summary: payload.summary?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? payload.summary! : "\(beats.count)개 AI 스토리 장면",
+            beats: beats
+        )
+    }
+
+    private static func extractJSONObject(from raw: String) -> String? {
+        guard let start = raw.firstIndex(of: "{"),
+              let end = raw.lastIndex(of: "}")
+        else { return nil }
+        return String(raw[start...end])
+    }
+
+    // MARK: - 스토리보드 → VideoEditProject 타임라인 적용
+
+    /// 스토리보드 비트를 `VideoEditProject` 타임라인 클립으로 변환·적용합니다.
+    /// 기존 자막 큐가 있으면 새 타임라인 구간에 맞춰 자동 매핑(리플)합니다.
+    public static func applyStoryDraft(
+        _ draft: PersonStoryDraft,
+        to project: VideoEditProject,
+        replaceTimeline: Bool = true,
+        autoFrameFace: Bool = false
+    ) -> VideoEditProject {
+        guard !draft.beats.isEmpty else { return project }
+        var updated = project
+
+        let newClips: [VideoClipSegment] = draft.beats.enumerated().map { idx, beat in
+            let transition = (replaceTimeline && idx == 0)
+                ? VideoClipTransition(type: .none, duration: 0)
+                : VideoClipTransition(type: beat.transition, duration: beat.transition == .none ? 0 : 0.45)
+            return VideoClipSegment(
+                sourcePath: beat.sourcePath,
+                displayName: beat.title,
+                sourceDuration: beat.sourceDuration,
+                sourceStart: beat.startTime,
+                sourceEnd: beat.endTime,
+                transitionIn: transition
+            )
+        }
+
+        if replaceTimeline {
+            // 원본 단일 소스 기반 자막 큐를 새 스토리 클립 타임라인으로 재매핑
+            let originalPlacements = EditTimelineEngine.clipPlacements(in: project.clips)
+            updated.clips = newClips
+            updated.subtitleTracks = remapSubtitles(
+                tracks: project.subtitleTracks,
+                oldPlacements: originalPlacements,
+                newClips: newClips
+            )
+        } else {
+            updated.clips.append(contentsOf: newClips)
+        }
+
+        if autoFrameFace {
+            let total = max(0.001, draft.totalDuration)
+            let weightedX = draft.beats.reduce(0.0) { $0 + $1.faceFocusX * $1.duration } / total
+            updated.cropFocusX = min(1, max(0, weightedX))
+        }
+
+        updated.updatedAt = .now
+        return updated
+    }
+
+    private static func remapSubtitles(
+        tracks: [EditableSubtitleTrack],
+        oldPlacements: [TimelineClipPlacement],
+        newClips: [VideoClipSegment]
+    ) -> [EditableSubtitleTrack] {
+        guard !tracks.isEmpty, !oldPlacements.isEmpty else { return tracks }
+        let newPlacements = EditTimelineEngine.clipPlacements(in: newClips)
+
+        return tracks.map { track in
+            var remappedCues: [EditableSubtitleCue] = []
+            for placement in newPlacements {
+                let clip = placement.clip
+                // 같은 sourcePath를 가진 기존 배치에서 해당 소스 구간과 겹치는 자막을 찾습니다.
+                for old in oldPlacements where old.clip.sourcePath == clip.sourcePath {
+                    for cue in track.cues {
+                        guard cue.endTime > old.timelineStart && cue.startTime < old.timelineEnd else { continue }
+                        let cueSrcStart = old.clip.sourceStart + max(0, cue.startTime - old.timelineStart) * old.clip.playbackRate
+                        let cueSrcEnd = old.clip.sourceStart + min(old.duration, cue.endTime - old.timelineStart) * old.clip.playbackRate
+                        let overlapStart = max(clip.sourceStart, cueSrcStart)
+                        let overlapEnd = min(clip.sourceEnd, cueSrcEnd)
+                        guard overlapEnd - overlapStart >= 0.15 else { continue }
+
+                        let mappedStart = placement.timelineStart + (overlapStart - clip.sourceStart) / clip.playbackRate
+                        let mappedEnd = placement.timelineStart + (overlapEnd - clip.sourceStart) / clip.playbackRate
+                        remappedCues.append(EditableSubtitleCue(
+                            startTime: mappedStart,
+                            endTime: mappedEnd,
+                            text: cue.text,
+                            speaker: cue.speaker,
+                            highlightWords: cue.highlightWords
+                        ))
+                    }
+                }
+            }
+            var copy = track
+            copy.cues = remappedCues.sorted { $0.startTime < $1.startTime }
+            return copy
+        }
+    }
+}
