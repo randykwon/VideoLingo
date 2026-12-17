@@ -55,9 +55,19 @@ struct SharedMovie: Encodable, Sendable {
     let title: String
     let translated: Bool
     let folders: [String]
-    enum CodingKeys: CodingKey { case id, title, translated, folders }
+    let sizeBytes: Int64
+    let ext: String
+    let modifiedAt: Double?
+    enum CodingKeys: CodingKey { case id, title, translated, folders, sizeBytes, ext, modifiedAt }
 
-    init(url: URL, translated: Bool, root: URL? = nil, rootLabel: String? = nil) {
+    init(
+        url: URL,
+        translated: Bool,
+        root: URL? = nil,
+        rootLabel: String? = nil,
+        sizeBytes: Int64? = nil,
+        modifiedAt: Date? = nil
+    ) {
         self.url = url
         self.translated = translated
         title = url.deletingPathExtension().lastPathComponent
@@ -65,6 +75,15 @@ struct SharedMovie: Encodable, Sendable {
         var labels = PlaybackFolders.labels(for: url, root: root)
         if let rootLabel { labels[0] = rootLabel }
         folders = labels
+        ext = url.pathExtension.uppercased()
+        if let sizeBytes {
+            self.sizeBytes = sizeBytes
+            self.modifiedAt = modifiedAt?.timeIntervalSince1970
+        } else {
+            let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+            self.sizeBytes = Int64(values?.fileSize ?? 0)
+            self.modifiedAt = (modifiedAt ?? values?.contentModificationDate)?.timeIntervalSince1970
+        }
     }
 
     static func catalog(_ urls: [URL], library: [MediaLibraryItem]) -> [SharedMovie] {
@@ -84,8 +103,14 @@ struct SharedMovie: Encodable, Sendable {
                 }
                 aliases[root.path] = label
             }
-            return SharedMovie(url: url, translated: (item?.resultSummary.translationFileCount ?? 0) > 0,
-                               root: root, rootLabel: aliases[root.path])
+            return SharedMovie(
+                url: url,
+                translated: (item?.resultSummary.translationFileCount ?? 0) > 0,
+                root: root,
+                rootLabel: aliases[root.path],
+                sizeBytes: item?.size,
+                modifiedAt: item?.modifiedAt
+            )
         }
     }
 }
@@ -100,6 +125,7 @@ struct PlaybackAddress {
     }
 
     private var file: URL { directory.appending(path: "link-id") }
+    var progressFile: URL { directory.appending(path: "progress.json") }
 
     private func prepareDirectory() throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
@@ -260,7 +286,7 @@ final class LibraryWebServer {
     private(set) var movies: [SharedMovie] = []
     @ObservationIgnored private var listeners: [PlaybackNetwork: NWListener] = [:]
     @ObservationIgnored private var clients: [UUID: NWConnection] = [:]
-    @ObservationIgnored private let queue = DispatchQueue(label: "VideoLingo.LibraryWeb", qos: .utility)
+    @ObservationIgnored private let queue = DispatchQueue(label: "VideoLingo.LibraryWeb", qos: .userInitiated)
     @ObservationIgnored private var session: PlaybackSession?
 
     func start(_ selection: [SharedMovie], on networks: [PlaybackNetwork]) {
@@ -268,7 +294,7 @@ final class LibraryWebServer {
         failure = nil
         do {
             let token = try address.load()
-            let session = PlaybackSession(movies: selection, token: token)
+            let session = PlaybackSession(movies: selection, token: token, progressFile: address.progressFile)
             for network in networks {
                 listeners[network] = try listener(on: network, session: session, token: token)
             }
@@ -304,14 +330,14 @@ final class LibraryWebServer {
         }
         incoming.newConnectionHandler = { [weak self, weak incoming] connection in
             Task { @MainActor in
-                guard let self, let incoming, self.listeners[network] === incoming, self.clients.count < 48,
+                guard let self, let incoming, self.listeners[network] === incoming, self.clients.count < 96,
                       case .hostPort(.ipv4(let remote), _) = connection.endpoint, network.contains(remote),
                       let port = incoming.port else { connection.cancel(); return }
                 let id = UUID()
                 self.clients[id] = connection
                 connection.start(queue: self.queue)
                 let host = "\(network.address):\(port)"
-                Task.detached(priority: .utility) {
+                Task.detached(priority: .userInitiated) {
                     await PlaybackClient(connection: connection).serve(session, host: host)
                     connection.cancel()
                     await self.finished(id)
@@ -357,16 +383,68 @@ final class LibraryWebServer {
     }
 }
 
+/// 기기 간 LAN 이어보기 진행률을 영구 저장·동기화하는 액터입니다.
+private actor WebProgressStore {
+    private let fileURL: URL
+    private var entries: [String: PlaybackWatchProgress] = [:]
+
+    init(fileURL: URL) {
+        self.fileURL = fileURL
+        if let data = try? Data(contentsOf: fileURL),
+           let decoded = try? JSONDecoder().decode([String: PlaybackWatchProgress].self, from: data) {
+            self.entries = decoded
+        }
+    }
+
+    func snapshotJSON() -> Data {
+        (try? JSONEncoder().encode(entries)) ?? Data("{}".utf8)
+    }
+
+    func update(movieID: String, progress: PlaybackWatchProgress) {
+        if let existing = entries[movieID], existing.updatedAt > progress.updatedAt {
+            return
+        }
+        entries[movieID] = progress
+        if entries.count > 2000 {
+            let trimmed = entries.sorted { $0.value.updatedAt > $1.value.updatedAt }.prefix(1500)
+            entries = Dictionary(uniqueKeysWithValues: trimmed.map { ($0.key, $0.value) })
+        }
+        if let data = try? JSONEncoder().encode(entries) {
+            try? FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? data.write(to: fileURL, options: .atomic)
+        }
+    }
+}
+
 private final class PlaybackSession: Sendable {
     let prefix: String
     let index: Data
+    let indexETag: String
+    let htmlData: Data
+    let htmlETag: String
+    let movieCount: Int
     let movies: [String: URL]
     let previews = WebPreviews()
-    init(movies: [SharedMovie], token: String) {
+    let progressStore: WebProgressStore
+
+    init(movies: [SharedMovie], token: String, progressFile: URL) {
         prefix = "/\(token)/"
-        index = (try? JSONEncoder().encode(movies)) ?? Data("[]".utf8)
+        let encoded = (try? JSONEncoder().encode(movies)) ?? Data("[]".utf8)
+        index = encoded
+        indexETag = Self.etag(for: encoded)
+        let page = Data(LibraryWebPage.html.utf8)
+        htmlData = page
+        htmlETag = Self.etag(for: page)
+        movieCount = movies.count
         self.movies = Dictionary(movies.map { ($0.id, $0.url) }, uniquingKeysWith: { first, _ in first })
+        self.progressStore = WebProgressStore(fileURL: progressFile)
     }
+
+    static func etag(for data: Data) -> String {
+        let hash = SHA256.hash(data: data).prefix(12).map { String(format: "%02x", $0) }.joined()
+        return "\"\(hash)\""
+    }
+
     func stop() { Task { await previews.stop() } }
 }
 
@@ -374,78 +452,222 @@ private struct PlaybackClient: Sendable {
     let connection: NWConnection
 
     func serve(_ session: PlaybackSession, host: String) async {
-        let timeout = Task {
-            try await Task.sleep(for: .seconds(12))
-            connection.forceCancel()
-        }
-        defer { timeout.cancel() }
-        do {
-            var data = Data()
-            let delimiter = Data("\r\n\r\n".utf8)
-            while data.range(of: delimiter) == nil {
-                guard data.count < 16384, let part = await receive(), !part.isEmpty else { return }
-                data.append(part)
+        var buffer = Data()
+        let delimiter = Data("\r\n\r\n".utf8)
+        var servedCount = 0
+
+        // HTTP/1.1 Keep-Alive: 동일 TCP 연결에서 최대 64건까지 재사용해 썸네일·자막·Range 요청 지연을 대폭 줄입니다.
+        while servedCount < 64 {
+            let timeout = Task {
+                try await Task.sleep(for: .seconds(servedCount == 0 ? 12 : 18))
+                connection.forceCancel()
             }
-            timeout.cancel()
-            let lines = String(decoding: data, as: UTF8.self).components(separatedBy: "\r\n")
-            let first = lines[0].split(separator: " ")
-            var headers: [String: String] = [:]
-            for line in lines.dropFirst() {
-                if line.isEmpty { break }
-                let pair = line.split(separator: ":", maxSplits: 1)
-                if pair.count == 2 { headers[pair[0].lowercased()] = pair[1].trimmingCharacters(in: .whitespaces) }
-            }
-            guard let authority = headers["host"]?.lowercased(),
-                  authority == host || authority == "\(PlaybackAddress.hostname):\(PlaybackAddress.port)" else {
-                return try await reply("404 Not Found")
-            }
-            let conversion = first.first == "POST" && headers["x-playback"] == "convert"
-                && headers["origin"]?.lowercased() == "http://" + authority
-            guard first.count == 3, first[0] == "GET" || first[0] == "HEAD" || conversion,
-                  first[1].hasPrefix(session.prefix) else {
-                return try await reply("404 Not Found")
-            }
-            let head = first[0] == "HEAD"
-            let path = String(first[1].dropFirst(session.prefix.count))
-            if conversion && !path.hasPrefix("compatible/") { return try await reply("405 Method Not Allowed") }
-            if path.isEmpty {
-                return try await reply("200 OK", "text/html; charset=utf-8", Data(LibraryWebPage.html.utf8), head)
-            }
-            if path == "list" { return try await reply("200 OK", "application/json", session.index, head) }
-            let route = path.split(separator: "/", omittingEmptySubsequences: false)
-            guard route.count == 2, let url = session.movies[String(route[1])] else {
-                return try await reply("404 Not Found")
-            }
-            guard (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false else {
-                return try await reply("404 Not Found")
-            }
-            switch route[0] {
-            case "video":
-                try await stream(url, range: headers["range"], head: head)
-            case "poster":
-                guard let image = await session.previews.poster(url) else { return try await reply("404 Not Found") }
-                try await reply("200 OK", "image/jpeg", image, head)
-            case "captions":
-                let (live, translated) = await AppModel.liveCaptions(for: url)
-                let captions = MediaSidecarStore.playbackCaptions(for: url, live: live, translated: translated)
-                try await reply("200 OK", "application/json", JSONEncoder().encode(captions), head)
-            case "compatible":
-                switch await session.previews.compatible(url, start: conversion) {
-                case .ready(let result):
-                    if conversion { return try await reply("200 OK") }
-                    try await stream(result, range: headers["range"], head: head)
-                case .working: try await reply("202 Accepted")
-                case .busy: try await reply("409 Conflict")
-                case .failed: try await reply("422 Unprocessable Content")
+            defer { timeout.cancel() }
+
+            do {
+                while buffer.range(of: delimiter) == nil {
+                    guard buffer.count < 24576, let part = await receive(), !part.isEmpty else { return }
+                    buffer.append(part)
                 }
-            default: try await reply("404 Not Found")
-            }
-        } catch { return }
+                timeout.cancel()
+
+                guard let headerRange = buffer.range(of: delimiter) else { return }
+                let headerBytes = buffer.subdata(in: 0..<headerRange.lowerBound)
+                buffer.removeSubrange(0..<headerRange.upperBound)
+
+                let lines = String(decoding: headerBytes, as: UTF8.self).components(separatedBy: "\r\n")
+                guard let requestLine = lines.first else { return }
+                let first = requestLine.split(separator: " ")
+                var headers: [String: String] = [:]
+                for line in lines.dropFirst() {
+                    if line.isEmpty { break }
+                    let pair = line.split(separator: ":", maxSplits: 1)
+                    if pair.count == 2 { headers[pair[0].lowercased()] = pair[1].trimmingCharacters(in: .whitespaces) }
+                }
+
+                let contentLength = Int(headers["content-length"] ?? "") ?? 0
+                var body = Data()
+                if contentLength > 0 {
+                    guard contentLength <= 8192 else {
+                        try await reply("413 Content Too Large", keepAlive: false)
+                        return
+                    }
+                    while buffer.count < contentLength {
+                        guard let part = await receive(), !part.isEmpty else { return }
+                        buffer.append(part)
+                    }
+                    body = buffer.subdata(in: 0..<contentLength)
+                    buffer.removeSubrange(0..<contentLength)
+                }
+
+                let wantsClose = headers["connection"]?.lowercased().contains("close") == true
+                let keepAlive = !wantsClose && servedCount < 63
+                servedCount += 1
+
+                guard let authority = headers["host"]?.lowercased(),
+                      authority == host || authority == "\(PlaybackAddress.hostname):\(PlaybackAddress.port)" else {
+                    try await reply("404 Not Found", keepAlive: false)
+                    return
+                }
+
+                let method = first.first.map(String.init) ?? ""
+                let rawTarget = first.count >= 2 ? String(first[1]) : ""
+                let targetParts = rawTarget.split(separator: "?", maxSplits: 1)
+                let rawPath = targetParts.first.map(String.init) ?? ""
+                let queryString = targetParts.count > 1 ? String(targetParts[1]) : ""
+                let query = parseQuery(queryString)
+
+                let sameOrigin = headers["origin"]?.lowercased() == "http://" + authority
+                let isConvertPost = method == "POST" && headers["x-playback"] == "convert" && sameOrigin
+                let isProgressPost = method == "POST" && headers["x-playback"] == "progress" && sameOrigin
+
+                guard first.count == 3,
+                      method == "GET" || method == "HEAD" || isConvertPost || isProgressPost,
+                      rawPath.hasPrefix(session.prefix) else {
+                    try await reply("404 Not Found", keepAlive: false)
+                    return
+                }
+
+                let head = method == "HEAD"
+                let path = String(rawPath.dropFirst(session.prefix.count))
+                let ifNoneMatch = headers["if-none-match"]
+
+                if isConvertPost && !path.hasPrefix("compatible/") {
+                    try await reply("405 Method Not Allowed", keepAlive: keepAlive)
+                    if !keepAlive { return }
+                    continue
+                }
+                if isProgressPost && !path.hasPrefix("progress/") {
+                    try await reply("405 Method Not Allowed", keepAlive: keepAlive)
+                    if !keepAlive { return }
+                    continue
+                }
+
+                if path.isEmpty {
+                    if PlaybackETag.matches(ifNoneMatch: ifNoneMatch, etag: session.htmlETag) {
+                        try await replyNotModified(etag: session.htmlETag, cacheControl: "private, no-cache", keepAlive: keepAlive)
+                    } else {
+                        try await reply("200 OK", "text/html; charset=utf-8", session.htmlData, head,
+                                        etag: session.htmlETag, cacheControl: "private, no-cache", keepAlive: keepAlive)
+                    }
+                } else if path == "ping" {
+                    let payload = Data("{\"ok\":true,\"count\":\(session.movieCount)}".utf8)
+                    try await reply("200 OK", "application/json", payload, head, keepAlive: keepAlive)
+                } else if path == "list" {
+                    if PlaybackETag.matches(ifNoneMatch: ifNoneMatch, etag: session.indexETag) {
+                        try await replyNotModified(etag: session.indexETag, cacheControl: "private, no-cache", keepAlive: keepAlive)
+                    } else {
+                        try await reply("200 OK", "application/json", session.index, head,
+                                        etag: session.indexETag, cacheControl: "private, no-cache", keepAlive: keepAlive)
+                    }
+                } else if path == "progress" {
+                    let payload = await session.progressStore.snapshotJSON()
+                    try await reply("200 OK", "application/json", payload, head, keepAlive: keepAlive)
+                } else {
+                    let route = path.split(separator: "/", omittingEmptySubsequences: false)
+                    guard route.count >= 2, let url = session.movies[String(route[1])] else {
+                        try await reply("404 Not Found", keepAlive: keepAlive)
+                        if !keepAlive { return }
+                        continue
+                    }
+                    guard (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false else {
+                        try await reply("404 Not Found", keepAlive: keepAlive)
+                        if !keepAlive { return }
+                        continue
+                    }
+
+                    switch route[0] {
+                    case "video":
+                        try await stream(url, range: headers["range"], ifNoneMatch: ifNoneMatch, head: head, downloadName: nil, keepAlive: keepAlive)
+                    case "download":
+                        try await stream(url, range: headers["range"], ifNoneMatch: ifNoneMatch, head: head, downloadName: url.lastPathComponent, keepAlive: false)
+                        return
+                    case "poster":
+                        guard let image = await session.previews.poster(url) else {
+                            try await reply("404 Not Found", keepAlive: keepAlive)
+                            break
+                        }
+                        let etag = PlaybackSession.etag(for: image)
+                        if PlaybackETag.matches(ifNoneMatch: ifNoneMatch, etag: etag) {
+                            try await replyNotModified(etag: etag, cacheControl: "private, max-age=3600", keepAlive: keepAlive)
+                        } else {
+                            try await reply("200 OK", "image/jpeg", image, head,
+                                            etag: etag, cacheControl: "private, max-age=3600", keepAlive: keepAlive)
+                        }
+                    case "captions":
+                        let (live, translated) = await AppModel.liveCaptions(for: url)
+                        let captions = MediaSidecarStore.playbackCaptions(for: url, live: live, translated: translated)
+                        let encoded = try JSONEncoder().encode(captions)
+                        let etag = PlaybackSession.etag(for: encoded)
+                        if PlaybackETag.matches(ifNoneMatch: ifNoneMatch, etag: etag) {
+                            try await replyNotModified(etag: etag, cacheControl: "private, no-cache", keepAlive: keepAlive)
+                        } else {
+                            try await reply("200 OK", "application/json", encoded, head,
+                                            etag: etag, cacheControl: "private, no-cache", keepAlive: keepAlive)
+                        }
+                    case "vtt":
+                        let mode = route.count >= 3
+                            ? (String(route[2]).removingPercentEncoding ?? String(route[2]))
+                            : (query["mode"] ?? "original")
+                        let (live, translated) = await AppModel.liveCaptions(for: url)
+                        let captions = MediaSidecarStore.playbackCaptions(for: url, live: live, translated: translated)
+                        let vttData = Data(captions.webVTT(for: mode).utf8)
+                        var extra = ""
+                        if query["dl"] == "1" {
+                            let safeBase = url.deletingPathExtension().lastPathComponent.replacingOccurrences(of: "\"", with: "")
+                            extra = "Content-Disposition: attachment; filename=\"\(safeBase).vtt\"\r\n"
+                        }
+                        try await reply("200 OK", "text/vtt; charset=utf-8", vttData, head, extra: extra, keepAlive: keepAlive)
+                    case "progress":
+                        guard isProgressPost,
+                              let decoded = try? JSONDecoder().decode(PlaybackWatchProgress.self, from: body) else {
+                            try await reply("400 Bad Request", keepAlive: keepAlive)
+                            break
+                        }
+                        await session.progressStore.update(movieID: String(route[1]), progress: decoded)
+                        try await reply("204 No Content", keepAlive: keepAlive)
+                    case "compatible":
+                        let quality = PlaybackTranscodeQuality(rawValue: query["q"] ?? "") ?? .p720
+                        switch await session.previews.compatible(url, quality: quality, start: isConvertPost) {
+                        case .ready(let result):
+                            if isConvertPost {
+                                try await reply("200 OK", keepAlive: keepAlive)
+                            } else {
+                                try await stream(result, range: headers["range"], ifNoneMatch: ifNoneMatch, head: head, downloadName: nil, keepAlive: keepAlive)
+                            }
+                        case .working(let progress):
+                            let pct = String(format: "%.3f", min(0.99, max(0, progress)))
+                            try await reply("202 Accepted", extra: "X-Convert-Progress: \(pct)\r\n", keepAlive: keepAlive)
+                        case .busy:
+                            try await reply("409 Conflict", keepAlive: keepAlive)
+                        case .failed:
+                            try await reply("422 Unprocessable Content", keepAlive: keepAlive)
+                        }
+                    default:
+                        try await reply("404 Not Found", keepAlive: keepAlive)
+                    }
+                }
+
+                if !keepAlive { return }
+            } catch { return }
+        }
+    }
+
+    private func parseQuery(_ query: String) -> [String: String] {
+        guard !query.isEmpty else { return [:] }
+        var result: [String: String] = [:]
+        for pair in query.split(separator: "&") {
+            let parts = pair.split(separator: "=", maxSplits: 1)
+            let key = String(parts[0]).removingPercentEncoding ?? String(parts[0])
+            let value = parts.count > 1 ? (String(parts[1]).removingPercentEncoding ?? String(parts[1])) : ""
+            result[key] = value
+        }
+        return result
     }
 
     private func receive() async -> Data? {
         await withCheckedContinuation { continuation in
-            connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { bytes, _, _, _ in
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { bytes, _, _, _ in
                 continuation.resume(returning: bytes)
             }
         }
@@ -459,107 +681,252 @@ private struct PlaybackClient: Sendable {
         }
     }
 
-    private func header(_ status: String, _ type: String, _ length: UInt64, extra: String = "") async throws {
-        let fields = ["HTTP/1.1 " + status, "Content-Type: " + type, "Content-Length: \(length)",
-                      "Referrer-Policy: no-referrer", "Cache-Control: private, no-store", "Connection: close",
-                      "X-Content-Type-Options: nosniff", "Cross-Origin-Resource-Policy: same-origin",
-                      "Content-Security-Policy: default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"]
+    private func header(
+        _ status: String,
+        _ type: String,
+        _ length: UInt64,
+        cacheControl: String = "private, no-store",
+        etag: String? = nil,
+        extra: String = "",
+        keepAlive: Bool = true
+    ) async throws {
+        var fields = [
+            "HTTP/1.1 " + status,
+            "Content-Type: " + type,
+            "Content-Length: \(length)",
+            "Referrer-Policy: no-referrer",
+            "Cache-Control: " + cacheControl,
+            "Connection: " + (keepAlive ? "keep-alive" : "close"),
+            "X-Content-Type-Options: nosniff",
+            "Cross-Origin-Resource-Policy: same-origin",
+            "Content-Security-Policy: default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'"
+        ]
+        if keepAlive {
+            fields.append("Keep-Alive: timeout=18, max=64")
+        }
+        if let etag {
+            fields.append("ETag: \(etag)")
+        }
         try await send(Data((fields.joined(separator: "\r\n") + "\r\n" + extra + "\r\n").utf8))
     }
 
-    private func reply(_ status: String, _ type: String = "text/plain", _ data: Data = Data(), _ head: Bool = false) async throws {
-        try await header(status, type, UInt64(data.count))
+    private func replyNotModified(etag: String, cacheControl: String, keepAlive: Bool) async throws {
+        try await header("304 Not Modified", "text/plain", 0, cacheControl: cacheControl, etag: etag, keepAlive: keepAlive)
+    }
+
+    private func reply(
+        _ status: String,
+        _ type: String = "text/plain",
+        _ data: Data = Data(),
+        _ head: Bool = false,
+        etag: String? = nil,
+        cacheControl: String = "private, no-store",
+        extra: String = "",
+        keepAlive: Bool = true
+    ) async throws {
+        try await header(status, type, UInt64(data.count), cacheControl: cacheControl, etag: etag, extra: extra, keepAlive: keepAlive)
         if !head && !data.isEmpty { try await send(data) }
     }
 
-    private func stream(_ url: URL, range: String?, head: Bool) async throws {
-        guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
-              let file = try? FileHandle(forReadingFrom: url) else { return try await reply("404 Not Found") }
+    private func stream(
+        _ url: URL,
+        range: String?,
+        ifNoneMatch: String?,
+        head: Bool,
+        downloadName: String?,
+        keepAlive: Bool
+    ) async throws {
+        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .contentModificationDateKey]),
+              values.isRegularFile == true,
+              let file = try? FileHandle(forReadingFrom: url) else {
+            return try await reply("404 Not Found", keepAlive: keepAlive)
+        }
         defer { try? file.close() }
         let length = try file.seekToEnd()
+        let mtime = Int64(values.contentModificationDate?.timeIntervalSince1970 ?? 0)
+        let etag = "\"\(length)-\(mtime)\""
+        if range == nil, downloadName == nil, PlaybackETag.matches(ifNoneMatch: ifNoneMatch, etag: etag) {
+            return try await replyNotModified(etag: etag, cacheControl: "private, no-cache", keepAlive: keepAlive)
+        }
+
         var bounds = UInt64(0)..<length
         var extra = "Accept-Ranges: bytes\r\n"
+        if let downloadName {
+            let safeName = downloadName.replacingOccurrences(of: "\"", with: "")
+            extra += "Content-Disposition: attachment; filename=\"\(safeName)\"\r\n"
+        }
         if let range {
             guard let parsed = PlaybackRange.parse(range, length: length) else {
-                return try await header("416 Range Not Satisfiable", "text/plain", 0, extra: "Content-Range: bytes */\(length)\r\n")
+                return try await header("416 Range Not Satisfiable", "text/plain", 0,
+                                        extra: "Content-Range: bytes */\(length)\r\n", keepAlive: keepAlive)
             }
             bounds = parsed
             extra += "Content-Range: bytes \(bounds.lowerBound)-\(bounds.upperBound - 1)/\(length)\r\n"
         }
         let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
         var remaining = bounds.upperBound - bounds.lowerBound
-        try await header(range == nil ? "200 OK" : "206 Partial Content", mime, remaining, extra: extra)
+        try await header(
+            range == nil ? "200 OK" : "206 Partial Content",
+            mime,
+            remaining,
+            cacheControl: "private, max-age=3600",
+            etag: etag,
+            extra: extra,
+            keepAlive: keepAlive
+        )
         guard !head else { return }
         try file.seek(toOffset: bounds.lowerBound)
         while remaining > 0 {
-            guard let chunk = try file.read(upToCount: Int(min(remaining, 256 * 1024))), !chunk.isEmpty else { break }
+            guard let chunk = try file.read(upToCount: Int(min(remaining, 512 * 1024))), !chunk.isEmpty else { break }
             try await send(chunk)
             remaining -= UInt64(chunk.count)
         }
     }
 }
 
-/// 원본은 변경하지 않고 브라우저가 직접 재생할 수 없는 영상만 임시 변환합니다.
+/// 원본은 변경하지 않고 브라우저가 직접 재생할 수 없는 영상만 임시 변환하며, 썸네일을 병렬·중복제거 캐싱합니다.
 private actor WebPreviews {
-    enum Conversion { case ready(URL), working, busy, failed }
+    enum Conversion { case ready(URL), working(Double), busy, failed }
+    private struct TranscodeKey: Hashable {
+        let url: URL
+        let quality: PlaybackTranscodeQuality
+    }
+
     private let cache = NSCache<NSURL, NSData>()
+    private var inFlightPosters: [URL: Task<Data?, Never>] = [:]
     private let directory = URL.temporaryDirectory.appending(path: "VAutoLang-\(UUID())", directoryHint: .isDirectory)
-    private var files: [URL: URL] = [:]
-    private var current: (URL, Process)?
+    private var files: [TranscodeKey: URL] = [:]
+    private var current: (key: TranscodeKey, process: Process, durationSec: Double, progress: Double)?
     private var stopped = false
     private var generating = 0
 
-    init() { cache.totalCostLimit = 24 * 1024 * 1024 }
+    init() { cache.totalCostLimit = 64 * 1024 * 1024 }
 
     func poster(_ url: URL) async -> Data? {
         if let image = cache.object(forKey: url as NSURL) { return image as Data }
-        while generating >= 2 && !stopped { try? await Task.sleep(for: .milliseconds(80)) }
+        if let existing = inFlightPosters[url] {
+            return await existing.value
+        }
+        guard !stopped else { return nil }
+
+        let task = Task<Data?, Never> {
+            await self.generatePoster(url)
+        }
+        inFlightPosters[url] = task
+        let data = await task.value
+        inFlightPosters[url] = nil
+        return data
+    }
+
+    private func generatePoster(_ url: URL) async -> Data? {
+        while generating >= 4 && !stopped { try? await Task.sleep(for: .milliseconds(50)) }
         guard !stopped else { return nil }
         generating += 1
         defer { generating -= 1 }
-        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+
+        let asset = AVURLAsset(url: url)
+        let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: 480, height: 270)
-        guard let result = try? await generator.image(at: .zero),
-              let data = NSBitmapImageRep(cgImage: result.image).representation(using: .jpeg, properties: [.compressionFactor: 0.76]) else { return nil }
+        generator.requestedTimeToleranceBefore = CMTime(seconds: 1.0, preferredTimescale: 600)
+        generator.requestedTimeToleranceAfter = CMTime(seconds: 1.0, preferredTimescale: 600)
+
+        // 검정 인트로 프레임을 피하기 위해 전체 길이의 10% 지점(1~12초)을 우선 추출하고, 실패 시 0초로 폴백합니다.
+        let targetTime: CMTime
+        if let cmDur = try? await asset.load(.duration), cmDur.seconds.isFinite, cmDur.seconds > 2.5 {
+            let sec = min(12.0, max(1.0, cmDur.seconds * 0.1))
+            targetTime = CMTime(seconds: sec, preferredTimescale: 600)
+        } else {
+            targetTime = .zero
+        }
+
+        let cgImage: CGImage?
+        if let first = try? await generator.image(at: targetTime) {
+            cgImage = first.image
+        } else if targetTime != .zero, let fallback = try? await generator.image(at: .zero) {
+            cgImage = fallback.image
+        } else {
+            cgImage = nil
+        }
+
+        guard let cgImage,
+              let data = NSBitmapImageRep(cgImage: cgImage).representation(using: .jpeg, properties: [.compressionFactor: 0.78])
+        else { return nil }
         cache.setObject(data as NSData, forKey: url as NSURL, cost: data.count)
         return data
     }
 
-    func compatible(_ url: URL, start: Bool) -> Conversion {
+    func compatible(_ url: URL, quality: PlaybackTranscodeQuality, start: Bool) async -> Conversion {
         guard !stopped else { return .failed }
-        if let file = files[url] { return .ready(file) }
-        if let current { return current.0 == url ? .working : .busy }
+        let key = TranscodeKey(url: url, quality: quality)
+        if let file = files[key] { return .ready(file) }
+        if let current {
+            return current.key == key ? .working(current.progress) : .busy
+        }
         guard start, let tool = FFmpegToolLocator.executable(named: "ffmpeg") else { return .failed }
+
+        let asset = AVURLAsset(url: url)
+        let durationSec: Double = (try? await asset.load(.duration).seconds).flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 0
+
         let output = directory.appending(path: "\(UUID()).mp4")
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let process = Process()
+            let progressPipe = Pipe()
             process.executableURL = tool
-            process.arguments = ["-nostdin", "-v", "error", "-protocol_whitelist", "file,pipe", "-i", url.path,
-                "-map", "0:v:0", "-map", "0:a:0?", "-vf", "scale=w='min(1280,iw)':h=-2:force_divisible_by=2,format=yuv420p",
-                "-c:v", "h264_videotoolbox", "-allow_sw", "1", "-b:v", "3500k", "-c:a", "aac", "-ac", "2",
-                "-movflags", "+faststart", output.path]
+            process.arguments = [
+                "-nostdin", "-v", "error", "-progress", "pipe:1", "-nostats",
+                "-protocol_whitelist", "file,pipe", "-i", url.path,
+                "-map", "0:v:0", "-map", "0:a:0?",
+                "-vf", "scale=w='min(\(quality.maxWidth),iw)':h=-2:force_divisible_by=2,format=yuv420p",
+                "-c:v", "h264_videotoolbox", "-allow_sw", "1", "-b:v", quality.videoBitrate,
+                "-c:a", "aac", "-ac", "2",
+                "-movflags", "+faststart", output.path
+            ]
+            process.standardOutput = progressPipe
             process.standardError = FileHandle.nullDevice
+
+            progressPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+                let chunk = handle.availableData
+                guard !chunk.isEmpty, let text = String(data: chunk, encoding: .utf8) else { return }
+                for line in text.split(separator: "\n") {
+                    if line.hasPrefix("out_time_us="),
+                       let us = Double(line.dropFirst("out_time_us=".count)),
+                       durationSec > 0.1 {
+                        let frac = min(0.99, max(0, (us / 1_000_000.0) / durationSec))
+                        Task { await self?.updateProgress(for: key, progress: frac) }
+                    }
+                }
+            }
+
             process.terminationHandler = { [weak self] task in
+                progressPipe.fileHandleForReading.readabilityHandler = nil
                 let ok = task.terminationStatus == 0
-                Task { await self?.finished(url, output: output, success: ok) }
+                Task { await self?.finished(key, output: output, success: ok) }
             }
             try process.run()
-            current = (url, process)
-            return .working
+            current = (key: key, process: process, durationSec: durationSec, progress: 0.02)
+            return .working(0.02)
         } catch { return .failed }
     }
 
-    private func finished(_ url: URL, output: URL, success: Bool) {
+    private func updateProgress(for key: TranscodeKey, progress: Double) {
+        guard var current, current.key == key else { return }
+        current.progress = max(current.progress, progress)
+        self.current = current
+    }
+
+    private func finished(_ key: TranscodeKey, output: URL, success: Bool) {
         current = nil
-        if !stopped && success { files[url] = output }
+        if !stopped && success { files[key] = output }
         else { try? FileManager.default.removeItem(at: output) }
     }
 
     func stop() {
         stopped = true
-        if let process = current?.1, process.isRunning { process.terminate() }
+        for task in inFlightPosters.values { task.cancel() }
+        inFlightPosters.removeAll()
+        if let process = current?.process, process.isRunning { process.terminate() }
         try? FileManager.default.removeItem(at: directory)
     }
 }
