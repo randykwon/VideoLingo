@@ -37,7 +37,7 @@ enum VideoLingoEntryPoint {
             Task { @MainActor in
                 await LibraryWebServer.shared.runDaemonLoop()
             }
-            RunLoop.main.run()
+            dispatchMain()
         } else {
             VideoLingoApp.main()
         }
