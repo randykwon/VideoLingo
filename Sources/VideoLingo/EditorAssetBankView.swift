@@ -173,6 +173,7 @@ struct EditorAssetBankSidebarView: View {
                                 VideoBankItemCard(
                                     item: item,
                                     thumbnail: bank.thumbnails[item.id],
+                                    isMissing: bank.missingItemIDs.contains(item.id),
                                     onPrependIntro: { editor.applyVideoBankItem(item, mode: .prependIntro) },
                                     onAppendV1: { editor.applyVideoBankItem(item, mode: .appendV1) },
                                     onInsertPlayhead: { editor.applyVideoBankItem(item, mode: .insertAtPlayhead) },
@@ -186,6 +187,7 @@ struct EditorAssetBankSidebarView: View {
                             } else {
                                 BGMBankItemRow(
                                     item: item,
+                                    isMissing: bank.missingItemIDs.contains(item.id),
                                     isPreviewing: bank.previewingItemID == item.id,
                                     isActiveOnTimeline: editor.project.bgmTrack?.sourcePath == item.sourcePath,
                                     onTogglePreview: { bank.togglePreview(for: item) },
@@ -257,6 +259,7 @@ struct EditorAssetBankSidebarView: View {
 private struct VideoBankItemCard: View {
     let item: EditorBankItem
     let thumbnail: NSImage?
+    let isMissing: Bool
     let onPrependIntro: () -> Void
     let onAppendV1: () -> Void
     let onInsertPlayhead: () -> Void
@@ -267,7 +270,7 @@ private struct VideoBankItemCard: View {
     let onDelete: () -> Void
 
     var body: some View {
-        let missing = !FileManager.default.fileExists(atPath: item.sourcePath)
+        let missing = isMissing
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 ZStack(alignment: .bottomTrailing) {
@@ -384,6 +387,7 @@ private struct VideoBankItemCard: View {
 
 private struct BGMBankItemRow: View {
     let item: EditorBankItem
+    let isMissing: Bool
     let isPreviewing: Bool
     let isActiveOnTimeline: Bool
     let onTogglePreview: () -> Void
@@ -393,7 +397,7 @@ private struct BGMBankItemRow: View {
     let onDelete: () -> Void
 
     var body: some View {
-        let missing = !FileManager.default.fileExists(atPath: item.sourcePath)
+        let missing = isMissing
         HStack(spacing: 8) {
             Button(action: onTogglePreview) {
                 Image(systemName: isPreviewing ? "stop.circle.fill" : "play.circle.fill")
@@ -539,6 +543,7 @@ struct BGMBankQuickPickerPopover: View {
                         ForEach(filtered) { item in
                             BGMBankItemRow(
                                 item: item,
+                                isMissing: bank.missingItemIDs.contains(item.id),
                                 isPreviewing: bank.previewingItemID == item.id,
                                 isActiveOnTimeline: editor.project.bgmTrack?.sourcePath == item.sourcePath,
                                 onTogglePreview: { bank.togglePreview(for: item) },

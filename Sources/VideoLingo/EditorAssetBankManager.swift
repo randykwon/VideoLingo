@@ -15,6 +15,8 @@ final class EditorAssetBankManager {
 
     var items: [EditorBankItem] = []
     var thumbnails: [UUID: NSImage] = [:]
+    /// 메인 스레드 `fileExists` 호출을 제거하기 위한 비동기 누락 파일 캐시입니다.
+    private(set) var missingItemIDs: Set<UUID> = []
     var isImporting = false
     var isGeneratingStarterBGM = false
     var statusMessage = ""
@@ -46,12 +48,31 @@ final class EditorAssetBankManager {
             return
         }
         items = snapshot.items
+        refreshMissingFilesAsync()
         for item in items where item.kind == .video && thumbnails[item.id] == nil {
             loadThumbnail(for: item)
         }
     }
 
+    func refreshMissingFilesAsync() {
+        let entries = items.map { ($0.id, $0.sourcePath) }
+        Task.detached(priority: .utility) {
+            var missing = Set<UUID>()
+            let fm = FileManager.default
+            for (id, path) in entries {
+                if !fm.fileExists(atPath: path) {
+                    missing.insert(id)
+                }
+            }
+            let snapshotMissing = missing
+            await MainActor.run { [weak self] in
+                self?.missingItemIDs = snapshotMissing
+            }
+        }
+    }
+
     func saveToDisk() {
+        refreshMissingFilesAsync()
         let snapshot = EditorAssetBankSnapshot(items: items, updatedAt: .now)
         if let data = try? JSONEncoder().encode(snapshot) {
             try? data.write(to: storageURL, options: .atomic)

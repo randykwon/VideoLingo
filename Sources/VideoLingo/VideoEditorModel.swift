@@ -19,10 +19,14 @@ final class VideoEditorModel {
             if oldValue.subtitleTracks != project.subtitleTracks {
                 rebuildOverlapCache(previous: oldValue.subtitleTracks)
             }
+            if oldValue.audioTracks != project.audioTracks {
+                cachedAudioLanes = project.audioLanes
+            }
             if oldValue.audioTracks != project.audioTracks || oldValue.bgmTrack != project.bgmTrack {
                 syncAudioLayers(playing: isPlaying, at: currentTime, forceSeek: true)
             }
             if oldValue.overlayClips != project.overlayClips {
+                cachedVideoLanes = project.videoLanes
                 refreshOverlayPlayerPool()
                 syncSecondaryPlayers(playing: isPlaying, at: currentTime, forceSeek: true)
             }
@@ -38,6 +42,8 @@ final class VideoEditorModel {
     /// 타임라인 확대 배율 (초당 픽셀 수: 장시간 영상 자동 맞춤 ~ 최대 140 pt/sec).
     var pixelsPerSecond: Double = 36
     @ObservationIgnored private var cachedClipPlacements: [TimelineClipPlacement] = []
+    @ObservationIgnored private var cachedVideoLanes: [TimelineLane<VideoOverlayClip>] = []
+    @ObservationIgnored private var cachedAudioLanes: [TimelineLane<AudioBGMTrack>] = []
     @ObservationIgnored private var cachedOverlapByTrack: [UUID: Set<UUID>] = [:]
     /// 타임라인 자막/핸들 드래그 시 클립 경계·플레이헤드·인접 자막 자석 스냅 여부.
     var snapEnabled = true
@@ -213,6 +219,53 @@ final class VideoEditorModel {
 
     var clipPlacements: [TimelineClipPlacement] {
         cachedClipPlacements
+    }
+
+    var videoLanes: [TimelineLane<VideoOverlayClip>] {
+        cachedVideoLanes
+    }
+
+    var audioLanes: [TimelineLane<AudioBGMTrack>] {
+        cachedAudioLanes
+    }
+
+    /// 사이드바 클립 목록에서 드래그 앤 드롭으로 V1 클립 순서를 재배치합니다 (⌘Z 복구 지원).
+    func moveClips(fromOffsets source: IndexSet, toOffset destination: Int) {
+        mutateProject(rebuildComposition: true) { proj in
+            proj.clips.move(fromOffsets: source, toOffset: destination)
+        }
+        statusMessage = "클립 순서를 변경했습니다."
+    }
+
+    /// 드래그 앤 드롭으로 받은 SRT/VTT 자막 파일들을 새 자막 트랙으로 가져옵니다.
+    @discardableResult
+    func importSubtitleFiles(_ urls: [URL]) -> Bool {
+        let subExts: Set<String> = ["srt", "vtt"]
+        let subURLs = urls.filter { $0.isFileURL && subExts.contains($0.pathExtension.lowercased()) }
+        guard !subURLs.isEmpty else { return false }
+        var importedCount = 0
+        for url in subURLs {
+            guard let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
+            let parsed = SubtitleParser.parse(text)
+            guard !parsed.isEmpty else { continue }
+            let cues = parsed.map { EditableSubtitleCue(startTime: $0.startTime, endTime: $0.endTime, text: $0.text) }
+            let track = EditableSubtitleTrack(
+                name: url.deletingPathExtension().lastPathComponent,
+                language: "ko",
+                cues: cues
+            )
+            mutateProject(rebuildComposition: false) { proj in
+                proj.subtitleTracks.append(track)
+            }
+            selectedTrackID = track.id
+            selectedCueID = track.cues.first?.id
+            importedCount += cues.count
+        }
+        if importedCount > 0 {
+            statusMessage = "자막 파일에서 \(importedCount)개 자막을 가져왔습니다."
+            return true
+        }
+        return false
     }
 
     private func rebuildOverlapCache(previous: [EditableSubtitleTrack]) {
@@ -1962,19 +2015,24 @@ final class VideoEditorModel {
     }
 
     private func setupTimeObserver() {
-        let interval = CMTime(seconds: 0.05, preferredTimescale: 600)
+        // 12.5Hz(0.08s)로 UI 타임라인/오버레이 갱신 주기를 최적화해 재생 중 SwiftUI 재평가 부하를 약 40% 절감합니다.
+        let interval = CMTime(seconds: 0.08, preferredTimescale: 600)
         timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             MainActor.assumeIsolated {
                 guard let self, !self.isUsingMPVEngine else { return }
                 let sec = time.seconds
+                let running = self.player.timeControlStatus == .playing
                 if sec.isFinite {
                     let clamped = max(0, sec)
-                    if abs(self.currentTime - clamped) > 0.005 {
+                    if abs(self.currentTime - clamped) > 0.015 {
                         self.currentTime = clamped
-                        self.syncSecondaryPlayers(playing: self.player.timeControlStatus == .playing, at: clamped, forceSeek: false)
+                        if !self.project.overlayClips.isEmpty
+                            || !self.project.audioTracks.isEmpty
+                            || self.previewLayoutMode != .single {
+                            self.syncSecondaryPlayers(playing: running, at: clamped, forceSeek: false)
+                        }
                     }
                 }
-                let running = self.player.timeControlStatus == .playing
                 if self.isPlaying != running { self.isPlaying = running }
             }
         }
