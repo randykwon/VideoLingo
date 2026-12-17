@@ -2609,3 +2609,23 @@ import Testing
     let decodedStatus = try JSONDecoder().decode(StreamingDaemonStatus.self, from: JSONEncoder().encode(status))
     #expect(decodedStatus.pid == 1234 && decodedStatus.movieCount == 5)
 }
+
+@Test func youtubeURLValidatorAndProgressParserWorkCorrectly() {
+    #expect(YouTubeURLValidator.normalize("https://www.youtube.com/watch?v=dQw4w9WgXcQ")?.host == "www.youtube.com")
+    #expect(YouTubeURLValidator.normalize("youtu.be/dQw4w9WgXcQ")?.absoluteString == "https://youtu.be/dQw4w9WgXcQ")
+    #expect(YouTubeURLValidator.normalize("dQw4w9WgXcQ")?.absoluteString == "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+    #expect(YouTubeURLValidator.normalize("https://example.com/video.mp4") == nil)
+    #expect(YouTubeURLValidator.normalize("   ") == nil)
+
+    let parsed = YouTubeProgressParser.parseProgressLine("VAUTOLANG_PROG| 45.5%|3.2MiB/s|00:12|42.1MiB")
+    #expect(parsed != nil)
+    #expect(abs((parsed?.fraction ?? 0) - 0.455) < 0.001)
+    #expect(parsed?.speedText == "3.2MiB/s")
+    #expect(parsed?.etaText == "00:12")
+    #expect(parsed?.sizeText == "42.1MiB")
+
+    let fallback = YouTubeProgressParser.parseProgressLine("[download]  82.0% of 10.00MiB at 2.00MiB/s ETA 00:01")
+    #expect(abs((fallback?.fraction ?? 0) - 0.82) < 0.001)
+    #expect(YouTubeProgressParser.isMergingLine("[Merger] Merging formats into \"out.mp4\""))
+    #expect(YouTubeDownloadQuality.p1080.ytdlpFormatSelector.contains("height<=1080"))
+}

@@ -1279,6 +1279,15 @@ final class AppModel {
         loadVideo(url, remember: true)
     }
 
+    /// YouTube 다운로드 등 외부 툴에서 생성된 로컬 영상 파일을 바로 플레이어/편집 모드에 엽니다.
+    func openDownloadedVideo(_ url: URL, switchToEditing: Bool = false) {
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        loadVideo(url, remember: true)
+        if switchToEditing {
+            playerMode = .editing
+        }
+    }
+
     func openVideoFolder() {
         let panel = NSOpenPanel()
         panel.title = String(localized: "재생할 영상 폴더를 선택하세요")

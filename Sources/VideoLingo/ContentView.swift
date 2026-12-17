@@ -86,6 +86,11 @@ struct ContentView: View {
                                 .frame(maxWidth: .infinity)
                         }
                         .help("폴더 안의 영상 목록을 보고 선택해서 재생합니다")
+                        Button { openWindow(id: "youtube-download") } label: {
+                            Label("YouTube 받기", systemImage: "arrow.down.circle")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .help("YouTube 주소를 입력해 MP4로 다운로드합니다 (⇧⌘Y)")
                         if FeatureVisibility.showDemosaicFeature {
                             Button { model.isShowingDemosaicSheet = true } label: {
                                 Label("모자이크 제거…", systemImage: "wand.and.stars")

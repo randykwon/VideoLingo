@@ -86,6 +86,14 @@ struct VideoLingoApp: App {
         .defaultLaunchBehavior(LibraryWebServer.isDaemonProcess ? .suppressed : (LibraryWebServer.launchLibrary ? .presented : .suppressed))
         .defaultSize(width: 590, height: 580)
         .restorationBehavior(.disabled)
+        Window("YouTube MP4 다운로드", id: "youtube-download") {
+            YouTubeDownloadView()
+                .tint(theme.accentColor)
+                .preferredColorScheme(theme.colorScheme)
+        }
+        .defaultLaunchBehavior(.suppressed)
+        .defaultSize(width: 600, height: 500)
+        .restorationBehavior(.disabled)
         Window("대량 번역", id: "batch") {
             BatchTranslationView()
                 .environment(batchProcessor)
@@ -177,6 +185,11 @@ private struct PlayerWindow: View {
             .environment(\.locale, localization.locale)
             .id(localization.language)
             .focusedSceneValue(\.appModel, model)
+            .onReceive(NotificationCenter.default.publisher(for: .vautolangOpenDownloadedVideo)) { note in
+                guard let url = note.userInfo?["url"] as? URL else { return }
+                let edit = (note.userInfo?["edit"] as? Bool) ?? false
+                model.openDownloadedVideo(url, switchToEditing: edit)
+            }
     }
 }
 
@@ -195,6 +208,10 @@ private struct VideoLingoCommands: Commands {
                 .keyboardShortcut(shortcuts[.openVideo].keyEquivalent, modifiers: shortcuts[.openVideo].modifiers)
                 .disabled(model == nil)
             LibrarySharingButton()
+            Button("YouTube MP4 다운로드…", systemImage: "arrow.down.circle") {
+                openWindow(id: "youtube-download")
+            }
+            .keyboardShortcut("y", modifiers: [.command, .shift])
             Button("대량 번역…") {
                 if let model { batchProcessor.configure(options: model.currentProcessingOptions()) }
                 openWindow(id: "batch")
