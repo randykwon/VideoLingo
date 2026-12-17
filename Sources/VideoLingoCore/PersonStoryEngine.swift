@@ -860,8 +860,7 @@ public enum PersonStoryEngine {
                             startTime: mappedStart,
                             endTime: mappedEnd,
                             text: cue.text,
-                            speaker: cue.speaker,
-                            highlightWords: cue.highlightWords
+                            speaker: cue.speaker
                         ))
                     }
                 }

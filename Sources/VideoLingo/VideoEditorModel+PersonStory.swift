@@ -136,8 +136,7 @@ extension VideoEditorModel {
                     startTime: srcStart,
                     endTime: srcEnd,
                     text: cue.text,
-                    speaker: cue.speaker,
-                    highlightWords: cue.highlightWords
+                    speaker: cue.speaker
                 ))
             }
         }
