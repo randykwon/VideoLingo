@@ -2589,3 +2589,23 @@ import Testing
     #expect(PlaybackTranscodeQuality.p1080.maxWidth == 1920)
     #expect(PlaybackTranscodeQuality.p720.videoBitrate == "3500k")
 }
+
+@Test func streamingLaunchAgentPlistAndDaemonModelsWorkCorrectly() throws {
+    let plist = StreamingLaunchAgentPlist.render(
+        executablePath: "/Applications/VAutoLang.app/Contents/MacOS/VAutoLang",
+        logPath: "/Users/test/Library/Logs/VAutoLang-Streaming.log",
+        throttleInterval: 3
+    )
+    #expect(plist.contains("<string>com.vvv.VideoLingo.streaming</string>"))
+    #expect(plist.contains("<string>--streaming-daemon</string>"))
+    #expect(plist.contains("<key>RunAtLoad</key>\n    <true/>"))
+    #expect(plist.contains("<key>KeepAlive</key>\n    <true/>"))
+
+    let cfg = StreamingDaemonConfig(mode: .selected, selectedPaths: ["/a.mp4"], preferredNetworkName: "en0")
+    let decodedCfg = try JSONDecoder().decode(StreamingDaemonConfig.self, from: JSONEncoder().encode(cfg))
+    #expect(decodedCfg == cfg)
+
+    let status = StreamingDaemonStatus(pid: 1234, link: "http://vautolang.local:54917/tok/", ipLinks: ["http://192.168.0.2:54917/tok/"], movieCount: 5, moviePaths: ["/a.mp4"])
+    let decodedStatus = try JSONDecoder().decode(StreamingDaemonStatus.self, from: JSONEncoder().encode(status))
+    #expect(decodedStatus.pid == 1234 && decodedStatus.movieCount == 5)
+}
