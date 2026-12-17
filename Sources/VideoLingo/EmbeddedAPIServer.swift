@@ -84,7 +84,7 @@ final class EmbeddedAPIServer {
            (try? credentialStore.save(legacyKey)) != nil {
             UserDefaults.standard.removeObject(forKey: "embeddedAPIKey")
         }
-        if isEnabled { Task { await start() } }
+        if isEnabled && !LibraryWebServer.isDaemonProcess { Task { await start() } }
     }
 
     var statusText: String {

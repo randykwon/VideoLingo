@@ -153,7 +153,110 @@ final class LibraryWebServer {
     static let shared = LibraryWebServer()
     private init() {}
     static let launchLibrary = CommandLine.arguments.contains("--share-library")
+    static let isDaemonProcess = CommandLine.arguments.contains(StreamingLaunchAgentPlist.daemonArgument)
     private var launchPending = launchLibrary
+
+    /// `--streaming-daemon` 백그라운드 프로세스 전용 실행 루프입니다.
+    /// Mac 재부팅 직후 네트워크·라이브러리 준비를 기다리고, IP 변경 시 자동으로 재바인딩하며 상태를 기록합니다.
+    func runDaemonLoop() async {
+        let daemon = StreamingDaemonManager.shared
+        let library = MediaLibrary.shared
+        let config = daemon.loadConfig()
+
+        // 1) 라이브러리 스캔 완료 대기
+        while library.isScanning {
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+
+        // 2) 재부팅 직후 Wi-Fi/유선 IP 할당 대기 (최대 60초)
+        for _ in 0..<30 {
+            refreshNetworks()
+            if !networks.isEmpty { break }
+            daemon.writeDaemonStatus(StreamingDaemonStatus(
+                pid: getpid(),
+                link: nil,
+                ipLinks: [],
+                movieCount: 0,
+                moviePaths: [],
+                failure: "네트워크 연결을 기다리는 중…"
+            ))
+            try? await Task.sleep(for: .seconds(2))
+        }
+
+        var lastNetworkSet = Set<PlaybackNetwork>()
+
+        func buildCatalog() -> [SharedMovie] {
+            let items = library.items.filter { library.isFolderEnabled($0.rootURL) }
+            switch config.mode {
+            case .selected where !config.selectedPaths.isEmpty:
+                let urls = config.selectedPaths
+                    .map { URL(fileURLWithPath: $0).standardizedFileURL }
+                    .filter { FileManager.default.fileExists(atPath: $0.path) }
+                return SharedMovie.catalog(urls, library: items)
+            default:
+                return SharedMovie.catalog(items.map(\.videoURL), library: items)
+            }
+        }
+
+        func targetNetworks() -> [PlaybackNetwork] {
+            refreshNetworks()
+            if let preferred = config.preferredNetworkName,
+               let match = networks.first(where: { $0.name == preferred }) {
+                return [match]
+            }
+            return networks
+        }
+
+        func publishStatus() {
+            daemon.writeDaemonStatus(StreamingDaemonStatus(
+                pid: getpid(),
+                link: link?.absoluteString,
+                ipLinks: sortedIPLinks.map(\.absoluteString),
+                movieCount: movies.count,
+                moviePaths: movies.map(\.url.path),
+                nameUnavailable: nameUnavailable,
+                failure: failure
+            ))
+        }
+
+        let initialCatalog = buildCatalog()
+        let initialNetworks = targetNetworks()
+        if initialCatalog.isEmpty {
+            failure = "공유할 라이브러리 영상이 없습니다."
+            publishStatus()
+        } else if initialNetworks.isEmpty {
+            failure = "사용 가능한 사설 네트워크가 없습니다."
+            publishStatus()
+        } else {
+            lastNetworkSet = Set(initialNetworks)
+            start(initialCatalog, on: initialNetworks)
+            for _ in 0..<25 where active && !hasRegisteredName && !nameUnavailable {
+                publishStatus()
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+            publishStatus()
+        }
+
+        // 3) 네트워크 변경 감지 및 상태 주기 갱신 루프
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(12))
+            let currentTargets = targetNetworks()
+            let currentSet = Set(currentTargets)
+            if currentSet != lastNetworkSet && !currentTargets.isEmpty {
+                let catalog = buildCatalog()
+                if !catalog.isEmpty {
+                    stop()
+                    try? await Task.sleep(for: .milliseconds(300))
+                    lastNetworkSet = currentSet
+                    start(catalog, on: currentTargets)
+                    for _ in 0..<20 where active && !hasRegisteredName && !nameUnavailable {
+                        try? await Task.sleep(for: .milliseconds(200))
+                    }
+                }
+            }
+            publishStatus()
+        }
+    }
 
     func launchIfRequested() async {
         guard launchPending else { return }

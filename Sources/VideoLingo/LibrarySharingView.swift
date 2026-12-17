@@ -3,34 +3,112 @@ import CoreImage.CIFilterBuiltins
 
 struct LibrarySharingButton: View {
     @Environment(\.openWindow) private var openWindow
+    @State private var server = LibraryWebServer.shared
+    @State private var daemon = StreamingDaemonManager.shared
     var selection: [URL] = []
 
+    private var isServing: Bool { server.active || daemon.isRunning }
+
     var body: some View {
-        Button("웹으로 영상 공유…", systemImage: LibraryWebServer.shared.active ? "wifi.circle.fill" : "wifi") {
+        Button("웹으로 영상 공유…", systemImage: isServing ? "wifi.circle.fill" : "wifi") {
             LibraryWebServer.shared.prepare(selection)
             openWindow(id: "library-share")
         }
-        .help("같은 네트워크의 PC와 스마트폰에서 영상과 번역 자막 보기")
+        .help(daemon.isRunning ? "백그라운드 스트리밍 서버 상시 실행 중" : "같은 네트워크의 PC와 스마트폰에서 영상과 번역 자막 보기")
     }
 }
 
 struct LibrarySharingView: View {
     @State private var server = LibraryWebServer.shared
+    @State private var daemon = StreamingDaemonManager.shared
     @State private var library = MediaLibrary.shared
     @State private var copied: URL?
     @State private var confirmRotation = false
 
+    private var isServing: Bool { server.active || daemon.isRunning }
+
+    private var activeLink: URL? {
+        if server.active { return server.link }
+        if daemon.isRunning, let str = daemon.status?.link { return URL(string: str) }
+        return nil
+    }
+
+    private var activeIPLinks: [URL] {
+        if server.active { return server.sortedIPLinks }
+        if daemon.isRunning { return (daemon.status?.ipLinks ?? []).compactMap(URL.init(string:)) }
+        return []
+    }
+
+    private var activeNameUnavailable: Bool {
+        server.active ? server.nameUnavailable : (daemon.status?.nameUnavailable ?? false)
+    }
+
+    private var activeFailure: String? {
+        daemon.lastError ?? (server.active ? server.failure : daemon.status?.failure ?? server.failure)
+    }
+
+    private var displayedURLs: [URL] {
+        if server.active { return server.movies.map(\.url) }
+        if daemon.isRunning, let paths = daemon.status?.moviePaths {
+            return paths.map { URL(fileURLWithPath: $0) }
+        }
+        return server.candidates
+    }
+
     var body: some View {
         @Bindable var server = server
-        let urls = server.active ? server.movies.map(\.url) : server.candidates
+        let urls = displayedURLs
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Label("웹으로 영상 공유", systemImage: "play.rectangle.on.rectangle").font(.title2.bold())
                 Spacer()
-                Text(server.link != nil ? "공유 중" : server.active ? "시작 중…" : "중지됨")
-                    .foregroundStyle(server.active ? Color.green : Color.secondary)
+                if daemon.isRunning {
+                    Label("백그라운드 상시 실행 중", systemImage: "bolt.shield.fill")
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(.green)
+                } else {
+                    Text(server.link != nil ? "공유 중" : server.active ? "시작 중…" : "중지됨")
+                        .foregroundStyle(server.active ? Color.green : Color.secondary)
+                }
             }
-            if !server.active {
+
+            // 백그라운드 상시 실행(LaunchAgent) 카드
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("백그라운드 상시 실행 (자동 시작 · 자동 복구)")
+                        .font(.callout.weight(.semibold))
+                    Text(daemon.isInstalled
+                         ? "앱이 종료·크래시되거나 Mac이 재부팅되어도 스트리밍 서버가 자동으로 유지됩니다."
+                         : "LaunchAgent로 등록하면 앱을 닫거나 Mac을 재시동해도 웹 스트리밍이 계속 동작합니다.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                if daemon.isBusy {
+                    ProgressView().controlSize(.small)
+                } else if daemon.isInstalled {
+                    Button("재시작") {
+                        Task { await daemon.restartBackgroundDaemon(from: server) }
+                    }
+                    .controlSize(.small)
+                    .help("라이브러리 변경사항을 백그라운드 서버에 반영합니다.")
+                    Button("해제", role: .destructive) {
+                        Task { await daemon.disableBackgroundDaemon() }
+                    }
+                    .controlSize(.small)
+                } else {
+                    Button("상시 실행 켜기") {
+                        Task { await daemon.enableBackgroundDaemon(from: server) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(server.networks.isEmpty || (server.scope == .library && library.isScanning))
+                }
+            }
+            .padding(10)
+            .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+            if !isServing {
                 Picker("공유 범위", selection: $server.scope) {
                     ForEach(LibraryWebServer.Scope.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }.pickerStyle(.segmented)
@@ -40,7 +118,7 @@ struct LibrarySharingView: View {
                     Button("파일 선택…") { server.chooseFiles() }
                 }
                 if server.networks.isEmpty { Text("Wi-Fi 또는 유선 사설 네트워크에 연결한 뒤 새로 고침하세요.").foregroundStyle(.orange) }
-            } else if let link = server.link {
+            } else if let link = activeLink {
                 HStack(spacing: 18) {
                     if let code = qrCode(link) {
                         Image(nsImage: code).interpolation(.none).resizable().frame(width: 148, height: 148)
@@ -53,19 +131,20 @@ struct LibrarySharingView: View {
                             .fixedSize(horizontal: false, vertical: true)
                         HStack {
                             Button(copied == link ? "복사됨" : "링크 복사") { copy(link) }
-                            ForEach(server.sortedIPLinks.filter { $0 != link }, id: \.self) { ip in
+                            ForEach(activeIPLinks.filter { $0 != link }, id: \.self) { ip in
                                 Button(copied == ip ? "복사됨" : ip.host() ?? "IP 링크 복사") { copy(ip) }
                                     .help("고정 이름을 찾지 못하는 기기에서 사용하세요. " + ip.absoluteString)
                             }
                             Button("브라우저에서 열기") { NSWorkspace.shared.open(link) }
                         }.controlSize(.small)
-                        if server.nameUnavailable {
+                        if activeNameUnavailable {
                             Text("고정 이름을 등록하지 못해 IP 주소를 표시합니다.").font(.caption).foregroundStyle(.orange)
                         }
                     }
                 }
             } else { ProgressView().controlSize(.small) }
-            if let failure = server.failure { Text(failure).foregroundStyle(.red) }
+
+            if let failure = activeFailure { Text(failure).font(.caption).foregroundStyle(.red) }
             Text("공유 영상 \(urls.count)개").font(.headline)
             if urls.isEmpty {
                 ContentUnavailableView("공유할 영상이 없습니다", systemImage: "film",
@@ -78,7 +157,14 @@ struct LibrarySharingView: View {
             Text("링크를 아는 같은 네트워크의 사용자는 영상과 자막을 보고 저장할 수 있습니다. HTTP 연결이므로 신뢰하는 네트워크에서만 사용하세요. 다음 공유에도 기존 링크가 유효합니다. 접근을 취소하려면 공유 중지 후 링크를 재발급하세요.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
-                if server.active {
+                if daemon.isRunning {
+                    Text("PID \(daemon.status?.pid ?? 0) · 앱을 종료해도 스트리밍이 계속됩니다.")
+                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("백그라운드 중지", role: .destructive) {
+                        Task { await daemon.disableBackgroundDaemon(); copied = nil; server.refreshNetworks() }
+                    }
+                } else if server.active {
                     Text("공유를 다시 시작해도 같은 링크를 사용합니다.").font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button("공유 중지", role: .destructive) { server.stop(); copied = nil; server.refreshNetworks() }
@@ -92,17 +178,20 @@ struct LibrarySharingView: View {
                         }
                     if library.isScanning { ProgressView().controlSize(.small); Text("라이브러리 검색 중…") }
                     Spacer()
-                    Button("공유 시작") {
+                    Button("앱 내에서 임시 공유") {
                         server.startCandidates()
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.bordered)
                     .disabled(server.networks.isEmpty || urls.isEmpty || (server.scope == .library && library.isScanning))
                 }
             }
         }
         .padding(22)
-        .frame(minWidth: 540, minHeight: 520)
-        .onAppear { server.refreshNetworks() }
+        .frame(minWidth: 560, minHeight: 580)
+        .onAppear {
+            server.refreshNetworks()
+            daemon.refreshStatus()
+        }
         .task { await server.launchIfRequested() }
     }
 
@@ -133,24 +222,47 @@ private struct PlaybackNetworkPicker: View {
     }
 }
 
-/// 설정에서 스트리밍 웹서버를 시작·중단하고 접속 주소를 확인하는 섹션입니다.
+/// 설정에서 스트리밍 웹서버를 시작·중단하고 백그라운드 상시 실행(LaunchAgent)을 관리하는 섹션입니다.
 struct StreamingServerSettingsSection: View {
     @Environment(\.openWindow) private var openWindow
     @State private var server = LibraryWebServer.shared
+    @State private var daemon = StreamingDaemonManager.shared
     @State private var library = MediaLibrary.shared
     @State private var videoCount = 0
     @State private var copied: URL?
 
     private var isPreparingLibrary: Bool { server.scope == .library && library.isScanning }
+    private var isServing: Bool { server.active || daemon.isRunning }
+
+    private var activeLink: URL? {
+        if server.active { return server.link }
+        if daemon.isRunning, let str = daemon.status?.link { return URL(string: str) }
+        return nil
+    }
+
+    private var activeIPLinks: [URL] {
+        if server.active { return server.sortedIPLinks }
+        if daemon.isRunning { return (daemon.status?.ipLinks ?? []).compactMap(URL.init(string:)) }
+        return []
+    }
 
     var body: some View {
         @Bindable var server = server
         Section("스트리밍 웹서버") {
             HStack(spacing: 12) {
-                Label(statusText, systemImage: server.link != nil ? "checkmark.circle.fill" : server.active ? "clock" : "stop.circle")
-                    .foregroundStyle(server.link != nil ? Color.green : server.active ? Color.orange : Color.secondary)
+                Label(statusText, systemImage: activeLink != nil ? "checkmark.circle.fill" : isServing ? "clock" : "stop.circle")
+                    .foregroundStyle(activeLink != nil ? Color.green : isServing ? Color.orange : Color.secondary)
                 Spacer()
-                if server.active {
+                if daemon.isRunning {
+                    Button("재시작", systemImage: "arrow.clockwise") {
+                        Task { await daemon.restartBackgroundDaemon(from: server) }
+                    }
+                    .disabled(daemon.isBusy)
+                    Button("서버 중단", systemImage: "stop.fill", role: .destructive) {
+                        Task { await daemon.disableBackgroundDaemon() }
+                    }
+                    .disabled(daemon.isBusy)
+                } else if server.active {
                     Button("서버 중단", systemImage: "stop.fill", role: .destructive) { server.stop() }
                         .help("접속 중인 기기의 재생도 함께 끊깁니다.")
                 } else {
@@ -161,13 +273,35 @@ struct StreamingServerSettingsSection: View {
                     .disabled(server.networks.isEmpty || videoCount == 0 || isPreparingLibrary)
                 }
             }
-            if let failure = server.failure {
+
+            Toggle(isOn: Binding(
+                get: { daemon.isInstalled },
+                set: { enabled in
+                    Task {
+                        if enabled {
+                            await daemon.enableBackgroundDaemon(from: server)
+                        } else {
+                            await daemon.disableBackgroundDaemon()
+                        }
+                    }
+                }
+            )) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("백그라운드 상시 실행 (앱 종료·재부팅 시 자동 시작)")
+                    Text("macOS LaunchAgent로 등록해 앱 크래시·종료·재부팅 후에도 스트리밍 서버를 자동 유지합니다.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .disabled(daemon.isBusy)
+
+            if let failure = daemon.lastError ?? daemon.status?.failure ?? server.failure {
                 Label(failure, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption).foregroundStyle(.orange).textSelection(.enabled)
             }
-            if server.active {
-                if let link = server.link { linkRow("접속 주소", link) }
-                ForEach(server.sortedIPLinks.filter { $0 != server.link }, id: \.self) { linkRow("IP 주소", $0) }
+            if isServing {
+                if let link = activeLink { linkRow("접속 주소", link) }
+                ForEach(activeIPLinks.filter { $0 != activeLink }, id: \.self) { linkRow("IP 주소", $0) }
             } else {
                 Picker("공유 범위", selection: $server.scope) {
                     ForEach(LibraryWebServer.Scope.allCases, id: \.self) { Text(LocalizedStringKey($0.rawValue)).tag($0) }
@@ -184,14 +318,18 @@ struct StreamingServerSettingsSection: View {
                 }
             }
             LabeledContent("공유 영상") {
-                if !server.active && isPreparingLibrary {
+                if !isServing && isPreparingLibrary {
                     Text("라이브러리 검색 중…")
+                } else if daemon.isRunning {
+                    Text("\(daemon.status?.movieCount ?? 0)개")
                 } else {
                     Text("\(server.active ? server.movies.count : videoCount)개")
                 }
             }
             Button("QR 코드 및 공유 목록…", systemImage: "qrcode") { openWindow(id: "library-share") }
-            Text("설정 창을 닫아도 서버는 계속 실행되며 앱을 종료하면 중단됩니다. 링크를 아는 같은 네트워크의 사용자가 영상과 자막을 볼 수 있으므로 신뢰하는 네트워크에서만 사용하세요.")
+            Text(daemon.isInstalled
+                 ? "백그라운드 상시 실행이 켜져 있어 앱을 종료하거나 Mac을 재부팅해도 스트리밍 웹서버가 자동으로 동작합니다."
+                 : "링크를 아는 같은 네트워크의 사용자가 영상과 자막을 볼 수 있으므로 신뢰하는 네트워크에서만 사용하세요.")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .onAppear { refresh() }
@@ -202,7 +340,10 @@ struct StreamingServerSettingsSection: View {
     }
 
     private var statusText: LocalizedStringKey {
-        server.link != nil ? "실행 중" : server.active ? "시작 중…" : "중지됨"
+        if daemon.isRunning {
+            return activeLink != nil ? "백그라운드 상시 실행 중" : "백그라운드 시작 중…"
+        }
+        return server.link != nil ? "실행 중" : server.active ? "시작 중…" : "중지됨"
     }
 
     private func linkRow(_ title: LocalizedStringKey, _ link: URL) -> some View {
@@ -222,6 +363,7 @@ struct StreamingServerSettingsSection: View {
 
     private func refresh() {
         server.refreshNetworks()
+        daemon.refreshStatus()
         videoCount = server.candidates.count
     }
 }

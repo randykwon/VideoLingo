@@ -14,8 +14,26 @@ extension FocusedValues {
 
 @MainActor
 private final class VideoLingoAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        if LibraryWebServer.isDaemonProcess {
+            NSApp.setActivationPolicy(.prohibited)
+        }
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        if LibraryWebServer.isDaemonProcess {
+            Task { @MainActor in
+                await LibraryWebServer.shared.runDaemonLoop()
+            }
+        }
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         LibraryWebServer.shared.stop()
+        if LibraryWebServer.isDaemonProcess {
+            StreamingDaemonManager.shared.clearDaemonStatus()
+            return
+        }
         ManagedRuntimeManager.shared.shutdown()
         LocalCodecStreamProxy.shared.shutdown()
     }
@@ -42,7 +60,7 @@ struct VideoLingoApp: App {
                 .controlSize(theme.controlSize)
                 .preferredColorScheme(theme.colorScheme)
         }
-        .defaultLaunchBehavior(LibraryWebServer.launchLibrary ? .presented : .automatic)
+        .defaultLaunchBehavior(LibraryWebServer.isDaemonProcess ? .suppressed : (LibraryWebServer.launchLibrary ? .presented : .automatic))
         .windowStyle(.hiddenTitleBar)
         .commands {
             VideoLingoCommands(shortcuts: shortcuts, batchProcessor: batchProcessor)
@@ -52,7 +70,7 @@ struct VideoLingoApp: App {
                 .tint(theme.accentColor)
                 .preferredColorScheme(theme.colorScheme)
         }
-        .defaultLaunchBehavior(LibraryWebServer.launchLibrary ? .presented : .suppressed)
+        .defaultLaunchBehavior(LibraryWebServer.isDaemonProcess ? .suppressed : (LibraryWebServer.launchLibrary ? .presented : .suppressed))
         .defaultSize(width: 590, height: 580)
         .restorationBehavior(.disabled)
         Window("대량 번역", id: "batch") {

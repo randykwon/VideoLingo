@@ -150,3 +150,108 @@ public enum PlaybackFolders {
         }
     }
 }
+
+// MARK: - 백그라운드 스트리밍 데몬 설정 · 상태 · LaunchAgent Plist 생성기
+
+/// 백그라운드 스트리밍 데몬(`--streaming-daemon`)이 시작 시 읽는 공유 설정입니다.
+public struct StreamingDaemonConfig: Codable, Sendable, Equatable {
+    public enum Mode: String, Codable, Sendable {
+        case library
+        case selected
+    }
+
+    public var mode: Mode
+    public var selectedPaths: [String]
+    public var preferredNetworkName: String?
+
+    public init(mode: Mode = .library, selectedPaths: [String] = [], preferredNetworkName: String? = nil) {
+        self.mode = mode
+        self.selectedPaths = selectedPaths
+        self.preferredNetworkName = preferredNetworkName
+    }
+}
+
+/// 백그라운드 스트리밍 데몬이 GUI 앱과 공유하는 실시간 실행 상태입니다.
+public struct StreamingDaemonStatus: Codable, Sendable, Equatable {
+    public var pid: Int32
+    public var link: String?
+    public var ipLinks: [String]
+    public var movieCount: Int
+    public var moviePaths: [String]
+    public var nameUnavailable: Bool
+    public var failure: String?
+    public var updatedAt: Date
+
+    public init(
+        pid: Int32,
+        link: String?,
+        ipLinks: [String],
+        movieCount: Int,
+        moviePaths: [String],
+        nameUnavailable: Bool = false,
+        failure: String? = nil,
+        updatedAt: Date = .now
+    ) {
+        self.pid = pid
+        self.link = link
+        self.ipLinks = ipLinks
+        self.movieCount = movieCount
+        self.moviePaths = moviePaths
+        self.nameUnavailable = nameUnavailable
+        self.failure = failure
+        self.updatedAt = updatedAt
+    }
+}
+
+/// macOS `~/Library/LaunchAgents`에 등록할 스트리밍 데몬 plist XML 생성기입니다.
+public enum StreamingLaunchAgentPlist {
+    public static let defaultLabel = "com.vvv.VideoLingo.streaming"
+    public static let daemonArgument = "--streaming-daemon"
+
+    public static func render(
+        label: String = defaultLabel,
+        executablePath: String,
+        logPath: String,
+        throttleInterval: Int = 3
+    ) -> String {
+        let escapedLabel = xmlEscape(label)
+        let escapedExec = xmlEscape(executablePath)
+        let escapedLog = xmlEscape(logPath)
+        let interval = max(1, throttleInterval)
+        return """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0">
+        <dict>
+            <key>Label</key>
+            <string>\(escapedLabel)</string>
+            <key>ProgramArguments</key>
+            <array>
+                <string>\(escapedExec)</string>
+                <string>\(daemonArgument)</string>
+            </array>
+            <key>RunAtLoad</key>
+            <true/>
+            <key>KeepAlive</key>
+            <true/>
+            <key>ThrottleInterval</key>
+            <integer>\(interval)</integer>
+            <key>ProcessType</key>
+            <string>Background</string>
+            <key>StandardOutPath</key>
+            <string>\(escapedLog)</string>
+            <key>StandardErrorPath</key>
+            <string>\(escapedLog)</string>
+        </dict>
+        </plist>
+        """
+    }
+
+    private static func xmlEscape(_ text: String) -> String {
+        text.replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
+            .replacingOccurrences(of: "'", with: "&apos;")
+    }
+}
