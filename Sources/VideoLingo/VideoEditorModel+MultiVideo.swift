@@ -402,8 +402,8 @@ extension VideoEditorModel {
             } else if overlayPlayers[ov.id] == nil {
                 let targetURL = proxyMap[ov.sourcePath].map { URL(fileURLWithPath: $0) } ?? ov.sourceURL
                 let p = AVPlayer(url: targetURL)
-                p.isMuted = ov.isMuted
-                p.volume = Float(ov.volume)
+                p.isMuted = ov.isMuted || isPreviewMuted
+                p.volume = Float(ov.volume * previewVolume)
                 overlayPlayers[ov.id] = p
             }
         }
@@ -434,8 +434,8 @@ extension VideoEditorModel {
             }
             for ov in project.overlayClips where !ov.isImage {
                 guard let p = overlayPlayers[ov.id] else { continue }
-                p.isMuted = ov.isMuted
-                p.volume = Float(ov.volume)
+                p.isMuted = ov.isMuted || isPreviewMuted
+                p.volume = Float(ov.volume * previewVolume)
                 let isActive = (ov.videoHidden != true || !ov.isMuted) && time >= ov.timelineStart - 0.02 && time < ov.timelineEnd
                 if isActive {
                     let targetSourceTime = min(ov.sourceEnd, max(ov.sourceStart, ov.sourceStart + (time - ov.timelineStart)))
@@ -1087,7 +1087,8 @@ extension VideoEditorModel {
             let fadeIn = min(track.fadeInDuration, span * 0.45)
             let fadeOut = min(track.fadeOutDuration, span * 0.45)
             let gain = min(1, fadeIn > 0.05 ? elapsed / fadeIn : 1, fadeOut > 0.05 ? (span - elapsed) / fadeOut : 1)
-            player.volume = Float(min(1, track.volume) * max(0, gain))
+            player.isMuted = isPreviewMuted
+            player.volume = Float(min(1, track.volume) * max(0, gain) * previewVolume)
             if playing && player.rate != Float(track.playbackRate) { player.rate = Float(track.playbackRate) }
             if !playing { player.pause() }
         }

@@ -1093,7 +1093,7 @@ struct EditorSubtitlePreviewOverlay: View {
 }
 
 private struct EditorTransportBar: View {
-    let editor: VideoEditorModel
+    @Bindable var editor: VideoEditorModel
     @State private var scrubbingTime: TimeInterval?
 
     var body: some View {
@@ -1150,6 +1150,16 @@ private struct EditorTransportBar: View {
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)
                 .frame(width: 64, alignment: .leading)
+
+            Divider()
+                .frame(height: 16)
+
+            PrecisionVolumeControl(
+                volume: $editor.previewVolume,
+                darkOverlayStyle: false,
+                compact: true
+            )
+            .help("편집 미리보기 볼륨 (기본 묵음 · 최종 내보내기 음량에는 영향 없음)")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)

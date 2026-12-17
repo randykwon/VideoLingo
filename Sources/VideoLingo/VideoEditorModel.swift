@@ -232,8 +232,55 @@ final class VideoEditorModel {
     @ObservationIgnored private var exportTask: Task<Void, Never>?
     @ObservationIgnored private var activeExporter: VideoEditExporter?
 
+    /// 편집 모드 프리뷰 모니터링 볼륨 (0.0 음소거 ~ 1.0, 기본값 0.0 = 묵음). 내보내기 오디오에는 영향 없음.
+    var previewVolume: Double = 0.0 {
+        didSet {
+            let clamped = min(1.0, max(0.0, previewVolume.isFinite ? previewVolume : 0.0))
+            if clamped != previewVolume {
+                previewVolume = clamped
+                return
+            }
+            applyPreviewVolume()
+        }
+    }
+
+    var isPreviewMuted: Bool { previewVolume <= 0.001 }
+
     init() {
+        applyPreviewVolume()
         setupTimeObserver()
+    }
+
+    func applyPreviewVolume() {
+        let muted = isPreviewMuted
+        let master = Float(previewVolume)
+        player.isMuted = muted
+        player.volume = master
+
+        if let engine = mpvEngine, isUsingMPVEngine {
+            let clipVol: Double
+            if let located = EditTimelineEngine.locate(timelineTime: currentTime, in: project.clips) {
+                clipVol = located.placement.clip.isMuted ? 0.0 : min(1.0, max(0.0, located.placement.clip.volume))
+            } else {
+                clipVol = 1.0
+            }
+            let effective = muted ? 0.0 : clipVol * previewVolume
+            activeMPVAppliedVolume = effective
+            engine.setVolume(effective)
+        }
+
+        for ov in project.overlayClips where !ov.isImage {
+            guard let p = overlayPlayers[ov.id] else { continue }
+            p.isMuted = ov.isMuted || muted
+            p.volume = Float(ov.volume * previewVolume)
+        }
+        for (_, audioPlayer) in audioPlayers {
+            audioPlayer.isMuted = muted
+            if muted { audioPlayer.volume = 0 }
+        }
+        if isUsingMPVEngine && !audioPlayers.isEmpty {
+            syncAudioLayers(playing: isPlaying, at: currentTime, forceSeek: false)
+        }
     }
 
     // MARK: - 파생 속성
@@ -1999,7 +2046,8 @@ final class VideoEditorModel {
                 saturation: effect.saturation
             )
         }
-        let clipVolume = placement.clip.isMuted ? 0.0 : min(1.0, max(0.0, placement.clip.volume))
+        let rawClipVolume = placement.clip.isMuted ? 0.0 : min(1.0, max(0.0, placement.clip.volume))
+        let clipVolume = isPreviewMuted ? 0.0 : rawClipVolume * previewVolume
         let clipSpeed = min(3.0, max(0.1, placement.clip.playbackRate))
 
         if activeMPVLoadedPath == placement.clip.sourcePath {
