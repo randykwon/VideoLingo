@@ -117,6 +117,27 @@ final class VideoEditorModel {
     var multiClipErrorMessage: String?
     @ObservationIgnored var multiClipTask: Task<Void, Never>?
 
+    /// 인물 얼굴 인식 & 스토리 편집 상태.
+    var recognizedPeople: [RecognizedPerson] = []
+    var selectedPersonIDs: Set<UUID> = []
+    var personThumbnails: [UUID: NSImage] = [:]
+    var isScanningPeople = false
+    var personScanProgress: Double = 0
+    var personScanStatus = ""
+    var personScanError: String?
+    var faceClusterSensitivity: Double = 0.24
+    var personStoryTemplate: PersonStoryTemplate = .spotlight
+    var personStoryTargetDuration: TimeInterval = 60
+    var personStoryPrompt = ""
+    var personStoryTransition: VideoTransitionType = .crossDissolve
+    var personStoryAutoFrame = false
+    var personStoryDraft: PersonStoryDraft?
+    var isGeneratingPersonStory = false
+    var personStoryError: String?
+    @ObservationIgnored var lastFaceSamples: [FaceSample] = []
+    @ObservationIgnored var personScanTask: Task<Void, Never>?
+    @ObservationIgnored var personStoryTask: Task<Void, Never>?
+
     // 인라인 AI 자막 번역 상태
     var isTranslatingCue = false
     var pendingAppleCueTranslation: PendingAppleCueTranslation?

@@ -1,0 +1,348 @@
+import AppKit
+import Foundation
+import VideoLingoCore
+
+// MARK: - 인물 얼굴 인식 & 스토리 편집 워크플로우 (VideoEditorModel)
+
+extension VideoEditorModel {
+    /// 현재 타임라인(또는 미디어 빈 포함)의 영상에서 얼굴을 인식해 인물별로 분류합니다.
+    func scanPeopleInProject(includeMediaBin: Bool = false) {
+        guard !isScanningPeople else { return }
+
+        var seenPaths = Set<String>()
+        var sources: [PersonRecognitionService.ScanSource] = []
+
+        for clip in project.clips {
+            if seenPaths.insert(clip.sourcePath).inserted {
+                sources.append(.init(path: clip.sourcePath, duration: clip.sourceDuration))
+            }
+        }
+        if includeMediaBin {
+            for asset in project.mediaBin where !asset.isStillImage {
+                if seenPaths.insert(asset.sourcePath).inserted {
+                    sources.append(.init(path: asset.sourcePath, duration: asset.duration))
+                }
+            }
+        }
+
+        guard !sources.isEmpty else {
+            personScanError = "분석할 영상이 타임라인에 없습니다. 먼저 영상을 불러오세요."
+            return
+        }
+
+        personScanTask?.cancel()
+        isScanningPeople = true
+        personScanProgress = 0.02
+        personScanStatus = "Apple Vision 얼굴 스캔 준비 중…"
+        personScanError = nil
+
+        let sensitivity = Float(faceClusterSensitivity)
+        let transcripts = buildSourceTranscriptMap()
+
+        personScanTask = Task { [weak self] in
+            do {
+                let samples = try await PersonRecognitionService.shared.scanFaces(
+                    sources: sources,
+                    onProgress: { [weak self] progress, message in
+                        Task { @MainActor [weak self] in
+                            guard let self else { return }
+                            self.personScanProgress = progress
+                            self.personScanStatus = message
+                        }
+                    }
+                )
+                guard let self else { return }
+                self.lastFaceSamples = samples
+                let clustered = PersonStoryEngine.clusterFaces(
+                    samples,
+                    distanceThreshold: sensitivity,
+                    transcriptsBySource: transcripts
+                )
+                self.applyRecognizedPeople(clustered, preserveSelection: false)
+                self.isScanningPeople = false
+                if clustered.isEmpty {
+                    self.personScanStatus = "감지된 인물 얼굴이 없습니다."
+                } else {
+                    self.personScanStatus = "\(clustered.count)명의 인물을 구분했습니다 (\(samples.count)개 샘플)."
+                    // 즉시 기본 스토리 초안도 준비해 사용자가 바로 편집·적용할 수 있게 합니다.
+                    self.buildLocalPersonStoryDraft()
+                }
+            } catch is CancellationError {
+                guard let self else { return }
+                self.isScanningPeople = false
+                self.personScanStatus = "인물 스캔을 취소했습니다."
+            } catch {
+                guard let self else { return }
+                self.isScanningPeople = false
+                self.personScanError = "얼굴 분석 실패: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    func cancelPersonScan() {
+        personScanTask?.cancel()
+        personScanTask = nil
+        isScanningPeople = false
+        personScanStatus = "인물 스캔이 취소되었습니다."
+    }
+
+    /// 캐시된 얼굴 샘플을 현재 민감도(`faceClusterSensitivity`)로 재클러스터링합니다 (영상 재스캔 불필요).
+    func reclusterDetectedFaces() {
+        guard !lastFaceSamples.isEmpty else { return }
+        let transcripts = buildSourceTranscriptMap()
+        let clustered = PersonStoryEngine.clusterFaces(
+            lastFaceSamples,
+            distanceThreshold: Float(faceClusterSensitivity),
+            transcriptsBySource: transcripts
+        )
+        applyRecognizedPeople(clustered, preserveSelection: false)
+        personScanStatus = "\(clustered.count)명의 인물로 재분류했습니다."
+        if personStoryDraft != nil {
+            buildLocalPersonStoryDraft()
+        }
+    }
+
+    private func applyRecognizedPeople(_ people: [RecognizedPerson], preserveSelection: Bool) {
+        recognizedPeople = people
+        var thumbs: [UUID: NSImage] = [:]
+        for person in people {
+            if let data = person.thumbnailJPEGData, let img = NSImage(data: data) {
+                thumbs[person.id] = img
+            }
+        }
+        personThumbnails = thumbs
+        if preserveSelection {
+            let validIDs = Set(people.map(\.id))
+            selectedPersonIDs = selectedPersonIDs.intersection(validIDs)
+        } else {
+            selectedPersonIDs = Set(people.prefix(2).map(\.id))
+        }
+    }
+
+    private func buildSourceTranscriptMap() -> [String: [EditableSubtitleCue]] {
+        guard let activeTrack = project.subtitleTracks.first(where: { $0.isVisible && !$0.cues.isEmpty })
+            ?? project.subtitleTracks.first(where: { !$0.cues.isEmpty })
+        else { return [:] }
+
+        let placements = EditTimelineEngine.clipPlacements(in: project.clips)
+        var map: [String: [EditableSubtitleCue]] = [:]
+
+        for placement in placements {
+            for cue in activeTrack.cues {
+                guard cue.endTime > placement.timelineStart && cue.startTime < placement.timelineEnd else { continue }
+                let srcStart = placement.clip.sourceStart + max(0, cue.startTime - placement.timelineStart) * placement.clip.playbackRate
+                let srcEnd = placement.clip.sourceStart + min(placement.duration, cue.endTime - placement.timelineStart) * placement.clip.playbackRate
+                map[placement.clip.sourcePath, default: []].append(EditableSubtitleCue(
+                    startTime: srcStart,
+                    endTime: srcEnd,
+                    text: cue.text,
+                    speaker: cue.speaker,
+                    highlightWords: cue.highlightWords
+                ))
+            }
+        }
+        return map
+    }
+
+    // MARK: - 인물 관리 (이름 변경 · 병합 · 선택 · 삭제)
+
+    func togglePersonSelection(_ personID: UUID) {
+        if selectedPersonIDs.contains(personID) {
+            selectedPersonIDs.remove(personID)
+        } else {
+            selectedPersonIDs.insert(personID)
+        }
+    }
+
+    func renamePerson(_ personID: UUID, to newName: String) {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let idx = recognizedPeople.firstIndex(where: { $0.id == personID })
+        else { return }
+        recognizedPeople[idx].name = trimmed
+        // 이미 생성된 스토리보드 비트의 인물 이름도 함께 갱신합니다.
+        if var draft = personStoryDraft {
+            for i in draft.beats.indices where draft.beats[i].personID == personID {
+                draft.beats[i].personName = trimmed
+            }
+            personStoryDraft = draft
+        }
+    }
+
+    func mergePerson(sourceID: UUID, into targetID: UUID) {
+        let merged = PersonStoryEngine.mergePeople(sourceID: sourceID, into: targetID, in: recognizedPeople)
+        applyRecognizedPeople(merged, preserveSelection: true)
+        selectedPersonIDs.insert(targetID)
+        personScanStatus = "두 인물을 하나로 병합했습니다 (\(merged.count)명)."
+    }
+
+    func deletePerson(_ personID: UUID) {
+        recognizedPeople.removeAll { $0.id == personID }
+        selectedPersonIDs.remove(personID)
+        personThumbnails.removeValue(forKey: personID)
+    }
+
+    // MARK: - 스토리보드 생성 (로컬 템플릿 / AI LLM)
+
+    func buildLocalPersonStoryDraft() {
+        personStoryError = nil
+        personStoryDraft = PersonStoryEngine.buildStoryDraft(
+            from: recognizedPeople,
+            selectedPersonIDs: selectedPersonIDs,
+            template: personStoryTemplate,
+            targetDuration: personStoryTargetDuration,
+            transition: personStoryTransition
+        )
+    }
+
+    func generatePersonStory(appModel: AppModel) {
+        guard !recognizedPeople.isEmpty else {
+            personStoryError = "먼저 인물 얼굴 스캔을 실행해 주세요."
+            return
+        }
+        if personStoryTemplate != .aiNarrative {
+            buildLocalPersonStoryDraft()
+            return
+        }
+
+        personStoryTask?.cancel()
+        isGeneratingPersonStory = true
+        personStoryError = nil
+
+        let peopleSnapshot = recognizedPeople
+        let selectionSnapshot = selectedPersonIDs
+        let targetDuration = personStoryTargetDuration
+        let instruction = personStoryPrompt
+        let transition = personStoryTransition
+        let preference = aiEditPreference
+
+        let fallback = PersonStoryEngine.buildStoryDraft(
+            from: peopleSnapshot,
+            selectedPersonIDs: selectionSnapshot,
+            template: .spotlight,
+            targetDuration: targetDuration,
+            transition: transition
+        )
+
+        personStoryTask = Task { [weak self] in
+            do {
+                guard let llm = try await AIEditPlannerService.resolveLLM(preference: preference, appModel: appModel) else {
+                    guard let self else { return }
+                    self.personStoryDraft = fallback
+                    self.isGeneratingPersonStory = false
+                    self.personStoryError = "편집용 LLM이 연결되지 않아 기본 하이라이트 스토리로 구성했습니다."
+                    return
+                }
+                let prompt = PersonStoryEngine.buildAIStoryPrompt(
+                    people: peopleSnapshot,
+                    selectedPersonIDs: selectionSnapshot,
+                    userInstruction: instruction,
+                    targetDuration: targetDuration
+                )
+                let client = ExternalLLMClient(configuration: llm.configuration, timeout: 120, maxAttempts: 2)
+                let raw = try await client.complete(
+                    instructions: "당신은 영상 스토리 편집 전문가입니다. 반드시 요청된 JSON 객체만 반환하세요.",
+                    prompt: prompt,
+                    maximumTokens: 1600
+                )
+                guard let self else { return }
+                self.personStoryDraft = PersonStoryEngine.parseAIStoryResponse(
+                    raw,
+                    people: peopleSnapshot,
+                    selectedPersonIDs: selectionSnapshot,
+                    fallbackDraft: fallback
+                )
+                self.isGeneratingPersonStory = false
+            } catch is CancellationError {
+                guard let self else { return }
+                self.isGeneratingPersonStory = false
+            } catch {
+                guard let self else { return }
+                self.personStoryDraft = fallback
+                self.isGeneratingPersonStory = false
+                self.personStoryError = "AI 스토리 생성 실패(기본 스토리로 대체): \(error.localizedDescription)"
+            }
+        }
+    }
+
+    // MARK: - 스토리보드 세부 편집 & 타임라인 적용
+
+    func addAppearanceToPersonStory(person: RecognizedPerson, segment: PersonAppearanceSegment) {
+        var draft = personStoryDraft ?? PersonStoryDraft(
+            title: "\(person.name) 스토리",
+            template: personStoryTemplate,
+            summary: "직접 구성한 인물 스토리"
+        )
+        let nextIndex = draft.beats.count + 1
+        draft.beats.append(PersonStoryBeat(
+            personID: person.id,
+            personName: person.name,
+            colorHex: person.colorHex,
+            sourcePath: segment.sourcePath,
+            sourceDuration: segment.sourceDuration,
+            startTime: segment.startTime,
+            endTime: segment.endTime,
+            title: "장면 \(nextIndex) · \(person.name)",
+            note: segment.transcriptSnippet,
+            transition: draft.beats.isEmpty ? .none : personStoryTransition,
+            faceFocusX: segment.averageFaceFocusX
+        ))
+        draft.summary = "\(draft.beats.count)개 장면 · 약 \(Int(draft.totalDuration.rounded()))초"
+        personStoryDraft = draft
+    }
+
+    func movePersonStoryBeat(id: UUID, direction: Int) {
+        guard var draft = personStoryDraft,
+              let idx = draft.beats.firstIndex(where: { $0.id == id })
+        else { return }
+        let target = idx + direction
+        guard target >= 0, target < draft.beats.count else { return }
+        draft.beats.swapAt(idx, target)
+        if !draft.beats.isEmpty {
+            draft.beats[0].transition = .none
+        }
+        personStoryDraft = draft
+    }
+
+    func removePersonStoryBeat(id: UUID) {
+        guard var draft = personStoryDraft else { return }
+        draft.beats.removeAll { $0.id == id }
+        if !draft.beats.isEmpty {
+            draft.beats[0].transition = .none
+        }
+        draft.summary = "\(draft.beats.count)개 장면 · 약 \(Int(draft.totalDuration.rounded()))초"
+        personStoryDraft = draft
+    }
+
+    /// 특정 출연 구간이나 스토리 비트를 타임라인에서 즉시 찾아 미리보기합니다.
+    func previewSourceTime(sourcePath: String, startTime: TimeInterval) {
+        let placements = EditTimelineEngine.clipPlacements(in: project.clips)
+        if let hit = placements.first(where: {
+            $0.clip.sourcePath == sourcePath &&
+            startTime >= $0.clip.sourceStart - 0.5 &&
+            startTime <= $0.clip.sourceEnd + 0.5
+        }) {
+            let localOffset = max(0, startTime - hit.clip.sourceStart) / hit.clip.playbackRate
+            seek(to: hit.timelineStart + localOffset)
+            if !isPlaying { togglePlayPause() }
+        }
+    }
+
+    /// 완성된 인물 스토리보드를 편집 타임라인에 1클릭 비파괴 적용합니다 (`⌘Z` 되돌리기 지원).
+    func applyPersonStoryToTimeline(replaceTimeline: Bool = true) {
+        guard let draft = personStoryDraft, !draft.beats.isEmpty else { return }
+        let autoFrame = personStoryAutoFrame
+        mutateProject(rebuildComposition: true) { proj in
+            proj = PersonStoryEngine.applyStoryDraft(
+                draft,
+                to: proj,
+                replaceTimeline: replaceTimeline,
+                autoFrameFace: autoFrame
+            )
+        }
+        selectedClipID = project.clips.first?.id
+        fitTimelineToView()
+        seek(to: 0)
+        statusMessage = "인물 스토리 적용 완료: \(draft.beats.count)개 장면 · \(Int(draft.totalDuration.rounded()))초 (⌘Z 되돌리기)"
+    }
+}
