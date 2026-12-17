@@ -91,7 +91,6 @@
 		A61F1F9BDF5073A83EB01D09 /* FoundationModels.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 4B5CA03129456DF44AEC88F4 /* FoundationModels.framework */; };
 		A63D9461FE1E1A2D42EA4EF0 /* MultiVideoEditorViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 89DEF137A1391CF2BAA914B8 /* MultiVideoEditorViews.swift */; };
 		A7B318CCBCA3ECD503581BD1 /* ModelCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6D4902BF650F6387FDB63A6 /* ModelCatalog.swift */; };
-		A94967282F5BAD8D0265DBC8 /* RemoteWorkerInstaller.swift in Sources */ = {isa = PBXBuildFile; fileRef = 45FA6A183D82B1561541968F /* RemoteWorkerInstaller.swift */; };
 		AAE6AE6E881D33B043EC72AF /* VideoTransitions.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADBE4C3CD97793F038CD52E7 /* VideoTransitions.swift */; };
 		ABB785596B2AF8C31A9F3AEB /* AVKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 1A29A29F494EC232C80E8516 /* AVKit.framework */; };
 		AC0CF0F4EECEA1EB810219D8 /* ManagedRuntimeManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2DFEFF209476E48A4EF8139 /* ManagedRuntimeManager.swift */; };
@@ -229,7 +228,6 @@
 		407D5E2C6C8D07E9741AD3C1 /* LocalCodecStreamProxy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalCodecStreamProxy.swift; sourceTree = "<group>"; };
 		40FA0E3C2112CD9333896D79 /* BackgroundTranslationManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundTranslationManager.swift; sourceTree = "<group>"; };
 		45F5D328BCCFF44DB68B115B /* RemoteWorkerPool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteWorkerPool.swift; sourceTree = "<group>"; };
-		45FA6A183D82B1561541968F /* RemoteWorkerInstaller.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteWorkerInstaller.swift; sourceTree = "<group>"; };
 		46546950666544E955B03C39 /* EmbeddedAPIServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EmbeddedAPIServer.swift; sourceTree = "<group>"; };
 		46A4E7731B6179DCD661AA9A /* HubGGUFPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HubGGUFPicker.swift; sourceTree = "<group>"; };
 		4A14B444585205085F771932 /* JobStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JobStore.swift; sourceTree = "<group>"; };
@@ -415,7 +413,6 @@
 				64EA4C6F17A556F8A5CB6782 /* PanelLocationMemory.swift */,
 				A69BCC96C71BB567B63C4A3F /* RemoteServerMetrics.swift */,
 				3C7F9084D8CDF7DA4C10CD51 /* RemoteWorkerClient.swift */,
-				45FA6A183D82B1561541968F /* RemoteWorkerInstaller.swift */,
 				45F5D328BCCFF44DB68B115B /* RemoteWorkerPool.swift */,
 				DED4EBD517BE61BC093C449E /* Theme.swift */,
 				0185723CAD109424B462A9A6 /* UnifiedModelManagerViews.swift */,
@@ -867,7 +864,6 @@
 				48F69E44316C54B5078C3C28 /* PanelLocationMemory.swift in Sources */,
 				50D8EBD54CADB4E5C062CBF8 /* RemoteServerMetrics.swift in Sources */,
 				9D86CCF6AD6AFD5D22FEF48D /* RemoteWorkerClient.swift in Sources */,
-				A94967282F5BAD8D0265DBC8 /* RemoteWorkerInstaller.swift in Sources */,
 				F435B1B1439F6747A2191990 /* RemoteWorkerPool.swift in Sources */,
 				010D9A1AF38E0CBA1C30A84B /* Theme.swift in Sources */,
 				7CF6AA1E40C7AE59B49931E3 /* UnifiedModelManagerViews.swift in Sources */,

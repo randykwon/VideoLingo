@@ -2080,57 +2080,6 @@ final class BatchProcessor {
         ].compactMap { $0 }.joined(separator: " · ")
     }
 
-    private func processRemotely(itemID: UUID, jobID: UUID, mediaURL: URL, worker: RemoteWorkerConfiguration) async throws {
-        guard let index = items.firstIndex(where: { $0.id == itemID }) else { return }
-        let attributes = try FileManager.default.attributesOfItem(atPath: mediaURL.path)
-        let byteCount = (attributes[.size] as? NSNumber)?.int64Value ?? 0
-        let manifest = RemoteJobManifest(
-            jobID: jobID,
-            originalFilename: mediaURL.lastPathComponent,
-            mediaByteCount: byteCount,
-            options: options
-        )
-        items[index].status = .queued
-        items[index].message = String(localized: "\(worker.name)에 영상 전송 중")
-        let result = try await RemoteWorkerClient(worker: worker).run(mediaURL: mediaURL, manifest: manifest) { [weak self] progress in
-            await MainActor.run {
-                guard let self, let current = self.items.firstIndex(where: { $0.id == itemID }) else { return }
-                self.items[current].status = progress.status
-                self.items[current].sttProgress = progress.sttProgress
-                self.items[current].translationProgress = progress.translationProgress
-                self.items[current].progress = (progress.sttProgress + progress.translationProgress) / 2
-                self.items[current].message = "\(worker.name) · \(progress.message)"
-            }
-        }
-        let sidecar = try MediaSidecarStore(
-            mediaURL: mediaURL,
-            jobID: jobID,
-            sttModel: options.sttModel,
-            sourceLanguage: options.sourceLanguage,
-            alternateRootURL: needsAlternateResultDirectory(mediaURL) ? alternateResultDirectoryURL : nil
-        )
-        try sidecar.saveTranscripts(result.transcripts)
-        for language in options.targetLanguages {
-            try sidecar.saveTranslations(
-                result.translations.filter { $0.targetLanguage == language },
-                language: language,
-                modelID: options.translationModel,
-                transcripts: result.transcripts
-            )
-        }
-        guard let completed = items.firstIndex(where: { $0.id == itemID }) else { return }
-        items[completed].sttCompleted = true
-        items[completed].sttProgress = 1
-        items[completed].translationProgress = 1
-        items[completed].progress = 1
-        items[completed].status = .completed
-        items[completed].message = [
-            String(localized: "\(worker.name)에서 STT·번역 완료"),
-            resultLocationNote(for: mediaURL)
-        ].compactMap { $0 }.joined(separator: " · ")
-        items[completed].existingResult = .complete(languages: options.targetLanguages)
-    }
-
     // MARK: XPC
 
     private func service() -> VideoLingoAIServiceProtocol? {

@@ -56,18 +56,6 @@ public struct RemoteJobManifest: Codable, Sendable {
     }
 }
 
-public struct RemoteJobReceipt: Codable, Sendable {
-    public let jobID: UUID
-    public let accepted: Bool
-    public let message: String
-
-    public init(jobID: UUID, accepted: Bool, message: String) {
-        self.jobID = jobID
-        self.accepted = accepted
-        self.message = message
-    }
-}
-
 public struct RemoteJobProgress: Codable, Sendable {
     public let jobID: UUID
     public let status: JobStatus

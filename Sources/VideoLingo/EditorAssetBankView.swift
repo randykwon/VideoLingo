@@ -211,7 +211,7 @@ struct EditorAssetBankSidebarView: View {
                 .opacity(isDropTargeted ? 1 : 0)
         )
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
-            handleFileDrop(providers)
+            EditorFileDropHelper.handle(providers) { bank.importURLs([$0], preferredKind: nil) }
         }
         .onDisappear {
             bank.stopPreview()
@@ -230,29 +230,6 @@ struct EditorAssetBankSidebarView: View {
                 .foregroundStyle(isSelected ? Color.white : Color.primary)
         }
         .buttonStyle(.plain)
-    }
-
-    private func handleFileDrop(_ providers: [NSItemProvider]) -> Bool {
-        var matched = false
-        for provider in providers where provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-            matched = true
-            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-                let url: URL?
-                if let data = item as? Data {
-                    url = URL(dataRepresentation: data, relativeTo: nil)
-                } else if let u = item as? URL {
-                    url = u
-                } else {
-                    url = nil
-                }
-                if let url {
-                    Task { @MainActor in
-                        bank.importURLs([url], preferredKind: nil)
-                    }
-                }
-            }
-        }
-        return matched
     }
 }
 

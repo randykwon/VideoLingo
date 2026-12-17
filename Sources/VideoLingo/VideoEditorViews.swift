@@ -2,7 +2,29 @@ import AppKit
 import AVFoundation
 import SwiftUI
 import Translation
+import UniformTypeIdentifiers
 import VideoLingoCore
+
+enum EditorFileDropHelper {
+    static func handle(_ providers: [NSItemProvider], onURL: @escaping @MainActor (URL) -> Void) -> Bool {
+        var matched = false
+        for provider in providers where provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+            matched = true
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                let url = (item as? Data).flatMap { URL(dataRepresentation: $0, relativeTo: nil) } ?? (item as? URL)
+                if let url { Task { @MainActor in onURL(url) } }
+            }
+        }
+        return matched
+    }
+}
+
+extension Color {
+    init(subtitleHex hex: String) {
+        let rgb = SubtitleRenderStyle.parseHexRGB(hex)
+        self.init(.sRGB, red: Double(rgb.r) / 255, green: Double(rgb.g) / 255, blue: Double(rgb.b) / 255)
+    }
+}
 
 // MARK: - 편집 모드 왼쪽 사이드바
 
@@ -856,10 +878,10 @@ struct EditorSubtitlePreviewOverlay: View {
                             style: style,
                             at: editor.currentTime
                         )
-                        let fgColor = Self.colorFromHex(style.textColorHex)
-                        let outColor = Self.colorFromHex(style.outlineColorHex)
-                        let bgColor = Self.colorFromHex(style.backgroundColorHex)
-                        let accentColor = Self.colorFromHex(style.accentColorHex)
+                        let fgColor = Color(subtitleHex: style.textColorHex)
+                        let outColor = Color(subtitleHex: style.outlineColorHex)
+                        let bgColor = Color(subtitleHex: style.backgroundColorHex)
+                        let accentColor = Color(subtitleHex: style.accentColorHex)
                         let fontSize = max(11, CGFloat(style.fontSize) * scaleFactor)
                         let font: Font = {
                             let base = Font.custom(style.fontName, size: fontSize)
@@ -1063,11 +1085,6 @@ struct EditorSubtitlePreviewOverlay: View {
             }
         }
         return Text(attributed)
-    }
-
-    private static func colorFromHex(_ hex: String) -> Color {
-        let rgb = SubtitleRenderStyle.parseHexRGB(hex)
-        return Color(.sRGB, red: Double(rgb.r) / 255, green: Double(rgb.g) / 255, blue: Double(rgb.b) / 255)
     }
 }
 
@@ -1853,7 +1870,7 @@ private struct EditorInspectorPane: View {
                                 VStack(alignment: .leading, spacing: 3) {
                                     HStack(spacing: 4) {
                                         Circle()
-                                            .fill(Self.previewHexColor(ps.accentColorHex))
+                                            .fill(Color(subtitleHex: ps.accentColorHex))
                                             .frame(width: 7, height: 7)
                                         Text(preset.title)
                                             .font(.caption2.weight(.semibold))
@@ -1966,100 +1983,11 @@ private struct EditorInspectorPane: View {
                         }
                         .font(.caption)
 
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack {
-                                Text("외곽선 두께")
-                                Spacer()
-                                Text(String(format: "%.1f pt", track.style.outlineWidth))
-                                    .monospacedDigit().foregroundStyle(.secondary)
-                            }
-                            .font(.caption)
-                            Slider(
-                                value: Binding(
-                                    get: { track.style.outlineWidth },
-                                    set: { v in editor.updateTrack(id: track.id) { $0.style.outlineWidth = v } }
-                                ),
-                                in: 0...6,
-                                step: 0.25
-                            )
-                            .controlSize(.mini)
-                        }
-
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack {
-                                Text("그림자 강도")
-                                Spacer()
-                                Text("\(Int((track.style.shadowIntensity * 100).rounded()))%")
-                                    .monospacedDigit().foregroundStyle(.secondary)
-                            }
-                            .font(.caption)
-                            Slider(
-                                value: Binding(
-                                    get: { track.style.shadowIntensity },
-                                    set: { v in editor.updateTrack(id: track.id) { $0.style.shadowIntensity = v } }
-                                ),
-                                in: 0...1,
-                                step: 0.05
-                            )
-                            .controlSize(.mini)
-                        }
-
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack {
-                                Text("배경 불투명도")
-                                Spacer()
-                                Text("\(Int((track.style.backgroundOpacity * 100).rounded()))%")
-                                    .monospacedDigit().foregroundStyle(.secondary)
-                            }
-                            .font(.caption)
-                            Slider(
-                                value: Binding(
-                                    get: { track.style.backgroundOpacity },
-                                    set: { op in editor.updateTrack(id: track.id) { $0.style.backgroundOpacity = op } }
-                                ),
-                                in: 0...1,
-                                step: 0.05
-                            )
-                            .controlSize(.mini)
-                        }
-
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack {
-                                Text("자간 (글자 간격)")
-                                Spacer()
-                                Text(String(format: "%.1f pt", track.style.letterSpacing))
-                                    .monospacedDigit().foregroundStyle(.secondary)
-                            }
-                            .font(.caption)
-                            Slider(
-                                value: Binding(
-                                    get: { track.style.letterSpacing },
-                                    set: { v in editor.updateTrack(id: track.id) { $0.style.letterSpacing = v } }
-                                ),
-                                in: -1...6,
-                                step: 0.2
-                            )
-                            .controlSize(.mini)
-                        }
-
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack {
-                                Text("모서리 둥글기")
-                                Spacer()
-                                Text("\(Int(track.style.cornerRadius.rounded())) pt")
-                                    .monospacedDigit().foregroundStyle(.secondary)
-                            }
-                            .font(.caption)
-                            Slider(
-                                value: Binding(
-                                    get: { track.style.cornerRadius },
-                                    set: { v in editor.updateTrack(id: track.id) { $0.style.cornerRadius = v } }
-                                ),
-                                in: 0...28,
-                                step: 1
-                            )
-                            .controlSize(.mini)
-                        }
+                        styleSlider("외곽선 두께", valueText: String(format: "%.1f pt", track.style.outlineWidth), value: Binding(get: { track.style.outlineWidth }, set: { v in editor.updateTrack(id: track.id) { $0.style.outlineWidth = v } }), range: 0...6, step: 0.25)
+                        styleSlider("그림자 강도", valueText: "\(Int((track.style.shadowIntensity * 100).rounded()))%", value: Binding(get: { track.style.shadowIntensity }, set: { v in editor.updateTrack(id: track.id) { $0.style.shadowIntensity = v } }), range: 0...1, step: 0.05)
+                        styleSlider("배경 불투명도", valueText: "\(Int((track.style.backgroundOpacity * 100).rounded()))%", value: Binding(get: { track.style.backgroundOpacity }, set: { op in editor.updateTrack(id: track.id) { $0.style.backgroundOpacity = op } }), range: 0...1, step: 0.05)
+                        styleSlider("자간 (글자 간격)", valueText: String(format: "%.1f pt", track.style.letterSpacing), value: Binding(get: { track.style.letterSpacing }, set: { v in editor.updateTrack(id: track.id) { $0.style.letterSpacing = v } }), range: -1...6, step: 0.2)
+                        styleSlider("모서리 둥글기", valueText: "\(Int(track.style.cornerRadius.rounded())) pt", value: Binding(get: { track.style.cornerRadius }, set: { v in editor.updateTrack(id: track.id) { $0.style.cornerRadius = v } }), range: 0...28, step: 1)
                     }
                     .padding(.vertical, 4)
                 }
@@ -2159,9 +2087,16 @@ private struct EditorInspectorPane: View {
         }
     }
 
-    private static func previewHexColor(_ hex: String) -> Color {
-        let rgb = SubtitleRenderStyle.parseHexRGB(hex)
-        return Color(.sRGB, red: Double(rgb.r) / 255, green: Double(rgb.g) / 255, blue: Double(rgb.b) / 255)
+    private func styleSlider(_ title: String, valueText: String, value: Binding<Double>, range: ClosedRange<Double>, step: Double) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                Text(title)
+                Spacer()
+                Text(valueText).monospacedDigit().foregroundStyle(.secondary)
+            }
+            .font(.caption)
+            Slider(value: value, in: range, step: step).controlSize(.mini)
+        }
     }
 
     private var exportInspector: some View {
