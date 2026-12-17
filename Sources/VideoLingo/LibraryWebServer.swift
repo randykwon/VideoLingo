@@ -458,9 +458,11 @@ private struct PlaybackClient: Sendable {
 
         // HTTP/1.1 Keep-Alive: 동일 TCP 연결에서 최대 64건까지 재사용해 썸네일·자막·Range 요청 지연을 대폭 줄입니다.
         while servedCount < 64 {
+            let idleSeconds = servedCount == 0 ? 12 : 18
+            let conn = connection
             let timeout = Task {
-                try await Task.sleep(for: .seconds(servedCount == 0 ? 12 : 18))
-                connection.forceCancel()
+                try await Task.sleep(for: .seconds(idleSeconds))
+                conn.forceCancel()
             }
             defer { timeout.cancel() }
 
