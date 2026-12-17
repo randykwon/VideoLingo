@@ -10,6 +10,8 @@ struct EditorSidebarView: View {
     @Environment(AppModel.self) private var model
     @State private var sidebarTab: SidebarTab = .subtitles
     @State private var cueSearchText = ""
+    @State private var isSubtitleDropTargeted = false
+    @State private var isClipListDropTargeted = false
 
     private enum SidebarTab: String, CaseIterable, Identifiable {
         case subtitles = "자막"
@@ -274,6 +276,12 @@ struct EditorSidebarView: View {
                 .listStyle(.inset)
             }
         }
+        .overlay(EditorDropZoneOverlay(isTargeted: isSubtitleDropTargeted, label: "여기에 놓아 자막(.srt/.vtt) 가져오기", accent: .teal))
+        .dropDestination(for: URL.self) { urls, _ in
+            editor.importSubtitleFiles(urls)
+        } isTargeted: { targeted in
+            isSubtitleDropTargeted = targeted
+        }
     }
 
     private var clipsSidebarContent: some View {
@@ -315,7 +323,7 @@ struct EditorSidebarView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                List(placements, id: \.clip.id, selection: Binding(
+                List(selection: Binding(
                     get: { editor.selectedClipID },
                     set: { newID in
                         editor.selectedClipID = newID
@@ -323,60 +331,74 @@ struct EditorSidebarView: View {
                             editor.seek(to: p.timelineStart)
                         }
                     }
-                )) { placement in
-                    HStack(spacing: 8) {
-                        Text("#\(placement.clipIndex + 1)")
-                            .font(.caption2.weight(.bold).monospacedDigit())
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 2)
-                            .background(Color.accentColor.opacity(0.18), in: Capsule())
-                            .foregroundStyle(Color.accentColor)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(placement.clip.displayName)
-                                .font(.callout)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                            HStack(spacing: 6) {
-                                Text("\(VideoEditorModel.formatTimestamp(placement.clip.sourceStart))–\(VideoEditorModel.formatTimestamp(placement.clip.sourceEnd))")
-                                if abs(placement.clip.playbackRate - 1.0) > 0.01 {
-                                    Text(String(format: "%.2g×", placement.clip.playbackRate))
-                                        .foregroundStyle(Color.accentColor)
+                )) {
+                    ForEach(placements, id: \.clip.id) { placement in
+                        HStack(spacing: 8) {
+                            Text("#\(placement.clipIndex + 1)")
+                                .font(.caption2.weight(.bold).monospacedDigit())
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(Color.accentColor.opacity(0.18), in: Capsule())
+                                .foregroundStyle(Color.accentColor)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(placement.clip.displayName)
+                                    .font(.callout)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                HStack(spacing: 6) {
+                                    Text("\(VideoEditorModel.formatTimestamp(placement.clip.sourceStart))–\(VideoEditorModel.formatTimestamp(placement.clip.sourceEnd))")
+                                    if abs(placement.clip.playbackRate - 1.0) > 0.01 {
+                                        Text(String(format: "%.2g×", placement.clip.playbackRate))
+                                            .foregroundStyle(Color.accentColor)
+                                    }
+                                    if placement.clip.isMuted {
+                                        Image(systemName: "speaker.slash.fill")
+                                            .foregroundStyle(.orange)
+                                    }
                                 }
-                                if placement.clip.isMuted {
-                                    Image(systemName: "speaker.slash.fill")
-                                        .foregroundStyle(.orange)
-                                }
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
                             }
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.secondary)
+                            Spacer()
+                            Text(String(format: "%.1fs", placement.clip.effectiveDuration))
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
                         }
-                        Spacer()
-                        Text(String(format: "%.1fs", placement.clip.effectiveDuration))
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.secondary)
+                        .padding(.vertical, 2)
+                        .tag(placement.clip.id)
+                        .contextMenu {
+                            ClipAudioAction(editor: editor, clipID: placement.clip.id, detachedID: placement.clip.detachedAudioID)
+                            Divider()
+                            Button("위로 이동", systemImage: "arrow.up") {
+                                editor.moveClip(id: placement.clip.id, by: -1)
+                            }
+                            .disabled(placement.clipIndex == 0)
+                            Button("아래로 이동", systemImage: "arrow.down") {
+                                editor.moveClip(id: placement.clip.id, by: 1)
+                            }
+                            .disabled(placement.clipIndex >= placements.count - 1)
+                            Divider()
+                            Button("삭제", systemImage: "trash", role: .destructive) {
+                                editor.deleteClip(id: placement.clip.id)
+                            }
+                            .disabled(placements.count <= 1)
+                        }
                     }
-                    .padding(.vertical, 2)
-                    .tag(placement.clip.id)
-                    .contextMenu {
-                        ClipAudioAction(editor: editor, clipID: placement.clip.id, detachedID: placement.clip.detachedAudioID)
-                        Divider()
-                        Button("위로 이동", systemImage: "arrow.up") {
-                            editor.moveClip(id: placement.clip.id, by: -1)
-                        }
-                        .disabled(placement.clipIndex == 0)
-                        Button("아래로 이동", systemImage: "arrow.down") {
-                            editor.moveClip(id: placement.clip.id, by: 1)
-                        }
-                        .disabled(placement.clipIndex >= placements.count - 1)
-                        Divider()
-                        Button("삭제", systemImage: "trash", role: .destructive) {
-                            editor.deleteClip(id: placement.clip.id)
-                        }
-                        .disabled(placements.count <= 1)
+                    .onMove { from, to in
+                        editor.moveClips(fromOffsets: from, toOffset: to)
                     }
                 }
                 .listStyle(.inset)
             }
+        }
+        .overlay(EditorDropZoneOverlay(isTargeted: isClipListDropTargeted, label: "여기에 놓아 V1 클립 추가", accent: .accentColor))
+        .dropDestination(for: URL.self) { urls, _ in
+            let files = urls.filter(\.isFileURL)
+            guard !files.isEmpty else { return false }
+            editor.addClips(files)
+            return true
+        } isTargeted: { targeted in
+            isClipListDropTargeted = targeted
         }
     }
 }
@@ -391,6 +413,8 @@ struct VideoEditorWorkspaceView: View {
     @Environment(AppModel.self) private var model
     @State private var inspectorTab: InspectorTab = .subtitle
     @State private var appleTranslationConfig: TranslationSession.Configuration?
+    @State private var isEmptyDropTargeted = false
+    @State private var isPreviewDropTargeted = false
 
     enum InspectorTab: String, CaseIterable, Identifiable {
         case subtitle = "자막"
@@ -421,16 +445,23 @@ struct VideoEditorWorkspaceView: View {
 
             if editor.project.clips.isEmpty {
                 emptyEditorState
+                    .overlay(EditorDropZoneOverlay(isTargeted: isEmptyDropTargeted, label: "여기에 영상 파일을 놓아 편집 시작", accent: .accentColor))
                     .dropDestination(for: URL.self) { urls, _ in
                         editor.addClips(urls.filter(\.isFileURL))
                         return true
+                    } isTargeted: { targeted in
+                        isEmptyDropTargeted = targeted
                     }
             } else {
                 VSplitView {
                     HStack(spacing: 0) {
                         editorPreviewArea
+                            .overlay(EditorDropZoneOverlay(isTargeted: isPreviewDropTargeted, label: "여기에 놓아 V2 오버레이 · 자막 · 오디오 추가", accent: .teal))
                             .dropDestination(for: URL.self) { urls, _ in
-                                editor.acceptFiles(urls, at: editor.currentTime, lane: .overlay)
+                                if editor.importSubtitleFiles(urls) { return true }
+                                return editor.acceptFiles(urls, at: editor.currentTime, lane: .overlay)
+                            } isTargeted: { targeted in
+                                isPreviewDropTargeted = targeted
                             }
                         Divider()
                         EditorInspectorPane(editor: editor, appModel: model, selectedTab: $inspectorTab)
@@ -1477,6 +1508,8 @@ private struct EditorInspectorPane: View {
                                 .buttonStyle(.bordered)
                                 .tint(isSelected ? .accentColor : .secondary)
                                 .controlSize(.mini)
+                                .draggable("vautolang:transition:\(tType.rawValue)")
+                                .help("클릭해 적용하거나 타임라인의 원하는 V1 클립 위로 드래그하세요")
                             }
                         }
 
@@ -1843,6 +1876,8 @@ private struct EditorInspectorPane: View {
                                 )
                             }
                             .buttonStyle(.plain)
+                            .draggable("vautolang:subpreset:\(preset.rawValue)")
+                            .help("클릭해 적용하거나 타임라인의 자막 트랙 위로 드래그하세요")
                         }
                     }
                     .padding(.vertical, 4)
