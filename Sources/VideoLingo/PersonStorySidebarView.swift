@@ -1,0 +1,565 @@
+import AppKit
+import SwiftUI
+import VideoLingoCore
+
+/// 편집 모드 사이드바의 "인물" 탭: Apple Vision 얼굴 인식 → 인물별 구분·이름 지정·병합 → 스토리보드 구성 → 타임라인 적용.
+struct PersonStorySidebarView: View {
+    @Environment(AppModel.self) private var model
+    @State private var includeMediaBin = false
+    @State private var expandedPersonID: UUID?
+    @State private var editingPersonID: UUID?
+    @State private var editingNameDraft = ""
+
+    private var editor: VideoEditorModel { model.editor }
+
+    var body: some View {
+        @Bindable var editor = editor
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                headerAndScanControls
+
+                if let err = editor.personScanError {
+                    errorBanner(err) {
+                        editor.personScanError = nil
+                    }
+                }
+
+                if editor.isScanningPeople {
+                    scanningProgressCard
+                } else if editor.recognizedPeople.isEmpty {
+                    emptyStateView
+                } else {
+                    recognizedPeopleSection
+                    Divider()
+                    storyBuilderSection
+                    if let draft = editor.personStoryDraft, !draft.beats.isEmpty {
+                        Divider()
+                        storyboardPreviewSection(draft)
+                    }
+                }
+            }
+            .padding(12)
+        }
+    }
+
+    // MARK: - 상단 스캔 컨트롤
+
+    private var headerAndScanControls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Label("인물 인식 · 스토리", systemImage: "person.2.crop.square.stack")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                if !editor.recognizedPeople.isEmpty {
+                    Text("\(editor.recognizedPeople.count)명")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if !editor.project.mediaBin.filter({ !$0.isStillImage }).isEmpty {
+                Toggle("미디어 빈 전체 영상 함께 스캔", isOn: $includeMediaBin)
+                    .toggleStyle(.checkbox)
+                    .font(.caption)
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    editor.scanPeopleInProject(includeMediaBin: includeMediaBin)
+                } label: {
+                    Label(
+                        editor.recognizedPeople.isEmpty ? "인물 얼굴 스캔" : "다시 스캔",
+                        systemImage: "faceid"
+                    )
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(editor.isScanningPeople || editor.project.clips.isEmpty)
+                .help(editor.project.clips.isEmpty ? "먼저 타임라인에 영상을 불러오세요." : "Apple Vision으로 영상 속 얼굴을 감지해 인물별로 자동 분류합니다.")
+
+                if editor.isScanningPeople {
+                    Button("취소", role: .cancel) {
+                        editor.cancelPersonScan()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
+
+            if !editor.personScanStatus.isEmpty && !editor.isScanningPeople {
+                Text(editor.personScanStatus)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var scanningProgressCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ProgressView(value: editor.personScanProgress)
+                .progressViewStyle(.linear)
+            HStack {
+                Text(editor.personScanStatus)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                Spacer()
+                Text("\(Int((editor.personScanProgress * 100).rounded()))%")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(10)
+        .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    private var emptyStateView: some View {
+        ContentUnavailableView(
+            "인물 얼굴 스캔 대기 중",
+            systemImage: "person.crop.rectangle.stack",
+            description: Text("영상 속 인물을 얼굴 인식으로 자동 구분하고, 원하는 인물 중심의 스토리를 만들어 타임라인에 바로 편집할 수 있습니다.")
+        )
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 12)
+    }
+
+    // MARK: - 인식된 인물 목록
+
+    private var recognizedPeopleSection: some View {
+        @Bindable var editor = editor
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("구분된 인물")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button(editor.selectedPersonIDs.count == editor.recognizedPeople.count ? "선택 해제" : "전체 선택") {
+                    if editor.selectedPersonIDs.count == editor.recognizedPeople.count {
+                        editor.selectedPersonIDs.removeAll()
+                    } else {
+                        editor.selectedPersonIDs = Set(editor.recognizedPeople.map(\.id))
+                    }
+                }
+                .buttonStyle(.borderless)
+                .font(.caption2)
+            }
+
+            ForEach(editor.recognizedPeople) { person in
+                personRow(person)
+            }
+
+            if !editor.lastFaceSamples.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("얼굴 구분 민감도")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text(String(format: "%.2f", editor.faceClusterSensitivity))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    Slider(value: $editor.faceClusterSensitivity, in: 0.12...0.45, step: 0.02) { editing in
+                        if !editing {
+                            editor.reclusterDetectedFaces()
+                        }
+                    }
+                    .controlSize(.mini)
+                    Text("값이 작을수록 엄격하게 분리, 클수록 유사 얼굴을 같은 인물로 묶습니다.")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
+                .padding(.top, 4)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func personRow(_ person: RecognizedPerson) -> some View {
+        let isSelected = editor.selectedPersonIDs.contains(person.id)
+        let isExpanded = expandedPersonID == person.id
+        let badgeColor = Color(subtitleHex: person.colorHex)
+
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Button {
+                    editor.togglePersonSelection(person.id)
+                } label: {
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(isSelected ? badgeColor : .secondary)
+                }
+                .buttonStyle(.plain)
+                .help("스토리 구성에 이 인물을 포함/제외합니다.")
+
+                faceAvatar(for: person, badgeColor: badgeColor)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    if editingPersonID == person.id {
+                        TextField("인물 이름", text: $editingNameDraft)
+                            .textFieldStyle(.roundedBorder)
+                            .controlSize(.small)
+                            .onSubmit {
+                                editor.renamePerson(person.id, to: editingNameDraft)
+                                editingPersonID = nil
+                            }
+                    } else {
+                        Text(person.name)
+                            .font(.callout.weight(.medium))
+                            .lineLimit(1)
+                            .onTapGesture(count: 2) {
+                                editingNameDraft = person.name
+                                editingPersonID = person.id
+                            }
+                    }
+
+                    Text("\(person.appearances.count)구간 · \(formatSeconds(person.totalScreenTime))")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer(minLength: 4)
+
+                Button {
+                    withAnimation(.snappy(duration: 0.18)) {
+                        expandedPersonID = isExpanded ? nil : person.id
+                    }
+                } label: {
+                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                        .font(.caption2)
+                }
+                .buttonStyle(.borderless)
+                .help("출연 구간 펼치기/접기")
+
+                Menu {
+                    Button {
+                        editingNameDraft = person.name
+                        editingPersonID = person.id
+                    } label: {
+                        Label("이름 변경", systemImage: "pencil")
+                    }
+
+                    let others = editor.recognizedPeople.filter { $0.id != person.id }
+                    if !others.isEmpty {
+                        Menu("다른 인물과 병합") {
+                            ForEach(others) { target in
+                                Button("\(target.name)에 합치기") {
+                                    editor.mergePerson(sourceID: person.id, into: target.id)
+                                }
+                            }
+                        }
+                    }
+
+                    Divider()
+
+                    Button(role: .destructive) {
+                        editor.deletePerson(person.id)
+                    } label: {
+                        Label("목록에서 제외", systemImage: "trash")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.caption)
+                }
+                .menuStyle(.borderlessButton)
+                .frame(width: 20)
+            }
+
+            if isExpanded {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(person.appearances) { seg in
+                        HStack(spacing: 6) {
+                            Button {
+                                editor.previewSourceTime(sourcePath: seg.sourcePath, startTime: seg.startTime)
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "play.fill")
+                                        .font(.caption2)
+                                    Text("\(formatSeconds(seg.startTime))–\(formatSeconds(seg.endTime))")
+                                        .font(.caption2.monospacedDigit())
+                                    if !seg.transcriptSnippet.isEmpty {
+                                        Text(seg.transcriptSnippet)
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                editor.addAppearanceToPersonStory(person: person, segment: seg)
+                            } label: {
+                                Image(systemName: "plus.circle")
+                                    .font(.caption)
+                            }
+                            .buttonStyle(.borderless)
+                            .help("이 장면을 스토리보드에 추가")
+                        }
+                        .padding(.vertical, 2)
+                        .padding(.horizontal, 6)
+                        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                    }
+                }
+                .padding(.leading, 24)
+            }
+        }
+        .padding(8)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(isSelected ? badgeColor.opacity(0.08) : Color.secondary.opacity(0.06))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(isSelected ? badgeColor.opacity(0.4) : Color.clear, lineWidth: 1)
+        )
+    }
+
+    @ViewBuilder
+    private func faceAvatar(for person: RecognizedPerson, badgeColor: Color) -> some View {
+        if let image = editor.personThumbnails[person.id] {
+            Image(nsImage: image)
+                .resizable()
+                .scaledToFill()
+                .frame(width: 34, height: 34)
+                .clipShape(Circle())
+                .overlay(Circle().strokeBorder(badgeColor, lineWidth: 1.5))
+        } else {
+            Circle()
+                .fill(badgeColor.opacity(0.2))
+                .frame(width: 34, height: 34)
+                .overlay {
+                    Image(systemName: "person.fill")
+                        .font(.caption)
+                        .foregroundStyle(badgeColor)
+                }
+        }
+    }
+
+    // MARK: - 스토리 구성 컨트롤
+
+    private var storyBuilderSection: some View {
+        @Bindable var editor = editor
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("스토리 구성")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
+                ForEach(PersonStoryTemplate.allCases) { tpl in
+                    let active = editor.personStoryTemplate == tpl
+                    Button {
+                        editor.personStoryTemplate = tpl
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: tpl.symbol)
+                                .font(.caption2)
+                            Text(tpl.shortTitle)
+                                .font(.caption2.weight(active ? .semibold : .regular))
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5)
+                        .padding(.horizontal, 6)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(active ? Color.accentColor : Color.secondary.opacity(0.12))
+                        )
+                        .foregroundStyle(active ? Color.white : Color.primary)
+                    }
+                    .buttonStyle(.plain)
+                    .help(tpl.description)
+                }
+            }
+
+            HStack(spacing: 8) {
+                Picker("목표 길이", selection: $editor.personStoryTargetDuration) {
+                    Text("30초").tag(TimeInterval(30))
+                    Text("60초").tag(TimeInterval(60))
+                    Text("2분").tag(TimeInterval(120))
+                    Text("전체").tag(TimeInterval(0))
+                }
+                .controlSize(.small)
+
+                Picker("전환", selection: $editor.personStoryTransition) {
+                    Text("컷").tag(VideoTransitionType.none)
+                    Text("디졸브").tag(VideoTransitionType.crossDissolve)
+                    Text("암전").tag(VideoTransitionType.fadeToBlack)
+                    Text("밀기").tag(VideoTransitionType.slideLeft)
+                }
+                .controlSize(.small)
+            }
+
+            Toggle("9:16 크롭 시 주인공 얼굴 중심 자동 맞춤", isOn: $editor.personStoryAutoFrame)
+                .toggleStyle(.checkbox)
+                .font(.caption2)
+
+            if editor.personStoryTemplate == .aiNarrative {
+                TextField("예: 인물 1 중심으로 재미있는 1분 브이로그 스토리 만들어줘", text: $editor.personStoryPrompt, axis: .vertical)
+                    .textFieldStyle(.roundedBorder)
+                    .lineLimit(2...4)
+                    .font(.caption)
+            }
+
+            if let storyErr = editor.personStoryError {
+                errorBanner(storyErr) {
+                    editor.personStoryError = nil
+                }
+            }
+
+            Button {
+                editor.generatePersonStory(appModel: model)
+            } label: {
+                if editor.isGeneratingPersonStory {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.mini)
+                        Text("AI 스토리 구성 중…")
+                    }
+                    .frame(maxWidth: .infinity)
+                } else {
+                    Label(
+                        editor.personStoryTemplate == .aiNarrative ? "AI 스토리 생성" : "스토리보드 만들기",
+                        systemImage: editor.personStoryTemplate.symbol
+                    )
+                    .frame(maxWidth: .infinity)
+                }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(editor.isGeneratingPersonStory || editor.selectedPersonIDs.isEmpty)
+            .help(editor.selectedPersonIDs.isEmpty ? "스토리에 포함할 인물을 1명 이상 선택하세요." : "선택한 인물들의 출연 구간으로 스토리보드를 생성합니다.")
+        }
+    }
+
+    // MARK: - 스토리보드 미리보기 및 타임라인 적용
+
+    private func storyboardPreviewSection(_ draft: PersonStoryDraft) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(draft.title)
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                    Text(draft.summary)
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+
+            VStack(spacing: 5) {
+                ForEach(Array(draft.beats.enumerated()), id: \.element.id) { idx, beat in
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(Color(subtitleHex: beat.colorHex))
+                            .frame(width: 7, height: 7)
+
+                        Button {
+                            editor.previewSourceTime(sourcePath: beat.sourcePath, startTime: beat.startTime)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("\(idx + 1). \(beat.title)")
+                                    .font(.caption.weight(.medium))
+                                    .lineLimit(1)
+                                HStack(spacing: 4) {
+                                    Text("\(formatSeconds(beat.startTime))–\(formatSeconds(beat.endTime))")
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                    if beat.transition != .none {
+                                        Text("· \(beat.transition.shortTitle)")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                if !beat.note.isEmpty {
+                                    Text(beat.note)
+                                        .font(.caption2)
+                                        .foregroundStyle(.tertiary)
+                                        .lineLimit(1)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .buttonStyle(.plain)
+
+                        HStack(spacing: 2) {
+                            Button {
+                                editor.movePersonStoryBeat(id: beat.id, direction: -1)
+                            } label: {
+                                Image(systemName: "arrow.up")
+                                    .font(.caption2)
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(idx == 0)
+
+                            Button {
+                                editor.movePersonStoryBeat(id: beat.id, direction: 1)
+                            } label: {
+                                Image(systemName: "arrow.down")
+                                    .font(.caption2)
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(idx == draft.beats.count - 1)
+
+                            Button(role: .destructive) {
+                                editor.removePersonStoryBeat(id: beat.id)
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.caption2)
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                    .padding(6)
+                    .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+            }
+
+            HStack(spacing: 6) {
+                Button {
+                    editor.applyPersonStoryToTimeline(replaceTimeline: true)
+                } label: {
+                    Label("타임라인에 적용", systemImage: "checkmark.rectangle.stack")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .help("현재 스토리보드로 타임라인을 재구성합니다 (⌘Z로 즉시 되돌리기 가능).")
+
+                Button("뒤에 추가") {
+                    editor.applyPersonStoryToTimeline(replaceTimeline: false)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("기존 타임라인 뒤에 스토리 장면들을 이어 붙입니다.")
+            }
+        }
+    }
+
+    private func errorBanner(_ message: String, onDismiss: @escaping () -> Void) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.caption)
+                .foregroundStyle(.orange)
+            Text(message)
+                .font(.caption2)
+                .foregroundStyle(.primary)
+            Spacer(minLength: 4)
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.caption2)
+            }
+            .buttonStyle(.borderless)
+        }
+        .padding(8)
+        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+    }
+
+    private func formatSeconds(_ seconds: TimeInterval) -> String {
+        let total = max(0, Int(seconds.rounded()))
+        let m = total / 60
+        let s = total % 60
+        return String(format: "%d:%02d", m, s)
+    }
+}

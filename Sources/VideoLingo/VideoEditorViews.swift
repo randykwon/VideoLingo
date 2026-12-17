@@ -40,6 +40,7 @@ struct EditorSidebarView: View {
         case clips = "클립"
         case mediaBin = "빈"
         case assetBank = "뱅크"
+        case people = "인물"
         case aiEdit = "AI"
         var id: Self { self }
 
@@ -49,6 +50,7 @@ struct EditorSidebarView: View {
             case .clips: "film"
             case .mediaBin: "tray.full"
             case .assetBank: "archivebox"
+            case .people: "person.2.crop.square.stack"
             case .aiEdit: "sparkles"
             }
         }
@@ -113,6 +115,8 @@ struct EditorSidebarView: View {
                 MediaBinSidebarView()
             case .assetBank:
                 EditorAssetBankSidebarView()
+            case .people:
+                PersonStorySidebarView()
             case .aiEdit:
                 AIEditAssistantSidebarView()
             }

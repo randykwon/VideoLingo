@@ -2496,3 +2496,74 @@ import Testing
     let detached = clips.reduce(VideoEditProject(clips: clips)) { EditTimelineEngine.detachAudio(in: $0, clipID: $1.id) }
     #expect(detached.audioLanes.count == 1 && detached.audioTracks.map(\.timelineStart) == [0, 5, 10])
 }
+
+@Test func personStoryClusteringMergingAndTimelineApplicationWorkCorrectly() {
+    let src = "/interview.mp4"
+    let embA1: [Float] = [1.0, 0.05, 0.0, 0.0]
+    let embA2: [Float] = [0.98, 0.08, 0.02, 0.0]
+    let embB1: [Float] = [0.0, 0.02, 1.0, 0.04]
+    let embB2: [Float] = [0.01, 0.0, 0.99, 0.06]
+
+    let samples: [FaceSample] = [
+        FaceSample(sourcePath: src, sourceDuration: 30, timestamp: 1.0, faceCenterX: 0.3, captureQuality: 0.9, embedding: embA1),
+        FaceSample(sourcePath: src, sourceDuration: 30, timestamp: 2.5, faceCenterX: 0.32, captureQuality: 0.85, embedding: embA2),
+        FaceSample(sourcePath: src, sourceDuration: 30, timestamp: 10.0, faceCenterX: 0.72, captureQuality: 0.88, embedding: embB1),
+        FaceSample(sourcePath: src, sourceDuration: 30, timestamp: 11.5, faceCenterX: 0.70, captureQuality: 0.80, embedding: embB2),
+        FaceSample(sourcePath: src, sourceDuration: 30, timestamp: 20.0, faceCenterX: 0.31, captureQuality: 0.92, embedding: embA1)
+    ]
+    let cues = [
+        EditableSubtitleCue(startTime: 1.0, endTime: 3.0, text: "안녕하세요 첫 번째 인물입니다."),
+        EditableSubtitleCue(startTime: 10.0, endTime: 12.0, text: "반갑습니다 두 번째 인물입니다.")
+    ]
+
+    let people = PersonStoryEngine.clusterFaces(samples, distanceThreshold: 0.2, transcriptsBySource: [src: cues])
+    #expect(people.count == 2)
+    #expect(people[0].appearances.count == 2)
+    #expect(people[1].appearances.count == 1)
+    #expect(people[0].appearances[0].transcriptSnippet.contains("첫 번째 인물"))
+
+    // 교차 대화 스토리 생성 및 타임라인 적용(자막 리플 + 얼굴 프레이밍) 검증
+    let allIDs = Set(people.map(\.id))
+    let dialogueDraft = PersonStoryEngine.buildStoryDraft(
+        from: people,
+        selectedPersonIDs: allIDs,
+        template: .dialogue,
+        targetDuration: 30,
+        transition: .crossDissolve
+    )
+    #expect(dialogueDraft.beats.count == 3)
+    #expect(dialogueDraft.beats[0].personID != dialogueDraft.beats[1].personID)
+
+    let baseProject = VideoEditProject(
+        clips: [VideoClipSegment(sourcePath: src, sourceDuration: 30, sourceStart: 0, sourceEnd: 30)],
+        subtitleTracks: [EditableSubtitleTrack(cues: cues)]
+    )
+    let applied = PersonStoryEngine.applyStoryDraft(dialogueDraft, to: baseProject, replaceTimeline: true, autoFrameFace: true)
+    #expect(applied.clips.count == 3)
+    #expect(applied.clips[0].transitionIn.type == .none)
+    #expect(applied.clips[1].transitionIn.type == .crossDissolve)
+    #expect(applied.subtitleTracks[0].cues.count == 2)
+    #expect(applied.cropFocusX > 0.25 && applied.cropFocusX < 0.75)
+
+    // AI 스토리 JSON 파싱 및 인물 병합 검증
+    let aiRaw = """
+    ```json
+    {
+      "title": "인터뷰 하이라이트",
+      "summary": "두 인물의 핵심 인사",
+      "beats": [
+        { "refID": "P1-S1", "title": "오프닝 인사", "note": "첫 등장", "transition": "none" },
+        { "refID": "P2-S1", "title": "게스트 답변", "note": "화답", "transition": "fadeToBlack" }
+      ]
+    }
+    ```
+    """
+    let aiDraft = PersonStoryEngine.parseAIStoryResponse(aiRaw, people: people, selectedPersonIDs: allIDs, fallbackDraft: dialogueDraft)
+    #expect(aiDraft.title == "인터뷰 하이라이트")
+    #expect(aiDraft.beats.count == 2)
+    #expect(aiDraft.beats[1].transition == .fadeToBlack)
+
+    let merged = PersonStoryEngine.mergePeople(sourceID: people[1].id, into: people[0].id, in: people)
+    #expect(merged.count == 1)
+    #expect(merged[0].appearances.count == 3)
+}

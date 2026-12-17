@@ -131,7 +131,7 @@ extension VideoEditorModel {
             for cue in activeTrack.cues {
                 guard cue.endTime > placement.timelineStart && cue.startTime < placement.timelineEnd else { continue }
                 let srcStart = placement.clip.sourceStart + max(0, cue.startTime - placement.timelineStart) * placement.clip.playbackRate
-                let srcEnd = placement.clip.sourceStart + min(placement.duration, cue.endTime - placement.timelineStart) * placement.clip.playbackRate
+                let srcEnd = placement.clip.sourceStart + min(placement.timelineEnd - placement.timelineStart, cue.endTime - placement.timelineStart) * placement.clip.playbackRate
                 map[placement.clip.sourcePath, default: []].append(EditableSubtitleCue(
                     startTime: srcStart,
                     endTime: srcEnd,

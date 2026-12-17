@@ -849,7 +849,7 @@ public enum PersonStoryEngine {
                     for cue in track.cues {
                         guard cue.endTime > old.timelineStart && cue.startTime < old.timelineEnd else { continue }
                         let cueSrcStart = old.clip.sourceStart + max(0, cue.startTime - old.timelineStart) * old.clip.playbackRate
-                        let cueSrcEnd = old.clip.sourceStart + min(old.duration, cue.endTime - old.timelineStart) * old.clip.playbackRate
+                        let cueSrcEnd = old.clip.sourceStart + min(old.timelineEnd - old.timelineStart, cue.endTime - old.timelineStart) * old.clip.playbackRate
                         let overlapStart = max(clip.sourceStart, cueSrcStart)
                         let overlapEnd = min(clip.sourceEnd, cueSrcEnd)
                         guard overlapEnd - overlapStart >= 0.15 else { continue }
