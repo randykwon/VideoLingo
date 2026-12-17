@@ -57,7 +57,7 @@ struct PersonStorySidebarView: View {
                 }
             }
 
-            if !editor.project.mediaBin.filter({ !$0.isStillImage }).isEmpty {
+            if !editor.project.mediaBin.filter({ !$0.isImage }).isEmpty {
                 Toggle("미디어 빈 전체 영상 함께 스캔", isOn: $includeMediaBin)
                     .toggleStyle(.checkbox)
                     .font(.caption)

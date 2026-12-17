@@ -18,7 +18,7 @@ extension VideoEditorModel {
             }
         }
         if includeMediaBin {
-            for asset in project.mediaBin where !asset.isStillImage {
+            for asset in project.mediaBin where !asset.isImage {
                 if seenPaths.insert(asset.sourcePath).inserted {
                     sources.append(.init(path: asset.sourcePath, duration: asset.duration))
                 }
@@ -225,13 +225,7 @@ extension VideoEditorModel {
 
         personStoryTask = Task { [weak self] in
             do {
-                guard let llm = try await AIEditPlannerService.resolveLLM(preference: preference, appModel: appModel) else {
-                    guard let self else { return }
-                    self.personStoryDraft = fallback
-                    self.isGeneratingPersonStory = false
-                    self.personStoryError = "편집용 LLM이 연결되지 않아 기본 하이라이트 스토리로 구성했습니다."
-                    return
-                }
+                let llm = try await AIEditPlannerService.resolveLLM(preference: preference, appModel: appModel)
                 let prompt = PersonStoryEngine.buildAIStoryPrompt(
                     people: peopleSnapshot,
                     selectedPersonIDs: selectionSnapshot,
@@ -323,7 +317,7 @@ extension VideoEditorModel {
         }) {
             let localOffset = max(0, startTime - hit.clip.sourceStart) / hit.clip.playbackRate
             seek(to: hit.timelineStart + localOffset)
-            if !isPlaying { togglePlayPause() }
+            if !isPlaying { play() }
         }
     }
 
