@@ -1018,6 +1018,7 @@ struct EditorSubtitlePreviewOverlay: View {
                     .padding(.vertical, padY)
             }
         }
+        .compositingGroup()
         .overlay {
             if isDragging {
                 RoundedRectangle(cornerRadius: max(4, cornerRadius), style: .continuous)
@@ -2300,7 +2301,11 @@ private struct EditorTimelineView: View {
 
     @State private var showChannels = false
     @State private var visiblePixels: ClosedRange<CGFloat> = 0...2048
-    @GestureState private var movingClip: (UUID, CGFloat)?
+    @State private var isV1DropTargeted = false
+    @State private var isBGMDropTargeted = false
+    @State private var targetedOverlayLaneID: UUID?
+    @State private var targetedAudioLaneID: UUID?
+    @State private var targetedSubtitleTrackID: UUID?
     private let trackHeaderWidth: CGFloat = 110
     private let rulerHeight: CGFloat = 24
     private let videoLaneHeight: CGFloat = 46
@@ -2309,8 +2314,8 @@ private struct EditorTimelineView: View {
 
     var body: some View {
         @Bindable var editor = editor
-        let layers = Array(editor.project.videoLanes.enumerated().reversed())
-        let audio = Array(editor.project.audioLanes.enumerated())
+        let layers = Array(editor.videoLanes.enumerated().reversed())
+        let audio = Array(editor.audioLanes.enumerated())
         let totalDuration = max(10, editor.duration)
         let minPPS = editor.minPixelsPerSecond
         // Metal/CoreAnimation 최대 텍스처 한도(16,384px) 이내로 안전하게 제한해 장시간 영상에서도 60fps 유지
@@ -2486,8 +2491,11 @@ private struct EditorTimelineView: View {
                                         onSelectOverlay: { _ in onSelectClip() },
                                         lane: layer
                                     )
+                                    .overlay(EditorDropZoneOverlay(isTargeted: targetedOverlayLaneID == layer.id, label: "V2 트랙에 배치", accent: .teal, compact: true))
                                     .dropDestination(for: URL.self) { urls, point in
                                         editor.acceptFiles(urls, at: point.x / effectivePPS, lane: .overlay, track: layer.id)
+                                    } isTargeted: { targeted in
+                                        targetedOverlayLaneID = targeted ? layer.id : (targetedOverlayLaneID == layer.id ? nil : targetedOverlayLaneID)
                                     }
                                     Divider()
                                 }
@@ -2540,15 +2548,17 @@ private struct EditorTimelineView: View {
         // 최소 68pt 이상 간격을 확보하도록 동적 눈금 간격 계산 (1초 ~ 20분)
         let candidates: [TimeInterval] = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1200]
         let stepSeconds = candidates.first { CGFloat($0) * pps >= 68 } ?? 1200
+        let visRange = visiblePixels
 
         return Canvas { context, size in
             context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(nsColor: .controlBackgroundColor).opacity(0.6)))
             let tickCount = Int(ceil(totalDuration / stepSeconds))
+            let startTick = max(0, Int(floor(Double(visRange.lowerBound) / (stepSeconds * Double(pps)))) - 1)
             let tickColor = Color.secondary.opacity(0.42)
-            for i in 0...tickCount {
+            for i in startTick...tickCount {
                 let sec = Double(i) * stepSeconds
                 let x = CGFloat(sec) * pps
-                if x > size.width { break }
+                if x > min(size.width, visRange.upperBound + 80) { break }
                 context.fill(Path(CGRect(x: x, y: size.height - 6, width: 1, height: 6)), with: .color(tickColor))
                 let label = Text(VideoEditorModel.formatTimestamp(sec))
                     .font(.system(size: 9).monospacedDigit())
@@ -2573,131 +2583,26 @@ private struct EditorTimelineView: View {
 
     private func videoClipLane(pps: CGFloat, width: CGFloat) -> some View {
         let placements = editor.clipPlacements.filter {
-            ($0.timelineEnd * pps >= visiblePixels.lowerBound && $0.timelineStart * pps <= visiblePixels.upperBound)
-                || $0.clip.id == movingClip?.0
+            $0.timelineEnd * pps >= visiblePixels.lowerBound && $0.timelineStart * pps <= visiblePixels.upperBound
         }
         return ZStack(alignment: .leading) {
             Color(nsColor: .underPageBackgroundColor).opacity(0.5)
             ForEach(placements, id: \.clip.id) { placement in
-                let isSelected = editor.selectedClipID == placement.clip.id
-                let x = CGFloat(placement.timelineStart) * pps
-                let w = max(24, CGFloat(placement.clip.effectiveDuration) * pps)
-                let thumbCount = max(1, min(12, Int(ceil((w - 2) / 68))))
-                let thumbs = editor.clipThumbnails[placement.clip.id] ?? []
-                let waveBuckets = max(24, min(280, Int(ceil((w - 2) / 3.5))))
-                let waveform = editor.clipWaveforms[placement.clip.id] ?? []
-
-                ZStack(alignment: .leading) {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(isSelected ? Color.accentColor.opacity(0.85) : Color.blue.opacity(0.55))
-
-                    // 비동기 프레임 썸네일 필름스트립
-                    if !thumbs.isEmpty {
-                        HStack(spacing: 0) {
-                            ForEach(Array(thumbs.enumerated()), id: \.offset) { _, nsImage in
-                                Image(nsImage: nsImage)
-                                    .resizable()
-                                    .scaledToFill()
-                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                    .clipped()
-                            }
-                        }
-                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .overlay {
-                            LinearGradient(
-                                colors: [Color.black.opacity(0.55), Color.black.opacity(0.18), Color.black.opacity(0.52)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        }
-                    }
-
-                    // 기능 #2: 실시간 오디오 파형(Waveform) + 감지된 무음 구간 음영 표시
-                    if placement.clip.detachedAudioID == nil && !waveform.isEmpty {
-                        EditorClipWaveformOverlay(peaks: waveform)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                            .allowsHitTesting(false)
-                    }
-
-                    if let signals = editor.lastSignalProfile, signals.sourcePath == placement.clip.sourcePath, !signals.silences.isEmpty {
-                        EditorClipSilenceShadingOverlay(clip: placement.clip, silences: signals.silences)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                            .allowsHitTesting(false)
-                    }
-
-                    HStack(spacing: 4) {
-                        if placement.clip.isMuted {
-                            Image(systemName: "speaker.slash.fill").font(.caption2).foregroundStyle(.white)
-                        }
-                        if placement.clip.transitionIn.isActive {
-                            Label(placement.clip.transitionIn.type.shortTitle, systemImage: placement.clip.transitionIn.type.symbol)
-                                .font(.system(size: 9, weight: .bold))
-                                .padding(.horizontal, 4)
-                                .padding(.vertical, 1)
-                                .background(Color.purple.opacity(0.85), in: Capsule())
-                                .foregroundStyle(.white)
-                        }
-                        Text("#\(placement.clipIndex + 1)")
-                            .font(.caption2.weight(.bold).monospacedDigit())
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 1)
-                            .background(Color.black.opacity(0.45), in: Capsule())
-                        Text(placement.clip.displayName)
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(.white)
-                            .shadow(color: .black.opacity(0.8), radius: 1.5)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Spacer(minLength: 0)
-                        if abs(placement.clip.playbackRate - 1.0) > 0.01 {
-                            Text(String(format: "%.2g×", placement.clip.playbackRate))
-                                .font(.caption2.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(.yellow)
-                                .padding(.horizontal, 4)
-                                .padding(.vertical, 1)
-                                .background(Color.black.opacity(0.55), in: Capsule())
-                        }
-                    }
-                    .padding(.horizontal, 6)
-                }
-                .frame(width: w - 2, height: videoLaneHeight - 8, alignment: .leading)
-                .overlay {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(isSelected ? Color.white : Color.white.opacity(0.28), lineWidth: isSelected ? 2 : 0.75)
-                }
-                .offset(x: x + 1 + (movingClip?.0 == placement.clip.id ? movingClip?.1 ?? 0 : 0))
-                .zIndex(movingClip?.0 == placement.clip.id ? 1 : 0)
-                .gesture(DragGesture(minimumDistance: 4)
-                    .updating($movingClip) { value, state, _ in state = (placement.clip.id, value.translation.width) }
-                    .onEnded { value in
-                        guard let index = editor.project.clips.firstIndex(where: { $0.id == placement.clip.id }) else { return }
-                        let target = editor.insertionIndex(at: placement.timelineStart + placement.clip.effectiveDuration / 2 + value.translation.width / pps)
-                        editor.moveClip(id: placement.clip.id, by: target - index - (target > index ? 1 : 0))
-                    })
-                .onTapGesture {
-                    editor.selectedClipID = placement.clip.id
-                    onSelectClip()
-                }
-                .contextMenu { ClipAudioAction(editor: editor, clipID: placement.clip.id, detachedID: placement.clip.detachedAudioID) }
-                .onChange(of: placement.clip, initial: true) { _, _ in
-                    editor.ensureThumbnails(for: placement.clip, desiredCount: thumbCount)
-                    if placement.clip.detachedAudioID == nil { editor.ensureWaveform(for: placement.clip, desiredBuckets: waveBuckets) }
-                }
-                .onChange(of: thumbCount) { _, newCount in
-                    editor.ensureThumbnails(for: placement.clip, desiredCount: newCount)
-                }
-                .onChange(of: waveBuckets) { _, newBuckets in
-                    if placement.clip.detachedAudioID == nil { editor.ensureWaveform(for: placement.clip, desiredBuckets: newBuckets) }
-                }
+                VideoClipBlockView(
+                    editor: editor,
+                    placement: placement,
+                    pps: pps,
+                    laneHeight: videoLaneHeight,
+                    onSelectClip: onSelectClip
+                )
             }
         }
         .frame(width: width, height: videoLaneHeight, alignment: .leading)
+        .overlay(EditorDropZoneOverlay(isTargeted: isV1DropTargeted, label: "V1 타임라인에 클립 삽입", accent: .accentColor, compact: true))
         .dropDestination(for: URL.self) { urls, point in
             editor.acceptFiles(urls, at: point.x / pps, lane: .main)
+        } isTargeted: { targeted in
+            isV1DropTargeted = targeted
         }
     }
 
@@ -2705,9 +2610,10 @@ private struct EditorTimelineView: View {
         let overlappingIDs = editor.overlappingCueIDs(for: track)
         let isSelectedTrack = editor.selectedTrack?.id == track.id
         let selectedCue = isSelectedTrack ? track.cues.first(where: { $0.id == editor.selectedCueID }) : nil
+        let visRange = visiblePixels
 
         return ZStack(alignment: .leading) {
-            // 수천 개 자막도 0.5ms 내에 단일 Canvas로 일괄 렌더링해 UI 무거움을 원천 차단합니다.
+            // 뷰포트 범위(visiblePixels) 안의 자막만 단일 Canvas로 렌더링해 수천 개 자막에서도 60fps를 유지합니다.
             Canvas { context, size in
                 context.fill(
                     Path(CGRect(origin: .zero, size: size)),
@@ -2721,8 +2627,9 @@ private struct EditorTimelineView: View {
                 for cue in track.cues {
                     if cue.id == selectedCue?.id { continue }
                     let x = CGFloat(cue.startTime) * pps
-                    if x > size.width { break }
+                    if x > min(size.width, visRange.upperBound + 80) { break }
                     let w = max(2, CGFloat(cue.duration) * pps - 1)
+                    if x + w < visRange.lowerBound - 80 { continue }
                     let rect = CGRect(x: x, y: blockY, width: w, height: blockH)
                     let radius = min(4, w * 0.25)
                     let path = Path(roundedRect: rect, cornerRadius: radius)
@@ -2771,8 +2678,30 @@ private struct EditorTimelineView: View {
             }
         }
         .frame(width: width, height: subtitleLaneHeight, alignment: .leading)
+        .overlay(EditorDropZoneOverlay(isTargeted: targetedSubtitleTrackID == track.id, label: "자막 파일(.srt/.vtt) 또는 자막 효과 프리셋 적용", accent: .teal, compact: true))
+        .dropDestination(for: String.self) { payloads, _ in
+            for payload in payloads where payload.hasPrefix("vautolang:subpreset:") {
+                let raw = String(payload.dropFirst("vautolang:subpreset:".count))
+                if let preset = SubtitleStylePreset(rawValue: raw) {
+                    editor.updateTrack(id: track.id) {
+                        var next = preset.style
+                        next.positionY = $0.style.positionY
+                        $0.style = next
+                    }
+                    editor.selectedTrackID = track.id
+                    editor.statusMessage = "자막 트랙 '\(track.name)'에 '\(preset.title)' 효과를 적용했습니다."
+                    return true
+                }
+            }
+            return false
+        } isTargeted: { targeted in
+            targetedSubtitleTrackID = targeted ? track.id : (targetedSubtitleTrackID == track.id ? nil : targetedSubtitleTrackID)
+        }
         .dropDestination(for: URL.self) { urls, point in
-            editor.acceptFiles(urls, at: point.x / pps, lane: .overlay)
+            if editor.importSubtitleFiles(urls) { return true }
+            return editor.acceptFiles(urls, at: point.x / pps, lane: .overlay)
+        } isTargeted: { targeted in
+            targetedSubtitleTrackID = targeted ? track.id : (targetedSubtitleTrackID == track.id ? nil : targetedSubtitleTrackID)
         }
     }
 
@@ -2782,8 +2711,11 @@ private struct EditorTimelineView: View {
             ForEach(lane.items) { audioBlock($0, pps: pps, minWidth: lane.items.count > 1 ? 6 : 36, additional: $0) }
         }
         .frame(width: width, height: bgmLaneHeight, alignment: .leading)
+        .overlay(EditorDropZoneOverlay(isTargeted: targetedAudioLaneID == lane.id, label: "오디오 트랙에 추가", accent: .purple, compact: true))
         .dropDestination(for: URL.self) { urls, point in
             editor.acceptFiles(urls, at: point.x / pps, lane: .audio, track: lane.id)
+        } isTargeted: { targeted in
+            targetedAudioLaneID = targeted ? lane.id : (targetedAudioLaneID == lane.id ? nil : targetedAudioLaneID)
         }
     }
 
@@ -2852,8 +2784,232 @@ private struct EditorTimelineView: View {
             }
         }
         .frame(width: width, height: bgmLaneHeight, alignment: .leading)
+        .overlay(EditorDropZoneOverlay(isTargeted: isBGMDropTargeted, label: "여기에 놓아 BGM · 오디오 추가", accent: .purple, compact: true))
         .dropDestination(for: URL.self) { urls, point in
             editor.acceptFiles(urls, at: point.x / pps, lane: .audio)
+        } isTargeted: { targeted in
+            isBGMDropTargeted = targeted
+        }
+    }
+}
+
+// MARK: - 격리된 V1 클립 블록 (독립 드래그 재배치 · 좌/우 트림 핸들 · 전환 효과 드롭 타겟)
+
+private struct VideoClipBlockView: View {
+    let editor: VideoEditorModel
+    let placement: TimelineClipPlacement
+    let pps: CGFloat
+    let laneHeight: CGFloat
+    let onSelectClip: () -> Void
+
+    @GestureState private var dragOffsetX: CGFloat = 0
+    @State private var trimOrigin: (start: TimeInterval, end: TimeInterval)?
+    @State private var isTransitionDropTargeted = false
+
+    var body: some View {
+        let clip = placement.clip
+        let isSelected = editor.selectedClipID == clip.id
+        let x = CGFloat(placement.timelineStart) * pps
+        let w = max(24, CGFloat(clip.effectiveDuration) * pps)
+        let thumbCount = max(1, min(12, Int(ceil((w - 2) / 68))))
+        let thumbs = editor.clipThumbnails[clip.id] ?? []
+        let waveBuckets = max(24, min(280, Int(ceil((w - 2) / 3.5))))
+        let waveform = editor.clipWaveforms[clip.id] ?? []
+
+        ZStack(alignment: .leading) {
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(isSelected ? Color.accentColor.opacity(0.85) : Color.blue.opacity(0.55))
+
+            if !thumbs.isEmpty {
+                HStack(spacing: 0) {
+                    ForEach(Array(thumbs.enumerated()), id: \.offset) { _, nsImage in
+                        Image(nsImage: nsImage)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .clipped()
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay {
+                    LinearGradient(
+                        colors: [Color.black.opacity(0.55), Color.black.opacity(0.18), Color.black.opacity(0.52)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+            }
+
+            if clip.detachedAudioID == nil && !waveform.isEmpty {
+                EditorClipWaveformOverlay(peaks: waveform)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .allowsHitTesting(false)
+            }
+
+            if let signals = editor.lastSignalProfile, signals.sourcePath == clip.sourcePath, !signals.silences.isEmpty {
+                EditorClipSilenceShadingOverlay(clip: clip, silences: signals.silences)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .allowsHitTesting(false)
+            }
+
+            HStack(spacing: 4) {
+                if clip.isMuted {
+                    Image(systemName: "speaker.slash.fill").font(.caption2).foregroundStyle(.white)
+                }
+                if clip.transitionIn.isActive {
+                    Label(clip.transitionIn.type.shortTitle, systemImage: clip.transitionIn.type.symbol)
+                        .font(.system(size: 9, weight: .bold))
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1)
+                        .background(Color.purple.opacity(0.85), in: Capsule())
+                        .foregroundStyle(.white)
+                }
+                Text("#\(placement.clipIndex + 1)")
+                    .font(.caption2.weight(.bold).monospacedDigit())
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 1)
+                    .background(Color.black.opacity(0.45), in: Capsule())
+                Text(clip.displayName)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.white)
+                    .shadow(color: .black.opacity(0.8), radius: 1.5)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 0)
+                if abs(clip.playbackRate - 1.0) > 0.01 {
+                    Text(String(format: "%.2g×", clip.playbackRate))
+                        .font(.caption2.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.yellow)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1)
+                        .background(Color.black.opacity(0.55), in: Capsule())
+                }
+            }
+            .padding(.horizontal, 8)
+            .allowsHitTesting(false)
+
+            // 선택된 V1 클립 좌/우 끝점 드래그 트림 핸들
+            if isSelected && w >= 32 {
+                HStack(spacing: 0) {
+                    Color.white.opacity(0.42)
+                        .frame(width: 6)
+                        .contentShape(Rectangle())
+                        .gesture(
+                            DragGesture(minimumDistance: 2)
+                                .onChanged { value in
+                                    if trimOrigin == nil {
+                                        trimOrigin = (clip.sourceStart, clip.sourceEnd)
+                                        editor.pushUndoSnapshotBeforeDrag()
+                                    }
+                                    guard let origin = trimOrigin else { return }
+                                    let dt = Double(value.translation.width / max(0.1, pps)) * clip.playbackRate
+                                    let nextStart = min(origin.end - 0.25, max(0, origin.start + dt))
+                                    editor.trimClip(id: clip.id, newSourceStart: nextStart, newSourceEnd: origin.end)
+                                }
+                                .onEnded { _ in trimOrigin = nil }
+                        )
+                    Spacer(minLength: 8)
+                    Color.white.opacity(0.42)
+                        .frame(width: 6)
+                        .contentShape(Rectangle())
+                        .gesture(
+                            DragGesture(minimumDistance: 2)
+                                .onChanged { value in
+                                    if trimOrigin == nil {
+                                        trimOrigin = (clip.sourceStart, clip.sourceEnd)
+                                        editor.pushUndoSnapshotBeforeDrag()
+                                    }
+                                    guard let origin = trimOrigin else { return }
+                                    let dt = Double(value.translation.width / max(0.1, pps)) * clip.playbackRate
+                                    let nextEnd = min(clip.sourceDuration, max(origin.start + 0.25, origin.end + dt))
+                                    editor.trimClip(id: clip.id, newSourceStart: origin.start, newSourceEnd: nextEnd)
+                                }
+                                .onEnded { _ in trimOrigin = nil }
+                        )
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            }
+        }
+        .frame(width: w - 2, height: laneHeight - 8, alignment: .leading)
+        .overlay {
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(
+                    isTransitionDropTargeted ? Color.purple : (isSelected ? Color.white : Color.white.opacity(0.28)),
+                    lineWidth: isTransitionDropTargeted ? 2.5 : (isSelected ? 2 : 0.75)
+                )
+        }
+        .offset(x: x + 1 + dragOffsetX)
+        .zIndex(dragOffsetX != 0 ? 1 : 0)
+        .gesture(
+            DragGesture(minimumDistance: 4)
+                .updating($dragOffsetX) { value, state, _ in state = value.translation.width }
+                .onEnded { value in
+                    guard let index = editor.project.clips.firstIndex(where: { $0.id == clip.id }) else { return }
+                    let target = editor.insertionIndex(at: placement.timelineStart + clip.effectiveDuration / 2 + value.translation.width / pps)
+                    editor.moveClip(id: clip.id, by: target - index - (target > index ? 1 : 0))
+                }
+        )
+        .dropDestination(for: String.self) { payloads, _ in
+            for payload in payloads where payload.hasPrefix("vautolang:transition:") {
+                let raw = String(payload.dropFirst("vautolang:transition:".count))
+                if let tType = VideoTransitionType(rawValue: raw) {
+                    editor.updateClip(id: clip.id) { $0.transitionIn.type = tType }
+                    editor.selectedClipID = clip.id
+                    editor.statusMessage = "클립 #\(placement.clipIndex + 1)에 '\(tType.title)' 전환 효과를 적용했습니다."
+                    return true
+                }
+            }
+            return false
+        } isTargeted: { targeted in
+            isTransitionDropTargeted = targeted
+        }
+        .onTapGesture {
+            editor.selectedClipID = clip.id
+            onSelectClip()
+        }
+        .contextMenu { ClipAudioAction(editor: editor, clipID: clip.id, detachedID: clip.detachedAudioID) }
+        .onChange(of: clip, initial: true) { _, _ in
+            editor.ensureThumbnails(for: clip, desiredCount: thumbCount)
+            if clip.detachedAudioID == nil { editor.ensureWaveform(for: clip, desiredBuckets: waveBuckets) }
+        }
+        .onChange(of: thumbCount) { _, newCount in
+            editor.ensureThumbnails(for: clip, desiredCount: newCount)
+        }
+        .onChange(of: waveBuckets) { _, newBuckets in
+            if clip.detachedAudioID == nil { editor.ensureWaveform(for: clip, desiredBuckets: newBuckets) }
+        }
+    }
+}
+
+// MARK: - 편집 모드 공용 드래그 앤 드롭 시각 피드백 오버레이
+
+struct EditorDropZoneOverlay: View {
+    let isTargeted: Bool
+    let label: String
+    var accent: Color = .accentColor
+    var compact: Bool = false
+
+    var body: some View {
+        if isTargeted {
+            ZStack {
+                RoundedRectangle(cornerRadius: compact ? 4 : 8, style: .continuous)
+                    .fill(accent.opacity(0.14))
+                RoundedRectangle(cornerRadius: compact ? 4 : 8, style: .continuous)
+                    .strokeBorder(accent, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                Label(label, systemImage: "arrow.down.circle.fill")
+                    .font(compact ? .caption2.weight(.semibold) : .callout.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, compact ? 8 : 12)
+                    .padding(.vertical, compact ? 3 : 6)
+                    .background(accent.opacity(0.92), in: Capsule())
+                    .shadow(color: .black.opacity(0.25), radius: 4, y: 2)
+            }
+            .allowsHitTesting(false)
+            .transition(.opacity)
         }
     }
 }
