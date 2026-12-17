@@ -17,6 +17,63 @@ public enum PlaybackRange {
     }
 }
 
+/// HTTP ETag / If-None-Match 비교 유틸리티입니다.
+public enum PlaybackETag {
+    public static func matches(ifNoneMatch: String?, etag: String) -> Bool {
+        guard let ifNoneMatch, !ifNoneMatch.isEmpty else { return false }
+        let normalizedTarget = stripWeakPrefix(etag)
+        for raw in ifNoneMatch.split(separator: ",") {
+            let token = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if token == "*" { return true }
+            if stripWeakPrefix(token) == normalizedTarget { return true }
+        }
+        return false
+    }
+
+    private static func stripWeakPrefix(_ value: String) -> String {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("W/") || trimmed.hasPrefix("w/") {
+            return String(trimmed.dropFirst(2))
+        }
+        return trimmed
+    }
+}
+
+/// 호환 MP4 변환 품질 프리셋입니다.
+public enum PlaybackTranscodeQuality: String, Codable, Sendable, CaseIterable {
+    case p720 = "720"
+    case p1080 = "1080"
+
+    public var maxWidth: Int {
+        switch self {
+        case .p720: 1280
+        case .p1080: 1920
+        }
+    }
+
+    public var videoBitrate: String {
+        switch self {
+        case .p720: "3500k"
+        case .p1080: "6500k"
+        }
+    }
+}
+
+/// 기기 간 LAN 이어보기 동기화용 시청 진행 상태입니다.
+public struct PlaybackWatchProgress: Codable, Sendable, Equatable {
+    public var time: Double
+    public var duration: Double
+    public var updatedAt: Double
+
+    public init(time: Double, duration: Double, updatedAt: Double = Date().timeIntervalSince1970 * 1000) {
+        let safeDuration = max(0, duration.isFinite ? duration : 0)
+        let safeTime = min(safeDuration > 0 ? safeDuration : .greatestFiniteMagnitude, max(0, time.isFinite ? time : 0))
+        self.time = safeTime
+        self.duration = safeDuration
+        self.updatedAt = updatedAt.isFinite ? updatedAt : 0
+    }
+}
+
 public struct PlaybackCaptions: Encodable, Sendable {
     public let original: [TranscriptCue]
     public let translations: [String: [TranscriptCue]]
@@ -28,6 +85,52 @@ public struct PlaybackCaptions: Encodable, Sendable {
             let mapped = Dictionary(values.map { ($0.transcriptID, $0) }, uniquingKeysWith: { _, new in new })
             return SubtitleExporter.displayCues(transcript: ordered, translations: mapped)
         }
+    }
+
+    /// 지정된 언어 키(`"original"`, `"t:ko"`, `"dual:ko"`)를 표준 WebVTT 문자열로 직렬화합니다.
+    public func webVTT(for mode: String) -> String {
+        var lines: [String] = ["WEBVTT", ""]
+        let cues: [(start: TimeInterval, end: TimeInterval, text: String)]
+
+        if mode == "original" {
+            cues = original.map { ($0.startTime, $0.endTime, $0.text) }
+        } else if mode.hasPrefix("t:") {
+            let lang = String(mode.dropFirst(2))
+            cues = (translations[lang] ?? []).map { ($0.startTime, $0.endTime, $0.text) }
+        } else if mode.hasPrefix("dual:") {
+            let lang = String(mode.dropFirst(5))
+            let translated = translations[lang] ?? []
+            if translated.count == original.count, !translated.isEmpty {
+                cues = zip(translated, original).map { tr, orig in
+                    let combined = tr.text == orig.text ? tr.text : "\(tr.text)\n\(orig.text)"
+                    return (tr.startTime, tr.endTime, combined)
+                }
+            } else {
+                cues = translated.map { ($0.startTime, $0.endTime, $0.text) }
+            }
+        } else {
+            cues = []
+        }
+
+        for cue in cues where cue.end > cue.start {
+            let text = cue.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { continue }
+            lines.append("\(Self.formatVTTTime(cue.start)) --> \(Self.formatVTTTime(cue.end))")
+            lines.append(text.replacingOccurrences(of: "-->", with: "→"))
+            lines.append("")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private static func formatVTTTime(_ seconds: TimeInterval) -> String {
+        let clamped = max(0, seconds.isFinite ? seconds : 0)
+        let totalMillis = Int((clamped * 1000).rounded())
+        let ms = totalMillis % 1000
+        let totalSec = totalMillis / 1000
+        let s = totalSec % 60
+        let m = (totalSec / 60) % 60
+        let h = totalSec / 3600
+        return String(format: "%02d:%02d:%02d.%03d", h, m, s, ms)
     }
 }
 
