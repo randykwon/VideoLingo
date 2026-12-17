@@ -2567,3 +2567,25 @@ import Testing
     #expect(merged.count == 1)
     #expect(merged[0].appearances.count == 3)
 }
+
+@Test func webPlaybackETagDualVTTAndProgressHelpersWorkCorrectly() throws {
+    #expect(PlaybackETag.matches(ifNoneMatch: "\"abc123\"", etag: "\"abc123\""))
+    #expect(PlaybackETag.matches(ifNoneMatch: "W/\"abc123\", \"other\"", etag: "\"abc123\""))
+    #expect(PlaybackETag.matches(ifNoneMatch: "*", etag: "\"abc123\""))
+    #expect(!PlaybackETag.matches(ifNoneMatch: "\"xyz\"", etag: "\"abc123\""))
+
+    let job = UUID()
+    let seg = TranscriptSegment(jobID: job, chunkIndex: 0, startTime: 1.5, endTime: 4.25, text: "Hello world")
+    let tr = TranslationSegment(transcriptID: seg.id, jobID: job, targetLanguage: "ko", text: "안녕하세요")
+    let captions = PlaybackCaptions(transcript: [seg], translations: [tr])
+
+    let dualVTT = captions.webVTT(for: "dual:ko")
+    #expect(dualVTT.hasPrefix("WEBVTT"))
+    #expect(dualVTT.contains("00:00:01.500 --> 00:00:04.250"))
+    #expect(dualVTT.contains("안녕하세요\nHello world"))
+
+    let progress = PlaybackWatchProgress(time: 120, duration: 100, updatedAt: 1000)
+    #expect(progress.time == 100)
+    #expect(PlaybackTranscodeQuality.p1080.maxWidth == 1920)
+    #expect(PlaybackTranscodeQuality.p720.videoBitrate == "3500k")
+}
