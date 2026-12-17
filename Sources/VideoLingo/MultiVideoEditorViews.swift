@@ -535,6 +535,7 @@ struct EditorOverlayTimelineLane: View {
 
     let lane: TimelineLane<VideoOverlayClip>
     @GestureState private var dragging: (id: UUID, offset: CGSize)?
+    @State private var trimOrigin: (id: UUID, sourceStart: TimeInterval, sourceEnd: TimeInterval, timelineStart: TimeInterval)?
 
     var body: some View {
         ZStack(alignment: .leading) {
@@ -545,15 +546,78 @@ struct EditorOverlayTimelineLane: View {
                 let w = max(lane.items.count > 1 ? 6 : 28, CGFloat(ov.duration * pixelsPerSecond))
                 let isSelected = editor.selectedOverlayID == ov.id
 
-                HStack(spacing: 4) {
-                    Image(systemName: ov.layout.symbol)
-                        .font(.system(size: 10, weight: .semibold))
-                    Text("\(ov.layout.shortTitle) · \(ov.displayName)")
-                        .font(.caption2.weight(.medium))
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
+                ZStack(alignment: .leading) {
+                    HStack(spacing: 4) {
+                        Image(systemName: ov.layout.symbol)
+                            .font(.system(size: 10, weight: .semibold))
+                        Text("\(ov.layout.shortTitle) · \(ov.displayName)")
+                            .font(.caption2.weight(.medium))
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 8)
+                    .allowsHitTesting(false)
+
+                    // 선택된 V2 오버레이 좌/우 끝점 드래그 트림 핸들
+                    if isSelected && w >= 24 {
+                        HStack(spacing: 0) {
+                            Color.white.opacity(0.45)
+                                .frame(width: 6)
+                                .contentShape(Rectangle())
+                                .gesture(
+                                    DragGesture(minimumDistance: 1)
+                                        .onChanged { value in
+                                            if trimOrigin?.id != ov.id {
+                                                trimOrigin = (ov.id, ov.sourceStart, ov.sourceEnd, ov.timelineStart)
+                                                editor.pushUndoSnapshotBeforeDrag()
+                                            }
+                                            guard let origin = trimOrigin else { return }
+                                            let dt = Double(value.translation.width) / max(0.1, pixelsPerSecond)
+                                            let maxShift = origin.sourceEnd - origin.sourceStart - 0.3
+                                            let clampedShift = min(maxShift, max(-origin.timelineStart, dt))
+                                            let newTimelineStart = max(0, origin.timelineStart + clampedShift)
+                                            let newSourceStart = ov.isImage ? 0 : min(origin.sourceEnd - 0.3, max(0, origin.sourceStart + clampedShift))
+                                            if let idx = editor.project.overlayClips.firstIndex(where: { $0.id == ov.id }) {
+                                                editor.project.overlayClips[idx].timelineStart = newTimelineStart
+                                                editor.project.overlayClips[idx].sourceStart = newSourceStart
+                                            }
+                                        }
+                                        .onEnded { _ in
+                                            trimOrigin = nil
+                                            editor.scheduleAutoSave()
+                                        }
+                                )
+                            Spacer(minLength: 4)
+                            Color.white.opacity(0.45)
+                                .frame(width: 6)
+                                .contentShape(Rectangle())
+                                .gesture(
+                                    DragGesture(minimumDistance: 1)
+                                        .onChanged { value in
+                                            if trimOrigin?.id != ov.id {
+                                                trimOrigin = (ov.id, ov.sourceStart, ov.sourceEnd, ov.timelineStart)
+                                                editor.pushUndoSnapshotBeforeDrag()
+                                            }
+                                            guard let origin = trimOrigin else { return }
+                                            let dt = Double(value.translation.width) / max(0.1, pixelsPerSecond)
+                                            let maxEnd = ov.isImage ? max(600, origin.sourceEnd + 60) : ov.sourceDuration
+                                            let newEnd = min(maxEnd, max(origin.sourceStart + 0.3, origin.sourceEnd + dt))
+                                            if let idx = editor.project.overlayClips.firstIndex(where: { $0.id == ov.id }) {
+                                                editor.project.overlayClips[idx].sourceEnd = newEnd
+                                                if ov.isImage {
+                                                    editor.project.overlayClips[idx].sourceDuration = max(ov.sourceDuration, newEnd)
+                                                }
+                                            }
+                                        }
+                                        .onEnded { _ in
+                                            trimOrigin = nil
+                                            editor.scheduleAutoSave()
+                                        }
+                                )
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                    }
                 }
-                .padding(.horizontal, 6)
                 .frame(width: w, height: 28, alignment: .leading)
                 .clipped()
                 .background(
@@ -562,7 +626,7 @@ struct EditorOverlayTimelineLane: View {
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .strokeBorder(isSelected ? Color.teal : Color.teal.opacity(0.6), lineWidth: isSelected ? 1.8 : 1)
+                        .strokeBorder(isSelected ? Color.white : Color.teal.opacity(0.6), lineWidth: isSelected ? 1.8 : 1)
                 )
                 .foregroundStyle(.primary)
                 .opacity(ov.videoHidden == true ? 0.45 : 1)
