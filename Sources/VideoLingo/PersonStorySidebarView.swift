@@ -662,11 +662,9 @@ struct PersonStorySidebarView: View {
 
             HStack(spacing: 8) {
                 Picker("전환", selection: $editor.personStoryTransition) {
-                    Text("컷").tag(VideoTransitionType.none)
-                    Text("디졸브").tag(VideoTransitionType.crossDissolve)
-                    Text("암전").tag(VideoTransitionType.fadeToBlack)
-                    Text("밀기").tag(VideoTransitionType.slideLeft)
-                    Text("줌인").tag(VideoTransitionType.zoomIn)
+                    ForEach(VideoTransitionType.allCases) { tType in
+                        Text(tType.title).tag(tType)
+                    }
                 }
                 .controlSize(.small)
             }

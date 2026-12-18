@@ -1247,6 +1247,7 @@ private struct EditorInspectorPane: View {
     let appModel: AppModel
     @Binding var selectedTab: VideoEditorWorkspaceView.InspectorTab
     @State private var showBGMBankPopover = false
+    @State private var transitionCategoryFilter: VideoTransitionCategory? = nil
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1597,16 +1598,38 @@ private struct EditorInspectorPane: View {
                 .controlSize(.small)
 
                 // 영상 전환 효과 (클립 진입 / 클립 간 xfade)
-                GroupBox("영상 전환 효과 (클립 진입)") {
+                GroupBox("영상 전환 효과 · \(clip.transitionIn.type.title)") {
                     VStack(alignment: .leading, spacing: 8) {
+                        // 카테고리 필터 바 (전체 · 페이드 · 와이프 · 밀기 · 도형 · 특수)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 4) {
+                                Button("전체") { transitionCategoryFilter = nil }
+                                    .buttonStyle(.bordered)
+                                    .tint(transitionCategoryFilter == nil ? .accentColor : .secondary)
+                                    .controlSize(.mini)
+                                ForEach(VideoTransitionCategory.allCases) { cat in
+                                    Button(cat.title) { transitionCategoryFilter = cat }
+                                        .buttonStyle(.bordered)
+                                        .tint(transitionCategoryFilter == cat ? .accentColor : .secondary)
+                                        .controlSize(.mini)
+                                }
+                            }
+                        }
+
+                        let visibleTransitions: [VideoTransitionType] = {
+                            guard let filter = transitionCategoryFilter else { return VideoTransitionType.allCases }
+                            return VideoTransitionType.allCases.filter { $0 == .none || $0.category == filter }
+                        }()
+
                         LazyVGrid(columns: [GridItem(.flexible(), spacing: 5), GridItem(.flexible(), spacing: 5)], spacing: 5) {
-                            ForEach(VideoTransitionType.allCases) { tType in
+                            ForEach(visibleTransitions) { tType in
                                 let isSelected = clip.transitionIn.type == tType
                                 Button {
                                     editor.updateClip(id: clip.id) { $0.transitionIn.type = tType }
                                 } label: {
                                     Label(tType.shortTitle, systemImage: tType.symbol)
                                         .font(.caption2.weight(isSelected ? .semibold : .regular))
+                                        .lineLimit(1)
                                         .frame(maxWidth: .infinity)
                                         .padding(.vertical, 4)
                                 }
@@ -1614,7 +1637,7 @@ private struct EditorInspectorPane: View {
                                 .tint(isSelected ? .accentColor : .secondary)
                                 .controlSize(.mini)
                                 .draggable("vautolang:transition:\(tType.rawValue)")
-                                .help("클릭해 적용하거나 타임라인의 원하는 V1 클립 위로 드래그하세요")
+                                .help("\(tType.title) — 클릭해 적용하거나 타임라인의 원하는 V1 클립 위로 드래그하세요")
                             }
                         }
 
@@ -4657,11 +4680,25 @@ struct EditorTransitionPreviewOverlay: View {
                         Color.black.opacity(intensity)
                     case .fadeToWhite:
                         Color.white.opacity(intensity)
+                    case .fadeGrays:
+                        Color(white: 0.45).opacity(intensity * 0.72)
                     case .crossDissolve:
                         Color.black.opacity(intensity * 0.45)
-                    case .wipeLeft:
-                        // 오른쪽에서 왼쪽으로 휩쓸고 지나가는 와이프 경계
+                    case .distance:
+                        LinearGradient(
+                            colors: [Color.purple.opacity(0.35 * intensity), Color.cyan.opacity(0.35 * intensity)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    case .hBlur:
+                        LinearGradient(
+                            colors: [.clear, .white.opacity(0.28 * intensity), .black.opacity(0.35 * intensity), .clear],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                    case .wipeLeft, .smoothLeft:
                         let barX = geo.size.width * (1.0 - p)
+                        let widthFactor: CGFloat = state.type == .smoothLeft ? 0.36 : 0.22
                         Rectangle()
                             .fill(
                                 LinearGradient(
@@ -4670,10 +4707,11 @@ struct EditorTransitionPreviewOverlay: View {
                                     endPoint: .trailing
                                 )
                             )
-                            .frame(width: max(24, geo.size.width * 0.22), height: geo.size.height)
+                            .frame(width: max(24, geo.size.width * widthFactor), height: geo.size.height)
                             .position(x: barX, y: geo.size.height / 2)
-                    case .wipeRight:
+                    case .wipeRight, .smoothRight:
                         let barX = geo.size.width * p
+                        let widthFactor: CGFloat = state.type == .smoothRight ? 0.36 : 0.22
                         Rectangle()
                             .fill(
                                 LinearGradient(
@@ -4682,10 +4720,53 @@ struct EditorTransitionPreviewOverlay: View {
                                     endPoint: .trailing
                                 )
                             )
-                            .frame(width: max(24, geo.size.width * 0.22), height: geo.size.height)
+                            .frame(width: max(24, geo.size.width * widthFactor), height: geo.size.height)
                             .position(x: barX, y: geo.size.height / 2)
+                    case .wipeUp:
+                        let barY = geo.size.height * (1.0 - p)
+                        Rectangle()
+                            .fill(
+                                LinearGradient(
+                                    colors: [.clear, .black.opacity(0.75 * intensity), .clear],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
+                            .frame(width: geo.size.width, height: max(24, geo.size.height * 0.24))
+                            .position(x: geo.size.width / 2, y: barY)
+                    case .wipeDown:
+                        let barY = geo.size.height * p
+                        Rectangle()
+                            .fill(
+                                LinearGradient(
+                                    colors: [.clear, .black.opacity(0.75 * intensity), .clear],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
+                            .frame(width: geo.size.width, height: max(24, geo.size.height * 0.24))
+                            .position(x: geo.size.width / 2, y: barY)
+                    case .wipeDiagonalTL, .wipeDiagonalBR:
+                        let prog = state.type == .wipeDiagonalTL ? (1.0 - p) : p
+                        Rectangle()
+                            .fill(
+                                LinearGradient(
+                                    colors: [.clear, .black.opacity(0.78 * intensity), .clear],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                )
+                            )
+                            .frame(width: max(28, geo.size.width * 0.24), height: hypot(geo.size.width, geo.size.height) * 1.2)
+                            .rotationEffect(.degrees(-45))
+                            .position(x: geo.size.width * prog, y: geo.size.height * prog)
                     case .slideLeft:
                         let barX = geo.size.width * (1.0 - p)
+                        Rectangle()
+                            .fill(Color.black.opacity(0.85 * intensity))
+                            .frame(width: max(6, geo.size.width * 0.04), height: geo.size.height)
+                            .position(x: barX, y: geo.size.height / 2)
+                    case .slideRight:
+                        let barX = geo.size.width * p
                         Rectangle()
                             .fill(Color.black.opacity(0.85 * intensity))
                             .frame(width: max(6, geo.size.width * 0.04), height: geo.size.height)
@@ -4696,9 +4777,20 @@ struct EditorTransitionPreviewOverlay: View {
                             .fill(Color.black.opacity(0.85 * intensity))
                             .frame(width: geo.size.width, height: max(6, geo.size.height * 0.04))
                             .position(x: geo.size.width / 2, y: barY)
-                    case .circleOpen:
+                    case .slideDown:
+                        let barY = geo.size.height * p
+                        Rectangle()
+                            .fill(Color.black.opacity(0.85 * intensity))
+                            .frame(width: geo.size.width, height: max(6, geo.size.height * 0.04))
+                            .position(x: geo.size.width / 2, y: barY)
+                    case .circleOpen, .circleClose, .circleCrop:
                         let maxR = hypot(geo.size.width, geo.size.height) * 0.6
-                        let holeR = max(0, maxR * CGFloat(p))
+                        let factor: Double = switch state.type {
+                        case .circleOpen: p
+                        case .circleClose: 1.0 - p
+                        default: 1.0 - intensity
+                        }
+                        let holeR = max(0, maxR * CGFloat(factor))
                         Path { path in
                             path.addRect(CGRect(origin: .zero, size: geo.size))
                             let circleRect = CGRect(
@@ -4709,13 +4801,74 @@ struct EditorTransitionPreviewOverlay: View {
                             )
                             path.addEllipse(in: circleRect)
                         }
-                        .fill(Color.black.opacity(0.92 * (1.0 - p * 0.6)), style: FillStyle(eoFill: true))
+                        .fill(Color.black.opacity(0.92 * max(0.25, intensity)), style: FillStyle(eoFill: true))
+                    case .rectCrop:
+                        let factor = CGFloat(max(0.05, 1.0 - intensity))
+                        let w = geo.size.width * factor
+                        let h = geo.size.height * factor
+                        Path { path in
+                            path.addRect(CGRect(origin: .zero, size: geo.size))
+                            path.addRect(CGRect(
+                                x: (geo.size.width - w) / 2,
+                                y: (geo.size.height - h) / 2,
+                                width: w,
+                                height: h
+                            ))
+                        }
+                        .fill(Color.black.opacity(0.9 * max(0.25, intensity)), style: FillStyle(eoFill: true))
+                    case .radial:
+                        let angle = Angle.degrees(p * 360.0)
+                        Path { path in
+                            let center = CGPoint(x: geo.size.width / 2, y: geo.size.height / 2)
+                            let radius = hypot(geo.size.width, geo.size.height) * 0.7
+                            path.move(to: center)
+                            path.addArc(center: center, radius: radius, startAngle: .degrees(-90), endAngle: .degrees(-90) + angle, clockwise: false)
+                            path.closeSubpath()
+                        }
+                        .fill(Color.black.opacity(0.45 * intensity))
+                    case .horzOpen, .squeezeH:
+                        let curtainW = geo.size.width * 0.5 * CGFloat(intensity)
+                        HStack(spacing: 0) {
+                            Color.black.opacity(0.88).frame(width: curtainW)
+                            Spacer(minLength: 0)
+                            Color.black.opacity(0.88).frame(width: curtainW)
+                        }
+                    case .vertOpen, .squeezeV:
+                        let shutterH = geo.size.height * 0.5 * CGFloat(intensity)
+                        VStack(spacing: 0) {
+                            Color.black.opacity(0.88).frame(height: shutterH)
+                            Spacer(minLength: 0)
+                            Color.black.opacity(0.88).frame(height: shutterH)
+                        }
                     case .zoomIn:
                         RadialGradient(
                             colors: [.clear, .black.opacity(0.7 * intensity)],
                             center: .center,
                             startRadius: geo.size.width * 0.15,
                             endRadius: geo.size.width * 0.65
+                        )
+                    case .pixelize:
+                        Canvas { ctx, size in
+                            let cols = 12
+                            let rows = 7
+                            let cw = size.width / CGFloat(cols)
+                            let ch = size.height / CGFloat(rows)
+                            for r in 0..<rows {
+                                for c in 0..<cols {
+                                    let checker = ((r + c) % 2 == 0) ? 0.36 : 0.14
+                                    ctx.fill(
+                                        Path(CGRect(x: CGFloat(c) * cw, y: CGFloat(r) * ch, width: cw - 1, height: ch - 1)),
+                                        with: .color(.black.opacity(checker * intensity))
+                                    )
+                                }
+                            }
+                        }
+                    case .dissolve:
+                        RadialGradient(
+                            colors: [.white.opacity(0.32 * intensity), .black.opacity(0.48 * intensity)],
+                            center: .center,
+                            startRadius: 4,
+                            endRadius: max(geo.size.width, geo.size.height) * 0.65
                         )
                     }
                 }

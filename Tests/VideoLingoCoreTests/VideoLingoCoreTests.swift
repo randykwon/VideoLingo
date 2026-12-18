@@ -2925,3 +2925,27 @@ import Testing
     #expect(track.cues[1].endTime <= 6.0)
 }
 
+@Test func allExpandedVideoTransitionsProvideValidXfadeNamesAndGraphs() {
+    let activeTypes = VideoTransitionType.allCases.filter { $0 != .none }
+    #expect(activeTypes.count >= 28)
+
+    var seenNames: Set<String> = []
+    for t in activeTypes {
+        guard let name = t.ffmpegXfadeName else {
+            Issue.record("Missing ffmpegXfadeName for \(t.rawValue)")
+            continue
+        }
+        #expect(!name.isEmpty)
+        #expect(seenNames.insert(name).inserted, "Duplicate xfade name: \(name)")
+
+        let graph = VideoTransitionEngine.buildFFmpegXfadeGraph(
+            clipDurations: [4.0, 4.0],
+            transitions: [VideoClipTransition(type: .none), VideoClipTransition(type: t, duration: 0.6)],
+            hasAudio: true
+        )
+        #expect(graph != nil)
+        #expect(graph?.filterComplex.contains("transition=\(name)") == true)
+    }
+}
+
+
