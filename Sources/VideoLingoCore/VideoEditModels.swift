@@ -512,6 +512,16 @@ public struct VideoClipSegment: Codable, Sendable, Equatable, Identifiable, Hash
     public var fadeOutDuration: TimeInterval
     /// 이 클립으로 진입할 때 적용하는 영상 전환 효과(디졸브·암전·와이프·슬라이드·원형·줌 등).
     public var transitionIn: VideoClipTransition
+    /// J컷: 이 클립의 소리를 화면보다 먼저(초) 들려줍니다. 앞 클립 소리와 크로스페이드합니다.
+    public var audioLeadIn: TimeInterval = 0
+    /// L컷: 이 클립의 소리를 화면이 바뀐 뒤에도(초) 이어서 들려줍니다.
+    public var audioTailOut: TimeInterval = 0
+    /// 점프컷을 가리는 확대(펀치인) 배율. nil이면 원래 크기입니다.
+    public var punchInScale: Double?
+
+    /// 방송 마감에서 J/L컷·크로스페이드를 쓸 수 있는 원본 여유(초)입니다.
+    public var headHandle: TimeInterval { max(0, sourceStart) }
+    public var tailHandle: TimeInterval { max(0, sourceDuration - sourceEnd) }
 
     public init(
         id: UUID = UUID(),
@@ -547,6 +557,7 @@ public struct VideoClipSegment: Codable, Sendable, Equatable, Identifiable, Hash
 
     private enum CodingKeys: String, CodingKey {
         case id, detachedAudioID, sourcePath, displayName, sourceDuration, sourceStart, sourceEnd, playbackRate, volume, isMuted, fadeInDuration, fadeOutDuration, transitionIn
+        case audioLeadIn, audioTailOut, punchInScale
     }
 
     public init(from decoder: Decoder) throws {
@@ -578,6 +589,9 @@ public struct VideoClipSegment: Codable, Sendable, Equatable, Identifiable, Hash
             transitionIn: transitionIn
         )
         detachedAudioID = try c.decodeIfPresent(UUID.self, forKey: .detachedAudioID)
+        audioLeadIn = try c.decodeIfPresent(TimeInterval.self, forKey: .audioLeadIn) ?? 0
+        audioTailOut = try c.decodeIfPresent(TimeInterval.self, forKey: .audioTailOut) ?? 0
+        punchInScale = try c.decodeIfPresent(Double.self, forKey: .punchInScale)
     }
 
     public var sourceURL: URL {
@@ -879,6 +893,8 @@ public struct VideoEditExportOptions: Codable, Sendable, Equatable {
     public var alsoSaveSRTSidecar: Bool
     /// 방송·유튜브 표준(-16 LUFS, True Peak -1.5 dBTP) 대사 라우드니스 자동 정규화 여부입니다.
     public var normalizeLoudness: Bool
+    /// 방송 납품 마스터(음량 규격·합법 색 범위·프레임레이트·QC·편집 목록)입니다.
+    public var broadcast: BroadcastDeliveryOptions = BroadcastDeliveryOptions()
 
     public init(
         mode: VideoEditExportMode = .burnInMP4,
@@ -895,7 +911,7 @@ public struct VideoEditExportOptions: Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case mode, codec, subtitleFileFormat, alsoSaveSRTSidecar, normalizeLoudness
+        case mode, codec, subtitleFileFormat, alsoSaveSRTSidecar, normalizeLoudness, broadcast
     }
 
     public init(from decoder: Decoder) throws {
@@ -905,6 +921,7 @@ public struct VideoEditExportOptions: Codable, Sendable, Equatable {
         subtitleFileFormat = try c.decodeIfPresent(VideoEditSubtitleFileFormat.self, forKey: .subtitleFileFormat) ?? .srt
         alsoSaveSRTSidecar = try c.decodeIfPresent(Bool.self, forKey: .alsoSaveSRTSidecar) ?? true
         normalizeLoudness = try c.decodeIfPresent(Bool.self, forKey: .normalizeLoudness) ?? false
+        broadcast = try c.decodeIfPresent(BroadcastDeliveryOptions.self, forKey: .broadcast) ?? BroadcastDeliveryOptions()
     }
 }
 
