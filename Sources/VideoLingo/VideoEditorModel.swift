@@ -117,7 +117,8 @@ final class VideoEditorModel {
     var multiClipErrorMessage: String?
     @ObservationIgnored var multiClipTask: Task<Void, Never>?
 
-    /// 인물 얼굴 인식 & 스토리 편집 상태.
+    /// 인물 얼굴·목소리 인식 & 스토리 편집 상태.
+    var personRecognitionMode: PersonRecognitionMode = .face
     var recognizedPeople: [RecognizedPerson] = []
     var selectedPersonIDs: Set<UUID> = []
     var personThumbnails: [UUID: NSImage] = [:]
@@ -126,7 +127,7 @@ final class VideoEditorModel {
     var personScanStatus = ""
     var personScanError: String?
     var faceClusterSensitivity: Double = 0.24
-    /// 인물 얼굴 감지 순간 앞뒤로 확장할 여유 시간(초).
+    /// 인물 얼굴·목소리 감지 순간 앞뒤로 확장할 여유 시간(초).
     var faceCapturePadSeconds: Double = 0.4
     /// 인물 캡쳐 1개 구간의 최소 보장 길이(초).
     var faceCaptureMinDuration: Double = 0.8
@@ -139,6 +140,7 @@ final class VideoEditorModel {
     var isGeneratingPersonStory = false
     var personStoryError: String?
     @ObservationIgnored var lastFaceSamples: [FaceSample] = []
+    @ObservationIgnored var lastVoiceSamples: [VoiceSample] = []
     @ObservationIgnored var personScanTask: Task<Void, Never>?
     @ObservationIgnored var personStoryTask: Task<Void, Never>?
 

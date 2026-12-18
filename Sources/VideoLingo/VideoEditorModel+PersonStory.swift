@@ -33,42 +33,90 @@ extension VideoEditorModel {
         personScanTask?.cancel()
         isScanningPeople = true
         personScanProgress = 0.02
-        personScanStatus = "Apple Vision 얼굴 스캔 준비 중…"
+        let mode = personRecognitionMode
+        personScanStatus = switch mode {
+        case .face: "Apple Vision 얼굴 스캔 준비 중…"
+        case .voice: "목소리 음색(화자) 분석 준비 중…"
+        case .faceAndVoice: "얼굴 + 목소리 통합 분석 준비 중…"
+        }
         personScanError = nil
 
         let sensitivity = Float(faceClusterSensitivity)
         let padSeconds = faceCapturePadSeconds
         let minDuration = faceCaptureMinDuration
         let transcripts = buildSourceTranscriptMap()
+        let voiceSources = sources.map { VoiceRecognitionService.ScanSource(path: $0.path, duration: $0.duration) }
 
         personScanTask = Task { [weak self] in
             do {
-                let samples = try await PersonRecognitionService.shared.scanFaces(
-                    sources: sources,
-                    onProgress: { [weak self] progress, message in
-                        Task { @MainActor [weak self] in
-                            guard let self else { return }
-                            self.personScanProgress = progress
-                            self.personScanStatus = message
+                var faceSamples: [FaceSample] = []
+                var voiceSamples: [VoiceSample] = []
+
+                switch mode {
+                case .face:
+                    faceSamples = try await PersonRecognitionService.shared.scanFaces(
+                        sources: sources,
+                        onProgress: { [weak self] progress, message in
+                            Task { @MainActor [weak self] in
+                                guard let self else { return }
+                                self.personScanProgress = progress
+                                self.personScanStatus = message
+                            }
                         }
-                    }
-                )
+                    )
+                case .voice:
+                    voiceSamples = try await VoiceRecognitionService.shared.scanVoices(
+                        sources: voiceSources,
+                        transcriptsBySource: transcripts,
+                        onProgress: { [weak self] progress, message in
+                            Task { @MainActor [weak self] in
+                                guard let self else { return }
+                                self.personScanProgress = progress
+                                self.personScanStatus = message
+                            }
+                        }
+                    )
+                case .faceAndVoice:
+                    faceSamples = try await PersonRecognitionService.shared.scanFaces(
+                        sources: sources,
+                        onProgress: { [weak self] progress, message in
+                            Task { @MainActor [weak self] in
+                                guard let self else { return }
+                                self.personScanProgress = progress * 0.65
+                                self.personScanStatus = "[1/2 얼굴] \(message)"
+                            }
+                        }
+                    )
+                    voiceSamples = try await VoiceRecognitionService.shared.scanVoices(
+                        sources: voiceSources,
+                        transcriptsBySource: transcripts,
+                        onProgress: { [weak self] progress, message in
+                            Task { @MainActor [weak self] in
+                                guard let self else { return }
+                                self.personScanProgress = 0.65 + progress * 0.35
+                                self.personScanStatus = "[2/2 목소리] \(message)"
+                            }
+                        }
+                    )
+                }
+
                 guard let self else { return }
-                self.lastFaceSamples = samples
-                let clustered = PersonStoryEngine.clusterFaces(
-                    samples,
-                    distanceThreshold: sensitivity,
-                    minAppearanceDuration: minDuration,
+                self.lastFaceSamples = faceSamples
+                self.lastVoiceSamples = voiceSamples
+
+                let clustered = self.clusterFromCachedSamples(
+                    mode: mode,
+                    sensitivity: sensitivity,
+                    minDuration: minDuration,
                     padSeconds: padSeconds,
-                    transcriptsBySource: transcripts
+                    transcripts: transcripts
                 )
                 self.applyRecognizedPeople(clustered, preserveSelection: false)
                 self.isScanningPeople = false
                 if clustered.isEmpty {
-                    self.personScanStatus = "감지된 인물 얼굴이 없습니다."
+                    self.personScanStatus = mode == .voice ? "감지된 발화(목소리) 구간이 없습니다." : "감지된 인물이 없습니다."
                 } else {
-                    self.personScanStatus = "\(clustered.count)명의 인물을 구분했습니다 (\(samples.count)개 샘플)."
-                    // 즉시 기본 스토리 초안도 준비해 사용자가 바로 편집·적용할 수 있게 합니다.
+                    self.personScanStatus = "\(clustered.count)명의 인물을 구분했습니다 (\(mode.title))."
                     self.buildLocalPersonStoryDraft()
                 }
             } catch is CancellationError {
@@ -78,8 +126,51 @@ extension VideoEditorModel {
             } catch {
                 guard let self else { return }
                 self.isScanningPeople = false
-                self.personScanError = "얼굴 분석 실패: \(error.localizedDescription)"
+                self.personScanError = "인물 분석 실패: \(error.localizedDescription)"
             }
+        }
+    }
+
+    private func clusterFromCachedSamples(
+        mode: PersonRecognitionMode,
+        sensitivity: Float,
+        minDuration: TimeInterval,
+        padSeconds: TimeInterval,
+        transcripts: [String: [EditableSubtitleCue]]
+    ) -> [RecognizedPerson] {
+        switch mode {
+        case .face:
+            return PersonStoryEngine.clusterFaces(
+                lastFaceSamples,
+                distanceThreshold: sensitivity,
+                minAppearanceDuration: minDuration,
+                padSeconds: padSeconds,
+                transcriptsBySource: transcripts
+            )
+        case .voice:
+            return PersonStoryEngine.clusterVoices(
+                lastVoiceSamples,
+                distanceThreshold: sensitivity,
+                minAppearanceDuration: minDuration,
+                padSeconds: padSeconds,
+                transcriptsBySource: transcripts
+            )
+        case .faceAndVoice:
+            let faces = PersonStoryEngine.clusterFaces(
+                lastFaceSamples,
+                distanceThreshold: sensitivity,
+                minAppearanceDuration: minDuration,
+                padSeconds: padSeconds,
+                transcriptsBySource: transcripts
+            )
+            let voices = PersonStoryEngine.clusterVoices(
+                lastVoiceSamples,
+                distanceThreshold: sensitivity,
+                minAppearanceDuration: minDuration,
+                padSeconds: padSeconds,
+                transcriptsBySource: transcripts
+            )
+            return PersonStoryEngine.fuseFaceAndVoicePeople(facePeople: faces, voicePeople: voices)
         }
     }
 
@@ -90,16 +181,16 @@ extension VideoEditorModel {
         personScanStatus = "인물 스캔이 취소되었습니다."
     }
 
-    /// 캐시된 얼굴 샘플을 현재 민감도·캡쳐 길이 설정으로 재분류합니다 (영상 재스캔 불필요).
+    /// 캐시된 얼굴/목소리 샘플을 현재 민감도·캡쳐 길이 설정으로 재분류합니다 (영상 재스캔 불필요).
     func reclusterDetectedFaces() {
-        guard !lastFaceSamples.isEmpty else { return }
+        guard !lastFaceSamples.isEmpty || !lastVoiceSamples.isEmpty else { return }
         let transcripts = buildSourceTranscriptMap()
-        let clustered = PersonStoryEngine.clusterFaces(
-            lastFaceSamples,
-            distanceThreshold: Float(faceClusterSensitivity),
-            minAppearanceDuration: faceCaptureMinDuration,
+        let clustered = clusterFromCachedSamples(
+            mode: personRecognitionMode,
+            sensitivity: Float(faceClusterSensitivity),
+            minDuration: faceCaptureMinDuration,
             padSeconds: faceCapturePadSeconds,
-            transcriptsBySource: transcripts
+            transcripts: transcripts
         )
         applyRecognizedPeople(clustered, preserveSelection: false)
         personScanStatus = "\(clustered.count)명 · 앞뒤 여유 ±\(String(format: "%.1f", faceCapturePadSeconds))초 / 최소 \(String(format: "%.1f", faceCaptureMinDuration))초"

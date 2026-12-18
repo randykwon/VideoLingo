@@ -50,7 +50,8 @@ struct PersonStorySidebarView: View {
     // MARK: - 상단 스캔 컨트롤
 
     private var headerAndScanControls: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        @Bindable var editor = editor
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Label("인물 인식 · 스토리", systemImage: "person.2.crop.square.stack")
                     .font(.subheadline.weight(.semibold))
@@ -61,6 +62,15 @@ struct PersonStorySidebarView: View {
                         .foregroundStyle(.secondary)
                 }
             }
+
+            Picker("인식 방식", selection: $editor.personRecognitionMode) {
+                ForEach(PersonRecognitionMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+            .controlSize(.small)
+            .help("얼굴(Vision), 목소리(음색·화자), 또는 얼굴+목소리 통합 중 선택해 인물을 구분합니다.")
 
             if !editor.project.mediaBin.filter({ !$0.isImage }).isEmpty {
                 Toggle("미디어 빈 전체 영상 함께 스캔", isOn: $includeMediaBin)
@@ -73,15 +83,15 @@ struct PersonStorySidebarView: View {
                     editor.scanPeopleInProject(includeMediaBin: includeMediaBin)
                 } label: {
                     Label(
-                        editor.recognizedPeople.isEmpty ? "인물 얼굴 스캔" : "다시 스캔",
-                        systemImage: "faceid"
+                        editor.recognizedPeople.isEmpty ? "\(editor.personRecognitionMode.title) 스캔" : "다시 스캔",
+                        systemImage: editor.personRecognitionMode.symbol
                     )
                     .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
                 .disabled(editor.isScanningPeople || editor.project.clips.isEmpty)
-                .help(editor.project.clips.isEmpty ? "먼저 타임라인에 영상을 불러오세요." : "Apple Vision으로 영상 속 얼굴을 감지해 인물별로 자동 분류합니다.")
+                .help(editor.project.clips.isEmpty ? "먼저 타임라인에 영상을 불러오세요." : "선택한 인식 방식(\(editor.personRecognitionMode.title))으로 영상 속 인물을 자동 분류합니다.")
 
                 if editor.isScanningPeople {
                     Button("취소", role: .cancel) {
@@ -193,10 +203,10 @@ struct PersonStorySidebarView: View {
                 personRow(person)
             }
 
-            if !editor.lastFaceSamples.isEmpty {
+            if !editor.lastFaceSamples.isEmpty || !editor.lastVoiceSamples.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
-                        Text("얼굴 구분 민감도")
+                        Text(editor.personRecognitionMode == .voice ? "목소리 구분 민감도" : "인물 구분 민감도")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                         Spacer()
@@ -312,7 +322,7 @@ struct PersonStorySidebarView: View {
                             }
                     }
 
-                    Text("\(person.appearances.count)구간 · \(formatSeconds(person.totalScreenTime))")
+                    Text("\(person.recognitionKind.badgeLabel) · \(person.appearances.count)구간 · \(formatSeconds(person.totalScreenTime))")
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
                         .onTapGesture {
@@ -523,22 +533,30 @@ struct PersonStorySidebarView: View {
 
     @ViewBuilder
     private func faceAvatar(for person: RecognizedPerson, badgeColor: Color) -> some View {
-        if let image = editor.personThumbnails[person.id] {
-            Image(nsImage: image)
-                .resizable()
-                .scaledToFill()
-                .frame(width: 34, height: 34)
-                .clipShape(Circle())
-                .overlay(Circle().strokeBorder(badgeColor, lineWidth: 1.5))
-        } else {
-            Circle()
-                .fill(badgeColor.opacity(0.2))
-                .frame(width: 34, height: 34)
-                .overlay {
-                    Image(systemName: "person.fill")
-                        .font(.caption)
-                        .foregroundStyle(badgeColor)
-                }
+        ZStack(alignment: .bottomTrailing) {
+            if let image = editor.personThumbnails[person.id] {
+                Image(nsImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 34, height: 34)
+                    .clipShape(Circle())
+                    .overlay(Circle().strokeBorder(badgeColor, lineWidth: 1.5))
+            } else {
+                Circle()
+                    .fill(badgeColor.opacity(0.2))
+                    .frame(width: 34, height: 34)
+                    .overlay {
+                        Image(systemName: person.recognitionKind == .voice ? "waveform" : "person.fill")
+                            .font(.caption)
+                            .foregroundStyle(badgeColor)
+                    }
+            }
+            if person.recognitionKind == .combined {
+                Image(systemName: "waveform.circle.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.white, badgeColor)
+                    .offset(x: 2, y: 2)
+            }
         }
     }
 
