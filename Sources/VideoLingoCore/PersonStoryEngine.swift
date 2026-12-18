@@ -82,11 +82,90 @@ public struct PersonAppearanceSegment: Codable, Sendable, Equatable, Identifiabl
     public var duration: TimeInterval { max(0.1, endTime - startTime) }
 }
 
-/// 얼굴 임베딩 클러스터링으로 구분된 인물 프로필입니다.
+/// 인물 인식 방식 선택입니다.
+public enum PersonRecognitionMode: String, Codable, Sendable, CaseIterable, Identifiable {
+    case face
+    case voice
+    case faceAndVoice
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .face: "얼굴"
+        case .voice: "목소리"
+        case .faceAndVoice: "얼굴+목소리"
+        }
+    }
+
+    public var symbol: String {
+        switch self {
+        case .face: "faceid"
+        case .voice: "waveform"
+        case .faceAndVoice: "person.wave.2"
+        }
+    }
+}
+
+/// 인물이 어떤 신호로 인식되었는지 나타냅니다.
+public enum PersonRecognitionKind: String, Codable, Sendable, Equatable {
+    case face
+    case voice
+    case combined
+
+    public var badgeLabel: String {
+        switch self {
+        case .face: "얼굴"
+        case .voice: "목소리"
+        case .combined: "얼굴+목소리"
+        }
+    }
+}
+
+/// 오디오 파형(또는 화자 분리 자막)에서 추출된 단일 발화 음색 샘플입니다.
+public struct VoiceSample: Codable, Sendable, Equatable, Identifiable {
+    public var id: UUID
+    public var sourcePath: String
+    public var sourceDuration: TimeInterval
+    public var startTime: TimeInterval
+    public var endTime: TimeInterval
+    public var averageEnergy: Double
+    public var estimatedPitchHz: Double
+    public var speakerTag: String?
+    public var embedding: [Float]
+
+    public init(
+        id: UUID = UUID(),
+        sourcePath: String,
+        sourceDuration: TimeInterval,
+        startTime: TimeInterval,
+        endTime: TimeInterval,
+        averageEnergy: Double = 0.5,
+        estimatedPitchHz: Double = 0,
+        speakerTag: String? = nil,
+        embedding: [Float]
+    ) {
+        let safeDur = max(0.1, sourceDuration.isFinite ? sourceDuration : 0.1)
+        let s = min(max(0, startTime.isFinite ? startTime : 0), max(0, safeDur - 0.1))
+        let e = min(safeDur, max(s + 0.1, endTime.isFinite ? endTime : safeDur))
+        self.id = id
+        self.sourcePath = sourcePath
+        self.sourceDuration = safeDur
+        self.startTime = s
+        self.endTime = e
+        self.averageEnergy = max(0, averageEnergy.isFinite ? averageEnergy : 0.5)
+        self.estimatedPitchHz = max(0, estimatedPitchHz.isFinite ? estimatedPitchHz : 0)
+        self.speakerTag = speakerTag
+        self.embedding = PersonStoryEngine.l2Normalize(embedding)
+    }
+}
+
+/// 얼굴 또는 목소리 임베딩 클러스터링으로 구분된 인물 프로필입니다.
 public struct RecognizedPerson: Codable, Sendable, Equatable, Identifiable {
     public var id: UUID
     public var name: String
     public var colorHex: String
+    public var recognitionKind: PersonRecognitionKind
     public var thumbnailJPEGData: Data?
     public var appearances: [PersonAppearanceSegment]
     public var centroidEmbedding: [Float]
@@ -95,6 +174,7 @@ public struct RecognizedPerson: Codable, Sendable, Equatable, Identifiable {
         id: UUID = UUID(),
         name: String,
         colorHex: String,
+        recognitionKind: PersonRecognitionKind = .face,
         thumbnailJPEGData: Data? = nil,
         appearances: [PersonAppearanceSegment] = [],
         centroidEmbedding: [Float] = []
@@ -102,12 +182,28 @@ public struct RecognizedPerson: Codable, Sendable, Equatable, Identifiable {
         self.id = id
         self.name = name
         self.colorHex = colorHex
+        self.recognitionKind = recognitionKind
         self.thumbnailJPEGData = thumbnailJPEGData
         self.appearances = appearances.sorted {
             if $0.sourcePath != $1.sourcePath { return $0.sourcePath < $1.sourcePath }
             return $0.startTime < $1.startTime
         }
         self.centroidEmbedding = PersonStoryEngine.l2Normalize(centroidEmbedding)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, colorHex, recognitionKind, thumbnailJPEGData, appearances, centroidEmbedding
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try c.decode(String.self, forKey: .name)
+        colorHex = try c.decode(String.self, forKey: .colorHex)
+        recognitionKind = try c.decodeIfPresent(PersonRecognitionKind.self, forKey: .recognitionKind) ?? .face
+        thumbnailJPEGData = try c.decodeIfPresent(Data.self, forKey: .thumbnailJPEGData)
+        appearances = try c.decodeIfPresent([PersonAppearanceSegment].self, forKey: .appearances) ?? []
+        centroidEmbedding = try c.decodeIfPresent([Float].self, forKey: .centroidEmbedding) ?? []
     }
 
     public var totalScreenTime: TimeInterval {
@@ -374,6 +470,245 @@ public enum PersonStoryEngine {
             people[i].colorHex = personPaletteHexes[i % personPaletteHexes.count]
         }
         return people
+    }
+
+    /// 오디오 음색 임베딩(또는 화자 분리 태그)으로 발화 구간을 화자별 인물로 클러스터링합니다.
+    public static func clusterVoices(
+        _ samples: [VoiceSample],
+        distanceThreshold: Float = 0.22,
+        mergeGapSeconds: TimeInterval = 2.0,
+        minAppearanceDuration: TimeInterval = 0.8,
+        padSeconds: TimeInterval = 0.35,
+        transcriptsBySource: [String: [EditableSubtitleCue]] = [:]
+    ) -> [RecognizedPerson] {
+        guard !samples.isEmpty else { return [] }
+
+        // 1) 이미 STT 화자 분리 태그(speakerTag)가 부여된 샘플이 대다수면 태그 기준으로 바로 묶습니다.
+        let tagged = samples.filter { !($0.speakerTag?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) }
+        if tagged.count == samples.count {
+            let grouped = Dictionary(grouping: tagged) { $0.speakerTag!.trimmingCharacters(in: .whitespacesAndNewlines) }
+            var people: [RecognizedPerson] = []
+            for (tag, group) in grouped {
+                let segs = buildVoiceAppearanceSegments(
+                    from: group,
+                    mergeGapSeconds: mergeGapSeconds,
+                    minDuration: minAppearanceDuration,
+                    padSeconds: padSeconds,
+                    transcriptsBySource: transcriptsBySource
+                )
+                guard !segs.isEmpty else { continue }
+                let centroid = averageEmbedding(group.map(\.embedding).filter { !$0.isEmpty })
+                people.append(RecognizedPerson(
+                    name: tag,
+                    colorHex: "#3B82F6",
+                    recognitionKind: .voice,
+                    appearances: segs,
+                    centroidEmbedding: centroid
+                ))
+            }
+            people.sort { $0.totalScreenTime > $1.totalScreenTime }
+            for i in people.indices {
+                people[i].colorHex = personPaletteHexes[i % personPaletteHexes.count]
+            }
+            return people
+        }
+
+        // 2) 순수 음향 보이스프린트 임베딩 기반 코사인 거리 클러스터링
+        let valid = samples.filter { !$0.embedding.isEmpty }
+        guard !valid.isEmpty else { return [] }
+        let ordered = valid.sorted { $0.averageEnergy > $1.averageEnergy }
+
+        struct VoiceBucket {
+            var samples: [VoiceSample]
+            var centroid: [Float]
+        }
+
+        var buckets: [VoiceBucket] = []
+        let clampedThreshold = max(0.04, min(1.0, distanceThreshold))
+
+        for sample in ordered {
+            var bestIdx: Int?
+            var bestDist: Float = .greatestFiniteMagnitude
+            for idx in buckets.indices {
+                let d = cosineDistance(sample.embedding, buckets[idx].centroid)
+                if d < bestDist {
+                    bestDist = d
+                    bestIdx = idx
+                }
+            }
+            if let idx = bestIdx, bestDist <= clampedThreshold {
+                let count = Float(buckets[idx].samples.count)
+                var updated = buckets[idx].centroid
+                if updated.count == sample.embedding.count {
+                    for i in 0..<updated.count {
+                        updated[i] = (updated[i] * count + sample.embedding[i]) / (count + 1)
+                    }
+                    buckets[idx].centroid = l2Normalize(updated)
+                }
+                buckets[idx].samples.append(sample)
+            } else {
+                buckets.append(VoiceBucket(samples: [sample], centroid: sample.embedding))
+            }
+        }
+
+        var people: [RecognizedPerson] = []
+        for bucket in buckets {
+            let segs = buildVoiceAppearanceSegments(
+                from: bucket.samples,
+                mergeGapSeconds: mergeGapSeconds,
+                minDuration: minAppearanceDuration,
+                padSeconds: padSeconds,
+                transcriptsBySource: transcriptsBySource
+            )
+            guard !segs.isEmpty else { continue }
+            people.append(RecognizedPerson(
+                name: "",
+                colorHex: "#3B82F6",
+                recognitionKind: .voice,
+                appearances: segs,
+                centroidEmbedding: bucket.centroid
+            ))
+        }
+
+        people.sort { $0.totalScreenTime > $1.totalScreenTime }
+        for i in people.indices {
+            people[i].name = "화자 \(i + 1)"
+            people[i].colorHex = personPaletteHexes[i % personPaletteHexes.count]
+        }
+        return people
+    }
+
+    private static func buildVoiceAppearanceSegments(
+        from samples: [VoiceSample],
+        mergeGapSeconds: TimeInterval,
+        minDuration: TimeInterval,
+        padSeconds: TimeInterval,
+        transcriptsBySource: [String: [EditableSubtitleCue]]
+    ) -> [PersonAppearanceSegment] {
+        let grouped = Dictionary(grouping: samples, by: \.sourcePath)
+        var result: [PersonAppearanceSegment] = []
+
+        for (sourcePath, sourceSamples) in grouped {
+            let sorted = sourceSamples.sorted { $0.startTime < $1.startTime }
+            guard let first = sorted.first else { continue }
+            let sourceDuration = sorted.map(\.sourceDuration).max() ?? first.sourceDuration
+
+            var run: [VoiceSample] = [first]
+            func flush(_ items: [VoiceSample]) {
+                guard let head = items.first else { return }
+                let maxEnd = items.map(\.endTime).max() ?? head.endTime
+                let rawStart = max(0, head.startTime - padSeconds)
+                let rawEnd = min(sourceDuration, max(maxEnd + padSeconds, rawStart + minDuration))
+                let peakEnergy = min(1.0, items.map(\.averageEnergy).max() ?? 0.5)
+                let snippet = matchingSnippet(
+                    in: transcriptsBySource[sourcePath] ?? [],
+                    start: rawStart,
+                    end: rawEnd
+                )
+                result.append(PersonAppearanceSegment(
+                    sourcePath: sourcePath,
+                    sourceDuration: sourceDuration,
+                    startTime: rawStart,
+                    endTime: rawEnd,
+                    averageFaceFocusX: 0.5,
+                    peakQuality: peakEnergy,
+                    sampleCount: items.count,
+                    transcriptSnippet: snippet
+                ))
+            }
+
+            for sample in sorted.dropFirst() {
+                let lastEnd = run.map(\.endTime).max() ?? 0
+                if sample.startTime - lastEnd <= mergeGapSeconds {
+                    run.append(sample)
+                } else {
+                    flush(run)
+                    run = [sample]
+                }
+            }
+            flush(run)
+        }
+
+        return result.sorted {
+            if $0.sourcePath != $1.sourcePath { return $0.sourcePath < $1.sourcePath }
+            return $0.startTime < $1.startTime
+        }
+    }
+
+    /// 얼굴로 구분된 인물과 목소리로 구분된 화자를 시간 겹침 기반으로 통합(멀티모달 융합)합니다.
+    /// 얼굴과 일치하는 화자는 해당 인물에 발화 구간을 합치고(`.combined`), 화면 밖 내레이터 등은 별도 목소리 인물로 유지합니다.
+    public static func fuseFaceAndVoicePeople(
+        facePeople: [RecognizedPerson],
+        voicePeople: [RecognizedPerson],
+        mergeGapSeconds: TimeInterval = 2.5
+    ) -> [RecognizedPerson] {
+        guard !facePeople.isEmpty else { return voicePeople }
+        guard !voicePeople.isEmpty else { return facePeople }
+
+        var result = facePeople
+        var unmatchedVoices: [RecognizedPerson] = []
+
+        for voice in voicePeople {
+            var bestFaceIdx: Int?
+            var bestOverlap: TimeInterval = 0
+
+            for idx in result.indices {
+                var overlapTotal: TimeInterval = 0
+                for vSeg in voice.appearances {
+                    for fSeg in result[idx].appearances where vSeg.sourcePath == fSeg.sourcePath {
+                        let ov = min(vSeg.endTime, fSeg.endTime) - max(vSeg.startTime, fSeg.startTime)
+                        if ov > 0 { overlapTotal += ov }
+                    }
+                }
+                if overlapTotal > bestOverlap {
+                    bestOverlap = overlapTotal
+                    bestFaceIdx = idx
+                }
+            }
+
+            let voiceDur = max(0.1, voice.totalScreenTime)
+            if let idx = bestFaceIdx, (bestOverlap / voiceDur >= 0.25 || bestOverlap >= 2.0) {
+                var face = result[idx]
+                let combined = (face.appearances + voice.appearances).sorted {
+                    if $0.sourcePath != $1.sourcePath { return $0.sourcePath < $1.sourcePath }
+                    return $0.startTime < $1.startTime
+                }
+                var mergedSegs: [PersonAppearanceSegment] = []
+                for seg in combined {
+                    if let last = mergedSegs.last,
+                       last.sourcePath == seg.sourcePath,
+                       seg.startTime - last.endTime <= mergeGapSeconds {
+                        let snippet = last.transcriptSnippet.isEmpty ? seg.transcriptSnippet : last.transcriptSnippet
+                        mergedSegs[mergedSegs.count - 1] = PersonAppearanceSegment(
+                            id: last.id,
+                            sourcePath: last.sourcePath,
+                            sourceDuration: max(last.sourceDuration, seg.sourceDuration),
+                            startTime: min(last.startTime, seg.startTime),
+                            endTime: max(last.endTime, seg.endTime),
+                            averageFaceFocusX: last.averageFaceFocusX,
+                            peakQuality: max(last.peakQuality, seg.peakQuality),
+                            sampleCount: last.sampleCount + seg.sampleCount,
+                            transcriptSnippet: snippet
+                        )
+                    } else {
+                        mergedSegs.append(seg)
+                    }
+                }
+                face.appearances = mergedSegs
+                face.recognitionKind = .combined
+                result[idx] = face
+            } else {
+                var offscreen = voice
+                offscreen.recognitionKind = .voice
+                unmatchedVoices.append(offscreen)
+            }
+        }
+
+        for (i, var v) in unmatchedVoices.enumerated() {
+            v.colorHex = personPaletteHexes[(result.count + i) % personPaletteHexes.count]
+            result.append(v)
+        }
+        return result
     }
 
     private static func buildAppearanceSegments(
