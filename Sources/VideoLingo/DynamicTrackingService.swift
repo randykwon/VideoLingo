@@ -14,9 +14,8 @@ enum DynamicTrackingService {
         maxSamples: Int = 60,
         onProgress: (@Sendable (Double, String) -> Void)? = nil
     ) async throws -> DynamicReframeTrack {
-        let placements = EditTimelineEngine.placements(for: clips)
-        let totalDur = placements.last?.timelineEnd ?? 0
-        guard !placements.isEmpty, totalDur > 0.2 else {
+        let totalDur = clips.reduce(0.0) { $0 + $1.effectiveDuration }
+        guard !clips.isEmpty, totalDur > 0.2 else {
             return DynamicReframeTrack(isEnabled: false, points: [])
         }
 
