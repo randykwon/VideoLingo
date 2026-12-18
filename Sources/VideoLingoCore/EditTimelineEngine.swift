@@ -73,7 +73,7 @@ public enum EditTimelineEngine {
         var updated = project
         updated.clips.replaceSubrange(target.clipIndex...target.clipIndex, with: [leftClip, rightClip])
         updated.updatedAt = .now
-        return (updated, rightClip.id)
+        return (syncingLinkedAudio(from: project, to: updated) ?? updated, rightClip.id)
     }
 
     /// 양쪽에서 하나의 원본 시각을 공유합니다. 양 끝의 페이드와 기존 진입 효과만 보존합니다.
@@ -206,7 +206,7 @@ public enum EditTimelineEngine {
             }
         }
         updated.updatedAt = .now
-        return updated
+        return syncingLinkedAudio(from: project, to: updated) ?? project
     }
 
     /// 클립의 시작/종료 지점을 트림합니다. rippleSubtitles가 true면 변경된 길이만큼 이후 자막 타임코드를 함께 조정합니다.
@@ -267,7 +267,7 @@ public enum EditTimelineEngine {
             }
         }
         updated.updatedAt = .now
-        return updated
+        return syncingLinkedAudio(from: project, to: updated) ?? project
     }
 
     /// 클립 순서를 이동합니다.
@@ -279,7 +279,7 @@ public enum EditTimelineEngine {
         let clip = updated.clips.remove(at: idx)
         updated.clips.insert(clip, at: destination)
         updated.updatedAt = .now
-        return updated
+        return syncingLinkedAudio(from: project, to: updated) ?? project
     }
 
     /// 타임라인에 새 자막을 추가합니다.
@@ -1193,6 +1193,7 @@ extension EditTimelineEngine {
         guard old.clips != next.clips, next.audioTracks.contains(where: { $0.linkedVideoID != nil }) else { return next }
         let placements = clipPlacements(in: next.clips)
         let oldIDs = Set(old.clips.map(\.id))
+        let linkedIDs = Set(next.audioTracks.compactMap(\.linkedVideoID))
         var output = next
         var tracks = next.audioTracks.filter { $0.linkedVideoID == nil }
         var used = Set<UUID>()
@@ -1207,7 +1208,7 @@ extension EditTimelineEngine {
             for p in placements where p.clip.detachedAudioID == group {
                 let clip = p.clip
                 let original = clip.id == id
-                guard original || (!oldIDs.contains(clip.id) && clip.sourceStart >= base.sourceStart - 0.000001
+                guard original || (!linkedIDs.contains(clip.id) && !oldIDs.contains(clip.id) && clip.sourceStart >= base.sourceStart - 0.000001
                     && clip.sourceEnd <= base.sourceEnd + 0.000001) else { continue }
                 guard used.insert(clip.id).inserted else { continue }
                 let start = offset + clip.sourceStart, end = offset + clip.sourceEnd
@@ -1217,6 +1218,12 @@ extension EditTimelineEngine {
                     part.id = UUID()
                     part.laneID = audio.lane
                     part.fadeInDuration = 0
+                }
+                if clip.sourceEnd > base.sourceEnd, let endPart = old.clips.first(where: { candidate in
+                    candidate.detachedAudioID == group && abs(candidate.sourceEnd - clip.sourceEnd) < 0.000001
+                        && !next.clips.contains(where: { $0.id == candidate.id })
+                }), let endAudio = old.audioTracks.first(where: { $0.linkedVideoID == endPart.id }) {
+                    part.fadeOutDuration = endAudio.fadeOutDuration
                 }
                 if clip.sourceEnd < base.sourceEnd && placements.contains(where: {
                     $0.clip.detachedAudioID == group && !oldIDs.contains($0.clip.id)

@@ -963,11 +963,11 @@ public struct VideoEditExportOptions: Codable, Sendable, Equatable {
     public var codec: VideoEditCodec
     public var subtitleFileFormat: VideoEditSubtitleFileFormat
     public var alsoSaveSRTSidecar: Bool
-    /// 방송·유튜브 표준(-16 LUFS, True Peak -1.5 dBTP) 대사 라우드니스 자동 정규화 여부입니다.
     public var masterAudio = MasterAudioEffects()
     public var masterFilters: [String] {
         masterAudio.filters + (normalizeLoudness ? ["loudnorm=I=-16:TP=-1.5:LRA=11"] : [])
     }
+    /// EQ와 음향 효과 뒤에 -16 LUFS 라우드니스 정규화를 적용합니다.
     public var normalizeLoudness: Bool
     /// 방송 납품 마스터(음량 규격·합법 색 범위·프레임레이트·QC·편집 목록)입니다.
     public var broadcast: BroadcastDeliveryOptions = BroadcastDeliveryOptions()

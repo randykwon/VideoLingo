@@ -946,7 +946,7 @@ actor VideoEditExporter {
             throw VideoLingoError.modelUnavailable("음향 효과를 들으려면 FFmpeg가 필요합니다.")
         }
         try await runFFmpeg(executable: ffmpeg, arguments: ["-v", "error", "-i", file.path,
-            "-af", chain.joined(separator: ","), "-t", String(length), "-ar", "48000", "-ac", "2", wet.path])
+            "-af", chain.joined(separator: ","), "-t", String(length), "-ar", "48000", wet.path])
         try checkNotCancelled()
         return try Data(contentsOf: wet)
     }

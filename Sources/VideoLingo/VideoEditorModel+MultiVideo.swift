@@ -1103,8 +1103,14 @@ extension VideoEditorModel {
     func moveAudio(_ id: UUID, to start: Double, by delta: Int) {
         if let track = project.audioTracks.first(where: { $0.id == id }), let video = track.linkedVideoID,
            let index = project.clips.firstIndex(where: { $0.id == video }) {
-            let target = insertionIndex(at: start + track.effectiveDuration / 2)
-            moveClip(id: video, by: target - index - (target > index ? 1 : 0))
+            // 이동 중인 쌍을 제외해야 실제 드롭 위치와 리플 재배치 후 경계가 일치합니다.
+            var cursor = 0.0, destination = 0
+            for clip in project.clips where clip.id != video {
+                if start < cursor + clip.effectiveDuration / 2 { break }
+                cursor += clip.effectiveDuration
+                destination += 1
+            }
+            moveClip(id: video, by: destination - index)
             return
         }
         let next = EditTimelineEngine.moveAudio(in: project, id: id, to: start, by: delta)
