@@ -140,6 +140,22 @@ enum VideoEditCompositionBuilder {
         return allInputParameters
     }
 
+    /// 클립마다 실제로 쓸 J컷(앞당김)·L컷(늘림) 길이. 원본 여유와 이웃 클립 길이(40%)를 넘지 않게 줄입니다.
+    static func audioSplits(for clips: [VideoClipSegment]) -> [(lead: Double, tail: Double)] {
+        clips.enumerated().map { i, clip in
+            let plain = abs(clip.playbackRate - 1) < 0.005 && clip.detachedAudioID == nil
+            guard plain else { return (0, 0) }
+            func plainNeighbor(_ j: Int) -> VideoClipSegment? {
+                guard clips.indices.contains(j) else { return nil }
+                let n = clips[j]
+                return abs(n.playbackRate - 1) < 0.005 && n.detachedAudioID == nil ? n : nil
+            }
+            let lead = plainNeighbor(i - 1).map { min(clip.audioLeadIn, clip.headHandle, $0.effectiveDuration * 0.4) } ?? 0
+            let tail = plainNeighbor(i + 1).map { min(clip.audioTailOut, clip.tailHandle, $0.effectiveDuration * 0.4) } ?? 0
+            return (max(0, lead), max(0, tail))
+        }
+    }
+
     static func build(project: VideoEditProject, useProxies: Bool = false) async throws -> BuiltComposition {
         let clips = project.clips
         let proxyMap: [String: String] = (useProxies && project.useProxiesForPreview)
@@ -169,8 +185,16 @@ enum VideoEditCompositionBuilder {
         var nominalFPS: Float = 30
         var hasAnyAudio = false
         var audioParams = compAudioTrack.map { AVMutableAudioMixInputParameters(track: $0) }
+        // 방송 마감(J/L컷·크로스페이드): 소리가 겹치도록 클립을 A/B 두 오디오 트랙에 번갈아 놓습니다.
+        let splits = Self.audioSplits(for: clips)
+        let usesABAudio = splits.contains { $0.lead > 0 || $0.tail > 0 }
+        let compAudioTrackB = usesABAudio
+            ? composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
+            : nil
+        let audioParamsB = compAudioTrackB.map { AVMutableAudioMixInputParameters(track: $0) }
+        var usedB = false
 
-        for clip in clips {
+        for (clipIndex, clip) in clips.enumerated() {
             let effectiveURL = proxyMap[clip.sourcePath].map { URL(fileURLWithPath: $0) } ?? clip.sourceURL
             let asset = AVURLAsset(url: effectiveURL)
             let videoTracks = try await asset.loadTracks(withMediaType: .video)
@@ -197,9 +221,23 @@ enum VideoEditCompositionBuilder {
                 capturedVideoProps = true
             }
 
-            if let compAudioTrack, let srcAudio, clip.detachedAudioID == nil {
-                try? compAudioTrack.insertTimeRange(timeRange, of: srcAudio, at: cursor)
+            let split = splits[clipIndex]
+            let onB = usesABAudio && clipIndex % 2 == 1 && compAudioTrackB != nil
+            let clipAudioTrack = onB ? compAudioTrackB : compAudioTrack
+            let clipParams = onB ? audioParamsB : audioParams
+            if let clipAudioTrack, let srcAudio, clip.detachedAudioID == nil {
+                if split.lead > 0 || split.tail > 0 {
+                    let lead = CMTime(seconds: split.lead, preferredTimescale: 600)
+                    let extended = CMTimeRange(
+                        start: CMTimeSubtract(start, lead),
+                        duration: CMTime(seconds: clip.trimmedSourceDuration + split.lead + split.tail, preferredTimescale: 600)
+                    )
+                    try? clipAudioTrack.insertTimeRange(extended, of: srcAudio, at: CMTimeSubtract(cursor, lead))
+                } else {
+                    try? clipAudioTrack.insertTimeRange(timeRange, of: srcAudio, at: cursor)
+                }
                 hasAnyAudio = true
+                if onB { usedB = true }
             }
 
             let targetDuration = CMTime(seconds: clip.effectiveDuration, preferredTimescale: 600)
@@ -211,7 +249,7 @@ enum VideoEditCompositionBuilder {
                 }
             }
 
-            if let params = audioParams {
+            if let params = clipParams {
                 let effectiveVol: Float = clip.isMuted ? 0 : Float(min(1.0, max(0.0, clip.volume)))
                 let segStart = cursor
                 let segEnd = CMTimeAdd(cursor, targetDuration)
@@ -219,8 +257,16 @@ enum VideoEditCompositionBuilder {
 
                 let fadeIn = min(clip.fadeInDuration, segLen * 0.45)
                 let fadeOut = min(clip.fadeOutDuration, segLen * 0.45)
+                // 컷 앞뒤로 겹친 구간에서 들어오는 소리는 올리고 나가는 소리는 내립니다.
+                let inXfade = clipIndex > 0 ? splits[clipIndex].lead + splits[clipIndex - 1].tail : 0
+                let outXfade = clipIndex + 1 < clips.count ? splits[clipIndex].tail + splits[clipIndex + 1].lead : 0
 
-                if fadeIn > 0.05 && effectiveVol > 0 {
+                if inXfade > 0.001 && effectiveVol > 0 && fadeIn <= 0.05 {
+                    let xStart = CMTimeSubtract(segStart, CMTime(seconds: splits[clipIndex].lead, preferredTimescale: 600))
+                    params.setVolume(0, at: CMTimeSubtract(xStart, CMTime(value: 1, timescale: 600)))
+                    params.setVolumeRamp(fromStartVolume: 0, toEndVolume: effectiveVol,
+                                         timeRange: CMTimeRange(start: xStart, duration: CMTime(seconds: inXfade, preferredTimescale: 600)))
+                } else if fadeIn > 0.05 && effectiveVol > 0 {
                     let fadeInRange = CMTimeRange(
                         start: segStart,
                         duration: CMTime(seconds: fadeIn, preferredTimescale: 600)
@@ -230,7 +276,11 @@ enum VideoEditCompositionBuilder {
                     params.setVolume(effectiveVol, at: segStart)
                 }
 
-                if fadeOut > 0.05 && effectiveVol > 0 {
+                if outXfade > 0.001 && effectiveVol > 0 && fadeOut <= 0.05 {
+                    let xStart = CMTimeSubtract(segEnd, CMTime(seconds: splits[clipIndex + 1].lead, preferredTimescale: 600))
+                    params.setVolumeRamp(fromStartVolume: effectiveVol, toEndVolume: 0,
+                                         timeRange: CMTimeRange(start: xStart, duration: CMTime(seconds: outXfade, preferredTimescale: 600)))
+                } else if fadeOut > 0.05 && effectiveVol > 0 {
                     let fadeOutStart = CMTimeSubtract(segEnd, CMTime(seconds: fadeOut, preferredTimescale: 600))
                     let fadeOutRange = CMTimeRange(
                         start: fadeOutStart,
@@ -247,10 +297,16 @@ enum VideoEditCompositionBuilder {
             composition.removeTrack(compAudioTrack)
             audioParams = nil
         }
+        if let compAudioTrackB, !usedB {
+            composition.removeTrack(compAudioTrackB)
+        }
 
         var allInputParameters: [AVMutableAudioMixInputParameters] = []
         if let params = audioParams, hasAnyAudio {
             allInputParameters.append(params)
+        }
+        if let audioParamsB, usedB {
+            allInputParameters.append(audioParamsB)
         }
 
         // BGM 오디오 트랙 삽입 + 루프 + 페이드 + 자막 구간 자동 덕킹
@@ -355,7 +411,17 @@ enum VideoEditCompositionBuilder {
         let needsColor = project.colorEffect.isEnabled && !project.colorEffect.isIdentity
         let needsCropOrScale = project.aspectPreset != .original || project.resolutionPreset != .original
         let needsPrivacyBlur = project.privacyBlur.isEnabled && !project.privacyBlur.boxes.isEmpty
-        guard hasVisibleCues || needsColor || needsCropOrScale || needsPrivacyBlur else { return nil }
+        // 점프컷 확대(펀치인) 구간: 타임라인 시작·끝·배율.
+        var punchIns: [(start: Double, end: Double, scale: Double)] = []
+        var clipCursor = 0.0
+        for clip in project.clips {
+            if let scale = clip.punchInScale, scale > 1.001 {
+                punchIns.append((clipCursor, clipCursor + clip.effectiveDuration, scale))
+            }
+            clipCursor += clip.effectiveDuration
+        }
+        let needsPunchIn = !punchIns.isEmpty
+        guard hasVisibleCues || needsColor || needsCropOrScale || needsPrivacyBlur || needsPunchIn else { return nil }
 
         let sourceSize = built.sourceSize
         let crop = built.cropGeometry
@@ -369,6 +435,19 @@ enum VideoEditCompositionBuilder {
 
         let videoComp = AVMutableVideoComposition(asset: built.composition, applyingCIFiltersWithHandler: { request in
             var image = request.sourceImage
+
+            if needsPunchIn {
+                let t = request.compositionTime.seconds
+                if let punch = punchIns.first(where: { t >= $0.start - 1e-4 && t < $0.end - 1e-4 }) {
+                    let extent = image.extent
+                    let s = CGFloat(punch.scale)
+                    image = image
+                        .transformed(by: CGAffineTransform(translationX: -extent.midX, y: -extent.midY)
+                            .concatenating(CGAffineTransform(scaleX: s, y: s))
+                            .concatenating(CGAffineTransform(translationX: extent.midX, y: extent.midY)))
+                        .cropped(to: extent)
+                }
+            }
 
             if needsCropOrScale {
                 let srcExtent = image.extent
