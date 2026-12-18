@@ -225,6 +225,7 @@ final class VideoEditorModel {
     @ObservationIgnored var lastFaceSamples: [FaceSample] = []
     @ObservationIgnored var lastVoiceSamples: [VoiceSample] = []
     @ObservationIgnored var lastRandomStoryConceptID: String?
+    @ObservationIgnored var randomStoryHistory = PersonStoryEngine.RandomStoryHistory()
     @ObservationIgnored var personScanTask: Task<Void, Never>?
     @ObservationIgnored var personStoryTask: Task<Void, Never>?
 

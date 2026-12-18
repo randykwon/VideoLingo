@@ -921,7 +921,40 @@ struct PersonStorySidebarView: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
                 .disabled(editor.isGeneratingPersonStory || editor.recognizedPeople.isEmpty)
-                .help("예고편·브이로그·예능·티키타카·숏폼 등 컨셉과 인물 조합을 매번 랜덤으로 뽑아 AI 스토리를 자동 생성합니다.")
+                .help("16가지 컨셉 × 8가지 편집 기법 × 7가지 전환 팔레트를 매번 새롭게 조합하고 직전 사용 구간을 피해 랜덤 AI 스토리를 생성합니다.")
+
+                Menu {
+                    Button {
+                        editor.generateRandomAIStory(appModel: model)
+                    } label: {
+                        Label("완전 랜덤 (기법·컨셉·전환 자동 믹스)", systemImage: "dice.fill")
+                    }
+
+                    Button {
+                        editor.generateRandomAIStoryVariants(count: 3)
+                    } label: {
+                        Label("3가지 스타일 한번에 생성 (보관함 저장)", systemImage: "square.stack.3d.up.fill")
+                    }
+
+                    Divider()
+
+                    Section("편집 기법 지정 랜덤") {
+                        ForEach(PersonStoryEngine.RandomEditingTechnique.allCases) { tech in
+                            Button {
+                                editor.generateRandomAIStory(appModel: model, preferredTechnique: tech)
+                            } label: {
+                                Text(tech.title)
+                            }
+                            .disabled(tech == .crossCutDialogue && editor.recognizedPeople.count < 2)
+                        }
+                    }
+                } label: {
+                    Image(systemName: "sparkles")
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .disabled(editor.isGeneratingPersonStory || editor.recognizedPeople.isEmpty)
+                .help("편집 기법별 랜덤 생성 또는 3가지 스타일 비교 생성")
             }
         }
     }

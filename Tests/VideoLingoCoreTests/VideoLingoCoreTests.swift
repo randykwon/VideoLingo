@@ -3238,6 +3238,60 @@ import Testing
     #expect(applied.project.clips[2].transitionIn.type == .crossDissolve)
 }
 
+@Test func randomAIStoryDiverseTechniquesPalettesAndNoveltyHistoryWorkCorrectly() {
+    let p1 = RecognizedPerson(
+        name: "주인공 A",
+        colorHex: "#3B82F6",
+        appearances: [
+            PersonAppearanceSegment(sourcePath: "/m.mp4", sourceDuration: 120, startTime: 2, endTime: 10, peakQuality: 0.7, transcriptSnippet: "안녕하세요"),
+            PersonAppearanceSegment(sourcePath: "/m.mp4", sourceDuration: 120, startTime: 30, endTime: 39, peakQuality: 0.6, transcriptSnippet: ""),
+            PersonAppearanceSegment(sourcePath: "/m.mp4", sourceDuration: 120, startTime: 65, endTime: 74, peakQuality: 0.9, transcriptSnippet: "진짜 반전이에요"),
+            PersonAppearanceSegment(sourcePath: "/m.mp4", sourceDuration: 120, startTime: 95, endTime: 104, peakQuality: 0.95, transcriptSnippet: "결정적 순간")
+        ]
+    )
+    let p2 = RecognizedPerson(
+        name: "인물 B",
+        colorHex: "#EC4899",
+        appearances: [
+            PersonAppearanceSegment(sourcePath: "/m.mp4", sourceDuration: 120, startTime: 14, endTime: 22, peakQuality: 0.8, transcriptSnippet: "정말요?"),
+            PersonAppearanceSegment(sourcePath: "/m.mp4", sourceDuration: 120, startTime: 46, endTime: 54, peakQuality: 0.5, transcriptSnippet: ""),
+            PersonAppearanceSegment(sourcePath: "/m.mp4", sourceDuration: 120, startTime: 80, endTime: 88, peakQuality: 0.85, transcriptSnippet: "믿기지 않네요")
+        ]
+    )
+
+    // 16개 컨셉 및 8가지 편집 기법 모두 정상 동작 검증
+    #expect(PersonStoryEngine.randomStoryConcepts.count >= 16)
+    for technique in PersonStoryEngine.RandomEditingTechnique.allCases {
+        let recipe = PersonStoryEngine.pickRandomStoryRecipe(
+            from: [p1, p2],
+            preferredTechnique: technique
+        )
+        #expect(recipe.technique == technique)
+        let draft = PersonStoryEngine.buildRandomLocalStoryDraft(recipe: recipe, people: [p1, p2])
+        #expect(!draft.beats.isEmpty)
+        if technique == .reverseChronology && draft.beats.count >= 2 {
+            #expect(draft.beats[0].startTime >= draft.beats[1].startTime)
+        }
+    }
+
+    // 3종 다양성 레시피가 서로 다른 기법·컨셉·팔레트로 생성되는지 검증
+    let diverse = PersonStoryEngine.pickDiverseRandomRecipes(from: [p1, p2], count: 3)
+    #expect(diverse.count == 3)
+    #expect(Set(diverse.map(\.technique)).count == 3)
+    #expect(Set(diverse.map(\.concept.id)).count == 3)
+    #expect(Set(diverse.map(\.transitionPalette)).count == 3)
+
+    // 최근 이력 회피 검증
+    var history = PersonStoryEngine.RandomStoryHistory()
+    let r1 = PersonStoryEngine.pickRandomStoryRecipe(from: [p1, p2], history: history)
+    let d1 = PersonStoryEngine.buildRandomLocalStoryDraft(recipe: r1, people: [p1, p2])
+    history.record(recipe: r1, usedBeats: d1.beats)
+    let r2 = PersonStoryEngine.pickRandomStoryRecipe(from: [p1, p2], history: history)
+    #expect(r2.concept.id != r1.concept.id)
+    #expect(r2.technique != r1.technique)
+    #expect(r2.transitionPalette != r1.transitionPalette)
+}
+
 
 
 

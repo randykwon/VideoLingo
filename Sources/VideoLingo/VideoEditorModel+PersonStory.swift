@@ -635,9 +635,12 @@ extension VideoEditorModel {
         }
     }
 
-    /// 매번 새로운 컨셉·출연진·전환 조합으로 랜덤 AI 스토리를 생성합니다.
-    /// 편집용 LLM이 연결되어 있으면 AI가 기승전결을 편성하고, 미연결 시에도 랜덤 로컬 스토리보드를 즉시 제공합니다.
-    func generateRandomAIStory(appModel: AppModel) {
+    /// 매번 새로운 컨셉·편집 기법·전환 팔레트·출연진 조합으로 랜덤 AI 스토리를 생성합니다.
+    /// 편집용 LLM이 연결되어 있으면 AI가 기승전결을 편성하고, 미연결 시에도 선택된 편집 기법으로 로컬 스토리보드를 즉시 제공합니다.
+    func generateRandomAIStory(
+        appModel: AppModel,
+        preferredTechnique: PersonStoryEngine.RandomEditingTechnique? = nil
+    ) {
         guard !recognizedPeople.isEmpty else {
             personStoryError = "먼저 인물 스캔을 실행해 주세요."
             return
@@ -645,7 +648,9 @@ extension VideoEditorModel {
 
         let rawRecipe = PersonStoryEngine.pickRandomStoryRecipe(
             from: recognizedPeople,
-            excludingConceptID: lastRandomStoryConceptID
+            excludingConceptID: lastRandomStoryConceptID,
+            preferredTechnique: preferredTechnique,
+            history: randomStoryHistory
         )
         // 사용자가 목표 길이를 지정해 둔 경우 그대로 유지합니다.
         let effectiveDuration = personStoryTargetDuration > 0 ? personStoryTargetDuration : rawRecipe.targetDuration
@@ -654,17 +659,23 @@ extension VideoEditorModel {
             selectedPersonIDs: rawRecipe.selectedPersonIDs,
             targetDuration: effectiveDuration,
             transition: rawRecipe.transition,
-            prompt: rawRecipe.prompt
+            prompt: rawRecipe.prompt,
+            technique: rawRecipe.technique,
+            transitionPalette: rawRecipe.transitionPalette,
+            directingOptions: rawRecipe.directingOptions,
+            creativeSeed: rawRecipe.creativeSeed
         )
         lastRandomStoryConceptID = recipe.concept.id
         selectedPersonIDs = recipe.selectedPersonIDs
         personStoryTemplate = .aiNarrative
         personStoryTransition = recipe.transition
         personStoryPrompt = recipe.prompt
+        aiStoryDirectingOptions = recipe.directingOptions
 
         let randomFallback = PersonStoryEngine.buildRandomLocalStoryDraft(
             recipe: recipe,
-            people: recognizedPeople
+            people: recognizedPeople,
+            avoidSegmentKeys: randomStoryHistory.recentSegmentKeys
         )
 
         personStoryTask?.cancel()
@@ -677,11 +688,19 @@ extension VideoEditorModel {
         personStoryTask = Task { [weak self] in
             do {
                 let llm = try await AIEditPlannerService.resolveLLM(preference: preference, appModel: appModel)
+                let paletteNames = recipe.transitionPalette.transitions.map(\.rawValue).joined(separator: ", ")
+                let instruction = """
+                \(recipe.prompt)
+                - 적용 편집 기법: \(recipe.technique.title) (\(recipe.technique.shortDescription))
+                - 권장 전환 팔레트(\(recipe.transitionPalette.title)): [\(paletteNames)] 중 장면 분위기에 맞게 다양하게 믹스
+                - 창의성 시드 #\(recipe.creativeSeed): 이전과 중복되지 않는 참신한 장면 순서와 인상적인 제목을 만들어줘.
+                """
                 let prompt = PersonStoryEngine.buildAIStoryPrompt(
                     people: peopleSnapshot,
                     selectedPersonIDs: recipe.selectedPersonIDs,
-                    userInstruction: "[\(recipe.concept.title)] \(recipe.prompt) 매번 참신한 순서와 제목으로 구성해줘.",
-                    targetDuration: recipe.targetDuration
+                    userInstruction: instruction,
+                    targetDuration: recipe.targetDuration,
+                    options: recipe.directingOptions
                 )
                 let client = ExternalLLMClient(configuration: llm.configuration, timeout: 120, maxAttempts: 2)
                 let raw = try await client.complete(
@@ -699,18 +718,99 @@ extension VideoEditorModel {
                 if !parsed.title.hasPrefix("🎲") {
                     parsed.title = "🎲 \(parsed.title)"
                 }
+                // 전환이 전부 동일하면 팔레트 믹스로 시각적 다양성 보강
+                let uniqueTransitions = Set(parsed.beats.dropFirst().map(\.transition))
+                if parsed.beats.count >= 3 && uniqueTransitions.count <= 1 {
+                    let hasHook = recipe.directingOptions.includeOpeningHook
+                    for idx in parsed.beats.indices {
+                        parsed.beats[idx].transition = recipe.transitionPalette.transition(
+                            at: idx,
+                            isAfterHook: hasHook,
+                            seed: recipe.creativeSeed
+                        )
+                    }
+                }
+                self.randomStoryHistory.record(recipe: recipe, usedBeats: parsed.beats)
                 self.personStoryDraft = parsed
                 self.isGeneratingPersonStory = false
-                self.personScanStatus = "랜덤 AI 스토리 생성 완료: \(recipe.concept.title)"
+                self.personScanStatus = "랜덤 AI 스토리 생성 완료: \(recipe.concept.title) · \(recipe.technique.title)"
             } catch is CancellationError {
                 guard let self else { return }
                 self.isGeneratingPersonStory = false
             } catch {
                 guard let self else { return }
+                self.randomStoryHistory.record(recipe: recipe, usedBeats: randomFallback.beats)
                 self.personStoryDraft = randomFallback
                 self.isGeneratingPersonStory = false
-                self.personScanStatus = "랜덤 스토리 생성 완료: \(recipe.concept.title) (로컬 자동 편성)"
+                self.personScanStatus = "랜덤 스토리 생성 완료: \(recipe.concept.title) · \(recipe.technique.title) (로컬 자동 편성)"
             }
+        }
+    }
+
+    /// 서로 다른 편집 기법·컨셉·전환 팔레트로 여러 버전의 랜덤 스토리를 한 번에 생성해 보관함에 저장하고 첫 번째 버전을 미리보기에 띄웁니다.
+    func generateRandomAIStoryVariants(count: Int = 3) {
+        guard !recognizedPeople.isEmpty else {
+            personStoryError = "먼저 인물 스캔을 실행해 주세요."
+            return
+        }
+        let targetCount = max(2, min(5, count))
+        let recipes = PersonStoryEngine.pickDiverseRandomRecipes(
+            from: recognizedPeople,
+            count: targetCount,
+            baseHistory: randomStoryHistory
+        )
+        guard !recipes.isEmpty else { return }
+
+        var firstDraft: PersonStoryDraft?
+        var firstRecipe: PersonStoryEngine.RandomStoryRecipe?
+        var savedCount = 0
+
+        for rawRecipe in recipes {
+            let effectiveDuration = personStoryTargetDuration > 0 ? personStoryTargetDuration : rawRecipe.targetDuration
+            let recipe = PersonStoryEngine.RandomStoryRecipe(
+                concept: rawRecipe.concept,
+                selectedPersonIDs: rawRecipe.selectedPersonIDs,
+                targetDuration: effectiveDuration,
+                transition: rawRecipe.transition,
+                prompt: rawRecipe.prompt,
+                technique: rawRecipe.technique,
+                transitionPalette: rawRecipe.transitionPalette,
+                directingOptions: rawRecipe.directingOptions,
+                creativeSeed: rawRecipe.creativeSeed
+            )
+            let draft = PersonStoryEngine.buildRandomLocalStoryDraft(
+                recipe: recipe,
+                people: recognizedPeople,
+                avoidSegmentKeys: randomStoryHistory.recentSegmentKeys
+            )
+            guard !draft.beats.isEmpty else { continue }
+            randomStoryHistory.record(recipe: recipe, usedBeats: draft.beats)
+            if firstDraft == nil {
+                firstDraft = draft
+                firstRecipe = recipe
+            }
+            personStoryDraft = draft
+            selectedPersonIDs = recipe.selectedPersonIDs
+            personStoryPrompt = recipe.prompt
+            aiStoryDirectingOptions = recipe.directingOptions
+            if saveCurrentClipStory(
+                name: draft.title,
+                note: "\(recipe.technique.title) · \(recipe.transitionPalette.title)"
+            ) != nil {
+                savedCount += 1
+            }
+        }
+
+        if let firstDraft, let firstRecipe {
+            personStoryDraft = firstDraft
+            selectedPersonIDs = firstRecipe.selectedPersonIDs
+            personStoryTemplate = .aiNarrative
+            personStoryTransition = firstRecipe.transition
+            personStoryPrompt = firstRecipe.prompt
+            aiStoryDirectingOptions = firstRecipe.directingOptions
+            lastRandomStoryConceptID = firstRecipe.concept.id
+            personStoryError = nil
+            personScanStatus = "랜덤 스타일 \(savedCount)종 생성 완료 (스토리 보관함에 자동 저장됨)"
         }
     }
 
