@@ -755,73 +755,6 @@ struct VideoEditorWorkspaceView: View {
                 .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .help("단일 프리뷰 / 멀티 보기(최대 8영상 동시 보며 편집) / 멀티캠(2~4대 오디오 싱크·라이브 스위칭)")
 
-                Button("분할", systemImage: "scissors") {
-                    editor.splitAtPlayhead()
-                }
-                .keyboardShortcut("b", modifiers: .command)
-                .disabled(editor.project.clips.isEmpty)
-                .help("현재 재생 위치에서 클립 분할 (⌘B)")
-
-                Button("자동 컷", systemImage: "scissors.badge.ellipsis") {
-                    editor.isShowingSceneCutSheet = true
-                }
-                .disabled(editor.project.clips.isEmpty)
-                .help("영상 화면의 장면 전환을 자동 분석해 컷 지점 일괄 분할")
-
-                Menu("정밀 편집", systemImage: "slider.horizontal.3") {
-                    if let id = editor.selectedClipID { PrecisionEditControls(editor: editor, id: id) }
-                }
-                .disabled(editor.selectedClipIDs.count != 1)
-                .help("클립 하나를 선택해 롤링·슬립·슬라이드 편집")
-
-                Menu(editor.selectedClipIDs.count > 1 ? "\(editor.selectedClipIDs.count)개 선택" : "컷 붙이기", systemImage: "link") {
-                    if let selected = editor.selectedClipID,
-                       let index = editor.project.clips.firstIndex(where: { $0.id == selected }) {
-                        if editor.selectedClipIDs.count > 1 { ClipSelectionActions(editor: editor, id: selected) }
-                        CutJoinActions(editor: editor, index: index)
-                        Divider()
-                    }
-                    Button("자동 컷 모두 붙이기") { editor.rejoinCuts(.automatic) }
-                    Button("연속된 컷 모두 붙이기") { editor.rejoinCuts(.continuous) }
-                }
-                .fixedSize()
-                .disabled(editor.project.clips.count < 2)
-                .help("Shift+클릭으로 범위를 선택한 뒤 우클릭해 병합할 수 있습니다. 자동 컷을 붙이면 함께 생성한 전환도 제거됩니다.")
-
-                Button("앞 자르기", systemImage: "arrow.right.to.line") {
-                    editor.trimStartToPlayhead()
-                }
-                .keyboardShortcut("[", modifiers: .command)
-                .disabled(editor.project.clips.isEmpty)
-                .help("현재 위치 이전 구간을 트림해 제거 (⌘[)")
-
-                Button("뒤 자르기", systemImage: "arrow.left.to.line") {
-                    editor.trimEndToPlayhead()
-                }
-                .keyboardShortcut("]", modifiers: .command)
-                .disabled(editor.project.clips.isEmpty)
-                .help("현재 위치 이후 구간을 트림해 제거 (⌘])")
-
-                Button("자막 추가", systemImage: "plus.bubble") {
-                    editor.addCueAtPlayhead()
-                    inspectorTab = .subtitle
-                }
-                .keyboardShortcut("t", modifiers: [.command, .shift])
-                .help("현재 재생 위치에 자막 추가 (⌘⇧T)")
-
-                Button("선택 삭제", systemImage: "trash") {
-                    editor.deleteSelectedItem()
-                }
-                .labelStyle(.iconOnly)
-                .keyboardShortcut(.delete, modifiers: .command)
-                .disabled(
-                    editor.selectedCueID == nil &&
-                    editor.selectedOverlayID == nil &&
-                    editor.selectedAudioTrackID == nil &&
-                    (editor.selectedClipID == nil || editor.project.clips.count <= 1)
-                )
-                .help("선택한 자막·오버레이·오디오·클립 삭제 (⌫ / ⌘⌫)")
-
                 Button("단축키 안내", systemImage: "keyboard") {
                     editor.isShowingEditorShortcutsPopover.toggle()
                 }
@@ -2470,6 +2403,97 @@ private struct EditorInspectorPane: View {
 
 // MARK: - 비주얼 멀티트랙 타임라인
 
+private struct TimelineClipTools: View {
+    let editor: VideoEditorModel
+    let onSelectCue: () -> Void
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            controls.labelStyle(.titleAndIcon)
+            controls.labelStyle(.iconOnly)
+            ScrollView(.horizontal) {
+                controls.labelStyle(.iconOnly)
+            }
+            .scrollIndicators(.hidden)
+            .frame(height: 26)
+        }
+    }
+
+    private var controls: some View {
+        HStack(spacing: 5) {
+            Button("분할", systemImage: "scissors") {
+                editor.splitAtPlayhead()
+            }
+            .keyboardShortcut("b", modifiers: .command)
+            .disabled(editor.project.clips.isEmpty)
+            .help("현재 재생 위치에서 클립 분할 (⌘B)")
+
+            Button("자동 컷", systemImage: "scissors.badge.ellipsis") {
+                editor.isShowingSceneCutSheet = true
+            }
+            .disabled(editor.project.clips.isEmpty)
+            .help("영상 화면의 장면 전환을 자동 분석해 컷 지점 일괄 분할")
+
+            Menu("정밀 편집", systemImage: "slider.horizontal.3") {
+                if let id = editor.selectedClipID { PrecisionEditControls(editor: editor, id: id) }
+            }
+            .disabled(editor.selectedClipIDs.count != 1)
+            .help("클립 하나를 선택해 롤링·슬립·슬라이드 편집")
+
+            Menu(editor.selectedClipIDs.count > 1 ? "\(editor.selectedClipIDs.count)개 선택" : "컷 붙이기", systemImage: "link") {
+                if let selected = editor.selectedClipID,
+                   let index = editor.project.clips.firstIndex(where: { $0.id == selected }) {
+                    if editor.selectedClipIDs.count > 1 { ClipSelectionActions(editor: editor, id: selected) }
+                    CutJoinActions(editor: editor, index: index)
+                    Divider()
+                }
+                Button("자동 컷 모두 붙이기") { editor.rejoinCuts(.automatic) }
+                Button("연속된 컷 모두 붙이기") { editor.rejoinCuts(.continuous) }
+            }
+            .fixedSize()
+            .disabled(editor.project.clips.count < 2)
+            .help("Shift+클릭으로 범위를 선택한 뒤 우클릭해 병합할 수 있습니다. 자동 컷을 붙이면 함께 생성한 전환도 제거됩니다.")
+
+            Button("앞 자르기", systemImage: "arrow.right.to.line") {
+                editor.trimStartToPlayhead()
+            }
+            .keyboardShortcut("[", modifiers: .command)
+            .disabled(editor.project.clips.isEmpty)
+            .help("현재 위치 이전 구간을 트림해 제거 (⌘[)")
+
+            Button("뒤 자르기", systemImage: "arrow.left.to.line") {
+                editor.trimEndToPlayhead()
+            }
+            .keyboardShortcut("]", modifiers: .command)
+            .disabled(editor.project.clips.isEmpty)
+            .help("현재 위치 이후 구간을 트림해 제거 (⌘])")
+
+            Button("자막 추가", systemImage: "plus.bubble") {
+                editor.addCueAtPlayhead()
+                onSelectCue()
+            }
+            .keyboardShortcut("t", modifiers: [.command, .shift])
+            .help("현재 재생 위치에 자막 추가 (⌘⇧T)")
+
+            Button("선택 삭제", systemImage: "trash") {
+                editor.deleteSelectedItem()
+            }
+            .labelStyle(.iconOnly)
+            .keyboardShortcut(.delete, modifiers: .command)
+            .disabled(
+                editor.selectedCueID == nil &&
+                editor.selectedOverlayID == nil &&
+                editor.selectedAudioTrackID == nil &&
+                (editor.selectedClipID == nil || editor.project.clips.count <= 1)
+            )
+            .help("선택한 자막·오버레이·오디오·클립 삭제 (⌫ / ⌘⌫)")
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .fixedSize()
+    }
+}
+
 private struct EditorTimelineView: View {
     let editor: VideoEditorModel
     let onSelectCue: () -> Void
@@ -2501,7 +2525,7 @@ private struct EditorTimelineView: View {
         let contentWidth = max(600, min(15_600, CGFloat(totalDuration) * effectivePPS + 80))
 
         VStack(spacing: 0) {
-            // 타임라인 줌/상태 바
+            // 트랙과 함께 스크롤되지 않는 편집 도구 및 확대·축소 바
             HStack(spacing: 10) {
                 Button("채널 관리", systemImage: "slider.horizontal.3") { showChannels = true }
                     .controlSize(.small)
@@ -2527,6 +2551,9 @@ private struct EditorTimelineView: View {
                 .controlSize(.mini)
                 .help("클립 경계·플레이헤드·인접 자막에 자석 정렬")
 
+                Divider().frame(height: 14)
+                TimelineClipTools(editor: editor, onSelectCue: onSelectCue)
+                Divider().frame(height: 14)
                 Spacer()
                 HStack(spacing: 4) {
                     Button("전체 맞춤") {
