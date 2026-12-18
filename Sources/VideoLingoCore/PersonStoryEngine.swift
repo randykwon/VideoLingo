@@ -2045,7 +2045,8 @@ public enum PersonStoryEngine {
         people: [RecognizedPerson],
         selectedPersonIDs: Set<UUID>,
         userInstruction: String,
-        targetDuration: TimeInterval
+        targetDuration: TimeInterval,
+        options: AIStoryDirectingOptions = AIStoryDirectingOptions()
     ) -> String {
         let indexed = indexedAppearances(from: people, selectedPersonIDs: selectedPersonIDs)
         let lines = indexed.map { item -> String in
@@ -2057,10 +2058,43 @@ public enum PersonStoryEngine {
             ? "선택된 인물들의 매력이 돋보이는 기승전결 스토리를 자연스럽게 구성해줘."
             : userInstruction.trimmingCharacters(in: .whitespacesAndNewlines)
 
+        let leadName: String = {
+            guard let leadID = options.leadPersonID,
+                  let found = people.first(where: { $0.id == leadID }) else { return "균등 배분" }
+            return "\(found.name) (주인공 비중 55% 이상)"
+        }()
+
+        var directingLines: [String] = [
+            "- 장르/무드: \(options.genre.title) (\(options.genre.promptGuidance))",
+            "- 편집 템포: \(options.pacing.title) (\(options.pacing.promptGuidance))",
+            "- 서사 구조: \(options.arc.title) (\(options.arc.promptGuidance))",
+            "- 주인공 비중: \(leadName)",
+            "- 오프닝 훅(첫 3초 강렬한 장면 선배치): \(options.includeOpeningHook ? "필수" : "자연스럽게 시작")",
+            "- 대사 있는 장면 우선: \(options.preferDialogueCuts ? "대사가 살아있는 구간 우선 선정" : "표정·분위기·대사 균형")"
+        ]
+        if options.preferredBeatCount > 0 {
+            directingLines.append("- 목표 장면 수: 약 \(options.preferredBeatCount)개 컷")
+        }
+        let mustInclude = options.mustIncludeKeywords.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !mustInclude.isEmpty {
+            directingLines.append("- 반드시 포함할 키워드/주제: \(mustInclude)")
+        }
+        let exclude = options.excludeKeywords.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !exclude.isEmpty {
+            directingLines.append("- 제외할 키워드/장면: \(exclude)")
+        }
+
+        let targetDesc = targetDuration <= 0
+            ? "전체 가용 출연 구간을 자연스럽게 활용한 길이"
+            : "목표 길이 약 \(Int(max(5, targetDuration)))초"
+
         return """
         당신은 숙련된 영상 스토리 편집자입니다.
-        아래의 인물별 출연 구간 목록만 사용하여 목표 길이 약 \(Int(max(10, targetDuration)))초의 영상 스토리보드를 JSON으로 작성하세요.
+        아래의 인물별 출연 구간 목록만 사용하여 \(targetDesc)의 영상 스토리보드를 JSON으로 작성하세요.
         절대 목록에 없는 refID를 지어내지 마세요.
+
+        [세부 연출 디렉팅]
+        \(directingLines.joined(separator: "\n"))
 
         [편집 지시]
         \(goal)
@@ -2076,7 +2110,7 @@ public enum PersonStoryEngine {
             { "refID": "P1-S1", "title": "도입 · 인물 등장", "note": "선정 이유", "transition": "none" }
           ]
         }
-        transition 허용값: none, crossDissolve, fadeToBlack, slideLeft, zoomIn
+        transition 허용값: none, crossDissolve, fadeToBlack, fadeToWhite, hBlur, wipeLeft, wipeRight, slideLeft, slideUp, circleOpen, horzOpen, zoomIn, pixelize
         """
     }
 
@@ -2235,5 +2269,127 @@ public enum PersonStoryEngine {
             copy.cues = remappedCues.sorted { $0.startTime < $1.startTime }
             return copy
         }
+    }
+}
+
+// MARK: - AI 스토리 상세 디렉팅 옵션
+
+public enum AIStoryGenre: String, Codable, Sendable, CaseIterable, Identifiable {
+    case vlog
+    case trailer
+    case variety
+    case documentary
+    case shortsHook
+    case interview
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .vlog: "감성 브이로그"
+        case .trailer: "영화 예고편"
+        case .variety: "예능 · 하이라이트"
+        case .documentary: "다큐멘터리"
+        case .shortsHook: "숏폼 임팩트"
+        case .interview: "인터뷰 · 대담"
+        }
+    }
+
+    public var promptGuidance: String {
+        switch self {
+        case .vlog: "따뜻하고 자연스러운 일상 흐름과 감정선 중심"
+        case .trailer: "강렬한 오프닝 훅과 점진적 긴장감 고조, 드라마틱한 컷"
+        case .variety: "재미있는 리액션·티키타카·웃음 포인트 중심"
+        case .documentary: "차분한 서사와 맥락이 살아있는 깊이 있는 구성"
+        case .shortsHook: "첫 3초 시선 집중, 군더더기 없는 초고속 핵심 전개"
+        case .interview: "핵심 발언과 인물 간 질문-답변 흐름을 깔끔하게 연결"
+        }
+    }
+}
+
+public enum AIStoryPacing: String, Codable, Sendable, CaseIterable, Identifiable {
+    case fast
+    case balanced
+    case relaxed
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .fast: "빠른 컷"
+        case .balanced: "균형 리듬"
+        case .relaxed: "여유 롱테이크"
+        }
+    }
+
+    public var promptGuidance: String {
+        switch self {
+        case .fast: "1.5~3.5초 위주의 속도감 있는 다이나믹 컷 전환"
+        case .balanced: "3~6초 중심의 자연스럽고 안정적인 리듬"
+        case .relaxed: "6~12초 이상의 여유롭고 몰입감 있는 롱테이크"
+        }
+    }
+}
+
+public enum AIStoryArc: String, Codable, Sendable, CaseIterable, Identifiable {
+    case classicFourAct
+    case hookFirst
+    case chronological
+    case dialoguePingPong
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .classicFourAct: "기승전결"
+        case .hookFirst: "훅 선배치"
+        case .chronological: "시간순 전개"
+        case .dialoguePingPong: "인물 교차"
+        }
+    }
+
+    public var promptGuidance: String {
+        switch self {
+        case .classicFourAct: "도입-전개-클라이맥스-여운의 전통 4막 구조"
+        case .hookFirst: "가장 강렬한 하이라이트를 맨 앞에 배치한 뒤 본편 전개"
+        case .chronological: "원본 영상의 시간 흐름을 존중해 자연스럽게 압축"
+        case .dialoguePingPong: "등장 인물들을 번갈아 교차 편집해 대화·관계성 극대화"
+        }
+    }
+}
+
+public struct AIStoryDirectingOptions: Codable, Sendable, Equatable {
+    public var genre: AIStoryGenre
+    public var pacing: AIStoryPacing
+    public var arc: AIStoryArc
+    /// nil이면 선택된 인물들을 균등 배분, 지정 시 해당 인물을 주인공으로 비중 강화.
+    public var leadPersonID: UUID?
+    public var preferDialogueCuts: Bool
+    public var includeOpeningHook: Bool
+    /// 0이면 목표 길이에 맞춰 자동 결정, 3~20이면 해당 컷 수 기준으로 구성.
+    public var preferredBeatCount: Int
+    public var mustIncludeKeywords: String
+    public var excludeKeywords: String
+
+    public init(
+        genre: AIStoryGenre = .vlog,
+        pacing: AIStoryPacing = .balanced,
+        arc: AIStoryArc = .classicFourAct,
+        leadPersonID: UUID? = nil,
+        preferDialogueCuts: Bool = true,
+        includeOpeningHook: Bool = true,
+        preferredBeatCount: Int = 0,
+        mustIncludeKeywords: String = "",
+        excludeKeywords: String = ""
+    ) {
+        self.genre = genre
+        self.pacing = pacing
+        self.arc = arc
+        self.leadPersonID = leadPersonID
+        self.preferDialogueCuts = preferDialogueCuts
+        self.includeOpeningHook = includeOpeningHook
+        self.preferredBeatCount = max(0, min(30, preferredBeatCount))
+        self.mustIncludeKeywords = mustIncludeKeywords
+        self.excludeKeywords = excludeKeywords
     }
 }

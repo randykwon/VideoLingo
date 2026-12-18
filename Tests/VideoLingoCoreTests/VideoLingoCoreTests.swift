@@ -3037,6 +3037,38 @@ import Testing
     #expect(String(data: wav.prefix(4), encoding: .ascii) == "RIFF")
 }
 
+@Test func aiStoryDirectingOptionsInjectAllControlsIntoPrompt() {
+    let p1 = RecognizedPerson(name: "민수", colorHex: "#38BDF8", appearances: [
+        PersonAppearanceSegment(sourcePath: "/v.mp4", sourceDuration: 60, startTime: 2, endTime: 7, transcriptSnippet: "오늘 정말 재밌다")
+    ])
+    let opts = AIStoryDirectingOptions(
+        genre: .trailer,
+        pacing: .fast,
+        arc: .hookFirst,
+        leadPersonID: p1.id,
+        preferDialogueCuts: true,
+        includeOpeningHook: true,
+        preferredBeatCount: 7,
+        mustIncludeKeywords: "클라이맥스",
+        excludeKeywords: "인사말"
+    )
+    let prompt = PersonStoryEngine.buildAIStoryPrompt(
+        people: [p1],
+        selectedPersonIDs: [p1.id],
+        userInstruction: "긴장감 있게 편집해줘",
+        targetDuration: 45,
+        options: opts
+    )
+    #expect(prompt.contains("영화 예고편"))
+    #expect(prompt.contains("빠른 컷"))
+    #expect(prompt.contains("훅 선배치"))
+    #expect(prompt.contains("민수"))
+    #expect(prompt.contains("7개 컷"))
+    #expect(prompt.contains("클라이맥스"))
+    #expect(prompt.contains("인사말"))
+}
+
+
 
 
 

@@ -168,6 +168,7 @@ final class VideoEditorModel {
     var personStoryTemplate: PersonStoryTemplate = .spotlight
     var personStoryTargetDuration: TimeInterval = 60
     var personStoryPrompt = ""
+    var aiStoryOptions = AIStoryDirectingOptions()
     var personStoryTransition: VideoTransitionType = .crossDissolve
     var personStoryAutoFrame = false
     var personStoryDraft: PersonStoryDraft?

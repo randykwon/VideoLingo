@@ -587,6 +587,7 @@ extension VideoEditorModel {
         let selectionSnapshot = selectedPersonIDs
         let targetDuration = personStoryTargetDuration
         let instruction = personStoryPrompt
+        let directingOptions = aiStoryOptions
         let transition = personStoryTransition
         let preference = aiEditPreference
 
@@ -605,7 +606,8 @@ extension VideoEditorModel {
                     people: peopleSnapshot,
                     selectedPersonIDs: selectionSnapshot,
                     userInstruction: instruction,
-                    targetDuration: targetDuration
+                    targetDuration: targetDuration,
+                    options: directingOptions
                 )
                 let client = ExternalLLMClient(configuration: llm.configuration, timeout: 120, maxAttempts: 2)
                 let raw = try await client.complete(
@@ -809,6 +811,13 @@ extension VideoEditorModel {
         fitTimelineToView()
         seek(to: 0)
         statusMessage = "인물 스토리 적용 완료: \(draft.beats.count)개 장면 · \(Int(draft.totalDuration.rounded()))초 (⌘Z 되돌리기)"
+    }
+
+    func updatePersonStoryBeatTransition(id: UUID, transition: VideoTransitionType) {
+        guard var draft = personStoryDraft,
+              let idx = draft.beats.firstIndex(where: { $0.id == id }) else { return }
+        draft.beats[idx].transition = transition
+        personStoryDraft = draft
     }
 
     // MARK: - 인물 스캔 결과 버전닝 저장 · 불러오기 · 복원

@@ -12,6 +12,7 @@ struct PersonStorySidebarView: View {
     @State private var isShowingFaceVoiceMappingSheet = false
     @State private var isShowingScanVersionSheet = false
     @State private var isShowingSpeakerSeparationSheet = false
+    @State private var isAIStoryAdvancedExpanded = false
     @State private var editingPersonID: UUID?
     @State private var editingNameDraft = ""
 
@@ -772,6 +773,100 @@ struct PersonStorySidebarView: View {
                     .textFieldStyle(.roundedBorder)
                     .lineLimit(2...4)
                     .font(.caption)
+
+                DisclosureGroup("AI 스토리 상세 연출 컨트롤", isExpanded: $isAIStoryAdvancedExpanded) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 6) {
+                            Text("장르 · 무드")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Picker("장르", selection: $editor.aiStoryOptions.genre) {
+                                ForEach(AIStoryGenre.allCases) { g in
+                                    Text(g.title).tag(g)
+                                }
+                            }
+                            .labelsHidden()
+                            .controlSize(.mini)
+                        }
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("편집 템포")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.secondary)
+                            Picker("템포", selection: $editor.aiStoryOptions.pacing) {
+                                ForEach(AIStoryPacing.allCases) { p in
+                                    Text(p.title).tag(p)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            .controlSize(.mini)
+                        }
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("서사 구조")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.secondary)
+                            Picker("구조", selection: $editor.aiStoryOptions.arc) {
+                                ForEach(AIStoryArc.allCases) { a in
+                                    Text(a.title).tag(a)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            .controlSize(.mini)
+                        }
+
+                        HStack(spacing: 6) {
+                            Text("주인공 비중")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Picker("주인공", selection: $editor.aiStoryOptions.leadPersonID) {
+                                Text("균등 배분").tag(UUID?.none)
+                                ForEach(editor.recognizedPeople.filter { editor.selectedPersonIDs.contains($0.id) }) { person in
+                                    Text(person.name).tag(Optional(person.id))
+                                }
+                            }
+                            .labelsHidden()
+                            .controlSize(.mini)
+                        }
+
+                        HStack(spacing: 6) {
+                            Text("목표 장면 수")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Text(editor.aiStoryOptions.preferredBeatCount == 0 ? "자동" : "\(editor.aiStoryOptions.preferredBeatCount)컷")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                            Stepper("", value: $editor.aiStoryOptions.preferredBeatCount, in: 0...25)
+                                .labelsHidden()
+                                .controlSize(.mini)
+                        }
+
+                        Toggle("오프닝 훅 (첫 3초 시선 집중 장면 선배치)", isOn: $editor.aiStoryOptions.includeOpeningHook)
+                            .toggleStyle(.checkbox)
+                            .font(.caption2)
+
+                        Toggle("대사가 살아있는 구간 우선 선정", isOn: $editor.aiStoryOptions.preferDialogueCuts)
+                            .toggleStyle(.checkbox)
+                            .font(.caption2)
+
+                        TextField("반드시 포함할 키워드 (예: 웃음, 고백, 결론)", text: $editor.aiStoryOptions.mustIncludeKeywords)
+                            .textFieldStyle(.roundedBorder)
+                            .controlSize(.mini)
+                            .font(.caption2)
+
+                        TextField("제외할 키워드/장면 (예: 인사, 잡담)", text: $editor.aiStoryOptions.excludeKeywords)
+                            .textFieldStyle(.roundedBorder)
+                            .controlSize(.mini)
+                            .font(.caption2)
+                    }
+                    .padding(.top, 6)
+                }
+                .font(.caption.weight(.medium))
             }
 
             if let storyErr = editor.personStoryError {
@@ -850,11 +945,20 @@ struct PersonStorySidebarView: View {
                                     Text("\(formatSeconds(beat.startTime))–\(formatSeconds(beat.endTime)) (\(String(format: "%.1f", beat.duration))초)")
                                         .font(.caption2.monospacedDigit())
                                         .foregroundStyle(.secondary)
-                                    if beat.transition != .none {
+                                    Menu {
+                                        ForEach(VideoTransitionType.allCases) { tType in
+                                            Button(tType.title) {
+                                                editor.updatePersonStoryBeatTransition(id: beat.id, transition: tType)
+                                            }
+                                        }
+                                    } label: {
                                         Text("· \(beat.transition.shortTitle)")
                                             .font(.caption2)
-                                            .foregroundStyle(.secondary)
+                                            .foregroundStyle(beat.transition == .none ? Color.secondary : Color.accentColor)
                                     }
+                                    .menuStyle(.borderlessButton)
+                                    .fixedSize()
+                                    .help("이 장면 진입 전환 효과 개별 변경")
                                 }
                                 if !beat.note.isEmpty {
                                     Text(beat.note)
