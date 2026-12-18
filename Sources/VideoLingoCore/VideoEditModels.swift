@@ -6,6 +6,7 @@ public struct VideoEditProject: Codable, Sendable, Equatable, Identifiable {
     public var id: UUID
     public var title: String
     public var clips: [VideoClipSegment]
+    public var sourceMarks: [SourceMark] = []
     /// Phase A: 프로젝트에 등록된 멀티 영상/이미지 미디어 빈 목록입니다.
     public var mediaBin: [MediaBinAsset]
     /// Phase B: 메인 비디오(V1) 위에 얹히는 V2 오버레이(B-Roll · PiP · 분할 화면) 클립 목록입니다.
@@ -90,7 +91,7 @@ public struct VideoEditProject: Codable, Sendable, Equatable, Identifiable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, clips, mediaBin, overlayClips, multicamSession, useProxiesForPreview, subtitleTracks, audioTracks, bgmTrack, dubbingTrack, privacyBlur, colorEffect, aspectPreset, cropFocusX, resolutionPreset, exportOptions, footageIndex, updatedAt
+        case id, title, clips, sourceMarks, mediaBin, overlayClips, multicamSession, useProxiesForPreview, subtitleTracks, audioTracks, bgmTrack, dubbingTrack, privacyBlur, colorEffect, aspectPreset, cropFocusX, resolutionPreset, exportOptions, footageIndex, updatedAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -98,6 +99,7 @@ public struct VideoEditProject: Codable, Sendable, Equatable, Identifiable {
         id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
         title = try c.decodeIfPresent(String.self, forKey: .title) ?? "새 편집 프로젝트"
         clips = try c.decodeIfPresent([VideoClipSegment].self, forKey: .clips) ?? []
+        sourceMarks = try c.decodeIfPresent([SourceMark].self, forKey: .sourceMarks) ?? []
         mediaBin = try c.decodeIfPresent([MediaBinAsset].self, forKey: .mediaBin) ?? []
         overlayClips = try c.decodeIfPresent([VideoOverlayClip].self, forKey: .overlayClips) ?? []
         multicamSession = try c.decodeIfPresent(MulticamSession.self, forKey: .multicamSession)
@@ -1017,3 +1019,70 @@ public struct TimelineClipPlacement: Sendable, Equatable {
         self.timelineEnd = timelineEnd
     }
 }
+
+/// 원본 영상의 시간을 기준으로 저장해 컷 이동·분할·트림과 독립적으로 유지합니다.
+public struct SourceMark: Codable, Equatable, Identifiable, Sendable {
+    public enum Rating: String, Codable, Sendable, CaseIterable {
+        case favorite = "즐겨찾기"
+        case rejected = "제외 후보"
+        case keyword = "키워드"
+    }
+    public var id = UUID()
+    public let path: String
+    public var start: Double
+    public var end: Double
+    public let rating: Rating
+    public let tags: [String]
+
+    public func interval(in p: TimelineClipPlacement) -> Range<Double>? {
+        guard p.clip.sourcePath == path else { return nil }
+        let a = max(start, p.clip.sourceStart), b = min(end, p.clip.sourceEnd)
+        guard b > a else { return nil }
+        let t = p.timelineStart + (a - p.clip.sourceStart) / p.clip.playbackRate
+        return t..<(t + (b - a) / p.clip.playbackRate)
+    }
+
+    /// 선택 부분만 교체하며 양쪽에 남는 기존 표시는 보존합니다.
+    public static func updating(_ marks: [Self], in placements: [TimelineClipPlacement],
+                                range: Range<Double>?, rating: Rating?, keywords: String) -> [Self] {
+        var tags: [String] = []
+        for part in keywords.split(whereSeparator: { $0 == "," || $0 == "#" || $0.isNewline }) {
+            let tag = String(part.trimmingCharacters(in: .whitespacesAndNewlines).prefix(48))
+            if !tag.isEmpty && !tags.contains(where: { $0.caseInsensitiveCompare(tag) == .orderedSame }) {
+                tags.append(tag)
+            }
+        }
+        guard rating != .keyword || !tags.isEmpty else { return marks }
+        var result = marks
+        for p in placements {
+            let a = max(p.timelineStart, range?.lowerBound ?? p.timelineStart)
+            let b = min(p.timelineEnd, range?.upperBound ?? p.timelineEnd)
+            guard b - a > 0.000001 else { continue }
+            let start = p.clip.sourceStart + (a - p.timelineStart) * p.clip.playbackRate
+            let end = min(p.clip.sourceEnd, p.clip.sourceStart + (b - p.timelineStart) * p.clip.playbackRate)
+            let path = p.clip.sourcePath
+            var kept = [Self]()
+            for mark in result {
+                guard mark.path == path && mark.start < end && mark.end > start else {
+                    kept.append(mark)
+                    continue
+                }
+                if mark.start < start - 0.000001 {
+                    var left = mark
+                    left.end = start
+                    kept.append(left)
+                }
+                if mark.end > end + 0.000001 {
+                    var right = mark
+                    right.id = UUID()
+                    right.start = end
+                    kept.append(right)
+                }
+            }
+            if let rating { kept.append(Self(path: path, start: start, end: end, rating: rating, tags: tags)) }
+            result = kept
+        }
+        return result
+    }
+}
+

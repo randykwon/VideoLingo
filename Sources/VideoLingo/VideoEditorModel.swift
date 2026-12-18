@@ -13,6 +13,11 @@ final class VideoEditorModel {
 
     var project = VideoEditProject() {
         didSet {
+            if oldValue.id != project.id || oldValue.clips != project.clips {
+                skimmer.stop()
+                selectionIn = nil
+                selectionOut = nil
+            }
             if oldValue.clips != project.clips {
                 if oldValue.clips.map(\.id) != project.clips.map(\.id) {
                     selectedClipID = project.clips.first(where: { $0.id == clipFocus })?.id
@@ -84,6 +89,43 @@ final class VideoEditorModel {
         selectedAudioTrackID = nil
         selectedOverlayID = nil
         focusedTrack = .mainVideo
+    }
+
+    let skimmer = SourceSkimmer()
+    var selectionIn: Double?
+    var selectionOut: Double?
+    var markedInterval: Range<Double>? {
+        guard let a = selectionIn, let b = selectionOut, b > a else { return nil }
+        return a..<b
+    }
+
+    func setReviewPoint(start: Bool) {
+        let time = skimmer.time ?? currentTime
+        if start {
+            selectionIn = time
+            if let selectionOut, selectionOut <= time { self.selectionOut = nil }
+        } else {
+            selectionOut = time
+            if let selectionIn, selectionIn >= time { self.selectionIn = nil }
+        }
+        statusMessage = "선별 \(start ? "시작" : "끝") · \(Self.formatTimestamp(time))"
+    }
+
+    func markSource(_ rating: SourceMark.Rating?, keywords: String = "", clipID: UUID? = nil) {
+        let range = clipID == nil ? markedInterval : nil
+        if clipID == nil && range == nil && (selectionIn != nil || selectionOut != nil) {
+            statusMessage = "⌥I와 ⌥O로 구간의 시작과 끝을 모두 지정하세요."
+            return
+        }
+        let ids: Set<UUID> = if let clipID, !selectedClipIDs.contains(clipID) { [clipID] } else { selectedClipIDs }
+        let targets = range != nil ? clipPlacements : clipPlacements.filter { ids.contains($0.clip.id) }
+        guard !targets.isEmpty else { statusMessage = "먼저 V1 클립을 선택하세요."; return }
+        let updated = SourceMark.updating(project.sourceMarks, in: targets, range: range, rating: rating, keywords: keywords)
+        guard updated != project.sourceMarks else { return }
+        mutateProject { $0.sourceMarks = updated }
+        selectionIn = nil
+        selectionOut = nil
+        statusMessage = "\(rating?.rawValue ?? "표시 해제") · 원본 구간 표시만 변경했습니다."
     }
 
     var editFPS = 30.0
@@ -910,6 +952,7 @@ final class VideoEditorModel {
     }
 
     func play() {
+        skimmer.stop()
         if duration > 0 && currentTime >= duration - 0.05 {
             seek(to: 0)
         }
@@ -962,6 +1005,7 @@ final class VideoEditorModel {
     }
 
     func teardown() {
+        skimmer.stop()
         detachTask?.cancel()
         pause()
         compositionBuildTask?.cancel()
@@ -1264,6 +1308,9 @@ final class VideoEditorModel {
     }
 
     func clearSelection() {
+        skimmer.stop()
+        selectionIn = nil
+        selectionOut = nil
         selectedClipID = nil
         selectedCueID = nil
         selectedOverlayID = nil
@@ -4160,5 +4207,63 @@ final class VideoEditorModel {
             return String(format: "%d:%02d:%02d.%d", hours, mins, secs, tenths)
         }
         return String(format: "%02d:%02d.%d", mins, secs, tenths)
+    }
+}
+
+/// 하나의 디코더로 최신 포인터 위치만 처리합니다. 플레이어의 시각과 재생 상태는 건드리지 않습니다.
+@MainActor @Observable
+final class SourceSkimmer {
+    var enabled = false { didSet { if !enabled { stop() } } }
+    private(set) var time: Double?
+    private(set) var frame: CGImage?
+    @ObservationIgnored private var pending: (URL, Double)?
+    @ObservationIgnored private var worker: Task<Void, Never>?
+    @ObservationIgnored private var generator: AVAssetImageGenerator?
+    @ObservationIgnored private var currentURL: URL?
+
+    func hover(_ time: Double, placements: [TimelineClipPlacement]) {
+        guard enabled, time >= 0, time < (placements.last?.timelineEnd ?? 0) else { stop(); return }
+        var lo = 0, hi = placements.count
+        while lo < hi {
+            let middle = (lo + hi) / 2
+            if placements[middle].timelineEnd <= time { lo = middle + 1 } else { hi = middle }
+        }
+        let p = placements[lo]
+        let source = p.clip.sourceStart + (time - p.timelineStart) * p.clip.playbackRate
+        self.time = time
+        if currentURL != p.clip.sourceURL { frame = nil }
+        pending = (p.clip.sourceURL, source)
+        guard worker == nil else { return }
+        worker = Task { [weak self] in
+            guard let self else { return }
+            defer { if !Task.isCancelled { worker = nil } }
+            while !Task.isCancelled, let (url, t) = pending {
+                pending = nil
+                if currentURL != url {
+                    currentURL = url
+                    let next = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+                    next.maximumSize = CGSize(width: 960, height: 540)
+                    next.appliesPreferredTrackTransform = true
+                    next.requestedTimeToleranceBefore = CMTime(seconds: 0.06, preferredTimescale: 600)
+                    next.requestedTimeToleranceAfter = next.requestedTimeToleranceBefore
+                    generator = next
+                }
+                let image = try? await generator?.image(at: CMTime(seconds: t, preferredTimescale: 600))
+                guard !Task.isCancelled else { return }
+                if pending == nil || pending?.0 == url { frame = image?.image }
+                try? await Task.sleep(for: .milliseconds(55))
+            }
+        }
+    }
+
+    func stop() {
+        worker?.cancel()
+        generator?.cancelAllCGImageGeneration()
+        worker = nil
+        generator = nil
+        currentURL = nil
+        pending = nil
+        time = nil
+        frame = nil
     }
 }

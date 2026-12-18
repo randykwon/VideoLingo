@@ -94,6 +94,20 @@ struct EditorKeyboardMonitorModifier: ViewModifier {
         // Control 조합은 시스템 기본 동작 유지
         if flags.contains(.control) { return false }
 
+        if flags == .option && (keyCode == 34 || keyCode == 31) {
+            editor.setReviewPoint(start: keyCode == 34)
+            return true
+        }
+        if flags.isEmpty && editor.focusedTrack == .mainVideo {
+            switch keyCode {
+            case 3: editor.markSource(.favorite)
+            case 7: editor.markSource(.rejected)
+            case 32: editor.markSource(nil)
+            default: break
+            }
+            if [3, 7, 32].contains(keyCode) { return true }
+        }
+
         // ⌥← / ⌥→ : 선택한 항목(자막 · 오버레이 · 오디오 · 클립) 미세 이동
         if flags.contains(.option) {
             let step = flags.contains(.shift) ? 0.5 : 0.1
@@ -260,6 +274,8 @@ struct EditorShortcutsCheatSheetView: View {
             ("Q / W 또는 I / O", "재생 위치까지 앞 · 뒤 리플 트림"),
             ("⇧, / ⇧.", "최근 정밀 편집 도구로 앞 · 뒤 조정"),
             ("⌥← / ⌥→", "선택 항목 0.1초 미세 이동 (⇧⌥: 0.5초)"),
+            ("⌥I / ⌥O", "선별 시작 · 끝 지정 (스키밍 또는 재생 위치)"),
+            ("F / X / U", "즐겨찾기 · 제외 후보 · 표시 해제"),
             ("⇧ 클릭", "V1 범위 선택 · 드래그로 이동 · 우클릭으로 병합"),
             ("C", "현재 위치에 새 자막 추가"),
             ("M / V", "선택 트랙 음소거 / 표시·숨김 토글"),
