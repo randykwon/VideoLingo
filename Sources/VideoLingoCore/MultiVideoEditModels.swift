@@ -999,7 +999,7 @@ public enum MultiViewMontage {
     }
 
     public static func candidates(_ assets: [MediaBinAsset], target: Double) -> [Candidate] {
-        guard target.isFinite, target > 0, (2...8).contains(assets.count),
+        guard target.isFinite, target >= Double(assets.count) * 0.2, (2...8).contains(assets.count),
               Set(assets.map(\.sourcePath)).count == assets.count,
               assets.allSatisfy({ !$0.isImage && $0.inPoint >= 0 && $0.outPoint <= $0.duration && $0.outPoint - $0.inPoint >= 0.2 }) else { return [] }
         var remaining = target
@@ -1013,7 +1013,7 @@ public enum MultiViewMontage {
         return assets.flatMap { asset -> [Candidate] in
             guard let budget = budgets[asset.sourcePath], budget >= 0.2 else { return [] }
             let length = budget >= 6 ? budget / 2 : budget
-            let count = min(4, max(1, Int(min(4, asset.selectedDuration / length + 0.000001))))
+            let count = max(1, Int(min(4, asset.selectedDuration / length + 0.000001)))
             let stride = (asset.selectedDuration - length) / Double(max(1, count - 1))
             return (0..<count).map { n in
                 let start = asset.inPoint + Double(n) * stride

@@ -3390,3 +3390,14 @@ import Testing
     #expect(MultiVideoEngine.activeOverlays(in: back.overlayClips, at: 8).isEmpty)
     #expect(EditTimelineEngine.switchPicture(in: p, at: 0.1, to: a.id) == nil)
 }
+
+@Test func montageEightSourcesAndMissingPicks() throws {
+    let assets = (1...8).map { MediaBinAsset(sourcePath: "/\($0).mp4", duration: 100, inPoint: 10, outPoint: 90) }
+    let options = MultiViewMontage.candidates(assets, target: 64)
+    #expect(options.count == 32)
+    let draft = try MultiViewMontage.assemble(#"{"order":[32,31,30,29,2]}"#, candidates: options)
+    #expect(draft.supplemented == 13)
+    #expect(Set(draft.clips.map(\.sourcePath)).count == 8)
+    #expect(abs(VideoEditProject(clips: draft.clips).totalDuration - 64) < 0.000001)
+    #expect(MultiViewMontage.candidates([assets[0],assets[0]], target: 30).isEmpty)
+}
