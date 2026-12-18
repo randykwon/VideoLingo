@@ -132,8 +132,18 @@ public enum VideoOverlayLayout: String, Codable, Sendable, CaseIterable, Identif
     case splitLeftRight
     case splitTopBottom
     case splitGridBottomRight
+    case gridTopRight
+    case gridBottomLeft
 
     public var id: String { rawValue }
+
+    /// 화면을 나눠 채우는 배치입니다. 원본 비율을 유지하지 않고 칸을 꽉 채웁니다.
+    public var fillsCell: Bool {
+        switch self {
+        case .fullCutaway, .splitLeftRight, .splitTopBottom, .splitGridBottomRight, .gridTopRight, .gridBottomLeft: true
+        case .pipTopLeft, .pipTopRight, .pipBottomLeft, .pipBottomRight: false
+        }
+    }
 
     public var title: String {
         switch self {
@@ -145,6 +155,8 @@ public enum VideoOverlayLayout: String, Codable, Sendable, CaseIterable, Identif
         case .splitLeftRight: "좌우 2분할"
         case .splitTopBottom: "상하 2분할"
         case .splitGridBottomRight: "4분할 우하단"
+        case .gridTopRight: "4분할 우상단"
+        case .gridBottomLeft: "4분할 좌하단"
         }
     }
 
@@ -157,7 +169,7 @@ public enum VideoOverlayLayout: String, Codable, Sendable, CaseIterable, Identif
         case .pipBottomRight: "PiP ↘"
         case .splitLeftRight: "좌우분할"
         case .splitTopBottom: "상하분할"
-        case .splitGridBottomRight: "4분할"
+        case .splitGridBottomRight, .gridTopRight, .gridBottomLeft: "4분할"
         }
     }
 
@@ -167,7 +179,7 @@ public enum VideoOverlayLayout: String, Codable, Sendable, CaseIterable, Identif
         case .pipTopLeft, .pipTopRight, .pipBottomLeft, .pipBottomRight: "pip.fill"
         case .splitLeftRight: "rectangle.split.2x1"
         case .splitTopBottom: "rectangle.split.1x2"
-        case .splitGridBottomRight: "square.grid.2x2"
+        case .splitGridBottomRight, .gridTopRight, .gridBottomLeft: "square.grid.2x2"
         }
     }
 }
@@ -319,8 +331,10 @@ public struct MulticamCutEvent: Codable, Sendable, Equatable, Identifiable, Hash
     public var reason: String
     /// 2분할·PiP 배치. nil이면 단독 화면입니다.
     public var layout: MulticamShotLayout?
-    /// 2분할 오른쪽 또는 PiP 작은 화면에 보일 앵글.
+    /// 2분할 오른쪽 또는 PiP 작은 화면에 보일 앵글. 4분할에서는 오른쪽 위입니다.
     public var companionAngle: Int?
+    /// 4분할의 나머지 칸(왼쪽 아래, 오른쪽 아래)에 보일 앵글.
+    public var extraAngles: [Int]?
 
     public init(
         id: UUID = UUID(),
@@ -328,7 +342,8 @@ public struct MulticamCutEvent: Codable, Sendable, Equatable, Identifiable, Hash
         angleIndex: Int,
         reason: String = "수동 전환",
         layout: MulticamShotLayout? = nil,
-        companionAngle: Int? = nil
+        companionAngle: Int? = nil,
+        extraAngles: [Int]? = nil
     ) {
         self.id = id
         self.timelineTime = max(0, timelineTime.isFinite ? timelineTime : 0)
@@ -336,6 +351,7 @@ public struct MulticamCutEvent: Codable, Sendable, Equatable, Identifiable, Hash
         self.reason = reason
         self.layout = layout == .single ? nil : layout
         self.companionAngle = self.layout == nil ? nil : companionAngle
+        self.extraAngles = self.layout == .grid && !(extraAngles ?? []).isEmpty ? extraAngles : nil
     }
 }
 
@@ -375,9 +391,14 @@ public struct MulticamSession: Codable, Sendable, Equatable, Identifiable {
 
     /// 주어진 시각에 2분할·PiP로 함께 보이는 앵글입니다.
     public func companionAngleIndex(at time: TimeInterval) -> Int? {
-        guard let cut = cuts.last(where: { $0.timelineTime <= time + 0.02 }), cut.layout != nil,
-              let other = cut.companionAngle, angles.indices.contains(other), other != cut.angleIndex else { return nil }
-        return other
+        companionAngleIndices(at: time).first
+    }
+
+    /// 주어진 시각에 주 앵글과 함께 보이는 앵글들입니다(2분할·PiP·4분할).
+    public func companionAngleIndices(at time: TimeInterval) -> [Int] {
+        guard let cut = cuts.last(where: { $0.timelineTime <= time + 0.02 }), cut.layout != nil else { return [] }
+        let others = (cut.companionAngle.map { [$0] } ?? []) + (cut.extraAngles ?? [])
+        return others.filter { angles.indices.contains($0) && $0 != cut.angleIndex }
     }
 }
 
@@ -499,6 +520,10 @@ public enum MultiVideoEngine {
             return NormalizedOverlayFrame(x: 0, y: 0.5, width: 1.0, height: 0.5)
         case .splitGridBottomRight:
             return NormalizedOverlayFrame(x: 0.5, y: 0.5, width: 0.5, height: 0.5)
+        case .gridTopRight:
+            return NormalizedOverlayFrame(x: 0.5, y: 0, width: 0.5, height: 0.5)
+        case .gridBottomLeft:
+            return NormalizedOverlayFrame(x: 0, y: 0.5, width: 0.5, height: 0.5)
         }
     }
 
@@ -510,7 +535,7 @@ public enum MultiVideoEngine {
         if activeOverlays.contains(where: { $0.layout == .splitTopBottom }) {
             return NormalizedOverlayFrame(x: 0, y: 0, width: 1.0, height: 0.5)
         }
-        if activeOverlays.contains(where: { $0.layout == .splitGridBottomRight }) {
+        if activeOverlays.contains(where: { [.splitGridBottomRight, .gridTopRight, .gridBottomLeft].contains($0.layout) }) {
             return NormalizedOverlayFrame(x: 0, y: 0, width: 0.5, height: 0.5)
         }
         return NormalizedOverlayFrame(x: 0, y: 0, width: 1.0, height: 1.0)
@@ -564,7 +589,7 @@ public enum MultiVideoEngine {
                 ovSteps.append("setpts=PTS-STARTPTS")
             }
 
-            if ov.layout == .splitLeftRight || ov.layout == .splitTopBottom || ov.layout == .splitGridBottomRight || ov.layout == .fullCutaway {
+            if ov.layout.fillsCell {
                 ovSteps.append("scale=\(boxW):\(boxH):force_original_aspect_ratio=increase")
                 ovSteps.append("crop=\(boxW):\(boxH)")
             } else {
@@ -785,23 +810,31 @@ public enum MultiVideoEngine {
                 sourceEnd: srcEnd
             ))
 
-            if let layout = cut.layout, let other = cut.companionAngle,
-               session.angles.indices.contains(other), other != angleIdx {
+            let companions: [(Int, VideoOverlayLayout)]
+            switch cut.layout {
+            case .split: companions = cut.companionAngle.map { [($0, .splitLeftRight)] } ?? []
+            case .pip: companions = cut.companionAngle.map { [($0, .pipBottomRight)] } ?? []
+            case .grid:
+                let cells: [VideoOverlayLayout] = [.gridTopRight, .gridBottomLeft, .splitGridBottomRight]
+                companions = Array(zip((cut.companionAngle.map { [$0] } ?? []) + (cut.extraAngles ?? []), cells))
+            case .single, nil: companions = []
+            }
+            for (other, cell) in companions where session.angles.indices.contains(other) && other != angleIdx {
                 let companion = session.angles[other]
                 let otherStart = segStart - companion.audioOffsetSeconds
                 let otherEnd = min(companion.duration, otherStart + (srcEnd - srcStart))
                 if otherStart >= 0, otherEnd - otherStart >= 0.15 {
                     var overlay = VideoOverlayClip(
                         sourcePath: companion.sourcePath,
-                        displayName: "\(companion.label) · \(layout.title)",
+                        displayName: "\(companion.label) · \(cell.shortTitle)",
                         isImage: false,
                         sourceDuration: companion.duration,
                         sourceStart: otherStart,
                         sourceEnd: otherEnd,
                         timelineStart: outputTime,
-                        layout: layout == .split ? .splitLeftRight : .pipBottomRight,
+                        layout: cell,
                         pipScale: 0.3,
-                        cornerRadius: layout == .split ? 0 : 12,
+                        cornerRadius: cell.fillsCell ? 0 : 12,
                         volume: 0,
                         isMuted: true
                     )

@@ -35,12 +35,14 @@ public enum MulticamShotLayout: String, Codable, Sendable, CaseIterable {
     case single
     case split
     case pip
+    case grid
 
     public var title: String {
         switch self {
         case .single: "단독"
         case .split: "2분할"
         case .pip: "PiP"
+        case .grid: "4분할"
         }
     }
 }
@@ -165,8 +167,11 @@ public struct EditGrammarShot: Sendable, Equatable {
     /// 2분할 오른쪽 또는 PiP 작은 화면의 앵글.
     public var companion: Int?
     public var reason: String
+    /// 4분할의 나머지 칸 앵글.
+    public var extras: [Int] = []
 
     public var duration: TimeInterval { end - start }
+    public var visibleAngles: [Int] { [angle] + (companion.map { [$0] } ?? []) + extras }
 }
 
 public enum EditGrammarDirector {
@@ -625,7 +630,8 @@ public enum EditGrammarDirector {
                 angleIndex: shot.angle,
                 reason: shot.reason,
                 layout: shot.layout == .single ? nil : shot.layout,
-                companionAngle: shot.layout == .single ? nil : shot.companion
+                companionAngle: shot.layout == .single ? nil : shot.companion,
+                extraAngles: shot.layout == .grid ? shot.extras : nil
             )
         }
     }
@@ -635,12 +641,14 @@ public enum EditGrammarDirector {
         guard !shots.isEmpty else { return "샷이 없습니다." }
         let splits = shots.filter { $0.layout == .split }.count
         let pips = shots.filter { $0.layout == .pip }.count
+        let grids = shots.filter { $0.layout == .grid }.count
         let reactions = shots.filter { $0.reason.contains("반응") }.count
         let average = shots.map(\.duration).reduce(0, +) / Double(shots.count)
         var parts = ["샷 \(shots.count)개", String(format: "평균 %.1f초", average)]
         if reactions > 0 { parts.append("반응 \(reactions)") }
         if splits > 0 { parts.append("2분할 \(splits)") }
         if pips > 0 { parts.append("PiP \(pips)") }
+        if grids > 0 { parts.append("4분할 \(grids)") }
         return parts.joined(separator: " · ")
     }
 }
