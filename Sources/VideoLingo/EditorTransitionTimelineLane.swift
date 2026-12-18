@@ -39,6 +39,10 @@ struct EditorTransitionTimelineLane: View {
                 let boundaryX = CGFloat(placement.timelineStart) * pps
                 let isSelected = editor.selectedClipID == clip.id && editor.focusedTrack == .transitionTrack
 
+                if placement.clipIndex > 0 && ClipAudioTransition.current(placements[placement.clipIndex-1].clip, clip).type != .off {
+                    Capsule().fill(Color.teal).frame(width: 20, height: 3)
+                        .offset(x: max(0, boundaryX - 10), y: height / 2 - 2).allowsHitTesting(false).zIndex(1)
+                }
                 if clip.transitionIn.isActive {
                     let activeDur = (draggingClipID == clip.id) ? dragPreviewDuration : clip.transitionIn.duration
                     let rawWidth = CGFloat(activeDur) * pps
@@ -176,6 +180,11 @@ struct EditorTransitionTimelineLane: View {
     private func emptyBoundaryNode(placement: TimelineClipPlacement) -> some View {
         let clip = placement.clip
         Menu {
+            if placement.clipIndex > 0 {
+                AudioJoinMenu(editor: editor, id: clip.id)
+                Button("음향 전환 미리듣기") { editor.auditionJoin(placement) }
+                Divider()
+            }
             categorizedTransitionMenuItems(for: clip.id)
         } label: {
             Image(systemName: "plus.circle.fill")
@@ -190,12 +199,17 @@ struct EditorTransitionTimelineLane: View {
         } isTargeted: { targeted in
             dropTargetedClipID = targeted ? clip.id : (dropTargetedClipID == clip.id ? nil : dropTargetedClipID)
         }
-        .help(placement.clipIndex == 0 ? "첫 클립 진입 전환 효과 추가" : "클립 #\(placement.clipIndex) ↔ #\(placement.clipIndex + 1) 전환 효과 추가 (클릭 또는 드래그)")
+        .help(placement.clipIndex == 0 ? "첫 클립 진입 전환 효과 추가" : "클립 #\(placement.clipIndex) ↔ #\(placement.clipIndex + 1) 영상·음향 전환 추가 (클릭 또는 드래그)")
     }
 
     @ViewBuilder
     private func transitionContextMenu(for placement: TimelineClipPlacement) -> some View {
         let clip = placement.clip
+        if placement.clipIndex > 0 {
+            AudioJoinMenu(editor: editor, id: clip.id)
+            Button("음향 전환 미리듣기") { editor.auditionJoin(placement) }
+            Divider()
+        }
         Button("이 전환 미리보기", systemImage: "play.circle") {
             let previewStart = max(0, placement.timelineStart - max(0.8, clip.transitionIn.duration))
             editor.seek(to: previewStart)
@@ -249,5 +263,106 @@ struct EditorTransitionTimelineLane: View {
         editor.updateClip(id: clipID) { $0.transitionIn.type = tType }
         editor.statusMessage = "'\(tType.title)' 전환 효과를 적용했습니다."
         return true
+    }
+}
+
+extension VideoEditorModel {
+    func setAudioJoin(_ effect: ClipAudioTransition, before id: UUID?, seconds: Double) {
+        var clips = project.clips
+        guard clips.count >= 2 else { return }
+        var fallbacks = 0
+        var count = 0
+        for i in 1..<clips.count where id == nil || clips[i].id == id {
+            if effect.apply(to: &clips, at: i, duration: seconds) { fallbacks += 1 }
+            count += 1
+        }
+        guard count > 0 else { return }
+        if clips != project.clips {
+            mutateProject(rebuildComposition: true) { $0.clips = clips }
+        }
+        statusMessage = "음향 전환 · \(effect.rawValue) · \(count)곳" +
+            (fallbacks > 0 ? " · 겹칠 수 없는 \(fallbacks)곳은 무음 페이드 적용" : "")
+    }
+
+    func auditionJoin(_ placement: TimelineClipPlacement) {
+        let left = project.clips[placement.clipIndex - 1]
+        let join = ClipAudioTransition.current(left, placement.clip)
+        seek(to: max(0, placement.timelineStart - max(1.5, join.duration + 0.5)))
+        play()
+        if isPreviewMuted { statusMessage = "미리보기가 음소거 상태입니다. 플레이어의 음량을 올려주세요." }
+    }
+}
+
+struct AudioJoinMenu: View {
+    let editor: VideoEditorModel
+    let id: UUID?
+
+    var body: some View {
+        Menu(id == nil ? "전체 음향 전환" : "음향 전환", systemImage: "waveform") {
+            ForEach(ClipAudioTransition.allCases.filter { $0 != .off }, id: \.self) { effect in
+                Menu(effect.rawValue) {
+                    ForEach([0.1, 0.3, 0.6, 1.0, 1.5, 2.0, 3.0], id: \.self) { duration in
+                        Button(String(format: "%.1f초", duration)) {
+                            editor.setAudioJoin(effect, before: id, seconds: duration)
+                        }
+                    }
+                }
+            }
+            Divider()
+            Button("음향 전환 해제") { editor.setAudioJoin(.off, before: id, seconds: 0) }
+        }
+    }
+}
+
+struct AudioJoinInspector: View {
+    let editor: VideoEditorModel
+    let placement: TimelineClipPlacement
+    @State private var draft: Double?
+
+    var body: some View {
+        let i = placement.clipIndex
+        let left = editor.project.clips[i-1]
+        let right = placement.clip
+        let current = ClipAudioTransition.current(left, right)
+        let seconds = draft ?? (current.duration > 0 ? current.duration : 0.6)
+        let capacity = ClipAudioTransition.capacity(left, right)
+        GroupBox("음향 전환 · #\(i) → #\(i+1)") {
+            VStack(alignment: .leading, spacing: 8) {
+                Picker("효과", selection: Binding(get: { current.type }, set: {
+                    editor.setAudioJoin($0, before: right.id, seconds: seconds)
+                })) {
+                    ForEach(ClipAudioTransition.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }.labelsHidden()
+                if current.type != .off {
+                    HStack {
+                        Text("길이")
+                        Slider(value: Binding(get: { seconds }, set: { draft = $0 }), in: 0.1...6, step: 0.1) { editing in
+                            if !editing, let draft {
+                                editor.setAudioJoin(current.type, before: right.id, seconds: draft)
+                                self.draft = nil
+                            }
+                        }
+                        Text(String(format: "%.2f초", seconds)).monospacedDigit()
+                    }
+                }
+                if left.detachedAudioID != nil || right.detachedAudioID != nil {
+                    Text("분리된 음성은 해당 오디오 트랙에서 조절하세요.")
+                } else if capacity.lead + capacity.tail < 0.01 {
+                    Text("겹칠 여유가 없어 크로스페이드와 J·L컷은 무음 페이드로 적용됩니다.")
+                } else {
+                    Text(String(format: "겹칠 수 있는 길이 · J컷 %.2f초 / L컷 %.2f초", capacity.lead, capacity.tail))
+                }
+                HStack {
+                    Button("미리듣기", systemImage: "play.fill") { editor.auditionJoin(placement) }
+                        .disabled(editor.isBuildingPreview)
+                    Spacer()
+                    Button(current.type == .off ? "전체 해제" : "전체 적용") {
+                        editor.setAudioJoin(current.type, before: nil, seconds: seconds)
+                    }
+                }
+                if editor.isPreviewMuted { Text("미리보기 음소거 중 · 플레이어에서 음량을 올려주세요.") }
+                if editor.isUsingMPVEngine { Text("mpv에서는 두 음성의 겹침을 미리 들을 수 없습니다.") }
+            }.font(.caption).controlSize(.small).padding(.vertical, 4)
+        }
     }
 }

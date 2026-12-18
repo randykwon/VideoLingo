@@ -462,3 +462,17 @@ extension VideoTransitionEngine {
         return (parts.joined(separator: ";"), v, a)
     }
 }
+
+extension VideoClipSegment {
+    public func monitorGain(at offset: Double) -> Double {
+        guard !isMuted, detachedAudioID == nil else { return 0 }
+        let gain = min(1, max(0, volume))
+        if effectiveFadeIn > 0, offset < effectiveFadeIn {
+            return gain * (incomingGain + (1 - incomingGain) * max(0, offset) / effectiveFadeIn)
+        }
+        if effectiveFadeOut > 0, effectiveDuration - offset < effectiveFadeOut {
+            return gain * (outgoingGain + (1 - outgoingGain) * max(0, effectiveDuration - offset) / effectiveFadeOut)
+        }
+        return gain
+    }
+}

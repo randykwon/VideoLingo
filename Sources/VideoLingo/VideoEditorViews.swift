@@ -1667,7 +1667,7 @@ private struct EditorInspectorPane: View {
                                     Slider(
                                         value: Binding(
                                             get: { clip.fadeInDuration },
-                                            set: { v in editor.updateClip(id: clip.id) { $0.fadeInDuration = v } }
+                                            set: { v in editor.updateClip(id: clip.id) { $0.fadeInDuration = v; $0.fadeInFloor = nil } }
                                         ),
                                         in: 0...3.0,
                                         step: 0.2
@@ -1675,7 +1675,7 @@ private struct EditorInspectorPane: View {
                                     Slider(
                                         value: Binding(
                                             get: { clip.fadeOutDuration },
-                                            set: { v in editor.updateClip(id: clip.id) { $0.fadeOutDuration = v } }
+                                            set: { v in editor.updateClip(id: clip.id) { $0.fadeOutDuration = v; $0.fadeOutFloor = nil } }
                                         ),
                                         in: 0...3.0,
                                         step: 0.2
@@ -1701,6 +1701,10 @@ private struct EditorInspectorPane: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+
+                if placement.clipIndex > 0 {
+                    AudioJoinInspector(editor: editor, placement: placement).id(clip.id)
+                }
 
                 // 영상 전환 효과 (클립 진입 / 클립 간 xfade)
                 GroupBox("영상 전환 효과 · \(clip.transitionIn.type.title)") {
@@ -2611,6 +2615,8 @@ private struct EditorTimelineView: View {
                             onSelectClip()
                         }
                         .contextMenu {
+                            AudioJoinMenu(editor: editor, id: nil).disabled(editor.project.clips.count < 2)
+                            Divider()
                             Button("모든 경계에 크로스 디졸브 적용", systemImage: "circle.lefthalf.filled") {
                                 editor.applyTransitionToAllClips(VideoClipTransition(type: .crossDissolve, duration: 0.6))
                             }
@@ -2628,7 +2634,7 @@ private struct EditorTimelineView: View {
                                 editor.applyTransitionToAllClips(VideoClipTransition(type: .none))
                             }
                         }
-                        .help("화면 전환 효과 전용 트랙 — 각 클립 경계의 전환 블록을 클릭·드래그·우클릭해 직접 편집하세요")
+                        .help("영상·음향 전환 — 경계의 + 또는 전환 블록을 우클릭하세요. 청록색 표시는 음향 전환입니다.")
                         Divider()
                         HStack(spacing: 5) {
                             Image(systemName: "film")

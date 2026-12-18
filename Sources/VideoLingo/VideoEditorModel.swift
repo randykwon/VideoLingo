@@ -416,7 +416,7 @@ final class VideoEditorModel {
         if let engine = mpvEngine, isUsingMPVEngine {
             let clipVol: Double
             if let located = EditTimelineEngine.locate(timelineTime: currentTime, in: project.clips) {
-                clipVol = located.placement.clip.isMuted ? 0.0 : min(1.0, max(0.0, located.placement.clip.volume))
+                clipVol = located.placement.clip.monitorGain(at: currentTime - located.placement.timelineStart)
             } else {
                 clipVol = 1.0
             }
@@ -2956,6 +2956,8 @@ final class VideoEditorModel {
             if MPVLibrary.isAvailable {
                 if let forcedPref {
                     useMPV = forcedPref
+                } else if snapshotProject.clips.contains(where: \.hasAudioEnvelope) {
+                    useMPV = await self.clipsRequireMPVEngineCached(snapshotProject.clips)
                 } else if globalAlwaysMPV {
                     useMPV = true
                 } else {
@@ -3090,6 +3092,13 @@ final class VideoEditorModel {
             if sourceTime.isFinite, sourceTime >= placement.clip.sourceStart - 0.5 {
                 let offset = max(0, sourceTime - placement.clip.sourceStart) / max(0.1, placement.clip.playbackRate)
                 let mapped = min(self.duration, max(0, placement.timelineStart + offset))
+                if placement.clip.hasAudioEnvelope {
+                    let volume = placement.clip.monitorGain(at: offset) * self.previewVolume
+                    if abs(volume - self.activeMPVAppliedVolume) > 0.005 {
+                        self.activeMPVAppliedVolume = volume
+                        self.mpvEngine?.setVolume(volume)
+                    }
+                }
                 if abs(self.currentTime - mapped) > 0.01 {
                     self.currentTime = mapped
                     self.syncSecondaryPlayers(playing: playing, at: mapped, forceSeek: false)
@@ -3136,7 +3145,7 @@ final class VideoEditorModel {
                 saturation: effect.saturation
             )
         }
-        let rawClipVolume = placement.clip.isMuted ? 0.0 : min(1.0, max(0.0, placement.clip.volume))
+        let rawClipVolume = placement.clip.monitorGain(at: timelineTime - placement.timelineStart)
         let clipVolume = isPreviewMuted ? 0.0 : rawClipVolume * previewVolume
         let clipSpeed = min(3.0, max(0.1, placement.clip.playbackRate))
 

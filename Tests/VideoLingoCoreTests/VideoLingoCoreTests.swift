@@ -4346,3 +4346,42 @@ private func storySourceProject() -> VideoEditProject {
     #expect(AIEditConform(plan, project: project).issue != nil)
     #expect(AIEditPlanExecutor.apply(plan, to: project).appliedCount == 0)
 }
+
+@Test func audioJoinsPreserveOtherEdgesAndRoundTrip() throws {
+    var clips = ["a", "b", "c"].map { VideoClipSegment(sourcePath: "/\($0).mp4", sourceDuration: 10, sourceStart: 2, sourceEnd: 8, volume: 0.8) }
+    clips[0].fadeInDuration = 1
+    clips[2].fadeOutDuration = 1
+    ClipAudioTransition.dip.apply(to: &clips, at: 1, duration: 2)
+    #expect(clips[0].monitorGain(at: 6) == 0.24)
+    #expect(clips[1].monitorGain(at: 0) == 0.24)
+    #expect(abs(clips[1].monitorGain(at: 0.5) - 0.52) < 0.00001)
+    #expect(!ClipAudioTransition.cross.apply(to: &clips, at: 2, duration: 1))
+    #expect(clips[1].audioTailOut == 0.5 && clips[2].audioLeadIn == 0.5)
+    #expect(ClipAudioTransition.current(clips[0], clips[1]).type == .dip)
+    let restored = try JSONDecoder().decode([VideoClipSegment].self, from: JSONEncoder().encode(clips))
+    #expect(restored == clips)
+    let split = EditTimelineEngine.splitClip(in: VideoEditProject(clips: clips), at: 9).project.clips
+    #expect(split[1].audioTailOut == 0 && split[2].audioTailOut == 0.5)
+    #expect(split[1].fadeInFloor == 0.3 && split[2].fadeInFloor == nil)
+    for i in 1..<clips.count { ClipAudioTransition.off.apply(to: &clips, at: i, duration: 0) }
+    #expect(clips[0].fadeInDuration == 1 && clips[2].fadeOutDuration == 1)
+    #expect(!clips[1].hasAudioEnvelope)
+}
+
+@Test func audioJoinsClampAndUseFadesWhenNoHandles() {
+    var clips = [VideoClipSegment(sourcePath: "/a.mp4", sourceDuration: 2),
+                 VideoClipSegment(sourcePath: "/b.mp4", sourceDuration: 1)]
+    #expect(ClipAudioTransition.cross.apply(to: &clips, at: 1, duration: 4))
+    #expect(clips[0].fadeOutDuration == 0.9 && clips[1].fadeInDuration == 0.45)
+    clips[1].sourceStart = 0.3
+    #expect(!ClipAudioTransition.lead.apply(to: &clips, at: 1, duration: 2))
+    #expect(clips[1].audioLeadIn == 0.3 && clips[0].fadeOutDuration == 0)
+    clips[0].sourceEnd = 1
+    #expect(!ClipAudioTransition.tail.apply(to: &clips, at: 1, duration: 1))
+    #expect(abs(clips[0].audioTailOut - 0.28) < 0.00001 && clips[1].audioLeadIn == 0)
+    clips[0].playbackRate = 2
+    #expect(ClipAudioTransition.cross.apply(to: &clips, at: 1, duration: 1))
+    #expect(clips[0].audioTailOut == 0 && clips[1].audioLeadIn == 0)
+    clips[1].detachedAudioID = UUID()
+    #expect(clips[1].monitorGain(at: 0.4) == 0)
+}
