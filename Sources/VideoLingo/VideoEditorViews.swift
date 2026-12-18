@@ -5727,7 +5727,7 @@ struct ClipAudioAction: View {
     var body: some View {
         if let detachedID, let track = editor.project.audioTracks.first(where: { $0.segment?.detachedID == detachedID }) {
             let groupAudio = editor.project.audioTracks.filter { $0.segment?.detachedID == detachedID }
-            let groupVideo = editor.project.clips.filter { $0.detachedAudioID == detachedID }
+            let groupVideo = EditTimelineEngine.detachedPlacements(in: editor.project).map(\.clip).filter { $0.detachedAudioID == detachedID }
             let audio = groupAudio.first { $0.id == clipID || $0.linkedVideoID == clipID }
                 ?? groupAudio.first { item in
                     groupVideo.contains { $0.id == clipID && abs($0.sourceStart - item.sourceStart) < 0.001 }
@@ -5746,14 +5746,12 @@ struct ClipAudioAction: View {
             }
             .help("이 클립에서 분리·분할한 음성을 모두 제거하고 원본 음성을 복원합니다. ⌘Z로 되돌릴 수 있습니다.")
         } else {
-            if editor.project.clips.contains(where: { $0.id == clipID }) {
-                Button("음성 분리 후 영상과 연결", systemImage: "link") { editor.detachAudio(from: clipID, linked: true) }
-                    .disabled(editor.detachingClipID != nil)
-                    .help("별도 음성 트랙을 만들고 영상과 함께 분할·이동·삭제합니다.")
-            }
-            Button("음성 분리", systemImage: "waveform") { editor.detachAudio(from: clipID) }
+            Button("음성 분리 · 영상과 함께 이동", systemImage: "link") { editor.detachAudio(from: clipID) }
                 .disabled(editor.detachingClipID != nil)
-                .help("영상은 음소거하고 같은 위치에 별도 음성 트랙을 만듭니다.")
+                .help("별도 음성 트랙을 만들고 영상과 함께 분할·이동·삭제합니다.")
+            Button("음성 분리 · 독립 편집", systemImage: "waveform") { editor.detachAudio(from: clipID, linked: false) }
+                .disabled(editor.detachingClipID != nil)
+                .help("영상과 따로 이동할 수 있는 음성 트랙을 만듭니다.")
         }
     }
 }

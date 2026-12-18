@@ -1159,10 +1159,23 @@ extension EditTimelineEngine {
 }
 
 extension EditTimelineEngine {
+    /// V1은 누적 시각, 추가 영상은 각 클립의 개별 배치 시각을 사용합니다.
+    public static func detachedPlacements(in project: VideoEditProject) -> [TimelineClipPlacement] {
+        var result = clipPlacements(in: project.clips).filter { $0.clip.detachedAudioID != nil }
+        for (index, layer) in project.overlayClips.enumerated() where layer.detachedAudioID != nil && !layer.isImage {
+            var clip = VideoClipSegment(id: layer.id, sourcePath: layer.sourcePath, sourceDuration: layer.sourceDuration,
+                                        sourceStart: layer.sourceStart, sourceEnd: layer.sourceEnd)
+            clip.detachedAudioID = layer.detachedAudioID
+            result.append(TimelineClipPlacement(clipIndex: index, clip: clip, timelineStart: layer.timelineStart,
+                                                timelineEnd: layer.timelineEnd))
+        }
+        return result
+    }
+
     /// 같은 원본에서 분리된 음성만 연결합니다. 위치만 달라졌다면 영상 시작점에 맞춥니다.
     public static func settingLink(in project: VideoEditProject, videoID: UUID, audioID: UUID,
                                    linked: Bool) -> VideoEditProject? {
-        guard let p = clipPlacements(in: project.clips).first(where: { $0.clip.id == videoID }),
+        guard let p = detachedPlacements(in: project).first(where: { $0.clip.id == videoID }),
               let group = p.clip.detachedAudioID,
               let i = project.audioTracks.firstIndex(where: { $0.id == audioID }),
               project.audioTracks[i].segment?.detachedID == group else { return nil }
@@ -1188,18 +1201,21 @@ extension EditTimelineEngine {
         return next
     }
 
-    /// V1 편집 전후를 비교해 분할된 조각의 원본 오프셋과 레인, 페이드, 음량을 유지합니다.
+    /// 영상 편집 전후를 비교해 분할된 조각의 원본 오프셋과 레인, 페이드, 음량을 유지합니다.
     public static func syncingLinkedAudio(from old: VideoEditProject, to next: VideoEditProject) -> VideoEditProject? {
-        guard old.clips != next.clips, next.audioTracks.contains(where: { $0.linkedVideoID != nil }) else { return next }
-        let placements = clipPlacements(in: next.clips)
-        let oldIDs = Set(old.clips.map(\.id))
+        guard old.clips != next.clips || old.overlayClips != next.overlayClips,
+              next.audioTracks.contains(where: { $0.linkedVideoID != nil }) else { return next }
+        let placements = detachedPlacements(in: next)
+        let previous = detachedPlacements(in: old).map(\.clip)
+        let oldIDs = Set(previous.map(\.id))
+        let newIDs = Set(placements.map { $0.clip.id })
         let linkedIDs = Set(next.audioTracks.compactMap(\.linkedVideoID))
         var output = next
         var tracks = next.audioTracks.filter { $0.linkedVideoID == nil }
         var used = Set<UUID>()
         for audio in next.audioTracks {
             guard let id = audio.linkedVideoID else { continue }
-            guard let base = old.clips.first(where: { $0.id == id }),
+            guard let base = previous.first(where: { $0.id == id }),
                   let group = base.detachedAudioID, group == audio.segment?.detachedID else {
                 tracks.append(audio)
                 continue
@@ -1219,9 +1235,9 @@ extension EditTimelineEngine {
                     part.laneID = audio.lane
                     part.fadeInDuration = 0
                 }
-                if clip.sourceEnd > base.sourceEnd, let endPart = old.clips.first(where: { candidate in
+                if clip.sourceEnd > base.sourceEnd, let endPart = previous.first(where: { candidate in
                     candidate.detachedAudioID == group && abs(candidate.sourceEnd - clip.sourceEnd) < 0.000001
-                        && !next.clips.contains(where: { $0.id == candidate.id })
+                        && !newIDs.contains(candidate.id)
                 }), let endAudio = old.audioTracks.first(where: { $0.linkedVideoID == endPart.id }) {
                     part.fadeOutDuration = endAudio.fadeOutDuration
                 }

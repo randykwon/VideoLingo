@@ -2572,7 +2572,7 @@ final class VideoEditorModel {
         statusMessage = linked ? "영상·음성 연결 완료 · 함께 분할, 이동, 삭제됩니다." : "연결 해제 · 음성을 독립적으로 편집할 수 있습니다."
     }
 
-    func detachAudio(from id: UUID, linked: Bool = false) {
+    func detachAudio(from id: UUID, linked: Bool = true) {
         guard detachingClipID == nil else { return }
         let snapshot = project
         let candidate = EditTimelineEngine.detachAudio(in: snapshot, clipID: id)
@@ -2619,8 +2619,14 @@ final class VideoEditorModel {
     func cancelAudioSeparation() { detachTask?.cancel() }
 
     func cutAudio(_ id: UUID, action: EditTimelineEngine.AudioCut) {
-        if let audio = project.audioTracks.first(where: { $0.id == id }), audio.linkedVideoID != nil {
+        if let audio = project.audioTracks.first(where: { $0.id == id }), let videoID = audio.linkedVideoID {
             guard audio.canCut(at: currentTime) else { return }
+            if project.overlayClips.contains(where: { $0.id == videoID }) {
+                let next = EditTimelineEngine.cutOverlay(in: project, id: videoID, at: currentTime, action: action)
+                if next != project { commitProject(next, rebuildComposition: true) }
+                return
+            }
+            guard project.clips.contains(where: { $0.id == videoID }) else { return }
             switch action {
             case .split: splitAtPlayhead()
             case .trimStart: trimStartToPlayhead()
@@ -2637,7 +2643,11 @@ final class VideoEditorModel {
 
     func removeAudio(_ id: UUID, restoreOriginal: Bool = false) {
         if !restoreOriginal, let videoID = project.audioTracks.first(where: { $0.id == id })?.linkedVideoID {
-            deleteClip(id: videoID)
+            if project.overlayClips.contains(where: { $0.id == videoID }) {
+                deleteOverlay(id: videoID)
+            } else {
+                deleteClip(id: videoID)
+            }
             return
         }
         let next = EditTimelineEngine.removeAudio(in: project, trackID: id, restoreOriginal: restoreOriginal)
@@ -3124,6 +3134,7 @@ final class VideoEditorModel {
             errorMessage = "연결 음성의 원본 범위를 벗어납니다. 연결을 해제한 뒤 다시 편집하세요."
             return
         }
+        let audioChanged = next.audioTracks != project.audioTracks
         undoStack.append(project)
         if undoStack.count > maxUndoCount {
             undoStack.removeFirst(undoStack.count - maxUndoCount)
@@ -3133,7 +3144,7 @@ final class VideoEditorModel {
         duration = next.totalDuration
         updateUndoFlags()
         scheduleAutoSave()
-        if rebuildComposition {
+        if rebuildComposition || (audioChanged && !isUsingMPVEngine) {
             let resume = min(targetTime ?? currentTime, max(0, duration))
             rebuildPreviewComposition(resumeAt: resume, autoPlay: isPlaying)
         }

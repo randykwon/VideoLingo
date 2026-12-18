@@ -314,7 +314,7 @@ public struct AudioBGMTrack: Codable, Sendable, Equatable, Identifiable {
     public var isSolo: Bool?
     /// 같은 값을 가진 클립은 한 트랙에 나란히 놓입니다. nil이면 이 클립만의 트랙입니다.
     public var laneID: UUID?
-    /// V1에서 분리한 음성을 영상에 맞춰 편집합니다. 이전 프로젝트는 독립 상태를 유지합니다.
+    /// 분리한 음성을 원본 영상에 맞춰 편집합니다. 이전 프로젝트는 독립 상태를 유지합니다.
     public var linkedVideoID: UUID?
     public var segment: AudioSourceRange?
     public var sourceStart: Double { segment?.start ?? 0 }
