@@ -4465,3 +4465,55 @@ private func storySourceProject() -> VideoEditProject {
     }
     #expect(EditTimelineEngine.adjusting(clips, at: 0, tool: .slide, delta: 0.1) == nil)
 }
+
+@Test func llmJoinsAreValidatedAndConstrained() throws {
+    let raw = #"{"joins":[{"cut":1,"video":"wipeLeft","videoMS":9000,"audio":"cross","audioMS":250}]}"#
+    let choices = try AITransitionPlanner.decode(raw, expecting: [1])
+    #expect(throws: (any Error).self) { try AITransitionPlanner.decode(raw, expecting: [1,2]) }
+    #expect(throws: (any Error).self) { try AITransitionPlanner.decode(raw.replacingOccurrences(of: "wipeLeft", with: "fake"), expecting: [1]) }
+    var clips = ["a","b"].map { VideoClipSegment(sourcePath:$0, sourceDuration:1) }
+    let result = AITransitionPlanner.apply(choices, to: clips, options: .init())
+    #expect(result.clips[1].transitionIn.duration == 0.45)
+    #expect(result.fallbackCount == 1)
+    #expect(result.clips[0].fadeOutDuration == 0.125)
+    #expect(AITransitionPlanner.apply(choices, to: result.clips, options: .init()).clips == result.clips)
+    clips[1].detachedAudioID = UUID()
+    #expect(AITransitionPlanner.apply(choices, to: clips, options: .init()).audioCount == 0)
+    var options = AITransitionPlanner.Options()
+    options.video = false
+    #expect(AITransitionPlanner.apply(choices, to: clips, options: options).clips == clips)
+}
+
+@Test func linkedSoundFollowsClipAndCanBeUnlinked() throws {
+    let a = VideoClipSegment(sourcePath:"a", sourceDuration:10, sourceStart:1, sourceEnd:9, playbackRate:2)
+    let b = VideoClipSegment(sourcePath:"b", sourceDuration:2)
+    let detached = EditTimelineEngine.detachAudio(in: VideoEditProject(clips:[a,b]), clipID:a.id)
+    let audio = detached.audioTracks[0]
+    let linked = try #require(EditTimelineEngine.settingLink(in:detached, videoID:a.id, audioID:audio.id, linked:true))
+    let split = EditTimelineEngine.splitClip(in:linked, at:1.5)
+    let result = try #require(EditTimelineEngine.syncingLinkedAudio(from:linked, to:split.project))
+    #expect(result.audioTracks.count == 2)
+    #expect(result.audioTracks[0].sourceEnd == 4 && result.audioTracks[1].sourceStart == 4)
+    #expect(result.audioTracks[1].linkedVideoID == split.rightClipID)
+    #expect(result.audioTracks[0].lane == result.audioTracks[1].lane)
+    let moved = EditTimelineEngine.moveClip(in:result, clipID:a.id, by:2)
+    let reordered = try #require(EditTimelineEngine.syncingLinkedAudio(from:result, to:moved))
+    #expect(reordered.audioTracks.first { $0.id == audio.id }?.timelineStart == 4.5)
+    let deleted = EditTimelineEngine.deleteClip(in:reordered, clipID:a.id)
+    let final = try #require(EditTimelineEngine.syncingLinkedAudio(from:reordered, to:deleted))
+    #expect(final.audioTracks.count == 1)
+    let independent = try #require(EditTimelineEngine.settingLink(in:linked, videoID:a.id, audioID:audio.id, linked:false))
+    #expect(independent.audioTracks == detached.audioTracks)
+    let json = try JSONEncoder().encode(result)
+    #expect(try JSONDecoder().decode(VideoEditProject.self, from:json).audioTracks == result.audioTracks)
+}
+
+@Test func masterEffectsAreOptionalAndRoundTrip() throws {
+    var options = try JSONDecoder().decode(VideoEditExportOptions.self, from: Data("{}".utf8))
+    #expect(options.masterFilters.isEmpty)
+    options.masterAudio = MasterAudioEffects(.podcast)
+    options.normalizeLoudness = true
+    #expect(options.masterFilters.last?.hasPrefix("loudnorm") == true)
+    let data = try JSONEncoder().encode(options)
+    #expect(try JSONDecoder().decode(VideoEditExportOptions.self, from:data) == options)
+}
