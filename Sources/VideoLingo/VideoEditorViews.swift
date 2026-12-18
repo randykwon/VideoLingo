@@ -1929,7 +1929,7 @@ private struct EditorInspectorPane: View {
 
                     Picker("프레임레이트", selection: Binding(
                         get: { editor.project.exportOptions.frameRate },
-                        set: { fps in editor.updateExportOptions { $0.frameRate = fps } }
+                        set: { fps in editor.mutateProject(rebuildComposition: false) { $0.exportOptions.frameRate = fps } }
                     )) {
                         ForEach(VideoEditFrameRatePreset.allCases) { fps in
                             Text(fps.title).tag(fps)
