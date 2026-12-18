@@ -3871,3 +3871,15 @@ private func finishingProject() -> VideoEditProject {
     let short = (0..<4).map { MediaBinAsset(sourcePath: "/\($0).mp4", duration: 0.5) }
     #expect(throws: (any Error).self) { try MultiViewMontage.fullLength(short, synchronized: true, style: .even, interval: 1) }
 }
+
+@Test func synchronizedMontageReservesFinalCamera() throws {
+    let assets = [2.58, 2.23, 1.71, 1.33, 2.56].enumerated().map {
+        MediaBinAsset(sourcePath: "/\($0.offset).mp4", duration: $0.element)
+    }
+    for style in MultiViewMontage.Style.allCases {
+        let clips = try MultiViewMontage.fullLength(assets, synchronized: true, style: style, interval: 6)
+        #expect(clips.last?.sourcePath == "/0.mp4")
+        #expect(clips.allSatisfy { $0.effectiveDuration >= 0.19999 })
+        #expect(abs(VideoEditProject(clips: clips).totalDuration - 2.58) < 0.000001)
+    }
+}

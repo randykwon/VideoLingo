@@ -1229,7 +1229,10 @@ extension MultiViewMontage {
                 return rank($0, time) < rank($1, time)
             }
             func deadline(excluding chosen: MediaBinAsset) -> Double {
-                let others = pending.filter { $0.id != chosen.id }.map(\.selectedDuration).sorted()
+                var others = pending.filter { $0.id != chosen.id }.map(\.selectedDuration).sorted()
+                // 가장 긴 카메라를 먼저 쓰더라도 마지막 화면으로 돌아갈 시간을 남깁니다.
+                if let last = others.last, last < longest { others.append(longest) }
+                if chosen.selectedDuration < longest && time + 2 * minimum > longest + 0.000001 { return time }
                 return others.enumerated().reduce(longest) { min($0, $1.element - Double($1.offset + 1) * minimum) }
             }
             guard let asset = available.first(where: { deadline(excluding: $0) >= time + minimum - 0.000001 }) else {
