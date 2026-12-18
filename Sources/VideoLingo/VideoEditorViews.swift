@@ -2403,7 +2403,51 @@ private struct EditorInspectorPane: View {
 
 // MARK: - 비주얼 멀티트랙 타임라인
 
+private struct AITransitionControls: View {
+    @Environment(AppModel.self) private var model
+    @Bindable var editor: VideoEditorModel
+    var compact = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Label("LLM 자동 전환", systemImage: "wand.and.stars").font(.headline)
+            Group {
+                HStack {
+                    Toggle("영상 FX", isOn: $editor.aiTransitionOptions.video)
+                    Toggle("음향 전환", isOn: $editor.aiTransitionOptions.audio)
+                }
+                Toggle("기존 전환 유지", isOn: $editor.aiTransitionOptions.preserve)
+                Toggle("AI 계획 적용 후 자동 실행", isOn: $editor.aiTransitionsAfterPlan)
+                Text("편집용 LLM에 컷 길이, 대본 발췌, 분석된 장면 정보와 브리프를 보내 V1 전환을 결정합니다. 분리 음성은 제외됩니다.")
+                    .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Button("전체 자동 적용") { editor.applyAITransitions(appModel: model) }
+                        .buttonStyle(.borderedProminent)
+                    Button("선택 구간") { editor.applyAITransitions(appModel: model, selectedOnly: true) }
+                        .disabled(EditTimelineEngine.selectedRange(in: editor.project.clips, ids: editor.selectedClipIDs) == nil)
+                }
+                .disabled(editor.project.clips.count < 2 || (!editor.aiTransitionOptions.video && !editor.aiTransitionOptions.audio) || editor.pendingAIPlan != nil)
+                if editor.pendingAIPlan != nil {
+                    Text("계획을 먼저 적용하거나 닫아 주세요.").foregroundStyle(.secondary)
+                }
+            }.disabled(editor.isRunningAIEdit)
+            if compact && editor.isRunningAIEdit {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text(editor.aiEditStatusMessage)
+                    Button("취소") { editor.cancelAIEdit() }
+                }
+            }
+            if compact, let error = editor.aiEditErrorMessage {
+                Text(error).foregroundStyle(.orange).textSelection(.enabled)
+            }
+            if !editor.aiTransitionReport.isEmpty { Text(editor.aiTransitionReport).foregroundStyle(.secondary) }
+        }.font(.caption).controlSize(.small)
+    }
+}
+
 private struct TimelineClipTools: View {
+    @State private var showAITransitions = false
     let editor: VideoEditorModel
     let onSelectCue: () -> Void
 
@@ -2433,6 +2477,12 @@ private struct TimelineClipTools: View {
             }
             .disabled(editor.project.clips.isEmpty)
             .help("영상 화면의 장면 전환을 자동 분석해 컷 지점 일괄 분할")
+
+            Button("AI 전환", systemImage: "wand.and.stars") { showAITransitions.toggle() }
+                .help("편집용 LLM으로 영상 FX와 음향 전환 자동 적용")
+                .popover(isPresented: $showAITransitions) {
+                    AITransitionControls(editor: editor, compact: true).padding().frame(width: 310)
+                }
 
             Menu("정밀 편집", systemImage: "slider.horizontal.3") {
                 if let id = editor.selectedClipID { PrecisionEditControls(editor: editor, id: id) }
@@ -3664,6 +3714,7 @@ private struct AIEditAssistantSidebarView: View {
                 }
                 .font(.caption).controlSize(.small)
                 promptComposerSection
+                AITransitionControls(editor: editor)
                 HStack {
                     Button("랜덤 자동 생성", systemImage: "dice") {
                         do {
@@ -4038,7 +4089,7 @@ private struct AIEditAssistantSidebarView: View {
             // 적용 / 폐기 버튼
             HStack(spacing: 8) {
                 Button {
-                    editor.applyPendingAIPlan()
+                    editor.applyPendingAIPlan(appModel: model)
                 } label: {
                     Label("타임라인에 적용 (\(plan.enabledOperationCount))", systemImage: "checkmark")
                         .frame(maxWidth: .infinity)
