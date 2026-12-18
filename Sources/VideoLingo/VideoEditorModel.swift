@@ -84,8 +84,10 @@ final class VideoEditorModel {
 
     var editFPS = 30.0
     var editFrames = 1
+    var precisionTool: EditTimelineEngine.PrecisionEdit = .rollOut
 
     func precisionEdit(_ tool: EditTimelineEngine.PrecisionEdit, id: UUID, forward: Bool) {
+        precisionTool = tool
         let delta = (forward ? 1.0 : -1.0) * Double(editFrames) / editFPS
         guard let i = project.clips.firstIndex(where: { $0.id == id }),
               let next = EditTimelineEngine.adjusting(project.clips, at: i, tool: tool, delta: delta) else {
@@ -93,10 +95,13 @@ final class VideoEditorModel {
             return
         }
         pause()
-        mutateProject(rebuildComposition: true) { $0.clips = next }
+        var updated = project
+        updated.clips = next
+        updated.updatedAt = .now
+        let p = EditTimelineEngine.clipPlacements(in: next)[i]
+        let target = tool == .rollOut ? p.timelineEnd : p.timelineStart
+        commitProject(updated, rebuildComposition: true, targetTime: target)
         selectClip(id, extending: false)
-        let p = clipPlacements[i]
-        seek(to: tool == .rollOut ? p.timelineEnd : p.timelineStart)
         statusMessage = "\(tool.rawValue) \(forward ? "+" : "−")\(editFrames)프레임 · \(editFPS) fps"
     }
 
@@ -183,6 +188,7 @@ final class VideoEditorModel {
         selectClip(merged.id, extending: false)
         statusMessage = "클립 \(range.count)개 병합 완료 · ⌘Z로 되돌리기"
     }
+
     var selectedTrackID: UUID?
     var selectedCueID: UUID?
     var rippleSubtitles = true
@@ -1252,6 +1258,7 @@ final class VideoEditorModel {
     }
 
     func clearSelection() {
+        selectedClipID = nil
         selectedCueID = nil
         selectedOverlayID = nil
         selectedAudioTrackID = nil
@@ -2616,8 +2623,9 @@ final class VideoEditorModel {
             return
         }
         let updated = EditTimelineEngine.deleteClip(in: project, clipID: id, rippleSubtitles: rippleSubtitles)
+        let wasSelected = selectedClipID == id
         commitProject(updated, rebuildComposition: true)
-        if selectedClipID == id {
+        if wasSelected {
             selectedClipID = updated.clips.first?.id
         }
         statusMessage = "선택한 클립을 삭제했습니다."

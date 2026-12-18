@@ -1297,8 +1297,8 @@ private struct EditorTransportBar: View {
                     editor.stepFrame(forward: false)
                 }
                 .labelStyle(.iconOnly)
-                .keyboardShortcut(.leftArrow, modifiers: .option)
-                .help("1프레임 뒤로 (⌥←)")
+                .keyboardShortcut(",", modifiers: [])
+                .help("1프레임 뒤로 (,)")
 
                 Button("5초 뒤로", systemImage: "gobackward.5") {
                     editor.seek(to: editor.currentTime - 5)
@@ -1321,8 +1321,8 @@ private struct EditorTransportBar: View {
                     editor.stepFrame(forward: true)
                 }
                 .labelStyle(.iconOnly)
-                .keyboardShortcut(.rightArrow, modifiers: .option)
-                .help("1프레임 앞으로 (⌥→)")
+                .keyboardShortcut(".", modifiers: [])
+                .help("1프레임 앞으로 (.)")
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
@@ -3174,6 +3174,7 @@ private struct PrecisionEditControls: View {
     let id: UUID
 
     var body: some View {
+        Text("⇧, / ⇧.  ·  \(editor.precisionTool.rawValue) ±\(editor.editFrames)프레임")
         Picker("기준 프레임률", selection: $editor.editFPS) {
             ForEach([24000.0/1001, 24, 25, 30000.0/1001, 30, 50, 60000.0/1001, 60], id: \.self) { fps in
                 Text("\(fps.formatted(.number.precision(.fractionLength(0...3)))) fps").tag(fps)

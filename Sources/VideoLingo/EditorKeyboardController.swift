@@ -160,6 +160,13 @@ struct EditorKeyboardMonitorModifier: ViewModifier {
 
         guard flags.isEmpty || flags == .shift else { return false }
 
+        if flags == .shift, keyCode == 43 || keyCode == 47 {
+            guard editor.focusedTrack == .mainVideo, editor.selectedClipIDs.count == 1,
+                  let id = editor.selectedClipID else { return false }
+            editor.precisionEdit(editor.precisionTool, id: id, forward: keyCode == 47)
+            return true
+        }
+
         switch chars {
         case "k":
             editor.togglePlayback()
@@ -171,10 +178,10 @@ struct EditorKeyboardMonitorModifier: ViewModifier {
             editor.seek(to: min(editor.duration, editor.currentTime + (flags.contains(.shift) ? 1.0 : 5.0)))
             return true
         case ",":
-            editor.seek(to: max(0, editor.currentTime - 0.04))
+            editor.stepFrame(forward: false)
             return true
         case ".":
-            editor.seek(to: min(editor.duration, editor.currentTime + 0.04))
+            editor.stepFrame(forward: true)
             return true
         case "[":
             editor.selectAdjacentItem(direction: -1)
@@ -185,10 +192,10 @@ struct EditorKeyboardMonitorModifier: ViewModifier {
         case "b", "s":
             editor.splitAtPlayhead()
             return true
-        case "i":
+        case "i", "q":
             editor.trimStartToPlayhead()
             return true
-        case "o":
+        case "o", "w":
             editor.trimEndToPlayhead()
             return true
         case "m":
@@ -239,7 +246,7 @@ struct EditorShortcutsCheatSheetView: View {
             ("Space / K", "재생 · 일시 정지"),
             ("← / →", "1초 이동 (⇧: 5초)"),
             ("J / L", "5초 뒤로 · 앞으로 (⇧: 1초)"),
-            (", / .", "프레임 단위 이동 (±0.04초)"),
+            (", / .", "기준 프레임률로 한 프레임 이동"),
             ("Home / End", "타임라인 맨 앞 · 맨 끝")
         ]),
         ("트랙 · 항목 선택", [
@@ -250,7 +257,8 @@ struct EditorShortcutsCheatSheetView: View {
         ]),
         ("편집 · 미세 조작", [
             ("B / S / ⌘B", "재생 위치에서 클립 분할"),
-            ("I / O", "선택 클립 앞(In) · 뒤(Out) 자르기"),
+            ("Q / W 또는 I / O", "재생 위치까지 앞 · 뒤 리플 트림"),
+            ("⇧, / ⇧.", "최근 정밀 편집 도구로 앞 · 뒤 조정"),
             ("⌥← / ⌥→", "선택 항목 0.1초 미세 이동 (⇧⌥: 0.5초)"),
             ("⇧ 클릭", "V1 범위 선택 · 드래그로 이동 · 우클릭으로 병합"),
             ("C", "현재 위치에 새 자막 추가"),
