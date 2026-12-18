@@ -231,6 +231,48 @@ public struct YouTubeDownloadItem: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
+/// 사이트별 지원 여부는 설치된 yt-dlp 추출기가 결정합니다.
+public enum StreamingMediaURL {
+    public static func normalize(_ raw: String) -> URL? {
+        let input = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !input.isEmpty, !input.contains(where: \.isNewline),
+              !input.contains("\\"), !input.hasPrefix("-") else { return nil }
+        if YouTubeURLValidator.isValidVideoID(input) { return YouTubeURLValidator.normalize(input) }
+        let candidate = input.contains("://") ? input : "https://" + input
+        guard let components = URLComponents(string: candidate),
+              let scheme = components.scheme?.lowercased(), ["https", "http"].contains(scheme),
+              components.user == nil, components.password == nil,
+              let host = components.host?.lowercased(), !host.isEmpty,
+              host.contains(".") || host == "localhost" || host.contains(":"),
+              !host.contains(where: \.isWhitespace), !host.hasPrefix("."), !host.contains(".."),
+              !host.contains("%"), !host.contains("/"),
+              (1...65535).contains(components.port ?? 443),
+              let url = components.url else { return nil }
+        return url
+    }
+
+    public static func site(_ raw: String) -> String? {
+        guard let url = normalize(raw), let host = url.host?.lowercased() else { return nil }
+        if YouTubeURLValidator.normalize(url.absoluteString) != nil { return "YouTube" }
+        return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+    }
+
+    public static func failureMessage(_ error: String) -> String {
+        let lower = error.lowercased()
+        if lower.contains("drm") { return "DRM으로 보호된 영상은 다운로드할 수 없습니다." }
+        if lower.contains("unsupported url") || lower.contains("no video formats") || lower.contains("no video could be found") {
+            return "이 주소에서 다운로드 가능한 영상을 찾지 못했습니다. 영상 개별 페이지나 직접 재생 주소를 확인해 주세요."
+        }
+        if lower.contains("login required") || lower.contains("sign in") || lower.contains("private video") {
+            return "로그인 또는 별도의 시청 권한이 필요한 영상입니다."
+        }
+        if lower.contains("403: forbidden") || lower.contains("410: gone") {
+            return "사이트에서 접근을 거부했거나 링크가 만료되었습니다. 원본 영상 페이지 주소로 다시 시도해 주세요."
+        }
+        return error
+    }
+}
+
 public enum YouTubeURLValidator {
     private static let allowedHosts: Set<String> = [
         "youtube.com",
@@ -296,6 +338,8 @@ public enum YouTubeURLValidator {
                 return pathParts[1]
             }
         }
+
+        if trimmed.contains("://") { return nil }
 
         // 파일명 끝의 `[11자리ID]` 패턴 탐색
         if let open = trimmed.lastIndex(of: "["),

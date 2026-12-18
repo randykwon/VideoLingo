@@ -86,7 +86,7 @@ struct VideoLingoApp: App {
         .defaultLaunchBehavior(LibraryWebServer.isDaemonProcess ? .suppressed : (LibraryWebServer.launchLibrary ? .presented : .suppressed))
         .defaultSize(width: 590, height: 580)
         .restorationBehavior(.disabled)
-        Window("YouTube MP4 다운로드", id: "youtube-download") {
+        Window("스트리밍 영상 다운로드", id: "youtube-download") {
             YouTubeDownloadView()
                 .tint(theme.accentColor)
                 .preferredColorScheme(theme.colorScheme)
@@ -208,7 +208,7 @@ private struct VideoLingoCommands: Commands {
                 .keyboardShortcut(shortcuts[.openVideo].keyEquivalent, modifiers: shortcuts[.openVideo].modifiers)
                 .disabled(model == nil)
             LibrarySharingButton()
-            Button("YouTube MP4 다운로드…", systemImage: "arrow.down.circle") {
+            Button("스트리밍 영상 다운로드…", systemImage: "arrow.down.circle") {
                 openWindow(id: "youtube-download")
             }
             .keyboardShortcut("y", modifiers: [.command, .shift])

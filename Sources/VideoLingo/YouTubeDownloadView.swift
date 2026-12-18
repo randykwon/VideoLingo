@@ -6,7 +6,7 @@ extension Notification.Name {
     static let vautolangOpenDownloadedVideo = Notification.Name("com.vvv.VideoLingo.openDownloadedVideo")
 }
 
-/// YouTube URI를 입력해 MP4로 다운로드하고, 다운로드 기록과 실제 파일을 기억·검색·관리할 수 있는 전용 툴 창입니다.
+/// 스트리밍 영상 주소를 입력해 MP4로 다운로드하고, 다운로드 기록과 실제 파일을 기억·검색·관리할 수 있는 전용 툴 창입니다.
 struct YouTubeDownloadView: View {
     @State private var manager = YouTubeDownloadManager.shared
     @FocusState private var isURLFocused: Bool
@@ -131,7 +131,7 @@ struct YouTubeDownloadView: View {
 
     private var headerSection: some View {
         HStack(spacing: 10) {
-            Label("YouTube MP4 다운로드", systemImage: "arrow.down.circle.fill")
+            Label("스트리밍 영상 다운로드", systemImage: "arrow.down.circle.fill")
                 .font(.title3.weight(.semibold))
             Spacer()
             if manager.isYtdlpAvailable {
@@ -160,7 +160,7 @@ struct YouTubeDownloadView: View {
         @Bindable var manager = manager
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                TextField("YouTube URL 또는 영상 ID 입력 (예: https://youtu.be/...)", text: $manager.urlInput)
+                TextField("영상 페이지 URL · MP4 · m3u8 · YouTube ID", text: $manager.urlInput)
                     .textFieldStyle(.roundedBorder)
                     .focused($isURLFocused)
                     .onSubmit {
@@ -172,17 +172,20 @@ struct YouTubeDownloadView: View {
                 }
                 .labelStyle(.iconOnly)
                 .buttonStyle(.bordered)
-                .help("클립보드에서 YouTube URL 붙여넣기")
+                .help("클립보드에서 영상 URL 붙여넣기")
 
                 Button {
                     manager.startDownloadFromInput()
                 } label: {
-                    Label("MP4 다운로드", systemImage: "arrow.down.to.line")
+                    Label(manager.selectedQuality == .audioOnly ? "M4A 다운로드" : "MP4 다운로드", systemImage: "arrow.down.to.line")
                 }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
                 .disabled(manager.urlInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !manager.isYtdlpAvailable)
             }
+
+            Text("YouTube · Vimeo · 네이버TV · TikTok 등 yt-dlp 지원 사이트의 영상 한 편을 저장합니다. 로그인 또는 DRM이 필요한 영상은 제한될 수 있습니다.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
 
             HStack(spacing: 12) {
                 Picker("화질", selection: $manager.selectedQuality) {
@@ -350,7 +353,7 @@ struct YouTubeDownloadView: View {
                 ContentUnavailableView(
                     "다운로드된 파일이 없습니다",
                     systemImage: "play.rectangle.on.rectangle",
-                    description: Text("상단에 YouTube 주소를 붙여넣고 다운로드하면 파일과 기록이 자동으로 기억됩니다.")
+                    description: Text("상단에 영상 주소를 붙여넣고 다운로드하면 파일과 기록이 자동으로 기억됩니다.")
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if visibleItems.isEmpty {
@@ -449,6 +452,10 @@ struct YouTubeDownloadView: View {
                     }
 
                     HStack(spacing: 6) {
+                        if let site = StreamingMediaURL.site(item.sourceURL) {
+                            Text(site).font(.caption2).foregroundStyle(.secondary)
+                                .lineLimit(1).truncationMode(.middle).frame(maxWidth: 128, alignment: .leading)
+                        }
                         Text(item.quality.shortTitle)
                             .font(.caption2.weight(.semibold))
                             .padding(.horizontal, 5)
@@ -565,8 +572,8 @@ struct YouTubeDownloadView: View {
                     }
                     .controlSize(.small)
                     .buttonStyle(.bordered)
-                    .disabled(YouTubeURLValidator.normalize(item.sourceURL) == nil)
-                    .help("원본 YouTube 주소로 다시 다운로드")
+                    .disabled(StreamingMediaURL.normalize(item.sourceURL) == nil)
+                    .help("원본 영상 주소로 다시 다운로드")
                 }
 
                 Menu {
@@ -622,7 +629,7 @@ struct YouTubeDownloadView: View {
 
         Divider()
 
-        Button("YouTube URL 복사", systemImage: "link") {
+        Button("영상 URL 복사", systemImage: "link") {
             manager.copySourceURL(id: item.id)
         }
 
@@ -632,7 +639,7 @@ struct YouTubeDownloadView: View {
             }
         }
 
-        if !item.status.isActive, YouTubeURLValidator.normalize(item.sourceURL) != nil {
+        if !item.status.isActive, StreamingMediaURL.normalize(item.sourceURL) != nil {
             Button("다시 다운로드", systemImage: "arrow.clockwise") {
                 manager.retry(id: item.id)
             }

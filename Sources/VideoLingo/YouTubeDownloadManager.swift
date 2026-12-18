@@ -3,7 +3,7 @@ import Foundation
 import Observation
 import VideoLingoCore
 
-/// `yt-dlp` + `ffmpeg`을 사용해 YouTube URI를 MP4(또는 M4A)로 백그라운드 다운로드하는 매니저입니다.
+/// `yt-dlp` + `ffmpeg`을 사용해 스트리밍 영상 주소를 MP4(또는 M4A)로 백그라운드 다운로드하는 매니저입니다.
 @MainActor
 @Observable
 final class YouTubeDownloadManager {
@@ -88,15 +88,17 @@ final class YouTubeDownloadManager {
         }
     }
 
-    private init() {
-        self.historyFileURL = YouTubeDownloadHistoryStore.defaultHistoryFileURL()
+    init(historyFileURL: URL? = YouTubeDownloadHistoryStore.defaultHistoryFileURL(), directory: URL? = nil) {
+        self.historyFileURL = historyFileURL
 
         let savedQuality = UserDefaults.standard.string(forKey: Self.qualityKey)
             .flatMap(YouTubeDownloadQuality.init(rawValue:)) ?? .p1080
         self.selectedQuality = savedQuality
         self.downloadSubtitles = UserDefaults.standard.bool(forKey: Self.subtitlesKey)
 
-        if let savedDir = UserDefaults.standard.string(forKey: Self.outputDirKey),
+        if let directory {
+            self.outputDirectory = directory
+        } else if let savedDir = UserDefaults.standard.string(forKey: Self.outputDirKey),
            !savedDir.isEmpty {
             self.outputDirectory = URL(fileURLWithPath: savedDir, isDirectory: true)
         } else {
@@ -119,7 +121,7 @@ final class YouTubeDownloadManager {
 
     func chooseOutputDirectory() {
         let panel = NSOpenPanel()
-        panel.title = "YouTube MP4 저장 폴더 선택"
+        panel.title = "스트리밍 영상 저장 폴더 선택"
         panel.prompt = "이 폴더에 저장"
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
@@ -212,8 +214,8 @@ final class YouTubeDownloadManager {
             inputError = "yt-dlp가 설치되어 있지 않습니다. 터미널에서 `brew install yt-dlp ffmpeg`을 실행해 주세요."
             return
         }
-        guard let normalized = YouTubeURLValidator.normalize(urlInput) else {
-            inputError = "유효한 YouTube 주소(youtube.com / youtu.be) 또는 11자리 영상 ID를 입력해 주세요."
+        guard let normalized = StreamingMediaURL.normalize(urlInput) else {
+            inputError = "영상 페이지의 HTTP·HTTPS 주소 또는 11자리 YouTube 영상 ID를 입력해 주세요."
             return
         }
 
@@ -240,10 +242,11 @@ final class YouTubeDownloadManager {
             items[idx].errorMessage = "yt-dlp를 찾을 수 없습니다."
             return
         }
-        guard YouTubeURLValidator.normalize(items[idx].sourceURL) != nil else {
-            items[idx].errorMessage = "원본 YouTube URL 정보가 없어 다시 다운로드할 수 없습니다."
+        guard let normalized = StreamingMediaURL.normalize(items[idx].sourceURL) else {
+            items[idx].errorMessage = "원본 영상 URL 정보가 없어 다시 다운로드할 수 없습니다."
             return
         }
+        items[idx].sourceURL = normalized.absoluteString
         items[idx].status = .fetchingInfo
         items[idx].progress = 0
         items[idx].speedText = ""
@@ -414,7 +417,7 @@ final class YouTubeDownloadManager {
         guard let item = items.first(where: { $0.id == id }) else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(item.sourceURL, forType: .string)
-        statusBannerMessage = "YouTube URL을 클립보드에 복사했습니다."
+        statusBannerMessage = "영상 URL을 클립보드에 복사했습니다."
     }
 
     func copyFilePath(id: UUID) {
@@ -456,11 +459,13 @@ final class YouTubeDownloadManager {
                 return
             }
 
-            let outputTemplate = URL(fileURLWithPath: item.outputDirectory, isDirectory: true)
-                .appending(path: "%(title).120B [%(id)s].%(ext)s").path
+            let isYouTube = YouTubeURLValidator.normalize(item.sourceURL) != nil
+            let filename = isYouTube ? "%(title).120B [%(id)s].%(ext)s"
+                : "%(title).110B [%(webpage_url_domain).45B-%(id).50B].%(ext)s"
+            let outputTemplate = item.outputDirectory.replacingOccurrences(of: "%", with: "%%") + "/" + filename
 
             var args: [String] = [
-                "--no-playlist",
+                "--no-playlist", "--playlist-items", "1", "--no-simulate", "--progress",
                 "--newline",
                 "--no-color",
                 "--retries", "3",
@@ -490,7 +495,7 @@ final class YouTubeDownloadManager {
                 args.append(contentsOf: ["--ffmpeg-location", ffmpegDir])
             }
 
-            args.append(item.sourceURL)
+            args.append(contentsOf: ["--", item.sourceURL])
 
             let process = Process()
             process.executableURL = ytdlp
@@ -573,6 +578,14 @@ final class YouTubeDownloadManager {
             }
 
             if result.exitCode == 0 {
+                guard let path = result.capturedFile, FileManager.default.fileExists(atPath: path) else {
+                    self.updateItem(itemID) {
+                        $0.status = .failed
+                        $0.errorMessage = "저장된 파일이 없습니다. 개별 영상 주소를 확인해 주세요."
+                    }
+                    self.persistHistory()
+                    return
+                }
                 let capturedPath = result.capturedFile
                 let fm = FileManager.default
                 let fileExists = capturedPath.map { fm.fileExists(atPath: $0) } ?? false
@@ -596,7 +609,7 @@ final class YouTubeDownloadManager {
                     }
                     $0.completedAt = .now
                     if skipSubtitlesFallback {
-                        $0.errorMessage = "YouTube 자막 요청 제한(429)으로 자막은 건너뛰고 MP4 영상만 저장했습니다."
+                        $0.errorMessage = "자막을 가져오지 못해 미디어 파일만 저장했습니다."
                     } else {
                         $0.errorMessage = nil
                     }
@@ -605,13 +618,13 @@ final class YouTubeDownloadManager {
                 self.persistHistory()
             } else if wantsSubtitles,
                       let err = result.lastErrorLine?.lowercased(),
-                      err.contains("subtitle") || err.contains("429") {
+                      err.contains("subtitle") || err.contains("caption") || err.contains("429") {
                 // YouTube가 자막 요청에 429(Too Many Requests)를 반환한 경우 자막을 제외하고 MP4 영상만 즉시 자동 재시도합니다.
                 if let current = self.items.first(where: { $0.id == itemID }) {
                     self.updateItem(itemID) {
                         $0.status = .fetchingInfo
                         $0.progress = 0
-                        $0.errorMessage = "YouTube 자막 요청 제한(429) 감지 · 영상(MP4)만 자동으로 다시 받습니다…"
+                        $0.errorMessage = "자막 요청 실패 · 자막 없이 다시 받습니다…"
                     }
                     self.launchDownload(for: current, skipSubtitlesFallback: true)
                 }
@@ -620,7 +633,7 @@ final class YouTubeDownloadManager {
                     $0.status = .failed
                     $0.speedText = ""
                     $0.etaText = ""
-                    $0.errorMessage = result.lastErrorLine ?? "다운로드에 실패했습니다 (종료 코드 \(result.exitCode))."
+                    $0.errorMessage = result.lastErrorLine.map(StreamingMediaURL.failureMessage) ?? "다운로드에 실패했습니다 (종료 코드 \(result.exitCode))."
                 }
                 self.persistHistory()
             }
