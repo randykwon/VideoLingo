@@ -10,7 +10,7 @@ actor SceneCutDetectionService {
     static let shared = SceneCutDetectionService()
 
     struct DetectionResult: Sendable {
-        let cuts: [DetectedSceneCut]
+        let cuts: [AutoDetectedSceneCut]
         let thumbnailJPEGByCutID: [UUID: Data]
         let engineLabel: String
     }
@@ -28,7 +28,7 @@ actor SceneCutDetectionService {
         let ffmpegURL = FFmpegToolLocator.executable(named: "ffmpeg")
         let engineLabel = ffmpegURL != nil ? "FFmpeg 고속 화면 분석" : "AVFoundation 프레임 히스토그램"
 
-        var allCuts: [DetectedSceneCut] = []
+        var allCuts: [AutoDetectedSceneCut] = []
 
         for (idx, placement) in placements.enumerated() {
             try Task.checkCancellation()
@@ -38,7 +38,7 @@ actor SceneCutDetectionService {
             let clip = placement.clip
             guard clip.trimmedSourceDuration >= max(1.0, minCutGap + 0.5) else { continue }
 
-            let clipCuts: [DetectedSceneCut]
+            let clipCuts: [AutoDetectedSceneCut]
             if let ffmpegURL {
                 let raw = try await runFFmpegSceneFilter(
                     ffmpegURL: ffmpegURL,
@@ -147,7 +147,7 @@ actor SceneCutDetectionService {
         placement: TimelineClipPlacement,
         threshold: Double,
         minCutGap: TimeInterval
-    ) async -> [DetectedSceneCut] {
+    ) async -> [AutoDetectedSceneCut] {
         let clip = placement.clip
         let asset = AVURLAsset(url: clip.sourceURL)
         let gen = AVAssetImageGenerator(asset: asset)

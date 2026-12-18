@@ -36,7 +36,7 @@ public enum SceneCutDetectionSensitivity: String, Codable, Sendable, CaseIterabl
     }
 }
 
-public struct DetectedSceneCut: Codable, Sendable, Equatable, Identifiable {
+public struct AutoDetectedSceneCut: Codable, Sendable, Equatable, Identifiable {
     public let id: UUID
     public let sourcePath: String
     public let sourceTime: TimeInterval
@@ -76,7 +76,7 @@ public enum SceneCutDetectionEngine {
         clipTimelineStart: TimeInterval,
         playbackRate: Double = 1.0,
         minCutGap: TimeInterval = 0.8
-    ) -> [DetectedSceneCut] {
+    ) -> [AutoDetectedSceneCut] {
         let rate = max(0.25, playbackRate)
         let lines = output.components(separatedBy: .newlines)
 
@@ -108,7 +108,7 @@ public enum SceneCutDetectionEngine {
         }
 
         let sorted = rawPairs.sorted { $0.pts < $1.pts }
-        var cuts: [DetectedSceneCut] = []
+        var cuts: [AutoDetectedSceneCut] = []
         var lastAcceptedTimeline: TimeInterval = -999
 
         for item in sorted {
@@ -128,7 +128,7 @@ public enum SceneCutDetectionEngine {
                 reason = "화면 변화 감지"
             }
 
-            cuts.append(DetectedSceneCut(
+            cuts.append(AutoDetectedSceneCut(
                 sourcePath: sourcePath,
                 sourceTime: srcTime,
                 timelineTime: tlTime,
@@ -150,10 +150,10 @@ public enum SceneCutDetectionEngine {
         playbackRate: Double = 1.0,
         threshold: Double = 0.32,
         minCutGap: TimeInterval = 0.8
-    ) -> [DetectedSceneCut] {
+    ) -> [AutoDetectedSceneCut] {
         guard timestamps.count == histograms.count, timestamps.count >= 2 else { return [] }
         let rate = max(0.25, playbackRate)
-        var cuts: [DetectedSceneCut] = []
+        var cuts: [AutoDetectedSceneCut] = []
         var lastTL: TimeInterval = -999
 
         for i in 1..<histograms.count {
@@ -174,7 +174,7 @@ public enum SceneCutDetectionEngine {
             lastTL = tlTime
 
             let reason = diff >= 0.55 ? "완전 장면 전환" : "화면 변화 감지"
-            cuts.append(DetectedSceneCut(
+            cuts.append(AutoDetectedSceneCut(
                 sourcePath: sourcePath,
                 sourceTime: srcTime,
                 timelineTime: tlTime,
@@ -188,7 +188,7 @@ public enum SceneCutDetectionEngine {
 
     /// 선택된 자동 컷 시각들로 V1 타임라인 클립을 일괄 분할합니다 (옵션으로 새 경계에 전환 효과 자동 적용).
     public static func applyCuts(
-        _ cuts: [DetectedSceneCut],
+        _ cuts: [AutoDetectedSceneCut],
         to project: VideoEditProject,
         autoTransition: VideoTransitionType = .none,
         transitionDuration: TimeInterval = 0.5

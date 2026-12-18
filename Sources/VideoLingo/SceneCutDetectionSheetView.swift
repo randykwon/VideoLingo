@@ -192,7 +192,7 @@ struct SceneCutDetectionSheetView: View {
     }
 
     @ViewBuilder
-    private func cutRow(index: Int, cut: DetectedSceneCut) -> some View {
+    private func cutRow(index: Int, cut: AutoDetectedSceneCut) -> some View {
         HStack(spacing: 10) {
             Button {
                 editor.toggleDetectedSceneCut(id: cut.id)

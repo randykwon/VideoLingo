@@ -3103,6 +3103,55 @@ import Testing
     #expect(decoded.stories.first?.isPinned == true)
 }
 
+@Test func sceneCutDetectionEngineParsesMetadataDetectsHistogramsAndSplitsTimeline() {
+    let sampleFFmpegOut = """
+    frame:10 pts:3000 pts_time:3.200
+    lavfi.scene_score=0.45
+    frame:12 pts:3300 pts_time:3.500
+    lavfi.scene_score=0.50
+    frame:40 pts:12000 pts_time:12.400
+    lavfi.scene_score=0.72
+    """
+    let cuts = SceneCutDetectionEngine.parseFFmpegSceneMetadata(
+        output: sampleFFmpegOut,
+        sourcePath: "/movie.mp4",
+        clipSourceStart: 0,
+        clipSourceEnd: 20,
+        clipTimelineStart: 0,
+        playbackRate: 1.0,
+        minCutGap: 1.0
+    )
+    // 3.500은 3.200과 0.3초 차이(< minCutGap 1.0s)라 필터링되어 2개만 남아야 함
+    #expect(cuts.count == 2)
+    #expect(abs(cuts[0].timelineTime - 3.2) < 0.01)
+    #expect(abs(cuts[1].timelineTime - 12.4) < 0.01)
+
+    // 히스토그램 폴백 검증
+    let histCuts = SceneCutDetectionEngine.detectCutsFromHistograms(
+        timestamps: [1.0, 2.0, 3.0],
+        histograms: [[1, 0, 0, 0], [1, 0, 0, 0], [0, 0, 0, 1]],
+        sourcePath: "/movie.mp4",
+        clipSourceStart: 0,
+        clipTimelineStart: 0,
+        threshold: 0.4,
+        minCutGap: 0.5
+    )
+    #expect(histCuts.count == 1)
+    #expect(abs(histCuts[0].timelineTime - 3.0) < 0.01)
+
+    // 일괄 분할 + 전환 효과 자동 적용 검증
+    let proj = VideoEditProject(
+        title: "Test",
+        clips: [VideoClipSegment(sourcePath: "/movie.mp4", sourceDuration: 20)]
+    )
+    let applied = SceneCutDetectionEngine.applyCuts(cuts, to: proj, autoTransition: .crossDissolve, transitionDuration: 0.5)
+    #expect(applied.splitCount == 2)
+    #expect(applied.project.clips.count == 3)
+    #expect(applied.project.clips[1].transitionIn.type == .crossDissolve)
+    #expect(applied.project.clips[2].transitionIn.type == .crossDissolve)
+}
+
+
 
 
 

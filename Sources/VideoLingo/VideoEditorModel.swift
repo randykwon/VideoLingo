@@ -106,7 +106,7 @@ final class VideoEditorModel {
     var sceneCutProgress: Double = 0
     var sceneCutStatus = ""
     var sceneCutError: String?
-    var detectedSceneCuts: [DetectedSceneCut] = []
+    var detectedSceneCuts: [AutoDetectedSceneCut] = []
     var sceneCutThumbnails: [UUID: NSImage] = [:]
     var sceneCutSensitivity: SceneCutDetectionSensitivity = .balanced
     var sceneCutMinGapSeconds: Double = 1.2
