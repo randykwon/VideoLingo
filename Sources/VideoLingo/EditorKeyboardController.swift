@@ -98,14 +98,19 @@ struct EditorKeyboardMonitorModifier: ViewModifier {
             editor.setReviewPoint(start: keyCode == 34)
             return true
         }
-        if flags.isEmpty && editor.focusedTrack == .mainVideo {
+        if flags.isEmpty && (editor.focusedTrack == .mainVideo || editor.markedInterval != nil) {
             switch keyCode {
-            case 3: editor.markSource(.favorite)
-            case 7: editor.markSource(.rejected)
-            case 32: editor.markSource(nil)
+            case 3:
+                editor.markSource(.favorite)
+                return true
+            case 7:
+                editor.markSource(.rejected)
+                return true
+            case 32:
+                editor.markSource(nil)
+                return true
             default: break
             }
-            if [3, 7, 32].contains(keyCode) { return true }
         }
 
         // ⌥← / ⌥→ : 선택한 항목(자막 · 오버레이 · 오디오 · 클립) 미세 이동

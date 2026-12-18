@@ -2630,10 +2630,13 @@ private struct SourceReviewPanel: View {
     @State private var tags = ""
     @State private var search = ""
     @State private var rating: SourceMark.Rating?
+    @State private var keyword: String?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
+        let collections = Set(editor.project.sourceMarks.flatMap(\.tags)).sorted()
         let marks = editor.project.sourceMarks.filter { mark in
+            (keyword.map { mark.tags.contains($0) } ?? true) &&
             (rating == nil || mark.rating == rating) && (search.isEmpty ||
                 URL(fileURLWithPath: mark.path).lastPathComponent.localizedCaseInsensitiveContains(search) ||
                 mark.tags.contains(where: { $0.localizedCaseInsensitiveContains(search) }))
@@ -2666,7 +2669,19 @@ private struct SourceReviewPanel: View {
                 Text("전체").tag(nil as SourceMark.Rating?)
                 ForEach(SourceMark.Rating.allCases, id: \.self) { Text($0.rawValue).tag(Optional($0)) }
             }.pickerStyle(.segmented).labelsHidden()
-            TextField("파일명 또는 키워드로 검색", text: $search).textFieldStyle(.roundedBorder)
+            HStack {
+                TextField("파일명 또는 키워드로 검색", text: $search).textFieldStyle(.roundedBorder)
+                if !collections.isEmpty {
+                    Picker("키워드 모음", selection: $keyword) {
+                        Text("모든 키워드").tag(nil as String?)
+                        ForEach(collections, id: \.self) { tag in Text("#" + tag).tag(Optional(tag)) }
+                    }.labelsHidden().frame(width: 125)
+                }
+                Text("\(marks.count)개").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            .onChange(of: collections) { _, tags in
+                if let keyword, !tags.contains(keyword) { self.keyword = nil }
+            }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 8) {
                     if marks.isEmpty { Text("일치하는 구간이 없습니다.").foregroundStyle(.secondary) }
