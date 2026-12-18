@@ -4186,3 +4186,4 @@ private func storySourceProject() -> VideoEditProject {
     asset.visualDescription = "공장 생산 라인 · 로봇 팔 · 부품"
     #expect(BRollPlanner.score(text: "공장에서 로봇이 일합니다", asset: asset) >= 2)
 }
+

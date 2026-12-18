@@ -82,6 +82,7 @@ extension VideoEditorModel {
                 let chunks = FootageIndexer.chunks(index.cards.filter { $0.quality != "black" }, maxChars: budget)
                 var picks: [StagedStoryEditor.Pick] = []
                 var failedChunks = 0
+                var lastChunkError: String?
                 for (i, chunk) in chunks.enumerated() {
                     try Task.checkCancellation()
                     self.aiEditStatusMessage = "1/3 고르기 · 묶음 \(i + 1)/\(chunks.count) · \(llm.displayLabel)"
@@ -96,10 +97,12 @@ extension VideoEditorModel {
                         throw CancellationError()
                     } catch {
                         failedChunks += 1
+                        lastChunkError = error.localizedDescription
                     }
                 }
                 guard !picks.isEmpty else {
-                    throw VideoLingoError.modelUnavailable("LLM이 쓸 만한 샷을 고르지 못했습니다. 브리프를 바꾸거나 다른 모델을 써 보세요.")
+                    throw VideoLingoError.modelUnavailable(lastChunkError.map { "샷 고르기 요청 실패 · " + $0 }
+                        ?? "LLM이 쓸 만한 샷을 고르지 못했습니다. 브리프를 바꾸거나 다른 모델을 써 보세요.")
                 }
 
                 // 2단계: 구성 — 후보가 많으면 점수 높은 것부터 한도 안에서 넘깁니다.
