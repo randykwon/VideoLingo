@@ -280,6 +280,8 @@ public struct MulticamAngle: Codable, Sendable, Equatable, Identifiable, Hashabl
     public var isAudioMaster: Bool
     /// 화면 크기(넓은 샷·미디엄·클로즈업). 분석 전에는 nil입니다.
     public var framing: MulticamFraming?
+    /// 1초 간격 얼굴 주변 움직임(리액션 감지용). 분석 전에는 nil입니다.
+    public var motionEnvelope: [Float]?
 
     public init(
         id: UUID = UUID(),

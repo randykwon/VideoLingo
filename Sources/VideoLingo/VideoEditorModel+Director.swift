@@ -22,6 +22,7 @@ extension VideoEditorModel {
         let language = preferredSubtitleLanguage.isEmpty ? "ko" : preferredSubtitleLanguage
         let translationModel = preferredTranslationModel
         let sessionID = session.id
+        let detectsReactions = directorDetectsReactions
 
         directorTask = Task { [weak self] in
             var angles = session.angles
@@ -37,7 +38,21 @@ extension VideoEditorModel {
                         angles[i].framing = framings[i]
                     }
                 }
+                if detectsReactions, angles.contains(where: { $0.motionEnvelope == nil }) {
+                    self?.multicamStatusMessage = "편집 감독: 듣는 사람 반응(얼굴 움직임) 분석 중…"
+                    let motion = await MulticamReactionAnalyzer.analyze(angles) { progress in
+                        Task { @MainActor [weak self] in
+                            self?.multicamStatusMessage = "편집 감독: 반응 분석 \(Int(progress * 100))%"
+                        }
+                    }
+                    for i in angles.indices where motion.indices.contains(i) { angles[i].motionEnvelope = motion[i] }
+                }
                 try Task.checkCancellation()
+
+                var planAngles = angles
+                if !detectsReactions {
+                    for i in planAngles.indices { planAngles[i].motionEnvelope = nil }
+                }
 
                 let snapshot = angles
                 var lines = await Task.detached(priority: .utility) {
@@ -72,7 +87,7 @@ extension VideoEditorModel {
                 }
                 try Task.checkCancellation()
 
-                let shots = EditGrammarDirector.plan(angles: angles, lines: lines, style: style, duration: duration)
+                let shots = EditGrammarDirector.plan(angles: planAngles, lines: lines, style: style, duration: duration)
                 guard let self, self.project.multicamSession?.id == sessionID else { return }
                 let cuts = EditGrammarDirector.cuts(from: shots)
                 self.mutateProject(rebuildComposition: false) { proj in

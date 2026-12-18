@@ -634,3 +634,77 @@ enum MulticamFramingAnalyzer {
         return result
     }
 }
+
+// MARK: - 리액션 분할용 얼굴 움직임 분석
+
+enum MulticamReactionAnalyzer {
+    /// 앵글마다 1초 간격으로 얼굴 주변(얼굴이 없으면 화면 전체)의 프레임 차이를 잽니다.
+    /// 웃음·끄덕임처럼 듣는 사람이 크게 움직이는 순간을 찾는 데 씁니다. 30분이 넘으면 간격을 넓히고 1초 단위로 채웁니다.
+    nonisolated static func analyze(
+        _ angles: [MulticamAngle],
+        onProgress: (@Sendable (Double) -> Void)? = nil
+    ) async -> [[Float]] {
+        var result: [[Float]] = []
+        for (index, angle) in angles.enumerated() {
+            let seconds = max(1, Int(angle.duration.rounded(.down)))
+            let stride = max(1, Int((Double(seconds) / 1800).rounded(.up)))
+            let times = Swift.stride(from: 0, to: seconds, by: stride).map {
+                CMTime(seconds: Double($0) + 0.5, preferredTimescale: 600)
+            }
+            let generator = AVAssetImageGenerator(asset: AVURLAsset(url: angle.sourceURL))
+            generator.appliesPreferredTrackTransform = true
+            generator.maximumSize = CGSize(width: 320, height: 180)
+            generator.requestedTimeToleranceBefore = CMTime(seconds: 0.2, preferredTimescale: 600)
+            generator.requestedTimeToleranceAfter = CMTime(seconds: 0.2, preferredTimescale: 600)
+
+            var samples = Array(repeating: Float(0), count: times.count)
+            var previous: [UInt8]?
+            var done = 0
+            for await item in generator.images(for: times) {
+                if Task.isCancelled { break }
+                done += 1
+                let slot = Int((item.requestedTime.seconds - 0.5) / Double(stride))
+                guard let image = try? item.image, samples.indices.contains(slot) else { previous = nil; continue }
+                let crop = faceCrop(image)
+                let pixels = grayscale(image, crop: crop.rect, side: 32)
+                if let previous, previous.count == pixels.count {
+                    let diff = zip(previous, pixels).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }
+                    samples[slot] = Float(diff) / Float(pixels.count * 255) * (crop.isFace ? 1 : 0.5)
+                }
+                previous = pixels
+                if done % 30 == 0 {
+                    onProgress?((Double(index) + Double(done) / Double(times.count)) / Double(angles.count))
+                }
+            }
+            result.append((0..<seconds).map { samples[min(samples.count - 1, $0 / stride)] })
+        }
+        return result
+    }
+
+    /// 가장 큰 얼굴을 1.6배 넓힌 영역(정규화 좌표, 위가 0)입니다. 얼굴이 없으면 전체 화면입니다.
+    private nonisolated static func faceCrop(_ image: CGImage) -> (rect: CGRect, isFace: Bool) {
+        let request = VNDetectFaceRectanglesRequest()
+        try? VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+        guard let face = request.results?.max(by: { $0.boundingBox.width * $0.boundingBox.height < $1.boundingBox.width * $1.boundingBox.height }) else {
+            return (CGRect(x: 0, y: 0, width: 1, height: 1), false)
+        }
+        let box = face.boundingBox
+        let grown = CGRect(x: box.midX - box.width * 0.8, y: 1 - box.midY - box.height * 0.8, width: box.width * 1.6, height: box.height * 1.6)
+        return (grown.intersection(CGRect(x: 0, y: 0, width: 1, height: 1)), true)
+    }
+
+    private nonisolated static func grayscale(_ image: CGImage, crop: CGRect, side: Int) -> [UInt8] {
+        let w = CGFloat(image.width), h = CGFloat(image.height)
+        let rect = CGRect(x: crop.minX * w, y: crop.minY * h, width: max(2, crop.width * w), height: max(2, crop.height * h)).integral
+        guard let cropped = image.cropping(to: rect) else { return [] }
+        var pixels = [UInt8](repeating: 0, count: side * side)
+        let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(data: buffer.baseAddress, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side,
+                                          space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
+            context.interpolationQuality = .low
+            context.draw(cropped, in: CGRect(x: 0, y: 0, width: side, height: side))
+            return true
+        }
+        return drawn ? pixels : []
+    }
+}

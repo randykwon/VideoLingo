@@ -230,6 +230,8 @@ public enum EditGrammarDirector {
         var isExchange = false
         var isContinuation = false
         var text = ""
+        /// 듣는 앵글별 반응 세기 0...1 (얼굴 움직임).
+        var reactions: [Int: Double] = [:]
 
         var duration: TimeInterval { end - start }
     }
@@ -339,20 +341,53 @@ public enum EditGrammarDirector {
             merged[i].speakerAngles = Set(angles.indices.filter { $0 == k || (top > 0 && mean($0) >= top * 0.8) })
         }
 
-        // 긴 구간은 반응 컷을 넣을 수 있게 나눕니다.
+        // 긴 구간은 반응 컷을 넣을 수 있게 나눕니다. 나누는 지점은 목표 근처에서 가장 조용한 순간(숨 쉬는 곳)입니다.
         let chunkLength = max(minShot, min(style.maxShotSeconds * 0.7, style.maxShotSeconds - minShot))
+        func quietest(near t: TimeInterval, after lower: TimeInterval, before upper: TimeInterval) -> TimeInterval {
+            let lo = max(step(lower + minShot), step(t - 1.5)), hi = min(step(upper - minShot), step(t + 1.5))
+            guard lo <= hi else { return t }
+            let level = { (s: Int) in angles.indices.reduce(0.0) { $0 + (s < steps ? track.energy[$1][s] : 0) } }
+            let best = (lo...hi).min { level($0) == level($1) ? abs(Double($0) / hz - t) < abs(Double($1) / hz - t) : level($0) < level($1) } ?? lo
+            return Double(best) / hz
+        }
         var result: [Segment] = []
         for seg in merged {
             let count = max(1, Int((seg.duration / chunkLength).rounded(.down)))
             guard count > 1 else { result.append(seg); continue }
-            let size = seg.duration / Double(count)
-            for k in 0..<count {
+            var bounds = [seg.start]
+            for k in 1..<count {
+                let target = seg.start + seg.duration * Double(k) / Double(count)
+                bounds.append(quietest(near: target, after: bounds[k - 1], before: seg.end))
+            }
+            bounds.append(seg.end)
+            for k in 0..<count where bounds[k + 1] - bounds[k] > 0.05 {
                 var piece = seg
-                piece.start = seg.start + Double(k) * size
-                piece.end = k == count - 1 ? seg.end : seg.start + Double(k + 1) * size
+                piece.start = bounds[k]
+                piece.end = bounds[k + 1]
                 piece.isContinuation = k > 0
                 if k > 0 { piece.emphasis *= 0.5 }
                 result.append(piece)
+            }
+        }
+
+        // 듣는 사람의 얼굴 움직임이 평소보다 크면 반응으로 봅니다.
+        let motion: [[Double]?] = angles.map { angle in
+            guard let env = angle.motionEnvelope, env.count >= 4 else { return nil }
+            let values = env.map { Double($0) }
+            let sorted = values.sorted()
+            let typical = max(1e-4, sorted[sorted.count * 3 / 4])
+            return values.map { $0 / typical }
+        }
+        for i in result.indices {
+            let seg = result[i]
+            for (a, series) in motion.enumerated() {
+                guard let series, !seg.speakerAngles.contains(a) else { continue }
+                let lo = max(0, Int((seg.start - angles[a].audioOffsetSeconds).rounded(.down)))
+                let hi = min(series.count, Int((seg.end - angles[a].audioOffsetSeconds).rounded(.up)))
+                guard lo < hi else { continue }
+                let peak = series[lo..<hi].sorted(by: >).prefix(2).reduce(0, +) / Double(min(2, hi - lo))
+                let strength = min(1, max(0, (peak - 1.4) / 1.6))
+                if strength > 0.05 { result[i].reactions[a] = strength }
             }
         }
         return result
@@ -399,6 +434,16 @@ public enum EditGrammarDirector {
             case .single: cost += style.speakerFocus * 1.2
             case .split: cost += c.visible.contains(where: speaking) ? style.speakerFocus * 0.15 : style.speakerFocus * 1.2
             case .pip: cost += speaking(c.angle) ? 0.05 : (speaking(c.companion) ? style.speakerFocus * 0.6 : style.speakerFocus * 1.2)
+            }
+            // 리액션: 듣는 사람이 크게 반응하면 그 사람을 함께 또는 따로 보여줍니다.
+            for (listener, strength) in seg.reactions {
+                switch c.layout {
+                case .single where c.angle == listener: cost -= style.reaction * 1.5 * strength
+                case .split where c.visible.contains(listener) && c.visible.contains(where: speaking):
+                    cost -= style.reaction * (0.9 + style.split * 0.9) * strength
+                case .pip where speaking(c.angle) && c.companion == listener: cost -= style.reaction * (0.6 + style.pip * 0.8) * strength
+                default: break
+                }
             }
             // 반응: 대사가 길어지면 듣는 사람을 보여줍니다.
             if seg.isContinuation {
@@ -550,6 +595,9 @@ public enum EditGrammarDirector {
         switch c.layout {
         case .split:
             let other = companion.map(label) ?? ""
+            if let companion, let strength = seg.reactions[companion], strength > 0.3, seg.speakerAngles.contains(angle) {
+                return "리액션 분할 · \(label(angle)) 발화 | \(other) 반응"
+            }
             return seg.isExchange ? "빠른 대화 · \(label(angle))·\(other) 2분할" : "\(label(angle))·\(other) 2분할"
         case .pip:
             let inset = companion.map(label) ?? ""
@@ -560,7 +608,10 @@ public enum EditGrammarDirector {
             guard let k = seg.speaker else {
                 return framing == .wide ? "침묵 · 넓은 샷 \(label(angle))" : "침묵 · \(label(angle))"
             }
-            if !seg.speakerAngles.contains(angle) { return "반응 · \(label(angle)) (\(label(k)) 발화 중)" }
+            if !seg.speakerAngles.contains(angle) {
+                if let strength = seg.reactions[angle], strength > 0.3 { return "크게 반응 · \(label(angle)) (\(label(k)) 발화 중)" }
+                return "반응 · \(label(angle)) (\(label(k)) 발화 중)"
+            }
             if seg.emphasis > 0.45, framing == .close { return "감정 강조 · \(label(angle)) 클로즈업" }
             return "발화 · \(label(angle))"
         }
@@ -584,7 +635,7 @@ public enum EditGrammarDirector {
         guard !shots.isEmpty else { return "샷이 없습니다." }
         let splits = shots.filter { $0.layout == .split }.count
         let pips = shots.filter { $0.layout == .pip }.count
-        let reactions = shots.filter { $0.reason.hasPrefix("반응") }.count
+        let reactions = shots.filter { $0.reason.contains("반응") }.count
         let average = shots.map(\.duration).reduce(0, +) / Double(shots.count)
         var parts = ["샷 \(shots.count)개", String(format: "평균 %.1f초", average)]
         if reactions > 0 { parts.append("반응 \(reactions)") }

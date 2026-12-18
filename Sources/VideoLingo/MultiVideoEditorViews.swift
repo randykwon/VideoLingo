@@ -1098,6 +1098,10 @@ private struct EditGrammarDirectorPanel: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
+            Toggle("듣는 사람 반응 찾기 (리액션 분할)", isOn: $editor.directorDetectsReactions)
+                .font(.caption)
+                .help("카메라마다 얼굴 움직임을 1초 간격으로 분석해 웃음·끄덕임 같은 반응을 2분할·반응 컷으로 보여줍니다. 처음 한 번은 시간이 걸립니다.")
+
             HStack {
                 if editor.isRunningDirector {
                     ProgressView().controlSize(.small)

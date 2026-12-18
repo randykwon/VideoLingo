@@ -153,6 +153,8 @@ final class VideoEditorModel {
     /// 편집 문법 감독: 요청 문장, 프리셋(nil이면 LLM이 결정), 마지막 결과.
     var directorBrief = ""
     var directorPreset: EditGrammarPreset?
+    /// 얼굴 움직임으로 듣는 사람의 반응을 찾아 리액션 분할에 씁니다.
+    var directorDetectsReactions = true
     var isRunningDirector = false
     var directorShots: [EditGrammarShot] = []
     var directorSummary = ""
