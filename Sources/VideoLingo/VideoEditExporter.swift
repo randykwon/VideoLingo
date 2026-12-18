@@ -143,15 +143,8 @@ enum VideoEditCompositionBuilder {
     /// 클립마다 실제로 쓸 J컷(앞당김)·L컷(늘림) 길이. 원본 여유와 이웃 클립 길이(40%)를 넘지 않게 줄입니다.
     static func audioSplits(for clips: [VideoClipSegment]) -> [(lead: Double, tail: Double)] {
         clips.enumerated().map { i, clip in
-            let plain = abs(clip.playbackRate - 1) < 0.005 && clip.detachedAudioID == nil
-            guard plain else { return (0, 0) }
-            func plainNeighbor(_ j: Int) -> VideoClipSegment? {
-                guard clips.indices.contains(j) else { return nil }
-                let n = clips[j]
-                return abs(n.playbackRate - 1) < 0.005 && n.detachedAudioID == nil ? n : nil
-            }
-            let lead = plainNeighbor(i - 1).map { min(clip.audioLeadIn, clip.headHandle, $0.effectiveDuration * 0.4) } ?? 0
-            let tail = plainNeighbor(i + 1).map { min(clip.audioTailOut, clip.tailHandle, $0.effectiveDuration * 0.4) } ?? 0
+            let lead = i == 0 ? 0 : min(clip.audioLeadIn, ClipAudioTransition.capacity(clips[i-1], clip).lead)
+            let tail = i+1 == clips.count ? 0 : min(clip.audioTailOut, ClipAudioTransition.capacity(clip, clips[i+1]).tail)
             return (max(0, lead), max(0, tail))
         }
     }
@@ -253,8 +246,8 @@ enum VideoEditCompositionBuilder {
             let insertedRange = CMTimeRange(start: cursor, duration: rawLength)
             if abs(clip.playbackRate - 1.0) > 0.005 {
                 compVideoTrack.scaleTimeRange(insertedRange, toDuration: targetDuration)
-                if srcAudio != nil, clip.detachedAudioID == nil, let compAudioTrack {
-                    compAudioTrack.scaleTimeRange(insertedRange, toDuration: targetDuration)
+                if srcAudio != nil, clip.detachedAudioID == nil, let clipAudioTrack {
+                    clipAudioTrack.scaleTimeRange(insertedRange, toDuration: targetDuration)
                 }
             }
 
@@ -262,40 +255,38 @@ enum VideoEditCompositionBuilder {
                 let effectiveVol: Float = clip.isMuted ? 0 : Float(min(1.0, max(0.0, clip.volume)))
                 let segStart = cursor
                 let segEnd = CMTimeAdd(cursor, targetDuration)
-                let segLen = clip.effectiveDuration
-
-                let fadeIn = min(clip.fadeInDuration, segLen * 0.45)
-                let fadeOut = min(clip.fadeOutDuration, segLen * 0.45)
+                let fadeIn = clip.effectiveFadeIn
+                let fadeOut = clip.effectiveFadeOut
                 // 컷 앞뒤로 겹친 구간에서 들어오는 소리는 올리고 나가는 소리는 내립니다.
                 let inXfade = clipIndex > 0 ? splits[clipIndex].lead + splits[clipIndex - 1].tail : 0
                 let outXfade = clipIndex + 1 < clips.count ? splits[clipIndex].tail + splits[clipIndex + 1].lead : 0
 
-                if inXfade > 0.001 && effectiveVol > 0 && fadeIn <= 0.05 {
+                if inXfade > 0.001 {
                     let xStart = CMTimeSubtract(segStart, CMTime(seconds: splits[clipIndex].lead, preferredTimescale: 600))
                     params.setVolume(0, at: CMTimeSubtract(xStart, CMTime(value: 1, timescale: 600)))
                     params.setVolumeRamp(fromStartVolume: 0, toEndVolume: effectiveVol,
                                          timeRange: CMTimeRange(start: xStart, duration: CMTime(seconds: inXfade, preferredTimescale: 600)))
-                } else if fadeIn > 0.05 && effectiveVol > 0 {
+                } else if fadeIn > 0.001 && effectiveVol > 0 {
                     let fadeInRange = CMTimeRange(
                         start: segStart,
                         duration: CMTime(seconds: fadeIn, preferredTimescale: 600)
                     )
-                    params.setVolumeRamp(fromStartVolume: 0, toEndVolume: effectiveVol, timeRange: fadeInRange)
+                    params.setVolumeRamp(fromStartVolume: effectiveVol * Float(clip.incomingGain), toEndVolume: effectiveVol, timeRange: fadeInRange)
                 } else {
                     params.setVolume(effectiveVol, at: segStart)
                 }
 
-                if outXfade > 0.001 && effectiveVol > 0 && fadeOut <= 0.05 {
+                if outXfade > 0.001 {
                     let xStart = CMTimeSubtract(segEnd, CMTime(seconds: splits[clipIndex + 1].lead, preferredTimescale: 600))
                     params.setVolumeRamp(fromStartVolume: effectiveVol, toEndVolume: 0,
                                          timeRange: CMTimeRange(start: xStart, duration: CMTime(seconds: outXfade, preferredTimescale: 600)))
-                } else if fadeOut > 0.05 && effectiveVol > 0 {
+                } else if fadeOut > 0.001 && effectiveVol > 0 {
                     let fadeOutStart = CMTimeSubtract(segEnd, CMTime(seconds: fadeOut, preferredTimescale: 600))
                     let fadeOutRange = CMTimeRange(
                         start: fadeOutStart,
                         duration: CMTime(seconds: fadeOut, preferredTimescale: 600)
                     )
-                    params.setVolumeRamp(fromStartVolume: effectiveVol, toEndVolume: 0, timeRange: fadeOutRange)
+                    params.setVolumeRamp(fromStartVolume: effectiveVol, toEndVolume: effectiveVol * Float(clip.outgoingGain), timeRange: fadeOutRange)
                 }
             }
 
@@ -974,8 +965,7 @@ actor VideoEditExporter {
                     abs($0.playbackRate - 1.0) < 0.005
                         && abs($0.volume - 1.0) < 0.01
                         && !$0.isMuted
-                        && $0.fadeInDuration < 0.01
-                        && $0.fadeOutDuration < 0.01
+                        && !$0.hasAudioEnvelope
                 }
             if canStreamCopy {
                 try await exportLosslessCopyWithFFmpeg(project: project, to: destinationURL, onProgress: onProgress)
@@ -1241,6 +1231,7 @@ actor VideoEditExporter {
         // 1) 클립별 정확한 트리밍 · 배속 · 음량 처리 후 임시 MP4(VideoToolbox 고화질) 생성
         var partURLs: [URL] = []
         var actualPartDurations: [TimeInterval] = []
+        let splits = VideoEditCompositionBuilder.audioSplits(for: project.clips)
         let totalClips = max(1, project.clips.count)
         for (idx, clip) in project.clips.enumerated() {
             try checkNotCancelled()
@@ -1265,10 +1256,15 @@ actor VideoEditExporter {
                 "-t", String(format: "%.6f", rawTrimDuration),
                 "-i", clip.sourcePath
             ]
+            let split = splits[idx]
+            let extra = split.lead + split.tail
             if silence {
                 args += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
+            } else if extra > 0 {
+                args += ["-ss", String(format: "%.6f", max(0, clip.sourceStart - split.lead)),
+                         "-t", String(format: "%.6f", rawTrimDuration + extra), "-i", clip.sourcePath]
             }
-            args += ["-map", "0:v:0", "-map", silence ? "1:a:0" : "0:a:0"]
+            args += ["-map", "0:v:0", "-map", (silence || extra > 0) ? "1:a:0" : "0:a:0"]
             // 오디오 PTS를 0부터 깔끔하게 정규화해 -ss 시크 후 무음·싱크 밀림을 방지합니다.
             var audioFilters = ["aresample=async=1:first_pts=0", "volume=\(silence ? 0.0 : clip.volume)"]
             if abs(clip.playbackRate - 1.0) > 0.005 {
@@ -1287,17 +1283,22 @@ actor VideoEditExporter {
                     audioFilters.append(String(format: "atempo=%.4f", remainingRate))
                 }
             }
-            if !silence && clip.fadeInDuration > 0 {
-                audioFilters.append("afade=t=in:d=\(clip.fadeInDuration)")
+            let audioDuration = clip.effectiveDuration + extra
+            let overlapIn = split.lead + (idx > 0 ? splits[idx-1].tail : 0)
+            let overlapOut = split.tail + (idx+1 < splits.count ? splits[idx+1].lead : 0)
+            if !silence && clip.effectiveFadeIn > 0.001 && overlapIn <= 0.001 {
+                let floor = clip.incomingGain > 0 ? ":silence=\(clip.incomingGain)" : ""
+                audioFilters.append("afade=t=in:d=\(clip.effectiveFadeIn)\(floor)")
             }
-            if !silence && clip.fadeOutDuration > 0 {
-                audioFilters.append("afade=t=out:st=\(max(0, clip.effectiveDuration - clip.fadeOutDuration)):d=\(clip.fadeOutDuration)")
+            if !silence && clip.effectiveFadeOut > 0.001 && overlapOut <= 0.001 {
+                let floor = clip.outgoingGain > 0 ? ":silence=\(clip.outgoingGain)" : ""
+                audioFilters.append("afade=t=out:st=\(audioDuration - clip.effectiveFadeOut):d=\(clip.effectiveFadeOut)\(floor)")
             }
             args += [
                 "-af", audioFilters.joined(separator: ","),
                 "-ar", "48000", "-ac", "2",
                 "-c:a", "aac", "-b:a", "256k",
-                "-t", String(format: "%.6f", clip.effectiveDuration)
+                "-t", String(format: "%.6f", audioDuration)
             ]
             args += ["-c:v", videoCodec, "-q:v", "80"]
             if useHEVC {
@@ -1327,7 +1328,8 @@ actor VideoEditExporter {
             } else {
                 mergedURL = partURLs[0]
             }
-        } else if let xfadeGraph = VideoTransitionEngine.buildFFmpegXfadeGraph(
+        } else if let xfadeGraph = VideoTransitionEngine.joinedGraph(clips: project.clips, splits: splits)
+            ?? VideoTransitionEngine.buildFFmpegXfadeGraph(
             clipDurations: actualPartDurations,
             transitions: project.clips.map(\.transitionIn),
             hasAudio: true

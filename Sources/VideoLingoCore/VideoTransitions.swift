@@ -424,3 +424,41 @@ extension VideoClipSegment {
     public var incomingGain: Double { min(1, max(0, fadeInFloor ?? 0)) }
     public var outgoingGain: Double { min(1, max(0, fadeOutFloor ?? 0)) }
 }
+
+extension VideoTransitionEngine {
+    /// 음향 전환이 지정된 경우 화면과 소리의 겹침 길이를 분리합니다.
+    /// 화면은 경계 양쪽의 끝 프레임을 연장하고 소리는 원본 여유만 겹쳐 V1 시간을 유지합니다.
+    public static func joinedGraph(clips: [VideoClipSegment], splits: [(lead: Double, tail: Double)])
+        -> (filterComplex: String, videoLabel: String, audioLabel: String?)? {
+        guard clips.count > 1, clips.count == splits.count, clips.contains(where: \.hasAudioEnvelope),
+              clips.dropFirst().contains(where: { $0.transitionIn.isActive }) ||
+              splits.contains(where: { $0.lead + $0.tail > 0 }) else { return nil }
+        var parts = [String]()
+        func sec(_ n: Double) -> String { String(format: "%.6f", n) }
+        func half(_ i: Int) -> Double {
+            guard i > 0, i < clips.count, clips[i].transitionIn.isActive else { return 0 }
+            return min(clips[i].transitionIn.duration / 2, clips[i-1].effectiveDuration * 0.45, clips[i].effectiveDuration * 0.45)
+        }
+        for (i, clip) in clips.enumerated() {
+            let length = clip.effectiveDuration
+            let audio = sec(length + splits[i].lead + splits[i].tail)
+            parts.append("[\(i):v]fps=30,format=yuv420p,trim=duration=\(sec(length)),setpts=PTS-STARTPTS,tpad=start_mode=clone:start_duration=\(sec(half(i))):stop_mode=clone:stop_duration=\(sec(half(i+1))),settb=AVTB[v\(i)]")
+            parts.append("[\(i):a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=duration=\(audio),asetpts=PTS-STARTPTS[a\(i)]")
+        }
+        var v = "v0", a = "a0", cursor = clips[0].effectiveDuration
+        for i in 1..<clips.count {
+            let join = half(i)
+            let visual = join > 0
+                ? "xfade=transition=\(clips[i].transitionIn.type.ffmpegXfadeName ?? "fade"):duration=\(sec(2 * join)):offset=\(sec(cursor - join))"
+                : "concat=n=2:v=1:a=0"
+            parts.append("[\(v)][v\(i)]\(visual)[outv\(i)]")
+            let overlap = splits[i-1].tail + splits[i].lead
+            let sound = overlap > 0.001 ? "acrossfade=d=\(sec(overlap)):c1=tri:c2=tri" : "concat=n=2:v=0:a=1"
+            parts.append("[\(a)][a\(i)]\(sound)[outa\(i)]")
+            v = "outv\(i)"
+            a = "outa\(i)"
+            cursor += clips[i].effectiveDuration
+        }
+        return (parts.joined(separator: ";"), v, a)
+    }
+}
