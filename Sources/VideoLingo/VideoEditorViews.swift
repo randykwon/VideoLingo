@@ -382,26 +382,53 @@ struct EditorSidebarView: View {
                         .help("'\(mediaURL.lastPathComponent)'로 편집 프로젝트 초기화")
                     }
                 }
-                Button {
-                    showClipSTTSheet = true
-                } label: {
-                    HStack(spacing: 5) {
-                        if editor.isGeneratingClipSTT {
-                            ProgressView()
-                                .controlSize(.mini)
-                        } else {
-                            Image(systemName: "waveform.badge.mic")
+                HStack(spacing: 5) {
+                    Button {
+                        editor.generateFullSubtitlesForAllClips(appModel: model)
+                    } label: {
+                        HStack(spacing: 5) {
+                            if editor.isGeneratingClipSTT {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                Text("전체 자막 생성 중 (\(Int((editor.clipSTTProgress * 100).rounded()))%)…")
+                                    .lineLimit(1)
+                            } else {
+                                Image(systemName: "captions.bubble.fill")
+                                Text("전체 클립 자막 생성")
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 0)
                         }
-                        Text(editor.isGeneratingClipSTT ? "클립 STT 생성 중…" : "편집 클립용 새 STT 자막 생성…")
-                            .lineLimit(1)
-                        Spacer(minLength: 0)
+                        .frame(maxWidth: .infinity)
                     }
-                    .frame(maxWidth: .infinity)
+                    .buttonStyle(.bordered)
+                    .tint(.accentColor)
+                    .controlSize(.small)
+                    .disabled(placements.isEmpty || editor.isGeneratingClipSTT)
+                    .help("타임라인에 생성된 모든 클립 전체의 새 STT 원문 및 번역 자막을 원클릭으로 생성합니다")
+
+                    Button {
+                        showClipSTTSheet = true
+                    } label: {
+                        Image(systemName: "slider.horizontal.3")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(placements.isEmpty)
+                    .help("STT 언어 · 선택 클립 전용 · 번역 세부 옵션 열기")
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(placements.isEmpty)
-                .help("편집된 클립(전체 또는 선택 클립)에서 새 음성 인식(STT) 및 번역 자막을 생성")
+
+                if editor.isGeneratingClipSTT {
+                    HStack(spacing: 6) {
+                        ProgressView(value: editor.clipSTTProgress, total: 1.0)
+                            .progressViewStyle(.linear)
+                        Button("중지") {
+                            editor.cancelClipSTTGeneration()
+                        }
+                        .buttonStyle(.borderless)
+                        .font(.caption2)
+                    }
+                }
 
                 Text("클립 \(placements.count)개 · 전체 \(VideoEditorModel.formatTimestamp(editor.duration))")
                     .font(.caption.monospacedDigit())
@@ -653,6 +680,22 @@ struct VideoEditorWorkspaceView: View {
                     }
                 }
                 .help("현재 위치에 V2 오버레이(B-Roll · PiP · 분할 화면) 추가")
+
+                Button {
+                    editor.generateFullSubtitlesForAllClips(appModel: model)
+                } label: {
+                    if editor.isGeneratingClipSTT {
+                        HStack(spacing: 4) {
+                            ProgressView().controlSize(.mini)
+                            Text("자막 \(Int((editor.clipSTTProgress * 100).rounded()))%")
+                                .monospacedDigit()
+                        }
+                    } else {
+                        Label("전체 자막 생성", systemImage: "captions.bubble.fill")
+                    }
+                }
+                .disabled(editor.project.clips.isEmpty || editor.isGeneratingClipSTT)
+                .help("타임라인에 생성된 모든 클립 전체에 대해 새 STT · 번역 자막을 원클릭으로 생성합니다")
 
                 HStack(spacing: 2) {
                     ForEach(EditorPreviewLayoutMode.allCases) { mode in

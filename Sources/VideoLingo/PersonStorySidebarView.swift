@@ -1042,6 +1042,39 @@ struct PersonStorySidebarView: View {
                 .controlSize(.small)
                 .help("기존 타임라인 뒤에 스토리 장면들을 이어 붙입니다.")
             }
+
+            Button {
+                editor.applyPersonStoryToTimeline(replaceTimeline: true)
+                editor.generateFullSubtitlesForAllClips(appModel: model)
+            } label: {
+                HStack(spacing: 5) {
+                    if editor.isGeneratingClipSTT {
+                        ProgressView().controlSize(.mini)
+                        Text("전체 클립 자막 생성 중 (\(Int((editor.clipSTTProgress * 100).rounded()))%)…")
+                    } else {
+                        Image(systemName: "captions.bubble.fill")
+                        Text("타임라인 적용 + 생성된 클립 전체 자막 생성")
+                    }
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .tint(.accentColor)
+            .controlSize(.small)
+            .disabled(editor.isGeneratingClipSTT)
+            .help("스토리 클립을 타임라인에 적용한 뒤 생성된 모든 클립 전체의 새 STT · 번역 자막을 자동으로 생성합니다.")
+
+            if editor.isGeneratingClipSTT {
+                HStack(spacing: 6) {
+                    ProgressView(value: editor.clipSTTProgress, total: 1.0)
+                        .progressViewStyle(.linear)
+                    Button("중지") {
+                        editor.cancelClipSTTGeneration()
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.caption2)
+                }
+            }
         }
     }
 

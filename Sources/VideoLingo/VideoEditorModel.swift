@@ -1663,6 +1663,18 @@ final class VideoEditorModel {
         clipSTTStatus = "STT 생성이 취소되었습니다."
     }
 
+    /// 현재 타임라인에 생성된 모든 클립 전체에 대해 원클릭으로 새 STT 원문 및 번역 자막을 즉시 생성합니다.
+    func generateFullSubtitlesForAllClips(appModel: AppModel) {
+        guard !isGeneratingClipSTT else { return }
+        clipSTTScope = .allClips
+        clipSTTReplaceExisting = true
+        clipSTTIncludeTranslation = true
+        if !preferredSubtitleLanguage.isEmpty {
+            clipSTTTargetLanguage = preferredSubtitleLanguage
+        }
+        generateSTTForEditedClips(appModel: appModel)
+    }
+
     func generateSTTForEditedClips(appModel: AppModel) {
         let allPlacements = EditTimelineEngine.clipPlacements(in: project.clips)
         guard !allPlacements.isEmpty else {
