@@ -2717,3 +2717,27 @@ import Testing
     #expect(abs(graph.edges[0].coAppearanceDuration - 6.0) < 0.01)
     #expect(graph.edges[0].dialogueTurnCount >= 1)
 }
+
+@Test func voiceClusteringAndFaceVoiceFusionWorkCorrectly() {
+    let src = "/podcast.mp4"
+    let v1a = VoiceSample(sourcePath: src, sourceDuration: 60, startTime: 1, endTime: 4, averageEnergy: 0.9, embedding: [1, 0.05, 0, 0])
+    let v1b = VoiceSample(sourcePath: src, sourceDuration: 60, startTime: 10, endTime: 14, averageEnergy: 0.85, embedding: [0.98, 0.08, 0, 0])
+    let v2a = VoiceSample(sourcePath: src, sourceDuration: 60, startTime: 20, endTime: 25, averageEnergy: 0.88, embedding: [0, 0, 1, 0.05])
+
+    let voicePeople = PersonStoryEngine.clusterVoices([v1a, v1b, v2a], distanceThreshold: 0.20)
+    #expect(voicePeople.count == 2)
+    #expect(voicePeople.allSatisfy { $0.recognitionKind == .voice })
+
+    // 얼굴 인물(1~5초 출연)과 목소리 화자 융합: v1은 얼굴과 겹쳐 .combined로 합쳐지고, 화면 밖 v2는 별도 .voice 인물로 유지
+    let facePerson = RecognizedPerson(
+        name: "인물 1",
+        colorHex: "#3B82F6",
+        recognitionKind: .face,
+        appearances: [PersonAppearanceSegment(sourcePath: src, sourceDuration: 60, startTime: 0.5, endTime: 5.0)]
+    )
+    let fused = PersonStoryEngine.fuseFaceAndVoicePeople(facePeople: [facePerson], voicePeople: voicePeople)
+    #expect(fused.count == 2)
+    #expect(fused[0].recognitionKind == .combined)
+    #expect(fused[0].appearances.count == 2)
+    #expect(fused[1].recognitionKind == .voice)
+}
