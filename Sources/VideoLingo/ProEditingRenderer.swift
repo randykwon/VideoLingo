@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreImage
+import CryptoKit
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -132,5 +133,82 @@ extension StabilizationStrength {
         case .medium: 1.08
         case .strong: 1.14
         }
+    }
+}
+
+/// 역재생 클립의 미리보기용 역방향 영상 캐시(원본 구간만, 720p). 내보내기는 원본에서 FFmpeg reverse로 따로 만듭니다.
+enum ReversedPreviewCache {
+    /// 메모리에 모든 프레임을 올리는 reverse 필터 특성상 너무 긴 구간은 미리보기를 만들지 않습니다.
+    static let maximumSeconds: TimeInterval = 180
+    @MainActor private static var inFlight = Set<String>()
+
+    static func url(for clip: VideoClipSegment) -> URL {
+        let key = "\(clip.sourcePath)|\(clip.sourceStart)|\(clip.sourceEnd)|\(clip.sourceDuration)"
+        let digest = SHA256.hash(data: Data(key.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
+        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appending(path: "VideoLingo/ReversedPreview", directoryHint: .isDirectory)
+        return dir.appending(path: digest + ".mp4")
+    }
+
+    static func existing(for clip: VideoClipSegment) -> URL? {
+        let url = url(for: clip)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    /// 아직 없는 역재생 미리보기를 만듭니다(같은 구간을 두 번 만들지 않음). 하나라도 새로 만들면 `onReady`를 부릅니다.
+    @MainActor
+    static func prepareMissing(for clips: [VideoClipSegment], onReady: @escaping @MainActor (VideoClipSegment, Error?) -> Void) {
+        for clip in clips where clip.isReversed && clip.freezeFrame == nil {
+            let url = url(for: clip)
+            guard !FileManager.default.fileExists(atPath: url.path), !inFlight.contains(url.path),
+                  clip.trimmedSourceDuration <= maximumSeconds else { continue }
+            inFlight.insert(url.path)
+            Task {
+                var failure: Error?
+                do { try await render(clip: clip, to: url) } catch { failure = error }
+                inFlight.remove(url.path)
+                onReady(clip, failure)
+            }
+        }
+    }
+
+    static func render(clip: VideoClipSegment, to url: URL) async throws {
+        guard let ffmpeg = FFmpegToolLocator.executable(named: "ffmpeg") else {
+            throw VideoLingoError.modelUnavailable("FFmpeg를 찾지 못했습니다.")
+        }
+        guard clip.trimmedSourceDuration <= maximumSeconds else {
+            throw VideoLingoError.modelUnavailable("\(Int(maximumSeconds))초보다 긴 구간은 미리보기 역재생을 만들지 않습니다.")
+        }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let temp = url.deletingPathExtension().appendingPathExtension("part.mp4")
+        let args = [
+            "-y", "-v", "error",
+            "-ss", String(format: "%.6f", clip.sourceStart),
+            "-t", String(format: "%.6f", clip.trimmedSourceDuration),
+            "-i", clip.sourcePath,
+            "-vf", "reverse,scale=-2:'min(720,ih)'",
+            "-af", "areverse",
+            "-c:v", "h264_videotoolbox", "-b:v", "6M",
+            "-c:a", "aac", "-b:a", "192k",
+            "-movflags", "+faststart", temp.path,
+        ]
+        try await Task.detached {
+            let process = Process()
+            process.executableURL = ffmpeg
+            process.arguments = args
+            let errPipe = Pipe()
+            process.standardError = errPipe
+            process.standardOutput = FileHandle.nullDevice
+            try process.run()
+            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            guard process.terminationStatus == 0 else {
+                try? FileManager.default.removeItem(at: temp)
+                let message = String(decoding: errData.suffix(300), as: UTF8.self)
+                throw VideoLingoError.modelUnavailable("역재생 미리보기 생성 실패: " + message)
+            }
+        }.value
+        try? FileManager.default.removeItem(at: url)
+        try FileManager.default.moveItem(at: temp, to: url)
     }
 }

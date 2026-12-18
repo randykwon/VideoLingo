@@ -3217,6 +3217,12 @@ final class VideoEditorModel {
     func rebuildPreviewComposition(resumeAt time: TimeInterval, autoPlay: Bool) {
         compositionBuildTask?.cancel()
         let snapshotProject = project
+        // 역재생 클립은 미리보기용 역방향 영상이 준비되면 다시 짭니다(없는 동안은 정방향으로 보임).
+        if snapshotProject.clips.contains(where: \.isReversed) {
+            for clip in snapshotProject.clips where clip.isReversed && ReversedPreviewCache.existing(for: clip) == nil {
+                prepareReversedPreview(for: clip)
+            }
+        }
         guard !snapshotProject.clips.isEmpty else {
             player.pause()
             player.replaceCurrentItem(with: nil)

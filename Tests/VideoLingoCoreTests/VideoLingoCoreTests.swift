@@ -3431,8 +3431,8 @@ import Testing
     #expect(ProEditingFFmpegBuilder.atempoChain(for: 4.0).count == 2)
 
     // 3. 마스크 · 블렌딩 · 흔들림 보정 FFmpeg 필터 검증
-    #expect(ProEditingFFmpegBuilder.maskVideoFilter(for: ClipMaskConfig(shape: .vignette))?.contains("vignette=") == true)
-    #expect(ProEditingFFmpegBuilder.maskVideoFilter(for: ClipMaskConfig(shape: .ellipse))?.contains("geq=") == true)
+    #expect(ClipMaskConfig(shape: .vignette).visibility(x: 0.5, y: 0.5) == 1)
+    #expect(ProEditingFFmpegBuilder.maskedGraph(chain: "", input: "", output: "", maskPath: "/m.png", width: 640, height: 360, fps: 30).contains("alphamerge"))
     #expect(ClipBlendMode.screen.ffmpegBlendMode == "screen")
     #expect(ProEditingFFmpegBuilder.stabilizationFilter(for: VideoStabilizationConfig(isEnabled: true, strength: .strong))?.contains("deshake=") == true)
 
@@ -3457,6 +3457,80 @@ import Testing
 
     clip.freezeFrame = FreezeFrameConfig(sourceTime: 5.0, duration: 4.5)
     #expect(abs(clip.effectiveDuration - 4.5) < 0.001)
+}
+
+@Test func proEnhancementModelsCover4K60ColorGradingVoiceAIDynamicReframeTrackingAndTemplates() throws {
+    // 1. 4K + 60fps
+    #expect(VideoEditResolutionPreset.p2160.maxLongEdge == 3840)
+    #expect(VideoEditFrameRatePreset.fps60.numericValue == 60)
+
+    // 2. 고급 색상 보정 (LUT + HSL + 3-Way 컬러 휠 + 톤 커브)
+    let grading = AdvancedColorGradingConfig(
+        lutPreset: .tealOrange,
+        hueShiftDegrees: 15,
+        hslSaturationDelta: 0.2,
+        shadowsWheel: ColorWheelRGB(r: -0.1, g: 0, b: 0.1),
+        toneCurve: ToneCurveConfig(shadows: 0.20, highlights: 0.80)
+    )
+    let colorFilters = grading.ffmpegFilters()
+    #expect(colorFilters.contains { $0.contains("colorbalance=") })
+    #expect(colorFilters.contains { $0.contains("hue=") })
+    #expect(colorFilters.contains { $0.contains("curves=") })
+
+    // 3. AI 대사 복원 · 잔향 제거 · 채널별 EQ
+    let voice = VoiceEnhancementConfig(enableNoiseReduction: true, enableVoiceRestoration: true, enableDereverb: true, strength: 0.8)
+    let voiceFilters = voice.ffmpegAudioFilters()
+    #expect(voiceFilters.contains { $0.contains("afftdn=") })
+    #expect(voiceFilters.contains { $0.contains("agate=") })
+    #expect(voiceFilters.contains { $0.contains("acompressor=") })
+
+    let eq = AudioChannelEQConfig.from(preset: .vocalClarity)
+    #expect(eq.ffmpegAudioFilters().contains { $0.contains("equalizer=") })
+
+    // 4. 동적 리프레임 스무딩 & FFmpeg 동적 크롭 표현식
+    let smoothed = DynamicReframeTrack.smoothed([
+        DynamicReframePoint(time: 0, focusX: 0.2),
+        DynamicReframePoint(time: 2, focusX: 0.8),
+        DynamicReframePoint(time: 4, focusX: 0.5)
+    ])
+    let track = DynamicReframeTrack(isEnabled: true, points: smoothed)
+    #expect(track.focusX(at: 1.0) > 0.2)
+    #expect(track.ffmpegDynamicCropFilter(targetAspectRatio: 9.0 / 16.0)?.contains("crop=") == true)
+
+    // 5. 모션 트래킹 보간
+    let attach = MotionTrackedAttachment(
+        kind: .sticker,
+        stickerEmoji: "🔥",
+        startTime: 1.0,
+        endTime: 5.0,
+        points: [MotionTrackPoint(time: 1.0, x: 0.2, y: 0.3), MotionTrackPoint(time: 5.0, x: 0.8, y: 0.7)]
+    )
+    let midPos = attach.position(at: 3.0)
+    #expect(abs((midPos?.x ?? 0) - 0.5) < 0.01)
+    #expect(abs((midPos?.y ?? 0) - 0.5) < 0.01)
+    #expect(attach.position(at: 0.5) == nil)
+
+    // 6. 영상 전체 디자인 템플릿 적용 & 프로젝트 Codable 라운드트립
+    var proj = VideoEditProject(
+        title: "Test",
+        clips: [
+            VideoClipSegment(sourcePath: "/a.mp4", sourceDuration: 10),
+            VideoClipSegment(sourcePath: "/b.mp4", sourceDuration: 10)
+        ]
+    )
+    VideoDesignTemplate.techReview.apply(to: &proj)
+    #expect(proj.resolutionPreset == .p2160)
+    #expect(proj.exportOptions.frameRate == .fps60)
+    #expect(proj.exportOptions.voiceEnhancement.enableDereverb == true)
+
+    proj.dynamicReframe = track
+    proj.trackedAttachments = [attach]
+    let encoded = try JSONEncoder().encode(proj)
+    let decoded = try JSONDecoder().decode(VideoEditProject.self, from: encoded)
+    #expect(decoded.resolutionPreset == .p2160)
+    #expect(decoded.exportOptions.frameRate == .fps60)
+    #expect(decoded.dynamicReframe?.points.count == 3)
+    #expect(decoded.trackedAttachments.count == 1)
 }
 
 
@@ -4638,4 +4712,66 @@ private func storySourceProject() -> VideoEditProject {
     #expect(cleared.count == 2)
     #expect(cleared[0].end == 3 && cleared[1].start == 5)
     #expect(cleared.allSatisfy { $0.rating == .favorite && $0.tags == ["A"] })
+}
+
+@Test func proEditingPreviewAndExportShareMath() throws {
+    // 속도 곡선: 타임라인 길이 = 구간별 길이/배속의 합(미리보기·내보내기와 같은 분할).
+    let curve = SpeedCurveConfig(preset: .montage)
+    let segments = curve.segments(for: 12)
+    #expect(segments.count == SpeedCurveConfig.segmentCount)
+    let sum = segments.reduce(0.0) { $0 + ($1.end - $1.start) / $1.rate }
+    #expect(abs(curve.effectiveDuration(for: 12) - sum) < 1e-9)
+
+    // 마스크: 가운데는 보이고 모서리는 가려지며, 경계는 절반입니다.
+    let ellipse = ClipMaskConfig(shape: .ellipse, width: 0.6, height: 0.6, feather: 0.1)
+    #expect(ellipse.visibility(x: 0.5, y: 0.5) == 1)
+    #expect(ellipse.visibility(x: 0.02, y: 0.02) == 0)
+    #expect(abs(ellipse.visibility(x: 0.8, y: 0.5) - 0.5) < 1e-9)
+    var inverted = ellipse; inverted.inverted = true
+    #expect(inverted.visibility(x: 0.5, y: 0.5) == 0)
+    let split = ClipMaskConfig(shape: .splitVertical, centerX: 0.4, feather: 0)
+    #expect(split.visibility(x: 0.3, y: 0.9) == 1 && split.visibility(x: 0.5, y: 0.1) == 0)
+    let rect = ClipMaskConfig(shape: .rectangle, centerX: 0.5, centerY: 0.5, width: 0.5, height: 0.5, feather: 0)
+    #expect(rect.visibility(x: 0.74, y: 0.74) == 1 && rect.visibility(x: 0.76, y: 0.5) == 0)
+    let raster = ellipse.alphaRaster(width: 20, height: 10)
+    #expect(raster.count == 200 && raster[5 * 20 + 10] == 255 && raster[0] == 0)
+    #expect(ellipse.ffmpegAlphaExpression.contains("hypot") && rect.ffmpegAlphaExpression.contains("max("))
+
+    // 키프레임 변환: 창 이동은 화면 밖으로 나가지 않고, 그림은 반대로 움직입니다.
+    let moved = ProEditingMath.frameTransform(EvaluatedClipTransform(scale: 1.2, offsetX: 0.5, offsetY: 0, rotationDegrees: 0, opacity: 1),
+                                              width: 1000, height: 500)
+    let limit = (1000 - 1000 / 1.2) / 2
+    #expect(abs(moved.translateX + limit * 1.2) < 1e-6 && moved.translateY == 0)
+    #expect(ProEditingFFmpegBuilder.padFactor(for: [ClipTransformKeyframe(normalizedTime: 0, scale: 0.5)]) == 2)
+
+    // 내보내기 필터: 모든 키프레임과 완급을 쓰고, 크기·프레임레이트를 원본대로 둡니다.
+    let kfs = [ClipTransformKeyframe(normalizedTime: 0, scale: 1),
+               ClipTransformKeyframe(normalizedTime: 0.5, scale: 1.5, rotationDegrees: 10, easing: .easeIn),
+               ClipTransformKeyframe(normalizedTime: 1, scale: 1.1, opacity: 0.5, easing: .linear)]
+    let filters = ProEditingFFmpegBuilder.keyframeVideoFilters(keyframes: kfs, clipDuration: 4, width: 1280, height: 720, fps: 29.97)
+    #expect(filters.first?.hasPrefix("zoompan=") == true && filters[0].contains("s=1280x720") && filters[0].contains("fps=29.9700"))
+    #expect(filters[0].contains("if(lt(it,2.00000)") && filters.contains { $0.hasPrefix("rotate=") })
+    #expect(filters.last?.hasPrefix("geq=") == true)   // 0.5 같은 중간 불투명도는 프레임별 식
+    let fades = ProEditingFFmpegBuilder.keyframeVideoFilters(keyframes: ClipKeyframePreset.fadeInOut.keyframes, clipDuration: 10, width: 640, height: 360, fps: 30)
+    #expect(fades == ["fade=t=in:st=0.0000:d=1.5000", "fade=t=out:st=8.5000:d=1.5000"])
+
+    // 효과가 있는 클립은 이어진 원본이라도 합치지 않습니다.
+    var a = VideoClipSegment(sourcePath: "/m/a.mp4", sourceDuration: 20, sourceStart: 0, sourceEnd: 5)
+    var b = a; b.id = UUID(); b.sourceStart = 5; b.sourceEnd = 10
+    #expect(EditTimelineEngine.isContinuous(a, b))
+    b.keyframes = kfs
+    #expect(!EditTimelineEngine.isContinuous(a, b))
+    a.isReversed = true
+    #expect(!EditTimelineEngine.isContinuous(a, b))
+
+    // 수동 확인용: 실제 FFmpeg에 넣어 볼 필터를 남깁니다.
+    let graph = ProEditingFFmpegBuilder.maskedGraph(chain: filters.joined(separator: ","), input: "", output: "",
+                                                    maskPath: "/private/tmp/claude-501/s/283413457133/scratchpad/ffx/mask.png", width: 1280, height: 720, fps: 29.97)
+    let overlay = MultiVideoEngine.buildOverlayFilterGraph(
+        baseLabel: "0:v", overlays: [{
+            var o = VideoOverlayClip(sourcePath: "/m/b.mp4", sourceDuration: 4, timelineStart: 1)
+            o.mask = ellipse; o.blendMode = .screen; return o
+        }()], inputIndexStart: 1, outputWidth: 1280, outputHeight: 720, fps: 30)
+    let dump = ["VF=" + graph, "OV=" + overlay.filters.joined(separator: ";"), "OVOUT=" + overlay.outputLabel]
+    try? dump.joined(separator: "\n").write(toFile: "/private/tmp/claude-501/s/283413457133/scratchpad/ffx/filters.txt", atomically: true, encoding: .utf8)
 }

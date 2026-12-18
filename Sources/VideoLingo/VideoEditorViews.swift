@@ -895,6 +895,7 @@ struct VideoEditorWorkspaceView: View {
                     }
                     EditorTransitionPreviewOverlay(editor: editor)
                     EditorPrivacyBlurPreviewOverlay(editor: editor)
+                    EditorMotionTrackingPreviewOverlay(editor: editor)
                     EditorSubtitlePreviewOverlay(editor: editor)
                     SkimPreview(skimmer: editor.skimmer)
                     if editor.showsSafeAreaGuides {
@@ -1317,6 +1318,7 @@ private struct EditorInspectorPane: View {
     @State private var showBGMBankPopover = false
     @State private var transitionCategoryFilter: VideoTransitionCategory? = nil
     @State private var proEditingSheetTab: ProEditingInspectorSheetView.Tab? = nil
+    @State private var studioSheetTab: ProEnhancementStudioSheetView.Tab? = nil
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1380,6 +1382,9 @@ private struct EditorInspectorPane: View {
             if let clipID = editor.selectedClip?.id ?? editor.project.clips.first?.id {
                 ProEditingInspectorSheetView(editor: editor, clipID: clipID, initialTab: tab)
             }
+        }
+        .sheet(item: $studioSheetTab) { tab in
+            ProEnhancementStudioSheetView(editor: editor, initialTab: tab)
         }
     }
 
@@ -1852,6 +1857,34 @@ private struct EditorInspectorPane: View {
 
     private var effectsAndBGMInspector: some View {
         VStack(alignment: .leading, spacing: 14) {
+            GroupBox("고급 편집 스튜디오 (LUT · AI음성 · 추적 · 템플릿 · SFX)") {
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
+                    Button { studioSheetTab = .colorGrading } label: {
+                        Label("LUT · HSL · 휠", systemImage: "paintpalette.fill").frame(maxWidth: .infinity)
+                    }
+                    Button { studioSheetTab = .audioMixer } label: {
+                        Label("AI음성 · EQ믹서", systemImage: "waveform.and.mic").frame(maxWidth: .infinity)
+                    }
+                    Button { studioSheetTab = .tracking } label: {
+                        Label("리프레임 · 추적", systemImage: "viewfinder.circle").frame(maxWidth: .infinity)
+                    }
+                    Button { studioSheetTab = .templates } label: {
+                        Label("디자인 템플릿", systemImage: "rectangle.3.group.fill").frame(maxWidth: .infinity)
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .padding(.top, 2)
+
+                Button { studioSheetTab = .stockMedia } label: {
+                    Label("프로 효과음(SFX) · 온라인 스톡 영상 검색", systemImage: "music.note.list")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .padding(.top, 4)
+            }
+
             GroupBox("화면 비율 · 숏폼 크롭") {
                 VStack(alignment: .leading, spacing: 8) {
                     Picker("화면 비율", selection: Binding(
@@ -1891,6 +1924,15 @@ private struct EditorInspectorPane: View {
                     )) {
                         ForEach(VideoEditResolutionPreset.allCases) { res in
                             Text(res.title).tag(res)
+                        }
+                    }
+
+                    Picker("프레임레이트", selection: Binding(
+                        get: { editor.project.exportOptions.frameRate },
+                        set: { fps in editor.updateExportOptions { $0.frameRate = fps } }
+                    )) {
+                        ForEach(VideoEditFrameRatePreset.allCases) { fps in
+                            Text(fps.title).tag(fps)
                         }
                     }
                     .controlSize(.small)

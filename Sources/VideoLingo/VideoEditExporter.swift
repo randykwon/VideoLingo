@@ -192,7 +192,9 @@ enum VideoEditCompositionBuilder {
         var sourceTracks = [URL: (AVURLAsset, AVAssetTrack, AVAssetTrack?)]()
         for (clipIndex, clip) in clips.enumerated() {
             try Task.checkCancellation()
-            let effectiveURL = proxyMap[clip.sourcePath].map { URL(fileURLWithPath: $0) } ?? clip.sourceURL
+            // 역재생: 미리 만든 역방향 영상(원본 구간만 담김)을 0초부터 씁니다.
+            let reversedURL = clip.isReversed && clip.freezeFrame == nil ? ReversedPreviewCache.existing(for: clip) : nil
+            let effectiveURL = reversedURL ?? proxyMap[clip.sourcePath].map { URL(fileURLWithPath: $0) } ?? clip.sourceURL
             if sourceTracks[effectiveURL] == nil {
                 let asset = AVURLAsset(url: effectiveURL)
                 guard let video = try await asset.loadTracks(withMediaType: .video).first else {
@@ -202,9 +204,11 @@ enum VideoEditCompositionBuilder {
             }
             guard let (_, srcVideo, srcAudio) = sourceTracks[effectiveURL] else { throw VideoLingoError.invalidPayload }
 
-            let start = CMTime(seconds: clip.sourceStart, preferredTimescale: 600)
+            let start = CMTime(seconds: reversedURL == nil ? clip.sourceStart : 0, preferredTimescale: 600)
             // 각 구간의 길이를 별도로 반올림하면 긴 합본에서 누적 오차가 생깁니다.
-            let rawLength = CMTimeSubtract(CMTime(seconds: clip.sourceEnd, preferredTimescale: 600), start)
+            let rawLength = reversedURL == nil
+                ? CMTimeSubtract(CMTime(seconds: clip.sourceEnd, preferredTimescale: 600), start)
+                : CMTime(seconds: clip.trimmedSourceDuration, preferredTimescale: 600)
             let timeRange = CMTimeRange(start: start, duration: rawLength)
 
             // 프리즈 프레임: 한 프레임을 길게 늘립니다(소리 없음). 속도 곡선: 구간별로 늘이고 줄입니다.
@@ -236,7 +240,7 @@ enum VideoEditCompositionBuilder {
                 capturedVideoProps = true
             }
 
-            let split = splits[clipIndex]
+            let split = reversedURL == nil ? splits[clipIndex] : (lead: 0.0, tail: 0.0)
             let onB = usesABAudio && clipIndex % 2 == 1 && compAudioTrackB != nil
             let clipAudioTrack = onB ? compAudioTrackB : compAudioTrack
             let clipParams = onB ? audioParamsB : audioParams

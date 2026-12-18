@@ -243,7 +243,7 @@ extension VideoEditorModel {
             guard let self else { return }
             do {
                 let localURL = try await OnlineStockMediaService.downloadStockVideo(item)
-                self.addMediaAssetsToBin(urls: [localURL])
+                self.importURLsToMediaBin([localURL])
                 self.isSearchingStock = false
                 self.statusMessage = "📥 스톡 영상 '\(item.title)'을(를) 미디어 빈에 추가했습니다."
             } catch {
