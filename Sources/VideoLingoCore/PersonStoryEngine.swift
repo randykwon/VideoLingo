@@ -1627,17 +1627,139 @@ public enum PersonStoryEngine {
         return PersonRelationshipGraph(nodes: people, edges: edges)
     }
 
+    // MARK: - 영상 시간 범위 필터링 & 균등 샘플링
+
+    /// 지정된 영상 범위(전체 / 앞부분 / 중간 / 뒤부분 / 랜덤 구간 / 시각 지정)에 해당하는 출연 구간만 필터링합니다.
+    /// `customRange`에서 부분 겹침이 있을 때는 지정된 시작~종료 시각 안으로 깔끔하게 클립합니다.
+    public static func filterPeople(
+        _ people: [RecognizedPerson],
+        by range: StorySourceTimeRangeSpec
+    ) -> [RecognizedPerson] {
+        switch range.mode {
+        case .fullBalanced, .mixedRandom:
+            return people
+
+        case .front, .middle, .back:
+            let (minFrac, maxFrac): (Double, Double) = switch range.mode {
+            case .front: (0.0, 0.36)
+            case .middle: (0.30, 0.70)
+            case .back: (0.64, 1.0)
+            default: (0.0, 1.0)
+            }
+            return people.map { person in
+                var copy = person
+                copy.appearances = person.appearances.filter { seg in
+                    let dur = max(1.0, seg.sourceDuration)
+                    let midFrac = ((seg.startTime + seg.endTime) * 0.5) / dur
+                    return midFrac >= minFrac && midFrac <= maxFrac
+                }
+                return copy
+            }
+
+        case .customRange:
+            let reqStart = max(0, range.customStartSeconds ?? 0)
+            let reqEnd = range.customEndSeconds
+            return people.map { person in
+                var copy = person
+                copy.appearances = person.appearances.compactMap { seg -> PersonAppearanceSegment? in
+                    let upperBound = reqEnd.map { min(seg.sourceDuration, max(reqStart + 0.2, $0)) } ?? seg.sourceDuration
+                    guard seg.endTime > reqStart + 0.15 && seg.startTime < upperBound - 0.15 else {
+                        return nil
+                    }
+                    let clippedStart = max(seg.startTime, reqStart)
+                    let clippedEnd = min(seg.endTime, upperBound)
+                    guard clippedEnd - clippedStart >= 0.35 else { return nil }
+                    if abs(clippedStart - seg.startTime) < 0.05 && abs(clippedEnd - seg.endTime) < 0.05 {
+                        return seg
+                    }
+                    return PersonAppearanceSegment(
+                        id: seg.id,
+                        sourcePath: seg.sourcePath,
+                        sourceDuration: seg.sourceDuration,
+                        startTime: clippedStart,
+                        endTime: clippedEnd,
+                        averageFaceFocusX: seg.averageFaceFocusX,
+                        peakQuality: seg.peakQuality,
+                        sampleCount: seg.sampleCount,
+                        transcriptSnippet: seg.transcriptSnippet
+                    )
+                }
+                return copy
+            }
+        }
+    }
+
+    /// 랜덤 생성 시 사용할 실제 구간 범위를 결정합니다.
+    /// 사용자가 명시적 구간(앞/중/뒤/시각 지정)을 지정했으면 그대로 유지하고,
+    /// `mixedRandom` 또는 `fullBalanced`일 때는 앞·중·뒤·전체·랜덤 시간창을 다양하게 섞어 반환합니다.
+    public static func resolveEffectiveSourceRange(
+        for preferred: StorySourceTimeRangeSpec,
+        people: [RecognizedPerson],
+        randomizeWhenUnconstrained: Bool
+    ) -> StorySourceTimeRangeSpec {
+        switch preferred.mode {
+        case .front, .middle, .back, .customRange:
+            return preferred
+        case .fullBalanced:
+            guard randomizeWhenUnconstrained else { return preferred }
+            // 전체 균등(40%) + 앞/중/뒤/랜덤 창(60%)으로 다양하게 믹스
+            let roll = Int.random(in: 0..<10)
+            if roll < 4 { return StorySourceTimeRangeSpec(mode: .fullBalanced) }
+            if roll < 6 { return StorySourceTimeRangeSpec(mode: .middle) }
+            if roll < 8 { return StorySourceTimeRangeSpec(mode: .back) }
+            if roll == 8 { return StorySourceTimeRangeSpec(mode: .front) }
+            return pickRandomCustomWindow(from: people)
+        case .mixedRandom:
+            let modes: [StorySourceTimeRangeMode] = [.fullBalanced, .front, .middle, .back, .customRange]
+            let picked = modes.randomElement() ?? .fullBalanced
+            if picked == .customRange {
+                return pickRandomCustomWindow(from: people)
+            }
+            return StorySourceTimeRangeSpec(mode: picked)
+        }
+    }
+
+    private static func pickRandomCustomWindow(from people: [RecognizedPerson]) -> StorySourceTimeRangeSpec {
+        let maxDur = people.flatMap(\.appearances).map(\.sourceDuration).max() ?? 0
+        guard maxDur >= 30 else { return StorySourceTimeRangeSpec(mode: .fullBalanced) }
+        let windowSpan = max(20, maxDur * Double.random(in: 0.28...0.45))
+        let maxStart = max(0, maxDur - windowSpan)
+        let start = Double.random(in: 0...maxStart).rounded()
+        let end = min(maxDur, start + windowSpan).rounded()
+        return StorySourceTimeRangeSpec(mode: .customRange, customStartSeconds: start, customEndSeconds: end)
+    }
+
+    /// 주어진 배열에서 앞쪽에 편중되지 않도록 전체 인덱스를 균등 스트라이드로 샘플링합니다.
+    public static func stratifiedSample<T>(_ array: [T], limit: Int) -> [T] {
+        guard limit > 0, array.count > limit else { return array }
+        var result: [T] = []
+        result.reserveCapacity(limit)
+        let step = Double(array.count - 1) / Double(max(1, limit - 1))
+        var lastIdx = -1
+        for i in 0..<limit {
+            let idx = min(array.count - 1, Int((Double(i) * step).rounded()))
+            if idx != lastIdx {
+                result.append(array[idx])
+                lastIdx = idx
+            }
+        }
+        return result
+    }
+
     // MARK: - 결정론적 스토리 자동 편성
 
-    /// 선택된 인물과 템플릿에 따라 스토리보드 초안을 즉시 생성합니다.
+    /// 선택된 인물과 템플릿, 영상 범위에 따라 스토리보드 초안을 즉시 생성합니다.
     public static func buildStoryDraft(
         from people: [RecognizedPerson],
         selectedPersonIDs: Set<UUID>,
         template: PersonStoryTemplate,
         targetDuration: TimeInterval = 60,
-        transition: VideoTransitionType = .crossDissolve
+        transition: VideoTransitionType = .crossDissolve,
+        sourceRange: StorySourceTimeRangeSpec = StorySourceTimeRangeSpec()
     ) -> PersonStoryDraft {
-        let activePeople = people.filter { selectedPersonIDs.isEmpty || selectedPersonIDs.contains($0.id) }
+        let effectiveRange = resolveEffectiveSourceRange(for: sourceRange, people: people, randomizeWhenUnconstrained: false)
+        let rangedPeople = filterPeople(people, by: effectiveRange)
+        let activePeople = rangedPeople.filter { selectedPersonIDs.isEmpty || selectedPersonIDs.contains($0.id) }
         guard !activePeople.isEmpty else {
             return PersonStoryDraft(title: "인물 스토리", template: template, summary: "선택된 인물이 없습니다.", beats: [])
         }
@@ -1658,7 +1780,12 @@ public enum PersonStoryEngine {
             }
         }
         guard !candidates.isEmpty else {
-            return PersonStoryDraft(title: "인물 스토리", template: template, summary: "출연 구간이 없습니다.", beats: [])
+            return PersonStoryDraft(
+                title: "인물 스토리",
+                template: template,
+                summary: "지정한 영상 범위(\(effectiveRange.summaryLabel))에 출연 구간이 없습니다.",
+                beats: []
+            )
         }
 
         let budget = targetDuration > 0 ? targetDuration : .greatestFiniteMagnitude
@@ -1684,16 +1811,18 @@ public enum PersonStoryEngine {
             }
 
         case .dialogue:
-            // 2명 이상일 때 시간순으로 인물이 번갈아 나오도록 교차 선택합니다.
+            // 2명 이상일 때 영상 전 구간에서 균등하게 인물이 번갈아 나오도록 교차 선택합니다.
             let chronological = candidates.sorted {
                 if $0.segment.sourcePath != $1.segment.sourcePath { return $0.segment.sourcePath < $1.segment.sourcePath }
                 return $0.segment.startTime < $1.segment.startTime
             }
+            let sampled = (targetDuration > 0 && chronological.count > 10)
+                ? stratifiedSample(chronological, limit: max(8, Int((budget / 3.5).rounded()) + 4))
+                : chronological
             var lastPersonID: UUID?
-            for item in chronological {
-                if activePeople.count > 1, item.person.id == lastPersonID, chosen.count < chronological.count - 1 {
-                    // 같은 인물이 연속될 경우 다음 다른 인물 구간이 남아 있으면 스킵하여 교차감 확보
-                    let hasOtherAhead = chronological.contains {
+            for item in sampled {
+                if activePeople.count > 1, item.person.id == lastPersonID, chosen.count < sampled.count - 1 {
+                    let hasOtherAhead = sampled.contains {
                         $0.person.id != lastPersonID &&
                         ($0.segment.sourcePath > item.segment.sourcePath ||
                          ($0.segment.sourcePath == item.segment.sourcePath && $0.segment.startTime > item.segment.startTime))
@@ -1711,15 +1840,35 @@ public enum PersonStoryEngine {
             }
 
         case .chronological, .aiNarrative:
+            // 앞부분에만 몰리지 않도록 영상 범위 전체를 균등 버킷으로 나눠 대표 구간을 추출합니다.
             let chronological = candidates.sorted {
                 if $0.segment.sourcePath != $1.segment.sourcePath { return $0.segment.sourcePath < $1.segment.sourcePath }
                 return $0.segment.startTime < $1.segment.startTime
             }
-            for item in chronological {
-                if !chosen.isEmpty && accumulated + item.segment.duration > budget * 1.15 { break }
-                chosen.append(item)
-                accumulated += item.segment.duration
-                if accumulated >= budget { break }
+            if targetDuration > 0 && chronological.count > 6 {
+                let targetSlots = max(4, min(chronological.count, Int((budget / 5.0).rounded())))
+                let bucketSize = max(1, chronological.count / targetSlots)
+                var cursor = 0
+                while cursor < chronological.count && accumulated < budget {
+                    let end = min(chronological.count, cursor + bucketSize)
+                    let slice = chronological[cursor..<end]
+                    if let best = slice.max(by: { $0.score < $1.score }) {
+                        if !chosen.isEmpty && accumulated + best.segment.duration > budget * 1.18 {
+                            cursor += bucketSize
+                            continue
+                        }
+                        chosen.append(best)
+                        accumulated += best.segment.duration
+                    }
+                    cursor += bucketSize
+                }
+            } else {
+                for item in chronological {
+                    if !chosen.isEmpty && accumulated + item.segment.duration > budget * 1.15 { break }
+                    chosen.append(item)
+                    accumulated += item.segment.duration
+                    if accumulated >= budget { break }
+                }
             }
         }
 
@@ -2183,17 +2332,28 @@ public enum PersonStoryEngine {
         )
     ]
 
-    /// 인식된 인물 목록에서 매번 새로운 컨셉·편집 기법·전환 팔레트·출연진 조합의 랜덤 AI 스토리 레시피를 뽑습니다.
+    /// 인식된 인물 목록에서 매번 새로운 컨셉·편집 기법·전환 팔레트·영상 구간·출연진 조합의 랜덤 AI 스토리 레시피를 뽑습니다.
     public static func pickRandomStoryRecipe(
         from people: [RecognizedPerson],
         excludingConceptID: String? = nil,
         preferredTechnique: RandomEditingTechnique? = nil,
+        preferredSourceRange: StorySourceTimeRangeSpec = StorySourceTimeRangeSpec(),
         history: RandomStoryHistory = RandomStoryHistory()
     ) -> RandomStoryRecipe {
+        let effectiveRange = resolveEffectiveSourceRange(
+            for: preferredSourceRange,
+            people: people,
+            randomizeWhenUnconstrained: true
+        )
+        let filteredPeople = filterPeople(people, by: effectiveRange)
+        let activeCandidates = filteredPeople.filter { !$0.appearances.isEmpty }
+        let usablePeople = activeCandidates.isEmpty ? people : activeCandidates
+        let finalRange = activeCandidates.isEmpty ? StorySourceTimeRangeSpec(mode: .fullBalanced) : effectiveRange
+
         var excludedIDs = Set(history.recentConceptIDs)
         if let excludingConceptID { excludedIDs.insert(excludingConceptID) }
 
-        let eligibleByCast = randomStoryConcepts.filter { !($0.prefersDialogue) || people.count >= 2 }
+        let eligibleByCast = randomStoryConcepts.filter { !($0.prefersDialogue) || usablePeople.count >= 2 }
         let freshConcepts = eligibleByCast.filter { !excludedIDs.contains($0.id) }
         let conceptPool = !freshConcepts.isEmpty ? freshConcepts : (!eligibleByCast.isEmpty ? eligibleByCast : randomStoryConcepts)
         let concept = conceptPool.randomElement() ?? randomStoryConcepts[0]
@@ -2204,7 +2364,7 @@ public enum PersonStoryEngine {
             technique = preferredTechnique
         } else {
             let validTechs = RandomEditingTechnique.allCases.filter { tech in
-                if tech == .crossCutDialogue && people.count < 2 { return false }
+                if tech == .crossCutDialogue && usablePeople.count < 2 { return false }
                 return true
             }
             let freshTechs = validTechs.filter { !history.recentTechniques.contains($0) }
@@ -2218,20 +2378,20 @@ public enum PersonStoryEngine {
         // 출연진 조합 선택
         let selectedIDs: Set<UUID>
         var leadID: UUID? = nil
-        if people.count <= 1 {
-            selectedIDs = Set(people.map(\.id))
-            leadID = people.first?.id
+        if usablePeople.count <= 1 {
+            selectedIDs = Set(usablePeople.map(\.id))
+            leadID = usablePeople.first?.id
         } else if technique == .crossCutDialogue || concept.prefersDialogue {
-            let pickCount = min(people.count, Int.random(in: 2...min(3, people.count)))
-            selectedIDs = Set(people.shuffled().prefix(pickCount).map(\.id))
+            let pickCount = min(usablePeople.count, Int.random(in: 2...min(3, usablePeople.count)))
+            selectedIDs = Set(usablePeople.shuffled().prefix(pickCount).map(\.id))
         } else if technique == .spotlightHero {
-            let shuffled = people.shuffled()
+            let shuffled = usablePeople.shuffled()
             leadID = shuffled.first?.id
-            let pickCount = min(people.count, Int.random(in: 2...min(4, people.count)))
+            let pickCount = min(usablePeople.count, Int.random(in: 2...min(4, usablePeople.count)))
             selectedIDs = Set(shuffled.prefix(pickCount).map(\.id))
         } else {
-            let pickCount = min(people.count, Int.random(in: 1...min(4, people.count)))
-            selectedIDs = Set(people.shuffled().prefix(pickCount).map(\.id))
+            let pickCount = min(usablePeople.count, Int.random(in: 1...min(4, usablePeople.count)))
+            selectedIDs = Set(usablePeople.shuffled().prefix(pickCount).map(\.id))
             if Bool.random() {
                 leadID = selectedIDs.randomElement()
             }
@@ -2245,10 +2405,11 @@ public enum PersonStoryEngine {
             leadPersonID: leadID,
             preferDialogueCuts: concept.prefersDialogue || technique == .crossCutDialogue,
             includeOpeningHook: concept.prefersHookOpener || technique == .coldOpenFlashback || technique == .reverseChronology,
-            preferredBeatCount: 0
+            preferredBeatCount: 0,
+            sourceRange: finalRange
         )
 
-        let combinedPrompt = "[\(concept.title) × \(technique.title)] \(concept.prompt) \(technique.promptInstruction)"
+        let combinedPrompt = "[\(concept.title) × \(technique.title) · 구간: \(finalRange.summaryLabel)] \(concept.prompt) \(technique.promptInstruction)"
         let seed = Int.random(in: 1000...999_999)
 
         return RandomStoryRecipe(
@@ -2264,30 +2425,46 @@ public enum PersonStoryEngine {
         )
     }
 
-    /// 서로 다른 기법·컨셉·팔레트로 N개의 다양한 랜덤 레시피를 한 번에 생성합니다.
+    /// 서로 다른 기법·컨셉·팔레트·영상 구간으로 N개의 다양한 랜덤 레시피를 한 번에 생성합니다.
     public static func pickDiverseRandomRecipes(
         from people: [RecognizedPerson],
         count: Int = 3,
+        preferredSourceRange: StorySourceTimeRangeSpec = StorySourceTimeRangeSpec(),
         baseHistory: RandomStoryHistory = RandomStoryHistory()
     ) -> [RandomStoryRecipe] {
         guard !people.isEmpty, count > 0 else { return [] }
         var rollingHistory = baseHistory
         var recipes: [RandomStoryRecipe] = []
-        for _ in 0..<count {
-            let recipe = pickRandomStoryRecipe(from: people, history: rollingHistory)
+        let rangeCycle: [StorySourceTimeRangeMode] = [.front, .middle, .back, .fullBalanced, .mixedRandom]
+        for idx in 0..<count {
+            let slotRange: StorySourceTimeRangeSpec
+            if preferredSourceRange.mode == .fullBalanced || preferredSourceRange.mode == .mixedRandom {
+                slotRange = StorySourceTimeRangeSpec(mode: rangeCycle[idx % rangeCycle.count])
+            } else {
+                slotRange = preferredSourceRange
+            }
+            let recipe = pickRandomStoryRecipe(
+                from: people,
+                preferredSourceRange: slotRange,
+                history: rollingHistory
+            )
             recipes.append(recipe)
             rollingHistory.record(recipe: recipe, usedBeats: [])
         }
         return recipes
     }
 
-    /// LLM 미연결 시에도 선택된 편집 기법(8종)·전환 팔레트(7종)·신선도 회피를 실제로 적용해 매번 색다른 스토리보드를 생성합니다.
+    /// LLM 미연결 시에도 선택된 편집 기법(8종)·전환 팔레트(7종)·영상 구간·신선도 회피를 실제로 적용해 매번 색다른 스토리보드를 생성합니다.
     public static func buildRandomLocalStoryDraft(
         recipe: RandomStoryRecipe,
         people: [RecognizedPerson],
         avoidSegmentKeys: Set<String> = []
     ) -> PersonStoryDraft {
-        let active = people.filter { recipe.selectedPersonIDs.isEmpty || recipe.selectedPersonIDs.contains($0.id) }
+        let rangedPeople = filterPeople(people, by: recipe.directingOptions.sourceRange)
+        let activeRanged = rangedPeople.filter { recipe.selectedPersonIDs.isEmpty || recipe.selectedPersonIDs.contains($0.id) }
+        let active = activeRanged.flatMap(\.appearances).isEmpty
+            ? people.filter { recipe.selectedPersonIDs.isEmpty || recipe.selectedPersonIDs.contains($0.id) }
+            : activeRanged
         guard !active.isEmpty else {
             return PersonStoryDraft(title: recipe.concept.title, template: .aiNarrative, summary: "선택된 인물이 없습니다.", beats: [])
         }
@@ -2562,10 +2739,11 @@ public enum PersonStoryEngine {
         }
 
         let total = beats.reduce(0) { $0 + $1.duration }
+        let rangeTag = recipe.directingOptions.sourceRange.summaryLabel
         return PersonStoryDraft(
             title: "🎲 \(recipe.concept.title) (\(recipe.technique.title))",
             template: .aiNarrative,
-            summary: "\(beats.count)개 장면 · 약 \(Int(total.rounded()))초 · \(recipe.technique.title) · \(recipe.transitionPalette.title)",
+            summary: "\(beats.count)개 장면 · 약 \(Int(total.rounded()))초 · 구간 \(rangeTag) · \(recipe.technique.title)",
             beats: beats
         )
     }
@@ -2578,14 +2756,27 @@ public enum PersonStoryEngine {
         public let segment: PersonAppearanceSegment
     }
 
+    /// 선택된 인물과 영상 범위에 맞춰 출연 구간을 앞부분에 편중되지 않도록 균등 샘플링해 인덱싱합니다.
     public static func indexedAppearances(
         from people: [RecognizedPerson],
-        selectedPersonIDs: Set<UUID>
+        selectedPersonIDs: Set<UUID>,
+        sourceRange: StorySourceTimeRangeSpec = StorySourceTimeRangeSpec(),
+        maxPerPerson: Int = 24
     ) -> [IndexedAppearance] {
-        let active = people.filter { selectedPersonIDs.isEmpty || selectedPersonIDs.contains($0.id) }
+        let ranged = filterPeople(people, by: sourceRange)
+        let activeRanged = ranged.filter { selectedPersonIDs.isEmpty || selectedPersonIDs.contains($0.id) }
+        let active = activeRanged.flatMap(\.appearances).isEmpty
+            ? people.filter { selectedPersonIDs.isEmpty || selectedPersonIDs.contains($0.id) }
+            : activeRanged
+
         var list: [IndexedAppearance] = []
         for (pIdx, person) in active.enumerated() {
-            for (sIdx, seg) in person.appearances.prefix(24).enumerated() {
+            let chronological = person.appearances.sorted {
+                if $0.sourcePath != $1.sourcePath { return $0.sourcePath < $1.sourcePath }
+                return $0.startTime < $1.startTime
+            }
+            let sampled = stratifiedSample(chronological, limit: maxPerPerson)
+            for (sIdx, seg) in sampled.enumerated() {
                 list.append(IndexedAppearance(
                     refID: "P\(pIdx + 1)-S\(sIdx + 1)",
                     person: person,
@@ -2603,10 +2794,14 @@ public enum PersonStoryEngine {
         targetDuration: TimeInterval,
         options: AIStoryDirectingOptions = AIStoryDirectingOptions()
     ) -> String {
-        let indexed = indexedAppearances(from: people, selectedPersonIDs: selectedPersonIDs)
+        let indexed = indexedAppearances(
+            from: people,
+            selectedPersonIDs: selectedPersonIDs,
+            sourceRange: options.sourceRange
+        )
         let lines = indexed.map { item -> String in
             let snippet = item.segment.transcriptSnippet.isEmpty ? "(대사 없음)" : "\"\(item.segment.transcriptSnippet)\""
-            return "[\(item.refID)] \(item.person.name) | \(String(format: "%.1f", item.segment.startTime))s-\(String(format: "%.1f", item.segment.endTime))s (\(String(format: "%.1f", item.segment.duration))s) | \(snippet)"
+            return "[\(item.refID)] \(item.person.name) | \(StorySourceTimeRangeSpec.formatTimecode(item.segment.startTime))-\(StorySourceTimeRangeSpec.formatTimecode(item.segment.endTime)) (\(String(format: "%.1f", item.segment.duration))s) | \(snippet)"
         }.joined(separator: "\n")
 
         let goal = userInstruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -2623,10 +2818,14 @@ public enum PersonStoryEngine {
             "- 장르/무드: \(options.genre.title) (\(options.genre.promptGuidance))",
             "- 편집 템포: \(options.pacing.title) (\(options.pacing.promptGuidance))",
             "- 서사 구조: \(options.arc.title) (\(options.arc.promptGuidance))",
+            "- 영상 추출 범위: \(options.sourceRange.summaryLabel) (\(options.sourceRange.mode.promptDescription))",
             "- 주인공 비중: \(leadName)",
             "- 오프닝 훅(첫 3초 강렬한 장면 선배치): \(options.includeOpeningHook ? "필수" : "자연스럽게 시작")",
             "- 대사 있는 장면 우선: \(options.preferDialogueCuts ? "대사가 살아있는 구간 우선 선정" : "표정·분위기·대사 균형")"
         ]
+        if options.sourceRange.mode == .fullBalanced {
+            directingLines.append("- 시간대 편중 금지: 앞부분 구간만 몰아 쓰지 말고 목록의 앞·중·뒤 시간대에서 골고루 장면을 선정하세요.")
+        }
         if options.preferredBeatCount > 0 {
             directingLines.append("- 목표 장면 수: 약 \(options.preferredBeatCount)개 컷")
         }
@@ -2685,9 +2884,14 @@ public enum PersonStoryEngine {
         _ raw: String,
         people: [RecognizedPerson],
         selectedPersonIDs: Set<UUID>,
-        fallbackDraft: PersonStoryDraft
+        fallbackDraft: PersonStoryDraft,
+        sourceRange: StorySourceTimeRangeSpec = StorySourceTimeRangeSpec()
     ) -> PersonStoryDraft {
-        let indexed = indexedAppearances(from: people, selectedPersonIDs: selectedPersonIDs)
+        let indexed = indexedAppearances(
+            from: people,
+            selectedPersonIDs: selectedPersonIDs,
+            sourceRange: sourceRange
+        )
         let lookup = Dictionary(uniqueKeysWithValues: indexed.map { ($0.refID.uppercased(), $0) })
 
         guard let jsonString = extractJSONObject(from: raw),
@@ -2829,6 +3033,101 @@ public enum PersonStoryEngine {
 
 // MARK: - AI 스토리 상세 디렉팅 옵션
 
+/// 숏폼/스토리 생성 시 원본 영상에서 클립을 가져올 시간 범위 모드입니다.
+public enum StorySourceTimeRangeMode: String, Codable, Sendable, CaseIterable, Identifiable {
+    case fullBalanced
+    case front
+    case middle
+    case back
+    case mixedRandom
+    case customRange
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .fullBalanced: "전체"
+        case .front: "앞부분"
+        case .middle: "중간"
+        case .back: "뒤부분"
+        case .mixedRandom: "랜덤 구간"
+        case .customRange: "시각 지정"
+        }
+    }
+
+    public var promptDescription: String {
+        switch self {
+        case .fullBalanced: "영상 전체(초반·중반·후반)에서 편중 없이 고르게 추출"
+        case .front: "영상 앞부분(0% ~ 35%) 구간 중심"
+        case .middle: "영상 중간(30% ~ 70%) 구간 중심"
+        case .back: "영상 뒤부분(65% ~ 100%) 구간 중심"
+        case .mixedRandom: "영상의 앞·중·뒤 또는 랜덤 시간 구간을 다양하게 믹스"
+        case .customRange: "사용자가 명시한 시각 구간에서만 추출"
+        }
+    }
+}
+
+/// 영상 범위 지정 스펙 (프리셋 구간 또는 명시적 시작~종료 시각).
+public struct StorySourceTimeRangeSpec: Codable, Sendable, Equatable {
+    public var mode: StorySourceTimeRangeMode
+    public var customStartSeconds: TimeInterval?
+    public var customEndSeconds: TimeInterval?
+
+    public init(
+        mode: StorySourceTimeRangeMode = .fullBalanced,
+        customStartSeconds: TimeInterval? = nil,
+        customEndSeconds: TimeInterval? = nil
+    ) {
+        self.mode = mode
+        self.customStartSeconds = customStartSeconds
+        self.customEndSeconds = customEndSeconds
+    }
+
+    /// `"MM:SS"`, `"HH:MM:SS"`, 또는 초 숫자 문자열을 초 단위 `TimeInterval`로 파싱합니다.
+    public static func parseTimecode(_ raw: String) -> TimeInterval? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if !trimmed.contains(":") {
+            guard let sec = Double(trimmed), sec >= 0, sec.isFinite else { return nil }
+            return sec
+        }
+        let parts = trimmed.split(separator: ":").map { String($0).trimmingCharacters(in: .whitespaces) }
+        if parts.count == 2,
+           let m = Double(parts[0]), let s = Double(parts[1]),
+           m >= 0, s >= 0, m.isFinite, s.isFinite {
+            return m * 60 + s
+        }
+        if parts.count == 3,
+           let h = Double(parts[0]), let m = Double(parts[1]), let s = Double(parts[2]),
+           h >= 0, m >= 0, s >= 0, h.isFinite, m.isFinite, s.isFinite {
+            return h * 3600 + m * 60 + s
+        }
+        return nil
+    }
+
+    public static func formatTimecode(_ seconds: TimeInterval) -> String {
+        let total = max(0, Int(seconds.rounded(.down)))
+        let h = total / 3600
+        let m = (total % 3600) / 60
+        let s = total % 60
+        if h > 0 {
+            return String(format: "%d:%02d:%02d", h, m, s)
+        }
+        return String(format: "%02d:%02d", m, s)
+    }
+
+    public var summaryLabel: String {
+        switch mode {
+        case .customRange:
+            let startStr = customStartSeconds.map(Self.formatTimecode) ?? "00:00"
+            let endStr = customEndSeconds.map(Self.formatTimecode) ?? "끝"
+            return "\(startStr) ~ \(endStr)"
+        default:
+            return mode.title
+        }
+    }
+}
+
 public enum AIStoryGenre: String, Codable, Sendable, CaseIterable, Identifiable {
     case vlog
     case trailer
@@ -2925,6 +3224,7 @@ public struct AIStoryDirectingOptions: Codable, Sendable, Equatable {
     public var preferredBeatCount: Int
     public var mustIncludeKeywords: String
     public var excludeKeywords: String
+    public var sourceRange: StorySourceTimeRangeSpec
 
     public init(
         genre: AIStoryGenre = .vlog,
@@ -2935,7 +3235,8 @@ public struct AIStoryDirectingOptions: Codable, Sendable, Equatable {
         includeOpeningHook: Bool = true,
         preferredBeatCount: Int = 0,
         mustIncludeKeywords: String = "",
-        excludeKeywords: String = ""
+        excludeKeywords: String = "",
+        sourceRange: StorySourceTimeRangeSpec = StorySourceTimeRangeSpec()
     ) {
         self.genre = genre
         self.pacing = pacing
@@ -2946,5 +3247,25 @@ public struct AIStoryDirectingOptions: Codable, Sendable, Equatable {
         self.preferredBeatCount = max(0, min(30, preferredBeatCount))
         self.mustIncludeKeywords = mustIncludeKeywords
         self.excludeKeywords = excludeKeywords
+        self.sourceRange = sourceRange
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case genre, pacing, arc, leadPersonID, preferDialogueCuts, includeOpeningHook
+        case preferredBeatCount, mustIncludeKeywords, excludeKeywords, sourceRange
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        genre = try c.decodeIfPresent(AIStoryGenre.self, forKey: .genre) ?? .vlog
+        pacing = try c.decodeIfPresent(AIStoryPacing.self, forKey: .pacing) ?? .balanced
+        arc = try c.decodeIfPresent(AIStoryArc.self, forKey: .arc) ?? .classicFourAct
+        leadPersonID = try c.decodeIfPresent(UUID.self, forKey: .leadPersonID)
+        preferDialogueCuts = try c.decodeIfPresent(Bool.self, forKey: .preferDialogueCuts) ?? true
+        includeOpeningHook = try c.decodeIfPresent(Bool.self, forKey: .includeOpeningHook) ?? true
+        preferredBeatCount = max(0, min(30, try c.decodeIfPresent(Int.self, forKey: .preferredBeatCount) ?? 0))
+        mustIncludeKeywords = try c.decodeIfPresent(String.self, forKey: .mustIncludeKeywords) ?? ""
+        excludeKeywords = try c.decodeIfPresent(String.self, forKey: .excludeKeywords) ?? ""
+        sourceRange = try c.decodeIfPresent(StorySourceTimeRangeSpec.self, forKey: .sourceRange) ?? StorySourceTimeRangeSpec()
     }
 }

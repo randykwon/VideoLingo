@@ -565,7 +565,8 @@ extension VideoEditorModel {
             selectedPersonIDs: selectedPersonIDs,
             template: personStoryTemplate,
             targetDuration: personStoryTargetDuration,
-            transition: personStoryTransition
+            transition: personStoryTransition,
+            sourceRange: aiStoryOptions.sourceRange
         )
     }
 
@@ -587,7 +588,15 @@ extension VideoEditorModel {
         let selectionSnapshot = selectedPersonIDs
         let targetDuration = personStoryTargetDuration
         let instruction = personStoryPrompt
-        let directingOptions = aiStoryOptions
+        var directingOptions = aiStoryOptions
+        // 랜덤 구간 모드면 매 실행마다 실제 시간 구간을 하나 해석해 프롬프트·파서·폴백이 동일 기준을 쓰도록 고정
+        if directingOptions.sourceRange.mode == .mixedRandom {
+            directingOptions.sourceRange = PersonStoryEngine.resolveEffectiveSourceRange(
+                for: directingOptions.sourceRange,
+                people: peopleSnapshot,
+                randomizeWhenUnconstrained: true
+            )
+        }
         let transition = personStoryTransition
         let preference = aiEditPreference
 
@@ -596,7 +605,8 @@ extension VideoEditorModel {
             selectedPersonIDs: selectionSnapshot,
             template: .spotlight,
             targetDuration: targetDuration,
-            transition: transition
+            transition: transition,
+            sourceRange: directingOptions.sourceRange
         )
 
         personStoryTask = Task { [weak self] in
@@ -620,7 +630,8 @@ extension VideoEditorModel {
                     raw,
                     people: peopleSnapshot,
                     selectedPersonIDs: selectionSnapshot,
-                    fallbackDraft: fallback
+                    fallbackDraft: fallback,
+                    sourceRange: directingOptions.sourceRange
                 )
                 self.isGeneratingPersonStory = false
             } catch is CancellationError {
@@ -646,10 +657,12 @@ extension VideoEditorModel {
             return
         }
 
+        let userPreferredRange = aiStoryOptions.sourceRange
         let rawRecipe = PersonStoryEngine.pickRandomStoryRecipe(
             from: recognizedPeople,
             excludingConceptID: lastRandomStoryConceptID,
             preferredTechnique: preferredTechnique,
+            preferredSourceRange: userPreferredRange,
             history: randomStoryHistory
         )
         // 사용자가 목표 길이를 지정해 둔 경우 그대로 유지합니다.
@@ -670,7 +683,10 @@ extension VideoEditorModel {
         personStoryTemplate = .aiNarrative
         personStoryTransition = recipe.transition
         personStoryPrompt = recipe.prompt
-        aiStoryOptions = recipe.directingOptions
+        // 사용자가 UI에서 고른 범위 설정은 유지하면서 나머지 연출 옵션만 반영
+        var syncedOptions = recipe.directingOptions
+        syncedOptions.sourceRange = userPreferredRange
+        aiStoryOptions = syncedOptions
 
         let randomFallback = PersonStoryEngine.buildRandomLocalStoryDraft(
             recipe: recipe,
@@ -713,7 +729,8 @@ extension VideoEditorModel {
                     raw,
                     people: peopleSnapshot,
                     selectedPersonIDs: recipe.selectedPersonIDs,
-                    fallbackDraft: randomFallback
+                    fallbackDraft: randomFallback,
+                    sourceRange: recipe.directingOptions.sourceRange
                 )
                 if !parsed.title.hasPrefix("🎲") {
                     parsed.title = "🎲 \(parsed.title)"
@@ -753,10 +770,12 @@ extension VideoEditorModel {
             personStoryError = "먼저 인물 스캔을 실행해 주세요."
             return
         }
+        let userPreferredRange = aiStoryOptions.sourceRange
         let targetCount = max(2, min(5, count))
         let recipes = PersonStoryEngine.pickDiverseRandomRecipes(
             from: recognizedPeople,
             count: targetCount,
+            preferredSourceRange: userPreferredRange,
             baseHistory: randomStoryHistory
         )
         guard !recipes.isEmpty else { return }
@@ -807,7 +826,9 @@ extension VideoEditorModel {
             personStoryTemplate = .aiNarrative
             personStoryTransition = firstRecipe.transition
             personStoryPrompt = firstRecipe.prompt
-            aiStoryOptions = firstRecipe.directingOptions
+            var restoredOptions = firstRecipe.directingOptions
+            restoredOptions.sourceRange = userPreferredRange
+            aiStoryOptions = restoredOptions
             lastRandomStoryConceptID = firstRecipe.concept.id
             personStoryError = nil
             personScanStatus = "랜덤 스타일 \(savedCount)종 생성 완료 (스토리 보관함에 자동 저장됨)"

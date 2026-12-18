@@ -14,6 +14,8 @@ struct PersonStorySidebarView: View {
     @State private var isShowingSpeakerSeparationSheet = false
     @State private var isShowingSavedStorySheet = false
     @State private var isAIStoryAdvancedExpanded = false
+    @State private var customRangeStartText = "00:00"
+    @State private var customRangeEndText = ""
     @State private var editingPersonID: UUID?
     @State private var editingNameDraft = ""
 
@@ -770,6 +772,8 @@ struct PersonStorySidebarView: View {
                 }
             }
 
+            sourceRangeSection
+
             HStack(spacing: 8) {
                 Picker("전환", selection: $editor.personStoryTransition) {
                     ForEach(VideoTransitionType.allCases) { tType in
@@ -956,6 +960,126 @@ struct PersonStorySidebarView: View {
                 .disabled(editor.isGeneratingPersonStory || editor.recognizedPeople.isEmpty)
                 .help("편집 기법별 랜덤 생성 또는 3가지 스타일 비교 생성")
             }
+        }
+    }
+
+    // MARK: - 영상 추출 범위 선택 (전체 / 앞 / 중 / 뒤 / 랜덤 구간 / 시각 지정)
+
+    private var sourceRangeSection: some View {
+        let currentMode = editor.aiStoryOptions.sourceRange.mode
+        let filteredCount: Int = {
+            let filtered = PersonStoryEngine.filterPeople(editor.recognizedPeople, by: editor.aiStoryOptions.sourceRange)
+            return filtered
+                .filter { editor.selectedPersonIDs.isEmpty || editor.selectedPersonIDs.contains($0.id) }
+                .reduce(0) { $0 + $1.appearances.count }
+        }()
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("영상 추출 범위")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("후보 \(filteredCount)구간")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(filteredCount == 0 ? .orange : .secondary)
+            }
+
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 56), spacing: 4)], alignment: .leading, spacing: 4) {
+                ForEach(StorySourceTimeRangeMode.allCases) { mode in
+                    let isSelected = currentMode == mode
+                    Button {
+                        withAnimation(.snappy(duration: 0.16)) {
+                            editor.aiStoryOptions.sourceRange.mode = mode
+                            if mode == .customRange {
+                                syncCustomRangeFieldsFromModel()
+                            }
+                        }
+                    } label: {
+                        Text(mode.title)
+                            .font(.caption2.weight(isSelected ? .semibold : .regular))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 3)
+                            .padding(.horizontal, 4)
+                            .background(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .fill(isSelected ? Color.accentColor : Color.secondary.opacity(0.14))
+                            )
+                            .foregroundStyle(isSelected ? Color.white : Color.primary)
+                    }
+                    .buttonStyle(.plain)
+                    .help(mode.promptDescription)
+                }
+            }
+
+            if currentMode == .customRange {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        Text("시작")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        TextField("00:00", text: $customRangeStartText)
+                            .textFieldStyle(.roundedBorder)
+                            .controlSize(.small)
+                            .font(.caption.monospacedDigit())
+                            .frame(width: 64)
+                            .onChange(of: customRangeStartText) { _, newValue in
+                                editor.aiStoryOptions.sourceRange.customStartSeconds = StorySourceTimeRangeSpec.parseTimecode(newValue)
+                            }
+                        Button("현재") {
+                            let sec = max(0, editor.currentTime)
+                            editor.aiStoryOptions.sourceRange.customStartSeconds = sec
+                            customRangeStartText = StorySourceTimeRangeSpec.formatTimecode(sec)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .help("현재 플레이헤드 시각을 시작 시각으로 지정")
+
+                        Text("~")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+
+                        TextField("끝", text: $customRangeEndText)
+                            .textFieldStyle(.roundedBorder)
+                            .controlSize(.small)
+                            .font(.caption.monospacedDigit())
+                            .frame(width: 64)
+                            .onChange(of: customRangeEndText) { _, newValue in
+                                editor.aiStoryOptions.sourceRange.customEndSeconds = StorySourceTimeRangeSpec.parseTimecode(newValue)
+                            }
+                        Button("현재") {
+                            let sec = max(0, editor.currentTime)
+                            editor.aiStoryOptions.sourceRange.customEndSeconds = sec
+                            customRangeEndText = StorySourceTimeRangeSpec.formatTimecode(sec)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .help("현재 플레이헤드 시각을 종료 시각으로 지정")
+                    }
+
+                    Text("형식: MM:SS 또는 HH:MM:SS (비워두면 처음/끝까지)")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
+                .padding(8)
+                .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            }
+        }
+    }
+
+    private func syncCustomRangeFieldsFromModel() {
+        if let start = editor.aiStoryOptions.sourceRange.customStartSeconds {
+            customRangeStartText = StorySourceTimeRangeSpec.formatTimecode(start)
+        } else {
+            customRangeStartText = "00:00"
+        }
+        if let end = editor.aiStoryOptions.sourceRange.customEndSeconds {
+            customRangeEndText = StorySourceTimeRangeSpec.formatTimecode(end)
+        } else if editor.duration > 0 {
+            customRangeEndText = StorySourceTimeRangeSpec.formatTimecode(editor.duration)
+            editor.aiStoryOptions.sourceRange.customEndSeconds = editor.duration
+        } else {
+            customRangeEndText = ""
         }
     }
 

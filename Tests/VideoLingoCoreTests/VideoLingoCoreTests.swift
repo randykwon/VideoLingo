@@ -3292,6 +3292,65 @@ import Testing
     #expect(r2.transitionPalette != r1.transitionPalette)
 }
 
+@Test func storySourceTimeRangeFiltersBalancesAndParsesTimecodesCorrectly() {
+    #expect(StorySourceTimeRangeSpec.parseTimecode("02:30") == 150)
+    #expect(StorySourceTimeRangeSpec.parseTimecode("1:05:10") == 3910)
+    #expect(StorySourceTimeRangeSpec.parseTimecode("45") == 45)
+    #expect(StorySourceTimeRangeSpec.formatTimecode(150) == "02:30")
+    #expect(StorySourceTimeRangeSpec.formatTimecode(3910) == "1:05:10")
+
+    // 40개 출연 구간(0s ~ 400s)을 가진 인물 생성
+    let segments = (0..<40).map { i in
+        PersonAppearanceSegment(
+            sourcePath: "/long.mp4",
+            sourceDuration: 400,
+            startTime: Double(i * 10),
+            endTime: Double(i * 10 + 5),
+            peakQuality: 0.7,
+            transcriptSnippet: "대사 \(i)"
+        )
+    }
+    let person = RecognizedPerson(name: "주인공", colorHex: "#38BDF8", appearances: segments)
+
+    // 1. indexedAppearances가 앞 24개만 자르지 않고 후반(350s 이후)까지 균등 포함해야 함
+    let indexedFull = PersonStoryEngine.indexedAppearances(from: [person], selectedPersonIDs: [person.id])
+    #expect(indexedFull.count == 24)
+    #expect((indexedFull.last?.segment.startTime ?? 0) >= 350)
+
+    // 2. 뒤부분(.back) 필터링 검증
+    let backDraft = PersonStoryEngine.buildStoryDraft(
+        from: [person],
+        selectedPersonIDs: [person.id],
+        template: .chronological,
+        targetDuration: 30,
+        sourceRange: StorySourceTimeRangeSpec(mode: .back)
+    )
+    #expect(!backDraft.beats.isEmpty)
+    #expect(backDraft.beats.allSatisfy { $0.startTime >= 250 })
+
+    // 3. 시각 지정(.customRange: 120s ~ 160s) 필터링 검증
+    let customSpec = StorySourceTimeRangeSpec(mode: .customRange, customStartSeconds: 120, customEndSeconds: 160)
+    let customDraft = PersonStoryEngine.buildStoryDraft(
+        from: [person],
+        selectedPersonIDs: [person.id],
+        template: .chronological,
+        targetDuration: 30,
+        sourceRange: customSpec
+    )
+    #expect(!customDraft.beats.isEmpty)
+    #expect(customDraft.beats.allSatisfy { $0.startTime >= 119.9 && $0.endTime <= 160.1 })
+
+    // 4. 전체 균등(.fullBalanced)일 때 앞부분에만 몰리지 않고 200초 이후 장면도 포함되어야 함
+    let balancedDraft = PersonStoryEngine.buildStoryDraft(
+        from: [person],
+        selectedPersonIDs: [person.id],
+        template: .chronological,
+        targetDuration: 30,
+        sourceRange: StorySourceTimeRangeSpec(mode: .fullBalanced)
+    )
+    #expect(balancedDraft.beats.contains { $0.startTime >= 200 })
+}
+
 
 
 
