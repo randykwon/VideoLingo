@@ -1768,7 +1768,192 @@ public enum PersonStoryEngine {
         return PersonStoryDraft(title: title, template: template, summary: summary, beats: beats)
     }
 
-    // MARK: - 랜덤 AI 스토리 컨셉 & 레시피 생성기
+    // MARK: - 랜덤 AI 스토리 컨셉 · 편집 기법 · 전환 팔레트 · 레시피 생성기
+
+    /// 랜덤 AI 스토리 생성에 사용되는 8가지 편집·구성 기법입니다.
+    public enum RandomEditingTechnique: String, Codable, Sendable, CaseIterable, Identifiable {
+        case coldOpenFlashback
+        case threeActCrescendo
+        case crossCutDialogue
+        case reverseChronology
+        case spotlightHero
+        case contrastDuality
+        case rhythmMontage
+        case chapterDigest
+
+        public var id: String { rawValue }
+
+        public var title: String {
+            switch self {
+            case .coldOpenFlashback: "콜드 오픈 · 회상"
+            case .threeActCrescendo: "3막 점층 가속"
+            case .crossCutDialogue: "교차 티키타카"
+            case .reverseChronology: "역순 리와인드"
+            case .spotlightHero: "주인공 원톱 집중"
+            case .contrastDuality: "대조 · 반전 컷"
+            case .rhythmMontage: "리듬 몽타주"
+            case .chapterDigest: "전 구간 챕터 요약"
+            }
+        }
+
+        public var shortDescription: String {
+            switch self {
+            case .coldOpenFlashback: "후반 클라이맥스 1컷을 오프닝 훅으로 배치 후 시간순 전개"
+            case .threeActCrescendo: "초반 여유 컷에서 후반 짧은 컷으로 점점 빨라지는 가속 리듬"
+            case .crossCutDialogue: "인물 A↔B가 번갈아 대사·리액션을 주고받는 교차 편집"
+            case .reverseChronology: "결말에서 시작점으로 거슬러 올라가는 미스터리 역순 전개"
+            case .spotlightHero: "랜덤 주인공 비중 70% + 주변 인물 리액션 30% 삽입"
+            case .contrastDuality: "잔잔한 구간과 고에너지·대사 하이라이트를 번갈아 대비"
+            case .rhythmMontage: "긴 컷–짧은 컷–짧은 컷–긴 컷의 4박자 뮤비풍 리듬 트리밍"
+            case .chapterDigest: "영상 전체를 균등 분할해 각 구간의 대표 장면을 골고루 추출"
+            }
+        }
+
+        public var promptInstruction: String {
+            switch self {
+            case .coldOpenFlashback:
+                "후반부의 가장 강렬한 1컷을 오프닝 콜드 오픈 훅으로 먼저 보여준 뒤, 처음으로 돌아가 시간순으로 사건을 전개해줘."
+            case .threeActCrescendo:
+                "초반에는 여유로운 컷으로 분위기를 깔고, 중반을 거쳐 후반으로 갈수록 컷 길이를 점점 짧게 가속하는 3막 크레센도로 편집해줘."
+            case .crossCutDialogue:
+                "등장인물들이 번갈아 등장하며 대사와 리액션이 핑퐁처럼 이어지는 교차 티키타카 구조로 배치해줘."
+            case .reverseChronology:
+                "가장 인상적인 후반 결과 장면부터 시작해 시간을 거꾸로 거슬러 올라가는 역순 리와인드 미스터리 구성으로 엮어줘."
+            case .spotlightHero:
+                "한 명의 주인공에게 전체의 약 70% 비중을 집중하고, 사이사이에 다른 인물들의 리액션 컷을 30% 배치해줘."
+            case .contrastDuality:
+                "차분·정적인 장면과 활기찬 대사·표정 하이라이트를 의도적으로 번갈아 대비시켜 반전 매력을 살려줘."
+            case .rhythmMontage:
+                "긴 컷–짧은 컷–짧은 컷–긴 컷의 4박자 리듬감으로 뮤직비디오 몽타주처럼 경쾌하게 구성해줘."
+            case .chapterDigest:
+                "영상의 초반·중반·후반 전 구간에서 편중 없이 고르게 대표 챕터 장면을 뽑아 한 편의 요약본으로 만들어줘."
+            }
+        }
+
+        public var preferredArc: AIStoryArc {
+            switch self {
+            case .coldOpenFlashback: .hookFirst
+            case .threeActCrescendo: .classicFourAct
+            case .crossCutDialogue: .dialoguePingPong
+            case .reverseChronology: .hookFirst
+            case .spotlightHero: .classicFourAct
+            case .contrastDuality: .classicFourAct
+            case .rhythmMontage: .hookFirst
+            case .chapterDigest: .chronological
+            }
+        }
+
+        public var preferredPacing: AIStoryPacing {
+            switch self {
+            case .coldOpenFlashback: .balanced
+            case .threeActCrescendo: .fast
+            case .crossCutDialogue: .fast
+            case .reverseChronology: .balanced
+            case .spotlightHero: .relaxed
+            case .contrastDuality: .balanced
+            case .rhythmMontage: .fast
+            case .chapterDigest: .balanced
+            }
+        }
+    }
+
+    /// 랜덤 스토리에 장면별로 다채롭게 믹스할 전환 효과 팔레트입니다.
+    public enum RandomTransitionPalette: String, Codable, Sendable, CaseIterable, Identifiable {
+        case cinematicFade
+        case dynamicWipe
+        case impactZoomSlide
+        case geometricPop
+        case retroGlitch
+        case sharpHardCut
+        case softDissolve
+
+        public var id: String { rawValue }
+
+        public var title: String {
+            switch self {
+            case .cinematicFade: "시네마틱 페이드"
+            case .dynamicWipe: "다이내믹 와이프"
+            case .impactZoomSlide: "줌 · 슬라이드 임팩트"
+            case .geometricPop: "도형 · 팝 전환"
+            case .retroGlitch: "레트로 · 글리치"
+            case .sharpHardCut: "샤프 하드컷"
+            case .softDissolve: "소프트 디졸브"
+            }
+        }
+
+        public var transitions: [VideoTransitionType] {
+            switch self {
+            case .cinematicFade: [.crossDissolve, .fadeToBlack, .fadeGrays, .distance]
+            case .dynamicWipe: [.wipeLeft, .wipeRight, .smoothLeft, .smoothRight, .wipeDiagonalTL, .wipeDiagonalBR]
+            case .impactZoomSlide: [.zoomIn, .slideLeft, .slideRight, .slideUp, .hBlur, .squeezeH]
+            case .geometricPop: [.circleOpen, .circleCrop, .rectCrop, .radial, .horzOpen, .vertOpen]
+            case .retroGlitch: [.pixelize, .dissolve, .fadeToWhite, .squeezeV, .hBlur]
+            case .sharpHardCut: [.none, .none, .none, .fadeToBlack]
+            case .softDissolve: [.crossDissolve, .fadeToWhite, .distance, .smoothRight]
+            }
+        }
+
+        public var primaryTransition: VideoTransitionType {
+            transitions.first ?? .crossDissolve
+        }
+
+        public func transition(at beatIndex: Int, isAfterHook: Bool, seed: Int) -> VideoTransitionType {
+            if beatIndex == 0 { return .none }
+            if isAfterHook && beatIndex == 1 {
+                switch self {
+                case .cinematicFade, .sharpHardCut: return .fadeToBlack
+                case .impactZoomSlide, .retroGlitch: return .fadeToWhite
+                default: return primaryTransition
+                }
+            }
+            let list = transitions
+            guard !list.isEmpty else { return .none }
+            let idx = abs(seed &+ beatIndex &* 7) % list.count
+            return list[idx]
+        }
+    }
+
+    /// 연속 랜덤 생성 시 직전 컨셉·기법·사용 구간을 회피하기 위한 최근 이력입니다.
+    public struct RandomStoryHistory: Sendable, Equatable {
+        public var recentConceptIDs: [String]
+        public var recentTechniques: [RandomEditingTechnique]
+        public var recentPalettes: [RandomTransitionPalette]
+        public var recentSegmentKeys: Set<String>
+
+        public init(
+            recentConceptIDs: [String] = [],
+            recentTechniques: [RandomEditingTechnique] = [],
+            recentPalettes: [RandomTransitionPalette] = [],
+            recentSegmentKeys: Set<String> = []
+        ) {
+            self.recentConceptIDs = recentConceptIDs
+            self.recentTechniques = recentTechniques
+            self.recentPalettes = recentPalettes
+            self.recentSegmentKeys = recentSegmentKeys
+        }
+
+        public mutating func record(recipe: RandomStoryRecipe, usedBeats: [PersonStoryBeat]) {
+            recentConceptIDs.append(recipe.concept.id)
+            if recentConceptIDs.count > 5 { recentConceptIDs.removeFirst(recentConceptIDs.count - 5) }
+
+            recentTechniques.append(recipe.technique)
+            if recentTechniques.count > 4 { recentTechniques.removeFirst(recentTechniques.count - 4) }
+
+            recentPalettes.append(recipe.transitionPalette)
+            if recentPalettes.count > 3 { recentPalettes.removeFirst(recentPalettes.count - 3) }
+
+            let newKeys = usedBeats.map { Self.segmentKey(sourcePath: $0.sourcePath, startTime: $0.startTime) }
+            recentSegmentKeys.formUnion(newKeys)
+            if recentSegmentKeys.count > 48 {
+                recentSegmentKeys = Set(newKeys)
+            }
+        }
+
+        public static func segmentKey(sourcePath: String, startTime: TimeInterval) -> String {
+            let bucket = Int((startTime / 3.0).rounded())
+            return "\(sourcePath)|\(bucket)"
+        }
+    }
 
     public struct RandomStoryConcept: Sendable, Equatable, Identifiable {
         public let id: String
@@ -1778,6 +1963,7 @@ public enum PersonStoryEngine {
         public let transition: VideoTransitionType
         public let prefersDialogue: Bool
         public let prefersHookOpener: Bool
+        public let genre: AIStoryGenre
 
         public init(
             id: String,
@@ -1786,7 +1972,8 @@ public enum PersonStoryEngine {
             recommendedDuration: TimeInterval,
             transition: VideoTransitionType,
             prefersDialogue: Bool,
-            prefersHookOpener: Bool
+            prefersHookOpener: Bool,
+            genre: AIStoryGenre = .vlog
         ) {
             self.id = id
             self.title = title
@@ -1795,6 +1982,7 @@ public enum PersonStoryEngine {
             self.transition = transition
             self.prefersDialogue = prefersDialogue
             self.prefersHookOpener = prefersHookOpener
+            self.genre = genre
         }
     }
 
@@ -1804,19 +1992,31 @@ public enum PersonStoryEngine {
         public let targetDuration: TimeInterval
         public let transition: VideoTransitionType
         public let prompt: String
+        public let technique: RandomEditingTechnique
+        public let transitionPalette: RandomTransitionPalette
+        public let directingOptions: AIStoryDirectingOptions
+        public let creativeSeed: Int
 
         public init(
             concept: RandomStoryConcept,
             selectedPersonIDs: Set<UUID>,
             targetDuration: TimeInterval,
             transition: VideoTransitionType,
-            prompt: String
+            prompt: String,
+            technique: RandomEditingTechnique = .coldOpenFlashback,
+            transitionPalette: RandomTransitionPalette = .cinematicFade,
+            directingOptions: AIStoryDirectingOptions = AIStoryDirectingOptions(),
+            creativeSeed: Int = Int.random(in: 1000...999_999)
         ) {
             self.concept = concept
             self.selectedPersonIDs = selectedPersonIDs
             self.targetDuration = targetDuration
             self.transition = transition
             self.prompt = prompt
+            self.technique = technique
+            self.transitionPalette = transitionPalette
+            self.directingOptions = directingOptions
+            self.creativeSeed = creativeSeed
         }
     }
 
@@ -1828,7 +2028,8 @@ public enum PersonStoryEngine {
             recommendedDuration: 35,
             transition: .fadeToBlack,
             prefersDialogue: false,
-            prefersHookOpener: true
+            prefersHookOpener: true,
+            genre: .trailer
         ),
         RandomStoryConcept(
             id: "vlog",
@@ -1837,7 +2038,8 @@ public enum PersonStoryEngine {
             recommendedDuration: 60,
             transition: .crossDissolve,
             prefersDialogue: false,
-            prefersHookOpener: false
+            prefersHookOpener: false,
+            genre: .vlog
         ),
         RandomStoryConcept(
             id: "variety",
@@ -1846,7 +2048,8 @@ public enum PersonStoryEngine {
             recommendedDuration: 45,
             transition: .slideLeft,
             prefersDialogue: true,
-            prefersHookOpener: true
+            prefersHookOpener: true,
+            genre: .variety
         ),
         RandomStoryConcept(
             id: "tikitaka",
@@ -1855,7 +2058,8 @@ public enum PersonStoryEngine {
             recommendedDuration: 55,
             transition: .none,
             prefersDialogue: true,
-            prefersHookOpener: false
+            prefersHookOpener: false,
+            genre: .interview
         ),
         RandomStoryConcept(
             id: "shorts",
@@ -1864,7 +2068,8 @@ public enum PersonStoryEngine {
             recommendedDuration: 30,
             transition: .zoomIn,
             prefersDialogue: false,
-            prefersHookOpener: true
+            prefersHookOpener: true,
+            genre: .shortsHook
         ),
         RandomStoryConcept(
             id: "documentary",
@@ -1873,7 +2078,8 @@ public enum PersonStoryEngine {
             recommendedDuration: 70,
             transition: .crossDissolve,
             prefersDialogue: false,
-            prefersHookOpener: false
+            prefersHookOpener: false,
+            genre: .documentary
         ),
         RandomStoryConcept(
             id: "twist",
@@ -1882,7 +2088,8 @@ public enum PersonStoryEngine {
             recommendedDuration: 50,
             transition: .fadeToBlack,
             prefersDialogue: false,
-            prefersHookOpener: false
+            prefersHookOpener: false,
+            genre: .trailer
         ),
         RandomStoryConcept(
             id: "montage",
@@ -1891,106 +2098,454 @@ public enum PersonStoryEngine {
             recommendedDuration: 40,
             transition: .crossDissolve,
             prefersDialogue: false,
-            prefersHookOpener: true
+            prefersHookOpener: true,
+            genre: .vlog
+        ),
+        RandomStoryConcept(
+            id: "mysteryRewind",
+            title: "미스터리 리와인드",
+            prompt: "결말의 결정적 순간을 먼저 던지고, 시간이 거꾸로 풀려가는 듯한 미스터리 편집으로 호기심을 자극해줘.",
+            recommendedDuration: 45,
+            transition: .fadeGrays,
+            prefersDialogue: false,
+            prefersHookOpener: true,
+            genre: .trailer
+        ),
+        RandomStoryConcept(
+            id: "heroSpotlight",
+            title: "주인공 원톱 집중",
+            prompt: "한 명의 주인공이 극을 이끌어가고 주변 인물들의 짧은 리액션이 양념처럼 들어가는 원톱 하이라이트로 만들어줘.",
+            recommendedDuration: 50,
+            transition: .smoothLeft,
+            prefersDialogue: false,
+            prefersHookOpener: true,
+            genre: .documentary
+        ),
+        RandomStoryConcept(
+            id: "beatMusicVideo",
+            title: "비트 리듬 뮤비",
+            prompt: "장단 리듬이 살아있는 뮤직비디오 컷처럼 표정 변화와 움직임이 돋보이는 컷을 리드미컬하게 연결해줘.",
+            recommendedDuration: 35,
+            transition: .hBlur,
+            prefersDialogue: false,
+            prefersHookOpener: true,
+            genre: .shortsHook
+        ),
+        RandomStoryConcept(
+            id: "cinemaNoir",
+            title: "시네마 느와르",
+            prompt: "묵직하고 여운이 남는 영화적 호흡으로, 대사와 침묵의 대비가 돋보이는 시네마 컷을 구성해줘.",
+            recommendedDuration: 65,
+            transition: .fadeToBlack,
+            prefersDialogue: false,
+            prefersHookOpener: false,
+            genre: .documentary
+        ),
+        RandomStoryConcept(
+            id: "retroPop",
+            title: "레트로 팝 컷",
+            prompt: "통통 튀는 레트로 팝 감성으로 도형·모자이크 전환과 발랄한 순간을 톡톡 튀게 이어줘.",
+            recommendedDuration: 40,
+            transition: .circleOpen,
+            prefersDialogue: false,
+            prefersHookOpener: true,
+            genre: .variety
+        ),
+        RandomStoryConcept(
+            id: "emotionArc",
+            title: "감정선 클라이맥스",
+            prompt: "잔잔한 도입에서 시작해 인물들의 감정과 에너지가 최고조에 달하는 클라이맥스로 쌓아 올려줘.",
+            recommendedDuration: 55,
+            transition: .distance,
+            prefersDialogue: false,
+            prefersHookOpener: false,
+            genre: .vlog
+        ),
+        RandomStoryConcept(
+            id: "behindScenes",
+            title: "비하인드 밀착 컷",
+            prompt: "카메라 뒤 자연스러운 웃음과 솔직한 대화를 밀착 취재하듯 생생하게 엮어줘.",
+            recommendedDuration: 50,
+            transition: .none,
+            prefersDialogue: true,
+            prefersHookOpener: false,
+            genre: .interview
+        ),
+        RandomStoryConcept(
+            id: "teaserCountdown",
+            title: "카운트다운 티저",
+            prompt: "점점 빨라지는 컷 템포로 기대감을 끌어올리다 마지막 한 컷에서 강렬하게 끝나는 티저를 만들어줘.",
+            recommendedDuration: 30,
+            transition: .fadeToWhite,
+            prefersDialogue: false,
+            prefersHookOpener: true,
+            genre: .shortsHook
         )
     ]
 
-    /// 인식된 인물 목록에서 매번 새로운 컨셉·출연진 조합의 랜덤 AI 스토리 레시피를 뽑습니다.
+    /// 인식된 인물 목록에서 매번 새로운 컨셉·편집 기법·전환 팔레트·출연진 조합의 랜덤 AI 스토리 레시피를 뽑습니다.
     public static func pickRandomStoryRecipe(
         from people: [RecognizedPerson],
-        excludingConceptID: String? = nil
+        excludingConceptID: String? = nil,
+        preferredTechnique: RandomEditingTechnique? = nil,
+        history: RandomStoryHistory = RandomStoryHistory()
     ) -> RandomStoryRecipe {
-        let pool = randomStoryConcepts.filter {
-            $0.id != excludingConceptID && (!($0.prefersDialogue) || people.count >= 2)
-        }
-        let concept = (pool.isEmpty ? randomStoryConcepts : pool).randomElement() ?? randomStoryConcepts[0]
+        var excludedIDs = Set(history.recentConceptIDs)
+        if let excludingConceptID { excludedIDs.insert(excludingConceptID) }
 
+        let eligibleByCast = randomStoryConcepts.filter { !($0.prefersDialogue) || people.count >= 2 }
+        let freshConcepts = eligibleByCast.filter { !excludedIDs.contains($0.id) }
+        let conceptPool = !freshConcepts.isEmpty ? freshConcepts : (!eligibleByCast.isEmpty ? eligibleByCast : randomStoryConcepts)
+        let concept = conceptPool.randomElement() ?? randomStoryConcepts[0]
+
+        // 편집 기법 선택 (지정 기법 우선, 아니면 최근 사용 기법 회피 + 출연 인원 적합성 반영)
+        let technique: RandomEditingTechnique
+        if let preferredTechnique {
+            technique = preferredTechnique
+        } else {
+            let validTechs = RandomEditingTechnique.allCases.filter { tech in
+                if tech == .crossCutDialogue && people.count < 2 { return false }
+                return true
+            }
+            let freshTechs = validTechs.filter { !history.recentTechniques.contains($0) }
+            technique = (freshTechs.isEmpty ? validTechs : freshTechs).randomElement() ?? .coldOpenFlashback
+        }
+
+        // 전환 팔레트 선택 (최근 팔레트 회피)
+        let freshPalettes = RandomTransitionPalette.allCases.filter { !history.recentPalettes.contains($0) }
+        let palette = (freshPalettes.isEmpty ? RandomTransitionPalette.allCases : freshPalettes).randomElement() ?? .cinematicFade
+
+        // 출연진 조합 선택
         let selectedIDs: Set<UUID>
+        var leadID: UUID? = nil
         if people.count <= 1 {
             selectedIDs = Set(people.map(\.id))
-        } else if concept.prefersDialogue {
+            leadID = people.first?.id
+        } else if technique == .crossCutDialogue || concept.prefersDialogue {
             let pickCount = min(people.count, Int.random(in: 2...min(3, people.count)))
             selectedIDs = Set(people.shuffled().prefix(pickCount).map(\.id))
+        } else if technique == .spotlightHero {
+            let shuffled = people.shuffled()
+            leadID = shuffled.first?.id
+            let pickCount = min(people.count, Int.random(in: 2...min(4, people.count)))
+            selectedIDs = Set(shuffled.prefix(pickCount).map(\.id))
         } else {
-            let pickCount = min(people.count, Int.random(in: 1...min(3, people.count)))
+            let pickCount = min(people.count, Int.random(in: 1...min(4, people.count)))
             selectedIDs = Set(people.shuffled().prefix(pickCount).map(\.id))
+            if Bool.random() {
+                leadID = selectedIDs.randomElement()
+            }
         }
+
+        let pacing: AIStoryPacing = Bool.random() ? technique.preferredPacing : (AIStoryPacing.allCases.randomElement() ?? .balanced)
+        let options = AIStoryDirectingOptions(
+            genre: concept.genre,
+            pacing: pacing,
+            arc: technique.preferredArc,
+            leadPersonID: leadID,
+            preferDialogueCuts: concept.prefersDialogue || technique == .crossCutDialogue,
+            includeOpeningHook: concept.prefersHookOpener || technique == .coldOpenFlashback || technique == .reverseChronology,
+            preferredBeatCount: 0
+        )
+
+        let combinedPrompt = "[\(concept.title) × \(technique.title)] \(concept.prompt) \(technique.promptInstruction)"
+        let seed = Int.random(in: 1000...999_999)
 
         return RandomStoryRecipe(
             concept: concept,
             selectedPersonIDs: selectedIDs,
             targetDuration: concept.recommendedDuration,
-            transition: concept.transition,
-            prompt: concept.prompt
+            transition: palette.primaryTransition,
+            prompt: combinedPrompt,
+            technique: technique,
+            transitionPalette: palette,
+            directingOptions: options,
+            creativeSeed: seed
         )
     }
 
-    /// LLM 미연결 시에도 매번 다른 순서·훅·전환으로 신선한 랜덤 스토리보드를 생성합니다.
+    /// 서로 다른 기법·컨셉·팔레트로 N개의 다양한 랜덤 레시피를 한 번에 생성합니다.
+    public static func pickDiverseRandomRecipes(
+        from people: [RecognizedPerson],
+        count: Int = 3,
+        baseHistory: RandomStoryHistory = RandomStoryHistory()
+    ) -> [RandomStoryRecipe] {
+        guard !people.isEmpty, count > 0 else { return [] }
+        var rollingHistory = baseHistory
+        var recipes: [RandomStoryRecipe] = []
+        for _ in 0..<count {
+            let recipe = pickRandomStoryRecipe(from: people, history: rollingHistory)
+            recipes.append(recipe)
+            rollingHistory.record(recipe: recipe, usedBeats: [])
+        }
+        return recipes
+    }
+
+    /// LLM 미연결 시에도 선택된 편집 기법(8종)·전환 팔레트(7종)·신선도 회피를 실제로 적용해 매번 색다른 스토리보드를 생성합니다.
     public static func buildRandomLocalStoryDraft(
         recipe: RandomStoryRecipe,
-        people: [RecognizedPerson]
+        people: [RecognizedPerson],
+        avoidSegmentKeys: Set<String> = []
     ) -> PersonStoryDraft {
         let active = people.filter { recipe.selectedPersonIDs.isEmpty || recipe.selectedPersonIDs.contains($0.id) }
         guard !active.isEmpty else {
             return PersonStoryDraft(title: recipe.concept.title, template: .aiNarrative, summary: "선택된 인물이 없습니다.", beats: [])
         }
 
-        var pool: [(person: RecognizedPerson, segment: PersonAppearanceSegment)] = []
+        typealias Candidate = (person: RecognizedPerson, segment: PersonAppearanceSegment)
+        var allCandidates: [Candidate] = []
         for p in active {
             for seg in p.appearances {
-                pool.append((p, seg))
+                allCandidates.append((p, seg))
             }
         }
-        guard !pool.isEmpty else {
+        guard !allCandidates.isEmpty else {
             return PersonStoryDraft(title: recipe.concept.title, template: .aiNarrative, summary: "출연 구간이 없습니다.", beats: [])
         }
 
-        pool.shuffle()
-        var chosen: [(person: RecognizedPerson, segment: PersonAppearanceSegment)] = []
-        var accumulated: TimeInterval = 0
         let budget = max(15, recipe.targetDuration)
 
-        // 훅 오프너 선호 컨셉이면 가장 선명/대사 있는 장면을 맨 앞에 배치
-        if recipe.concept.prefersHookOpener,
-           let hookIdx = pool.indices.max(by: {
-               let sA = pool[$0].segment.peakQuality + (pool[$0].segment.transcriptSnippet.isEmpty ? 0 : 0.4)
-               let sB = pool[$1].segment.peakQuality + (pool[$1].segment.transcriptSnippet.isEmpty ? 0 : 0.4)
-               return sA < sB
-           }) {
-            let hook = pool.remove(at: hookIdx)
-            chosen.append(hook)
-            accumulated += hook.segment.duration
+        func noveltyBonus(_ seg: PersonAppearanceSegment) -> Double {
+            let key = RandomStoryHistory.segmentKey(sourcePath: seg.sourcePath, startTime: seg.startTime)
+            return avoidSegmentKeys.contains(key) ? -0.45 : 0.35
         }
 
-        for item in pool {
-            let overlaps = chosen.contains { existing in
-                existing.segment.sourcePath == item.segment.sourcePath &&
-                existing.segment.endTime > item.segment.startTime + 0.15 &&
-                existing.segment.startTime < item.segment.endTime - 0.15
+        func impactScore(_ c: Candidate) -> Double {
+            c.segment.peakQuality
+                + (c.segment.transcriptSnippet.isEmpty ? 0 : 0.45)
+                + noveltyBonus(c.segment)
+                + Double.random(in: 0...0.25)
+        }
+
+        func overlapsAny(_ seg: PersonAppearanceSegment, in list: [Candidate]) -> Bool {
+            list.contains { existing in
+                existing.segment.sourcePath == seg.sourcePath &&
+                existing.segment.endTime > seg.startTime + 0.15 &&
+                existing.segment.startTime < seg.endTime - 0.15
             }
-            if overlaps { continue }
-            if !chosen.isEmpty && accumulated + item.segment.duration > budget * 1.15 { continue }
-            chosen.append(item)
-            accumulated += item.segment.duration
-            if accumulated >= budget { break }
         }
 
-        if recipe.concept.prefersDialogue && chosen.count >= 3 {
-            // 가능한 한 같은 인물이 연속되지 않도록 재배치
-            var reordered: [(person: RecognizedPerson, segment: PersonAppearanceSegment)] = [chosen.removeFirst()]
-            while !chosen.isEmpty {
-                let lastID = reordered.last?.person.id
-                if let diffIdx = chosen.firstIndex(where: { $0.person.id != lastID }) {
-                    reordered.append(chosen.remove(at: diffIdx))
+        /// 구간 길이를 목표 길이에 맞게 중앙 또는 앞쪽 기준으로 트리밍합니다.
+        func trimSegment(_ seg: PersonAppearanceSegment, maxDuration: TimeInterval) -> PersonAppearanceSegment {
+            guard seg.duration > maxDuration, maxDuration >= 1.2 else { return seg }
+            let extra = seg.duration - maxDuration
+            let start = seg.startTime + extra * 0.25
+            let end = min(seg.endTime, start + maxDuration)
+            return PersonAppearanceSegment(
+                id: seg.id,
+                sourcePath: seg.sourcePath,
+                sourceDuration: seg.sourceDuration,
+                startTime: start,
+                endTime: end,
+                peakQuality: seg.peakQuality,
+                sampleCount: seg.sampleCount,
+                averageFaceFocusX: seg.averageFaceFocusX,
+                transcriptSnippet: seg.transcriptSnippet
+            )
+        }
+
+        var chosen: [Candidate] = []
+        var accumulated: TimeInterval = 0
+
+        switch recipe.technique {
+        case .coldOpenFlashback:
+            // 후반부(40% 이후) 최고 임팩트 1컷을 오프닝 훅으로 배치 → 나머지는 시간순 전개
+            var remaining = allCandidates
+            let lateIndices = remaining.indices.filter {
+                let dur = max(1, remaining[$0].segment.sourceDuration)
+                return remaining[$0].segment.startTime / dur >= 0.35
+            }
+            let hookCandidates = lateIndices.isEmpty ? Array(remaining.indices) : lateIndices
+            if let hookIdx = hookCandidates.max(by: { impactScore(remaining[$0]) < impactScore(remaining[$1]) }) {
+                let rawHook = remaining.remove(at: hookIdx)
+                let hook: Candidate = (rawHook.person, trimSegment(rawHook.segment, maxDuration: 4.0))
+                chosen.append(hook)
+                accumulated += hook.segment.duration
+            }
+            // 나머지는 신선도+점수 상위에서 뽑아 시간순 정렬
+            let scored = remaining.sorted { impactScore($0) > impactScore($1) }
+            var body: [Candidate] = []
+            for item in scored {
+                if overlapsAny(item.segment, in: chosen) || overlapsAny(item.segment, in: body) { continue }
+                if !body.isEmpty && accumulated + item.segment.duration > budget * 1.15 { continue }
+                body.append(item)
+                accumulated += item.segment.duration
+                if accumulated >= budget { break }
+            }
+            body.sort { $0.segment.startTime < $1.segment.startTime }
+            chosen.append(contentsOf: body)
+
+        case .threeActCrescendo:
+            // 전체를 시간순 정렬 후 초반(긴 컷) → 중반(보통) → 후반(짧은 컷)으로 점층 가속
+            let sortedByTime = allCandidates.sorted { $0.segment.startTime < $1.segment.startTime }
+            let targetSlots = max(4, min(12, Int((budget / 4.2).rounded())))
+            let step = max(1, sortedByTime.count / targetSlots)
+            var picked: [Candidate] = []
+            var cursor = 0
+            while cursor < sortedByTime.count && picked.count < targetSlots {
+                let end = min(sortedByTime.count, cursor + step)
+                let slice = Array(sortedByTime[cursor..<end])
+                if let best = slice.max(by: { impactScore($0) < impactScore($1) }),
+                   !overlapsAny(best.segment, in: picked) {
+                    picked.append(best)
+                }
+                cursor += step
+            }
+            let count = max(1, picked.count)
+            for (idx, item) in picked.enumerated() {
+                let progress = Double(idx) / Double(max(1, count - 1))
+                // 초반 최대 7초 → 후반 최대 2.4초로 가속
+                let maxCut = 7.0 - progress * 4.6
+                let trimmed = trimSegment(item.segment, maxDuration: maxCut)
+                if !chosen.isEmpty && accumulated + trimmed.duration > budget * 1.18 { break }
+                chosen.append((item.person, trimmed))
+                accumulated += trimmed.duration
+            }
+
+        case .crossCutDialogue:
+            // 대사가 있는 구간 우선 + 인물 A↔B 교차 배치
+            var remaining = allCandidates.sorted {
+                let a = (Double($0.segment.transcriptSnippet.isEmpty ? 0 : 1) * 1.2) + impactScore($0)
+                let b = (Double($1.segment.transcriptSnippet.isEmpty ? 0 : 1) * 1.2) + impactScore($1)
+                return a > b
+            }
+            while !remaining.isEmpty && accumulated < budget {
+                let lastPersonID = chosen.last?.person.id
+                let nextIdx = remaining.firstIndex(where: {
+                    $0.person.id != lastPersonID && !overlapsAny($0.segment, in: chosen)
+                }) ?? remaining.firstIndex(where: { !overlapsAny($0.segment, in: chosen) })
+                guard let idx = nextIdx else { break }
+                let item = remaining.remove(at: idx)
+                let trimmed = trimSegment(item.segment, maxDuration: 5.5)
+                if !chosen.isEmpty && accumulated + trimmed.duration > budget * 1.15 { continue }
+                chosen.append((item.person, trimmed))
+                accumulated += trimmed.duration
+            }
+
+        case .reverseChronology:
+            // 후반 → 초반 역순으로 전개
+            let scored = allCandidates.sorted { impactScore($0) > impactScore($1) }
+            for item in scored {
+                if overlapsAny(item.segment, in: chosen) { continue }
+                if !chosen.isEmpty && accumulated + item.segment.duration > budget * 1.15 { continue }
+                chosen.append(item)
+                accumulated += item.segment.duration
+                if accumulated >= budget { break }
+            }
+            chosen.sort { $0.segment.startTime > $1.segment.startTime }
+
+        case .spotlightHero:
+            // 주인공(leadPersonID) 70% + 주변 인물 리액션 30%
+            let heroID = recipe.directingOptions.leadPersonID ?? active.first?.id
+            var heroPool = allCandidates.filter { $0.person.id == heroID }.sorted { impactScore($0) > impactScore($1) }
+            var supportPool = allCandidates.filter { $0.person.id != heroID }.sorted { impactScore($0) > impactScore($1) }
+            var step = 0
+            while (!heroPool.isEmpty || !supportPool.isEmpty) && accumulated < budget {
+                let pickSupport = (step % 3 == 2) && !supportPool.isEmpty
+                let candidate: Candidate?
+                if pickSupport {
+                    candidate = supportPool.removeFirst()
+                } else if !heroPool.isEmpty {
+                    candidate = heroPool.removeFirst()
                 } else {
-                    reordered.append(chosen.removeFirst())
+                    candidate = supportPool.removeFirst()
+                }
+                step += 1
+                guard let item = candidate, !overlapsAny(item.segment, in: chosen) else { continue }
+                let maxCut: TimeInterval = pickSupport ? 3.2 : 6.5
+                let trimmed = trimSegment(item.segment, maxDuration: maxCut)
+                if !chosen.isEmpty && accumulated + trimmed.duration > budget * 1.15 { continue }
+                chosen.append((item.person, trimmed))
+                accumulated += trimmed.duration
+            }
+
+        case .contrastDuality:
+            // 대사/고에너지 컷과 잔잔한 롱테이크 컷을 교차 대비
+            var highPool = allCandidates.filter { !$0.segment.transcriptSnippet.isEmpty || $0.segment.peakQuality >= 0.7 }
+                .sorted { impactScore($0) > impactScore($1) }
+            var calmPool = allCandidates.filter { $0.segment.transcriptSnippet.isEmpty && $0.segment.peakQuality < 0.7 }
+                .sorted { impactScore($0) > impactScore($1) }
+            if calmPool.isEmpty {
+                let half = max(1, highPool.count / 2)
+                calmPool = Array(highPool.suffix(from: half))
+                highPool = Array(highPool.prefix(half))
+            }
+            var useCalm = true
+            while (!highPool.isEmpty || !calmPool.isEmpty) && accumulated < budget {
+                let item: Candidate
+                if useCalm && !calmPool.isEmpty {
+                    item = calmPool.removeFirst()
+                } else if !highPool.isEmpty {
+                    item = highPool.removeFirst()
+                } else {
+                    item = calmPool.removeFirst()
+                }
+                useCalm.toggle()
+                if overlapsAny(item.segment, in: chosen) { continue }
+                if !chosen.isEmpty && accumulated + item.segment.duration > budget * 1.15 { continue }
+                chosen.append(item)
+                accumulated += item.segment.duration
+            }
+
+        case .rhythmMontage:
+            // 4박자 리듬 패턴: 장(4.5s) - 단(2.0s) - 단(2.0s) - 장(5.0s)
+            let pattern: [TimeInterval] = [4.5, 2.0, 2.0, 5.0]
+            let scored = allCandidates.sorted { impactScore($0) > impactScore($1) }
+            for item in scored {
+                if overlapsAny(item.segment, in: chosen) { continue }
+                let targetMax = pattern[chosen.count % pattern.count]
+                let trimmed = trimSegment(item.segment, maxDuration: targetMax)
+                if !chosen.isEmpty && accumulated + trimmed.duration > budget * 1.15 { continue }
+                chosen.append((item.person, trimmed))
+                accumulated += trimmed.duration
+                if accumulated >= budget { break }
+            }
+
+        case .chapterDigest:
+            // 영상 전체 타임라인을 N등분해 각 챕터에서 대표 장면 1개씩 추출
+            let maxTime = allCandidates.map(\.segment.endTime).max() ?? 60
+            let minTime = allCandidates.map(\.segment.startTime).min() ?? 0
+            let span = max(1, maxTime - minTime)
+            let chapters = max(4, min(10, Int((budget / 5.5).rounded())))
+            for chapterIdx in 0..<chapters {
+                let bucketStart = minTime + (span * Double(chapterIdx) / Double(chapters))
+                let bucketEnd = minTime + (span * Double(chapterIdx + 1) / Double(chapters))
+                let inBucket = allCandidates.filter {
+                    let mid = ($0.segment.startTime + $0.segment.endTime) * 0.5
+                    return mid >= bucketStart && mid <= bucketEnd && !overlapsAny($0.segment, in: chosen)
+                }
+                if let best = inBucket.max(by: { impactScore($0) < impactScore($1) }) {
+                    let trimmed = trimSegment(best.segment, maxDuration: max(3.5, budget / Double(chapters) * 1.15))
+                    chosen.append((best.person, trimmed))
+                    accumulated += trimmed.duration
                 }
             }
-            chosen = reordered
+            if chosen.isEmpty {
+                chosen = Array(allCandidates.shuffled().prefix(4))
+            }
         }
 
+        let hasHookOpener = recipe.concept.prefersHookOpener || recipe.technique == .coldOpenFlashback
         let beats: [PersonStoryBeat] = chosen.enumerated().map { idx, item in
-            let tag = idx == 0 && recipe.concept.prefersHookOpener ? "훅 오프닝" : "장면 \(idx + 1)"
+            let tag: String
+            switch recipe.technique {
+            case .coldOpenFlashback:
+                tag = idx == 0 ? "콜드 오픈 훅" : "회상 \(idx)"
+            case .reverseChronology:
+                tag = idx == 0 ? "결말" : "리와인드 -\(idx)"
+            case .chapterDigest:
+                tag = "챕터 \(idx + 1)"
+            case .rhythmMontage:
+                tag = idx % 4 == 0 ? "강박 \(idx + 1)" : "비트 \(idx + 1)"
+            default:
+                tag = (idx == 0 && hasHookOpener) ? "훅 오프닝" : "장면 \(idx + 1)"
+            }
+
+            let beatTransition = recipe.transitionPalette.transition(
+                at: idx,
+                isAfterHook: hasHookOpener,
+                seed: recipe.creativeSeed
+            )
             return PersonStoryBeat(
                 personID: item.person.id,
                 personName: item.person.name,
@@ -2000,17 +2555,17 @@ public enum PersonStoryEngine {
                 startTime: item.segment.startTime,
                 endTime: item.segment.endTime,
                 title: "\(tag) · \(item.person.name)",
-                note: item.segment.transcriptSnippet.isEmpty ? recipe.concept.title : item.segment.transcriptSnippet,
-                transition: idx == 0 ? .none : recipe.transition,
+                note: item.segment.transcriptSnippet.isEmpty ? "\(recipe.concept.title) · \(recipe.technique.title)" : item.segment.transcriptSnippet,
+                transition: beatTransition,
                 faceFocusX: item.segment.averageFaceFocusX
             )
         }
 
         let total = beats.reduce(0) { $0 + $1.duration }
         return PersonStoryDraft(
-            title: "🎲 \(recipe.concept.title)",
+            title: "🎲 \(recipe.concept.title) (\(recipe.technique.title))",
             template: .aiNarrative,
-            summary: "\(beats.count)개 장면 · 약 \(Int(total.rounded()))초 (\(recipe.concept.title))",
+            summary: "\(beats.count)개 장면 · 약 \(Int(total.rounded()))초 · \(recipe.technique.title) · \(recipe.transitionPalette.title)",
             beats: beats
         )
     }
