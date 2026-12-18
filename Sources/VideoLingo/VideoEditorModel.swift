@@ -490,6 +490,9 @@ final class VideoEditorModel {
     var aiVisionModel: String = UserDefaults.standard.string(forKey: "aiEdit.visionModel") ?? "" {
         didSet { UserDefaults.standard.set(aiVisionModel, forKey: "aiEdit.visionModel") }
     }
+    var aiTransitionOptions = AITransitionPlanner.Options()
+    var aiTransitionsAfterPlan = false
+    var aiTransitionReport = ""
     var aiEditStatusMessage = ""
     var aiEditErrorMessage: String?
     var aiSilencePadding = 0.14
@@ -737,6 +740,7 @@ final class VideoEditorModel {
         pendingAIPlan = nil
         aiTranscriptID = nil
         aiBrief = ""
+        aiTransitionReport = ""
         lastSignalProfile = nil
         savedVariants = loadSavedVariants(for: mediaURL)
         loadSavedPersonScanVersions(for: mediaURL, autoRestoreLatest: true)
@@ -3577,6 +3581,67 @@ final class VideoEditorModel {
         statusMessage = "원본을 유지하고 ‘\(variant.name)’ 변형을 저장했습니다."
     }
 
+    func applyAITransitions(appModel: AppModel, selectedOnly: Bool = false) {
+        guard !isRunningAIEdit else { return }
+        let snapshot = project
+        let options = aiTransitionOptions
+        let ids = selectedClipIDs
+        let cuts = snapshot.clips.indices.dropFirst().filter { i in
+            let a = snapshot.clips[i-1], b = snapshot.clips[i]
+            if selectedOnly && (!ids.contains(a.id) || !ids.contains(b.id)) { return false }
+            let available = AITransitionPlanner.available(a, b, options: options)
+            return available.video || available.audio
+        }
+        aiEditErrorMessage = nil
+        guard !cuts.isEmpty else {
+            aiTransitionReport = "적용할 경계가 없습니다. 클립 길이와 기존 전환 유지 설정을 확인하세요."
+            statusMessage = aiTransitionReport
+            return
+        }
+        let preference = aiEditPreference
+        let profile = lastSignalProfile
+        let cues = aiTranscript?.cues ?? []
+        let brief = String(aiBrief.prefix(300)) + "\nStyle " + selectedStyleProfile.instructions
+        aiTransitionReport = ""
+        isRunningAIEdit = true
+        aiEditStatusMessage = "편집용 LLM 연결 중…"
+        aiEditTask = Task { [weak self] in
+            defer {
+                if !Task.isCancelled {
+                    self?.isRunningAIEdit = false
+                    self?.aiEditStatusMessage = ""
+                    self?.aiEditTask = nil
+                }
+            }
+            do {
+                let llm = try await AIEditPlannerService.resolveLLM(preference: preference, appModel: appModel)
+                try Task.checkCancellation()
+                let result = try await AITransitionService.generate(project: snapshot, cuts: cuts, options: options,
+                    cues: cues, profile: profile, brief: brief, llm: llm) { [weak self] done, total in
+                    await MainActor.run {
+                        if !Task.isCancelled { self?.aiEditStatusMessage = "전환 분석 중 · \(done)/\(total)곳" }
+                    }
+                }
+                try Task.checkCancellation()
+                guard let self else { return }
+                guard self.project == snapshot else {
+                    self.aiEditErrorMessage = "분석 중 타임라인이 바뀌어 전환을 적용하지 않았습니다. 다시 실행하세요."
+                    return
+                }
+                if result.clips != snapshot.clips {
+                    self.mutateProject(rebuildComposition: true) { $0.clips = result.clips }
+                    self.aiTransitionReport = "영상 FX \(result.videoCount)곳 · 음향 \(result.audioCount)곳 변경" +
+                        (result.fallbackCount > 0 ? " · 원본 여유 부족으로 \(result.fallbackCount)곳 페이드 대체" : "") + " · ⌘Z 되돌리기"
+                } else {
+                    self.aiTransitionReport = "\(cuts.count)곳 분석 완료 · LLM이 기존 컷 유지를 선택했습니다."
+                }
+                self.statusMessage = self.aiTransitionReport
+            } catch {
+                if !Task.isCancelled { self?.aiEditErrorMessage = "자동 전환 실패 · " + error.localizedDescription }
+            }
+        }
+    }
+
     func cancelAIEdit() {
         aiEditTask?.cancel()
         aiEditTask = nil
@@ -3605,7 +3670,7 @@ final class VideoEditorModel {
     }
 
     /// 검토 완료된 AI 편집 계획을 단일 Undo 트랜잭션으로 타임라인에 적용합니다.
-    func applyPendingAIPlan() {
+    func applyPendingAIPlan(appModel: AppModel) {
         guard let plan = pendingAIPlan else { return }
         guard !aiPlanIsStale else { aiEditErrorMessage = "계획 생성 후 편집 내용이 바뀌었습니다. 다시 생성하세요."; return }
         if let issue = AIEditConform(plan, project: project).issue { aiEditErrorMessage = issue; return }
@@ -3622,6 +3687,9 @@ final class VideoEditorModel {
         pendingAIPlan = nil
         aiEditErrorMessage = nil
         statusMessage = "AI 편집 적용 완료 (\(result.appliedCount)건 · ⌘Z로 즉시 되돌리기 가능)"
+        if aiTransitionsAfterPlan, project.clips.count > 1, aiTransitionOptions.video || aiTransitionOptions.audio {
+            applyAITransitions(appModel: appModel)
+        }
     }
 
     func discardPendingAIPlan() {

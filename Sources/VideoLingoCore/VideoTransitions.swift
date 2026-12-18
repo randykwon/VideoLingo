@@ -430,7 +430,7 @@ extension VideoTransitionEngine {
     /// 화면은 경계 양쪽의 끝 프레임을 연장하고 소리는 원본 여유만 겹쳐 V1 시간을 유지합니다.
     public static func joinedGraph(clips: [VideoClipSegment], splits: [(lead: Double, tail: Double)])
         -> (filterComplex: String, videoLabel: String, audioLabel: String?)? {
-        guard clips.count > 1, clips.count == splits.count, clips.contains(where: \.hasAudioEnvelope),
+        guard clips.count > 1, clips.count == splits.count,
               clips.dropFirst().contains(where: { $0.transitionIn.isActive }) ||
               splits.contains(where: { $0.lead + $0.tail > 0 }) else { return nil }
         var parts = [String]()

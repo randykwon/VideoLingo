@@ -5,6 +5,7 @@ import VideoLingoCore
 
 /// 편집 중인 프로젝트와 독립적인 승인 목록 및 재생기입니다.
 struct AIEditReviewSheet: View {
+    @Environment(AppModel.self) private var model
     let editor: VideoEditorModel
     let original: AIEditPlan
     @Environment(\.dismiss) private var dismiss
@@ -134,7 +135,7 @@ struct AIEditReviewSheet: View {
                 Button("검토 내용 유지") { editor.pendingAIPlan = plan; dismiss() }.disabled(editor.aiPlanIsStale)
                 Button("타임라인에 적용") {
                     editor.pendingAIPlan = plan
-                    editor.applyPendingAIPlan()
+                    editor.applyPendingAIPlan(appModel: model)
                     dismiss()
                 }
                 .buttonStyle(.borderedProminent).disabled(issue != nil)
