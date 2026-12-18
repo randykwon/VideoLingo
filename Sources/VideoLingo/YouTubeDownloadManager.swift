@@ -154,10 +154,11 @@ final class YouTubeDownloadManager {
 
     // MARK: - yt-dlp 실행 파이프라인
 
-    private func launchDownload(for item: YouTubeDownloadItem) {
+    private func launchDownload(for item: YouTubeDownloadItem, skipSubtitlesFallback: Bool = false) {
         guard let ytdlp = ytdlpPath else { return }
         let ffmpegDir = ffmpegPath?.deletingLastPathComponent().path
         let itemID = item.id
+        let wantsSubtitles = item.downloadSubtitles && !skipSubtitlesFallback
 
         let task = Task { [weak self] in
             guard let self else { return }
@@ -181,6 +182,7 @@ final class YouTubeDownloadManager {
                 "--no-playlist",
                 "--newline",
                 "--no-color",
+                "--retries", "3",
                 "-f", item.quality.ytdlpFormatSelector,
                 "-o", outputTemplate,
                 "--progress-template", "download:\(YouTubeProgressParser.progressPrefix)%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress._total_bytes_estimate_str)s",
@@ -194,10 +196,11 @@ final class YouTubeDownloadManager {
                 args.append(contentsOf: ["--merge-output-format", "mp4", "--remux-video", "mp4"])
             }
 
-            if item.downloadSubtitles {
+            if wantsSubtitles {
                 args.append(contentsOf: [
                     "--write-subs", "--write-auto-subs",
                     "--sub-langs", "ko,en",
+                    "--sleep-subtitles", "2",
                     "--convert-subs", "srt"
                 ])
             }
@@ -294,6 +297,21 @@ final class YouTubeDownloadManager {
                     $0.speedText = ""
                     $0.etaText = ""
                     $0.outputFilePath = result.capturedFile
+                    if skipSubtitlesFallback {
+                        $0.errorMessage = "YouTube 자막 요청 제한(429)으로 자막은 건너뛰고 MP4 영상만 저장했습니다."
+                    }
+                }
+            } else if wantsSubtitles,
+                      let err = result.lastErrorLine?.lowercased(),
+                      err.contains("subtitle") || err.contains("429") {
+                // YouTube가 자막 요청에 429(Too Many Requests)를 반환한 경우 자막을 제외하고 MP4 영상만 즉시 자동 재시도합니다.
+                if let current = self.items.first(where: { $0.id == itemID }) {
+                    self.updateItem(itemID) {
+                        $0.status = .fetchingInfo
+                        $0.progress = 0
+                        $0.errorMessage = "YouTube 자막 요청 제한(429) 감지 · 영상(MP4)만 자동으로 다시 받습니다…"
+                    }
+                    self.launchDownload(for: current, skipSubtitlesFallback: true)
                 }
             } else {
                 self.updateItem(itemID) {
