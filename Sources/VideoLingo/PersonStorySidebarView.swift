@@ -10,6 +10,7 @@ struct PersonStorySidebarView: View {
     @State private var zoomedPersonID: UUID?
     @State private var isShowingRelationshipSheet = false
     @State private var isShowingFaceVoiceMappingSheet = false
+    @State private var isShowingScanVersionSheet = false
     @State private var editingPersonID: UUID?
     @State private var editingNameDraft = ""
 
@@ -48,6 +49,9 @@ struct PersonStorySidebarView: View {
         }
         .sheet(isPresented: $isShowingFaceVoiceMappingSheet) {
             FaceVoiceMappingSheetView(editor: editor, includeMediaBin: includeMediaBin)
+        }
+        .sheet(isPresented: $isShowingScanVersionSheet) {
+            PersonScanVersionHistorySheetView(editor: editor)
         }
     }
 
@@ -112,6 +116,41 @@ struct PersonStorySidebarView: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                }
+            }
+
+            // 스캔 결과 버전 저장 · 복원 바
+            if !editor.recognizedPeople.isEmpty || !editor.personScanVersions.isEmpty {
+                HStack(spacing: 6) {
+                    if let active = editor.activePersonScanVersion {
+                        Text(active.versionTag)
+                            .font(.caption2.weight(.bold).monospacedDigit())
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.accentColor.opacity(0.16), in: Capsule())
+                            .foregroundStyle(Color.accentColor)
+                    }
+
+                    Button {
+                        editor.savePersonScanVersion(isAutoSaved: false)
+                    } label: {
+                        Label("버전 저장", systemImage: "square.and.arrow.down")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .disabled(editor.recognizedPeople.isEmpty || editor.isScanningPeople)
+                    .help("현재 인물 스캔·병합·분리·매핑 상태를 새 버전(v\(editor.personScanNextVersionNumber))으로 저장")
+
+                    Spacer(minLength: 2)
+
+                    Button {
+                        isShowingScanVersionSheet = true
+                    } label: {
+                        Label("버전 기록 (\(editor.personScanVersions.count))", systemImage: "clock.arrow.circlepath")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .help("저장된 스캔 버전 목록을 보고 원하는 버전으로 복원하거나 메모를 관리합니다")
                 }
             }
 

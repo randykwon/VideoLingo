@@ -2948,4 +2948,51 @@ import Testing
     }
 }
 
+@Test func personScanVersionArchiveMonotonicVersioningRenameDeleteAndRoundTrip() throws {
+    let p1 = RecognizedPerson(name: "인물 1", colorHex: "#38BDF8", appearances: [
+        PersonAppearanceSegment(sourcePath: "/a.mp4", sourceDuration: 20, startTime: 1, endTime: 4)
+    ])
+    let p2 = RecognizedPerson(name: "인물 2", colorHex: "#F59E0B", appearances: [
+        PersonAppearanceSegment(sourcePath: "/a.mp4", sourceDuration: 20, startTime: 6, endTime: 9)
+    ])
+
+    var archive = PersonScanVersionArchive()
+    let v1 = archive.appendVersion(
+        recognitionMode: .face, sensitivity: 0.24, capturePadSeconds: 0.4,
+        captureMinDuration: 0.8, captureBoundaryMode: .fixedTime,
+        people: [p1], isAutoSaved: true
+    )
+    let v2 = archive.appendVersion(
+        label: "병합 후", note: "2명 정리",
+        recognitionMode: .faceAndVoice, sensitivity: 0.28, capturePadSeconds: 0.5,
+        captureMinDuration: 1.0, captureBoundaryMode: .dialogueSentence,
+        people: [p1, p2], isAutoSaved: false
+    )
+    #expect(v1.versionTag == "v1")
+    #expect(v2.versionTag == "v2")
+    #expect(archive.activeVersion?.id == v2.id)
+    #expect(archive.versions.map(\.versionNumber) == [2, 1])
+
+    archive.renameVersion(id: v1.id, label: "초기 얼굴 스캔", note: "기본값")
+    #expect(archive.version(id: v1.id)?.label == "초기 얼굴 스캔")
+
+    archive.deleteVersion(id: v2.id)
+    #expect(archive.activeVersion?.id == v1.id)
+
+    // v2를 삭제해도 다음 버전은 v3으로 단조 증가해야 함
+    let v3 = archive.appendVersion(
+        recognitionMode: .voice, sensitivity: 0.24, capturePadSeconds: 0.4,
+        captureMinDuration: 0.8, captureBoundaryMode: .fixedTime,
+        people: [p2], isAutoSaved: false
+    )
+    #expect(v3.versionTag == "v3")
+
+    let data = try PersonScanVersionArchive.encode(archive)
+    let decoded = try PersonScanVersionArchive.decode(data)
+    #expect(decoded.nextVersionNumber == 4)
+    #expect(decoded.versions.count == 2)
+    #expect(decoded.activeVersion?.versionTag == "v3")
+}
+
+
 
