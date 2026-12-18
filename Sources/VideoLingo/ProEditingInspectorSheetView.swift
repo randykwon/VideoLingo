@@ -190,7 +190,7 @@ struct ProEditingInspectorSheetView: View {
                     GroupBox("선택 키프레임 (\(Int((kf.normalizedTime * 100).rounded()))% 지점)") {
                         VStack(alignment: .leading, spacing: 10) {
                             keyframeSlider(label: "시각 위치", value: kf.normalizedTime, range: 0...1, display: "\(Int((kf.normalizedTime * 100).rounded()))%") { v in
-                                editor.updateClip(id: clip.id, rebuildComposition: false) { c in
+                                editor.updateClip(id: clip.id) { c in
                                     if let i = c.keyframes.firstIndex(where: { $0.id == kf.id }) {
                                         c.keyframes[i].normalizedTime = v
                                         c.keyframes.sort { $0.normalizedTime < $1.normalizedTime }

@@ -46,7 +46,7 @@ extension VideoEditorModel {
         easing: KeyframeEasing? = nil
     ) {
         let clampedT = min(1.0, max(0.0, normalizedTime))
-        updateClip(id: clipID, rebuildComposition: false) { clip in
+        updateClip(id: clipID) { clip in
             if let existingIdx = clip.keyframes.firstIndex(where: { abs($0.normalizedTime - clampedT) < 0.015 }) {
                 if let scale { clip.keyframes[existingIdx].scale = min(3.0, max(0.2, scale)) }
                 if let offsetX { clip.keyframes[existingIdx].offsetX = min(1.0, max(-1.0, offsetX)) }
@@ -72,20 +72,20 @@ extension VideoEditorModel {
     }
 
     func removeKeyframe(clipID: UUID, keyframeID: UUID) {
-        updateClip(id: clipID, rebuildComposition: false) { clip in
+        updateClip(id: clipID) { clip in
             clip.keyframes.removeAll { $0.id == keyframeID }
         }
     }
 
     func applyKeyframePreset(_ preset: ClipKeyframePreset, to clipID: UUID) {
-        updateClip(id: clipID, rebuildComposition: false) { clip in
+        updateClip(id: clipID) { clip in
             clip.keyframes = preset.keyframes
         }
         statusMessage = "키프레임 프리셋 '\(preset.title)' 적용 완료"
     }
 
     func clearKeyframes(for clipID: UUID) {
-        updateClip(id: clipID, rebuildComposition: false) { clip in
+        updateClip(id: clipID) { clip in
             clip.keyframes = []
         }
         statusMessage = "키프레임을 초기화했습니다."
@@ -94,7 +94,7 @@ extension VideoEditorModel {
     // MARK: - 2) 속도 곡선 조작
 
     func applySpeedCurvePreset(_ preset: SpeedCurvePreset, to clipID: UUID) {
-        updateClip(id: clipID, rebuildComposition: true) { clip in
+        updateClip(id: clipID) { clip in
             if preset == .none {
                 clip.speedCurve = nil
             } else {
@@ -107,7 +107,7 @@ extension VideoEditorModel {
     }
 
     func updateSpeedCurvePoint(clipID: UUID, pointID: UUID, normalizedPosition: Double, rate: Double) {
-        updateClip(id: clipID, rebuildComposition: true) { clip in
+        updateClip(id: clipID) { clip in
             var curve = clip.speedCurve ?? SpeedCurveConfig(preset: .custom)
             if let idx = curve.points.firstIndex(where: { $0.id == pointID }) {
                 // 양 끝점은 0.0 / 1.0 고정, 중간점은 0.05 ~ 0.95 범위
@@ -127,7 +127,7 @@ extension VideoEditorModel {
     }
 
     func addSpeedCurvePoint(clipID: UUID, at normalizedPosition: Double, rate: Double = 1.0) {
-        updateClip(id: clipID, rebuildComposition: true) { clip in
+        updateClip(id: clipID) { clip in
             var curve = clip.speedCurve ?? SpeedCurveConfig(preset: .custom)
             guard curve.points.count < 8 else { return }
             curve.points.append(SpeedCurvePoint(normalizedPosition: normalizedPosition, rate: rate))
@@ -140,7 +140,7 @@ extension VideoEditorModel {
     // MARK: - 3) 마스크 · 블렌딩 모드
 
     func updateClipMask(clipID: UUID, _ mutate: (inout ClipMaskConfig) -> Void) {
-        updateClip(id: clipID, rebuildComposition: false) { clip in
+        updateClip(id: clipID) { clip in
             var mask = clip.mask ?? ClipMaskConfig()
             mutate(&mask)
             clip.mask = mask.isActive ? mask : nil
@@ -148,7 +148,7 @@ extension VideoEditorModel {
     }
 
     func updateClipBlendMode(clipID: UUID, mode: ClipBlendMode) {
-        updateClip(id: clipID, rebuildComposition: false) { clip in
+        updateClip(id: clipID) { clip in
             clip.blendMode = mode
         }
     }
@@ -164,7 +164,7 @@ extension VideoEditorModel {
     // MARK: - 4) 역재생 · 프리즈 프레임
 
     func toggleClipReverse(clipID: UUID) {
-        updateClip(id: clipID, rebuildComposition: true) { clip in
+        updateClip(id: clipID) { clip in
             clip.isReversed.toggle()
         }
         if let clip = project.clips.first(where: { $0.id == clipID }) {
@@ -224,7 +224,7 @@ extension VideoEditorModel {
     // MARK: - 5) 흔들림 보정
 
     func updateClipStabilization(clipID: UUID, isEnabled: Bool, strength: StabilizationStrength) {
-        updateClip(id: clipID, rebuildComposition: false) { clip in
+        updateClip(id: clipID) { clip in
             if isEnabled {
                 clip.stabilization = VideoStabilizationConfig(isEnabled: true, strength: strength)
             } else {
