@@ -173,6 +173,36 @@ extension VideoEditorModel {
         applyRecognizedPeople(merged, preserveSelection: true)
         selectedPersonIDs.insert(targetID)
         personScanStatus = "두 인물을 하나로 병합했습니다 (\(merged.count)명)."
+        if personStoryDraft != nil { buildLocalPersonStoryDraft() }
+    }
+
+    /// 체크박스로 선택한 2명 이상의 동일인물을 하나로 일괄 병합합니다.
+    func mergeSelectedPeople() {
+        let ids = selectedPersonIDs
+        guard ids.count >= 2 else { return }
+        let before = recognizedPeople.count
+        let result = PersonStoryEngine.mergeMultiplePeople(ids: ids, in: recognizedPeople)
+        applyRecognizedPeople(result.people, preserveSelection: false)
+        if let targetID = result.targetID {
+            selectedPersonIDs = [targetID]
+        }
+        let mergedAway = max(0, before - result.people.count)
+        personScanStatus = "선택한 \(mergedAway + 1)명을 하나로 합쳤습니다 (총 \(result.people.count)명)."
+        if personStoryDraft != nil { buildLocalPersonStoryDraft() }
+    }
+
+    /// 임베딩 유사도가 높은 동일인물 클러스터들을 자동으로 합칩니다.
+    func autoMergeSimilarPeople() {
+        guard recognizedPeople.count >= 2 else { return }
+        let threshold = Float(min(0.48, max(0.28, faceClusterSensitivity + 0.10)))
+        let result = PersonStoryEngine.autoMergeSimilarPeople(recognizedPeople, maxDistance: threshold)
+        if result.mergedCount == 0 {
+            personScanStatus = "자동으로 합칠 유사 인물이 없습니다. 동일인물을 직접 체크해 '선택 합치기'를 사용하세요."
+            return
+        }
+        applyRecognizedPeople(result.people, preserveSelection: true)
+        personScanStatus = "동일인물 \(result.mergedCount)건을 자동으로 합쳤습니다 (총 \(result.people.count)명)."
+        if personStoryDraft != nil { buildLocalPersonStoryDraft() }
     }
 
     func deletePerson(_ personID: UUID) {

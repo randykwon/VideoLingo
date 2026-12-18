@@ -2629,3 +2629,34 @@ import Testing
     #expect(YouTubeProgressParser.isMergingLine("[Merger] Merging formats into \"out.mp4\""))
     #expect(YouTubeDownloadQuality.p1080.ytdlpFormatSelector.contains("height<=1080"))
 }
+
+@Test func personStoryBatchMergeAndAutoMergeSimilarPeopleWorkCorrectly() {
+    let p1 = RecognizedPerson(
+        name: "인물 1",
+        colorHex: "#3B82F6",
+        appearances: [PersonAppearanceSegment(sourcePath: "/v.mp4", sourceDuration: 60, startTime: 0, endTime: 10)],
+        centroidEmbedding: [1.0, 0.0, 0.0, 0.0]
+    )
+    let p2 = RecognizedPerson(
+        name: "인물 2",
+        colorHex: "#EC4899",
+        appearances: [PersonAppearanceSegment(sourcePath: "/v.mp4", sourceDuration: 60, startTime: 20, endTime: 25)],
+        centroidEmbedding: [0.92, 0.39, 0.0, 0.0] // cosine distance ≈ 0.08 (similar to p1)
+    )
+    let p3 = RecognizedPerson(
+        name: "인물 3",
+        colorHex: "#10B981",
+        appearances: [PersonAppearanceSegment(sourcePath: "/v.mp4", sourceDuration: 60, startTime: 40, endTime: 44)],
+        centroidEmbedding: [0.0, 0.0, 1.0, 0.0] // distinct person
+    )
+
+    let auto = PersonStoryEngine.autoMergeSimilarPeople([p1, p2, p3], maxDistance: 0.20)
+    #expect(auto.mergedCount == 1)
+    #expect(auto.people.count == 2)
+    #expect(auto.people[0].appearances.count == 2)
+
+    let batch = PersonStoryEngine.mergeMultiplePeople(ids: Set([p1.id, p2.id, p3.id]), in: [p1, p2, p3])
+    #expect(batch.people.count == 1)
+    #expect(batch.targetID == p1.id)
+    #expect(batch.people[0].appearances.count == 3)
+}

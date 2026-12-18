@@ -508,6 +508,65 @@ public enum PersonStoryEngine {
         return updated
     }
 
+    /// 선택된 2명 이상의 인물을 대표 인물(출연 시간이 가장 긴 인물 또는 지정된 대상) 하나로 일괄 병합합니다.
+    public static func mergeMultiplePeople(
+        ids: Set<UUID>,
+        into preferredTargetID: UUID? = nil,
+        in people: [RecognizedPerson],
+        mergeGapSeconds: TimeInterval = 2.5
+    ) -> (people: [RecognizedPerson], targetID: UUID?) {
+        let matched = people.filter { ids.contains($0.id) }
+        guard matched.count >= 2 else { return (people, matched.first?.id) }
+
+        let target: RecognizedPerson
+        if let preferredTargetID, let explicit = matched.first(where: { $0.id == preferredTargetID }) {
+            target = explicit
+        } else {
+            target = matched.max { $0.totalScreenTime < $1.totalScreenTime } ?? matched[0]
+        }
+
+        var result = people
+        for person in matched where person.id != target.id {
+            result = mergePeople(sourceID: person.id, into: target.id, in: result, mergeGapSeconds: mergeGapSeconds)
+        }
+        return (result, target.id)
+    }
+
+    /// 임베딩 코사인 거리가 가까운 동일인물 후보 클러스터들을 자동으로 합칩니다.
+    public static func autoMergeSimilarPeople(
+        _ people: [RecognizedPerson],
+        maxDistance: Float = 0.34,
+        mergeGapSeconds: TimeInterval = 2.5
+    ) -> (people: [RecognizedPerson], mergedCount: Int) {
+        guard people.count >= 2 else { return (people, 0) }
+        let threshold = max(0.05, min(1.0, maxDistance))
+        var current = people
+        var mergedCount = 0
+
+        while current.count >= 2 {
+            var bestPair: (i: Int, j: Int, dist: Float)?
+            for i in 0..<(current.count - 1) {
+                let embA = current[i].centroidEmbedding
+                guard !embA.isEmpty else { continue }
+                for j in (i + 1)..<current.count {
+                    let embB = current[j].centroidEmbedding
+                    guard embA.count == embB.count else { continue }
+                    let dist = cosineDistance(embA, embB)
+                    if dist <= threshold, bestPair == nil || dist < bestPair!.dist {
+                        bestPair = (i, j, dist)
+                    }
+                }
+            }
+            guard let pair = bestPair else { break }
+            let a = current[pair.i]
+            let b = current[pair.j]
+            let (target, source) = a.totalScreenTime >= b.totalScreenTime ? (a, b) : (b, a)
+            current = mergePeople(sourceID: source.id, into: target.id, in: current, mergeGapSeconds: mergeGapSeconds)
+            mergedCount += 1
+        }
+        return (current, mergedCount)
+    }
+
     // MARK: - 결정론적 스토리 자동 편성
 
     /// 선택된 인물과 템플릿에 따라 스토리보드 초안을 즉시 생성합니다.

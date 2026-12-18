@@ -146,6 +146,35 @@ struct PersonStorySidebarView: View {
                 .font(.caption2)
             }
 
+            if editor.recognizedPeople.count >= 2 {
+                HStack(spacing: 6) {
+                    Button {
+                        editor.mergeSelectedPeople()
+                    } label: {
+                        Label(
+                            editor.selectedPersonIDs.count >= 2
+                                ? "선택 합치기 (\(editor.selectedPersonIDs.count)명)"
+                                : "선택 합치기",
+                            systemImage: "person.2.badge.plus"
+                        )
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(editor.selectedPersonIDs.count < 2)
+                    .help(editor.selectedPersonIDs.count < 2 ? "합칠 동일인물 2명 이상을 왼쪽 체크박스로 선택하세요." : "선택한 동일인물들을 하나의 인물로 병합합니다.")
+
+                    Button {
+                        editor.autoMergeSimilarPeople()
+                    } label: {
+                        Label("유사 자동 합치기", systemImage: "wand.and.stars")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("얼굴 특징이 비슷한 동일인물 후보를 자동으로 하나로 합칩니다.")
+                }
+            }
+
             ForEach(editor.recognizedPeople) { person in
                 personRow(person)
             }
@@ -386,6 +415,22 @@ struct PersonStorySidebarView: View {
                     editor.togglePersonSelection(person.id)
                 }
                 .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+
+            let others = editor.recognizedPeople.filter { $0.id != person.id }
+            if !others.isEmpty {
+                Menu {
+                    ForEach(others) { target in
+                        Button("\(target.name)과(와) 합치기") {
+                            zoomedPersonID = nil
+                            editor.mergePerson(sourceID: person.id, into: target.id)
+                        }
+                    }
+                } label: {
+                    Label("다른 동일인물과 합치기", systemImage: "person.2.badge.plus")
+                        .frame(maxWidth: .infinity)
+                }
                 .controlSize(.small)
             }
         }
