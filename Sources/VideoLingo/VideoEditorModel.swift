@@ -103,7 +103,10 @@ final class VideoEditorModel {
 
     // MARK: - 멀티 영상 편집 상태 (Phase A: 미디어 빈·프록시 / Phase B: V2 오버레이 / Phase C: 멀티캠 / Phase D: AI 스토리 조립)
     var selectedOverlayID: UUID?
+    var selectedAudioTrackID: UUID?
     var selectedMediaBinAssetID: UUID?
+    var focusedTrack: EditorFocusedTrack = .mainVideo
+    var isShowingEditorShortcutsPopover = false
     var mediaBinThumbnails: [UUID: NSImage] = [:]
     var proxyProgressByAssetID: [UUID: Double] = [:]
     var isIndexingMediaBin = false
@@ -751,13 +754,241 @@ final class VideoEditorModel {
         pixelsPerSecond = min(140, max(minPixelsPerSecond, pixelsPerSecond * factor))
     }
 
-    /// 현재 선택한 자막(우선) 또는 클립을 삭제합니다 (`⌘⌫`).
+    /// 현재 선택한 자막(우선), 오버레이, 오디오 클립, 또는 V1 클립을 삭제합니다 (`⌫` / `⌘⌫`).
     func deleteSelectedItem() {
         if selectedCueID != nil {
             deleteSelectedCue()
+        } else if let ovID = selectedOverlayID {
+            deleteOverlay(id: ovID)
+        } else if let audioID = selectedAudioTrackID {
+            let next = EditTimelineEngine.removeAudio(in: project, trackID: audioID, restoreOriginal: false)
+            commitProject(next, rebuildComposition: true)
+            selectedAudioTrackID = nil
+            statusMessage = "선택한 오디오 클립을 삭제했습니다."
         } else if let clipID = selectedClipID, project.clips.count > 1 {
             deleteClip(id: clipID)
         }
+    }
+
+    var isAllV1Muted: Bool {
+        !project.clips.isEmpty && project.clips.allSatisfy(\.isMuted)
+    }
+
+    func toggleAllV1Mute() {
+        guard !project.clips.isEmpty else { return }
+        let nextMuted = !isAllV1Muted
+        mutateProject(rebuildComposition: true) { proj in
+            for idx in proj.clips.indices {
+                proj.clips[idx].isMuted = nextMuted
+            }
+        }
+        statusMessage = nextMuted ? "V1 원본 오디오 전체 음소거" : "V1 원본 오디오 음소거 해제"
+    }
+
+    func duplicateSubtitleTrack(id: UUID) {
+        guard let track = project.subtitleTracks.first(where: { $0.id == id }) else { return }
+        let copiedCues = track.cues.map {
+            EditableSubtitleCue(
+                startTime: $0.startTime,
+                endTime: $0.endTime,
+                text: $0.text,
+                speaker: $0.speaker,
+                highlightedKeywords: $0.highlightedKeywords
+            )
+        }
+        let copy = EditableSubtitleTrack(
+            name: "\(track.name) 복사본",
+            language: track.language,
+            isVisible: track.isVisible,
+            style: track.style,
+            cues: copiedCues
+        )
+        mutateProject(rebuildComposition: false) { proj in
+            proj.subtitleTracks.append(copy)
+        }
+        selectedTrackID = copy.id
+        focusedTrack = .subtitleTrack(copy.id)
+        statusMessage = "자막 트랙 '\(copy.name)'을(를) 복제했습니다."
+    }
+
+    /// 타임라인의 모든 트랙 행 순서를 위에서 아래로 반환합니다 (`↑` / `↓` 키보드 탐색용).
+    var orderedTimelineTracks: [EditorFocusedTrack] {
+        var list: [EditorFocusedTrack] = []
+        for layer in project.videoLanes.reversed() {
+            list.append(.videoOverlay(layer.id))
+        }
+        list.append(.mainVideo)
+        for lane in project.audioLanes {
+            list.append(.audioLane(lane.id))
+        }
+        for track in project.subtitleTracks {
+            list.append(.subtitleTrack(track.id))
+        }
+        list.append(.bgm)
+        return list
+    }
+
+    func selectAdjacentTrack(direction: Int) {
+        let tracks = orderedTimelineTracks
+        guard !tracks.isEmpty else { return }
+        let currentIdx = tracks.firstIndex(of: focusedTrack) ?? 0
+        let nextIdx = max(0, min(tracks.count - 1, currentIdx + direction))
+        let target = tracks[nextIdx]
+        focusedTrack = target
+
+        switch target {
+        case .videoOverlay(let laneID):
+            selectedCueID = nil
+            selectedAudioTrackID = nil
+            if let lane = project.videoLanes.first(where: { $0.id == laneID }) {
+                selectedOverlayID = lane.items.first?.id
+            }
+            statusMessage = "포커스: V2+ 오버레이 트랙"
+        case .mainVideo:
+            selectedCueID = nil
+            selectedOverlayID = nil
+            selectedAudioTrackID = nil
+            if selectedClipID == nil { selectedClipID = project.clips.first?.id }
+            statusMessage = "포커스: V1 · A1 메인 트랙"
+        case .audioLane(let laneID):
+            selectedCueID = nil
+            selectedOverlayID = nil
+            if let lane = project.audioLanes.first(where: { $0.id == laneID }) {
+                selectedAudioTrackID = lane.items.first?.id
+            }
+            statusMessage = "포커스: 오디오 트랙"
+        case .subtitleTrack(let trackID):
+            selectedOverlayID = nil
+            selectedAudioTrackID = nil
+            selectedTrackID = trackID
+            if let track = project.subtitleTracks.first(where: { $0.id == trackID }) {
+                selectedCueID = track.cues.first(where: { $0.endTime >= currentTime })?.id ?? track.cues.first?.id
+                statusMessage = "포커스: \(track.name)"
+            }
+        case .bgm:
+            selectedCueID = nil
+            selectedOverlayID = nil
+            selectedAudioTrackID = nil
+            statusMessage = "포커스: BGM 트랙"
+        }
+    }
+
+    /// 현재 포커스된 트랙에서 이전/다음 항목(클립 · 자막 큐 · 오버레이 · 오디오 클립)으로 이동하고 플레이헤드를 맞춥니다 (`[` / `]`).
+    func selectAdjacentItem(direction: Int) {
+        switch focusedTrack {
+        case .subtitleTrack(let trackID):
+            guard let track = project.subtitleTracks.first(where: { $0.id == trackID }), !track.cues.isEmpty else { return }
+            let idx = selectedCueID.flatMap { id in track.cues.firstIndex(where: { $0.id == id }) } ?? (direction > 0 ? -1 : track.cues.count)
+            let nextIdx = max(0, min(track.cues.count - 1, idx + direction))
+            let cue = track.cues[nextIdx]
+            selectedTrackID = track.id
+            selectedCueID = cue.id
+            seek(to: cue.startTime)
+        case .videoOverlay(let laneID):
+            guard let lane = project.videoLanes.first(where: { $0.id == laneID }), !lane.items.isEmpty else { return }
+            let idx = selectedOverlayID.flatMap { id in lane.items.firstIndex(where: { $0.id == id }) } ?? 0
+            let nextIdx = max(0, min(lane.items.count - 1, idx + direction))
+            let ov = lane.items[nextIdx]
+            selectedOverlayID = ov.id
+            seek(to: ov.timelineStart)
+        case .audioLane(let laneID):
+            guard let lane = project.audioLanes.first(where: { $0.id == laneID }), !lane.items.isEmpty else { return }
+            let idx = selectedAudioTrackID.flatMap { id in lane.items.firstIndex(where: { $0.id == id }) } ?? 0
+            let nextIdx = max(0, min(lane.items.count - 1, idx + direction))
+            let item = lane.items[nextIdx]
+            selectedAudioTrackID = item.id
+            seek(to: item.timelineStart)
+        case .mainVideo, .bgm:
+            let placements = clipPlacements
+            guard !placements.isEmpty else { return }
+            let idx = selectedClipID.flatMap { id in placements.firstIndex(where: { $0.clip.id == id }) } ?? 0
+            let nextIdx = max(0, min(placements.count - 1, idx + direction))
+            let p = placements[nextIdx]
+            selectedClipID = p.clip.id
+            seek(to: p.timelineStart)
+        }
+    }
+
+    /// 현재 선택한 자막 큐 · 오버레이 · 오디오 클립을 `deltaSeconds`만큼 미세 이동합니다 (`⌥←` / `⌥→`).
+    func nudgeSelectedItem(by deltaSeconds: Double) {
+        if let cueID = selectedCueID, let track = selectedTrack,
+           let cue = track.cues.first(where: { $0.id == cueID }) {
+            let newStart = max(0, cue.startTime + deltaSeconds)
+            let dur = cue.duration
+            updateCue(trackID: track.id, cueID: cueID) {
+                $0.startTime = newStart
+                $0.endTime = newStart + dur
+            }
+            statusMessage = String(format: "자막 미세 이동 (%+.1fs → %@)", deltaSeconds, Self.formatTimestamp(newStart))
+        } else if let ovID = selectedOverlayID,
+                  let ov = project.overlayClips.first(where: { $0.id == ovID }) {
+            let newStart = max(0, ov.timelineStart + deltaSeconds)
+            moveLayer(ovID, to: newStart, by: 0)
+            statusMessage = String(format: "오버레이 미세 이동 (%+.1fs)", deltaSeconds)
+        } else if let audioID = selectedAudioTrackID,
+                  let audio = project.audioTracks.first(where: { $0.id == audioID }) {
+            let newStart = max(0, audio.timelineStart + deltaSeconds)
+            moveAudio(audioID, to: newStart, by: 0)
+            statusMessage = String(format: "오디오 클립 미세 이동 (%+.1fs)", deltaSeconds)
+        } else if let clipID = selectedClipID {
+            let dir = deltaSeconds < 0 ? -1 : 1
+            moveClip(id: clipID, by: dir)
+        }
+    }
+
+    /// 현재 포커스된 트랙의 음소거를 토글합니다 (`M`).
+    func toggleMuteSelectedTrack() {
+        switch focusedTrack {
+        case .mainVideo:
+            toggleAllV1Mute()
+        case .audioLane(let laneID):
+            guard let lane = project.audioLanes.first(where: { $0.id == laneID }) else { return }
+            let nextMuted = !lane.items.allSatisfy(\.isMuted)
+            editAudioLane(laneID) { $0.isMuted = nextMuted }
+            statusMessage = nextMuted ? "오디오 트랙 음소거" : "오디오 트랙 음소거 해제"
+        case .videoOverlay(let laneID):
+            guard let lane = project.videoLanes.first(where: { $0.id == laneID }) else { return }
+            let nextMuted = !lane.items.allSatisfy(\.isMuted)
+            mutateProject(rebuildComposition: false) { proj in
+                for i in proj.overlayClips.indices where proj.overlayClips[i].lane == laneID {
+                    proj.overlayClips[i].isMuted = nextMuted
+                }
+            }
+            statusMessage = nextMuted ? "V2 트랙 음소거" : "V2 트랙 음소거 해제"
+        case .bgm:
+            guard project.bgmTrack != nil else { return }
+            mutateProject(rebuildComposition: true) { proj in
+                proj.bgmTrack?.isMuted.toggle()
+            }
+            statusMessage = (project.bgmTrack?.isMuted == true) ? "BGM 음소거" : "BGM 음소거 해제"
+        case .subtitleTrack(let trackID):
+            updateTrack(id: trackID) { $0.isVisible.toggle() }
+        }
+    }
+
+    /// 현재 포커스된 자막 트랙 또는 V2 오버레이 트랙의 표시/숨김을 토글합니다 (`V`).
+    func toggleVisibilitySelectedTrack() {
+        switch focusedTrack {
+        case .subtitleTrack(let trackID):
+            updateTrack(id: trackID) { $0.isVisible.toggle() }
+            if let t = project.subtitleTracks.first(where: { $0.id == trackID }) {
+                statusMessage = t.isVisible ? "'\(t.name)' 표시" : "'\(t.name)' 숨김"
+            }
+        case .videoOverlay(let laneID):
+            if let lane = project.videoLanes.first(where: { $0.id == laneID }) {
+                toggleVideoLane(lane)
+            }
+        default:
+            if let track = selectedTrack {
+                updateTrack(id: track.id) { $0.isVisible.toggle() }
+            }
+        }
+    }
+
+    func clearSelection() {
+        selectedCueID = nil
+        selectedOverlayID = nil
+        selectedAudioTrackID = nil
     }
 
     // MARK: - 타임라인 스냅 · 겹침 정리 · 썸네일 스트립

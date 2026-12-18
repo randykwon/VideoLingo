@@ -1,0 +1,297 @@
+import AppKit
+import SwiftUI
+
+/// 편집 모드 타임라인에서 현재 키보드/마우스 포커스를 가진 트랙 행을 식별합니다.
+enum EditorFocusedTrack: Equatable, Hashable {
+    case videoOverlay(UUID)
+    case mainVideo
+    case audioLane(UUID)
+    case subtitleTrack(UUID)
+    case bgm
+}
+
+/// 편집 모드 활성화 중 텍스트 입력 중이 아닐 때 NLE 단축키(재생·탐색·트랙/항목 선택·분할·자르기·미세 이동·음소거·삭제·확대/축소)를 처리합니다.
+struct EditorKeyboardMonitorModifier: ViewModifier {
+    let editor: VideoEditorModel
+    let onFocusInspector: (VideoEditorWorkspaceView.InspectorTab) -> Void
+
+    @State private var monitorToken: Any?
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear {
+                installMonitor()
+            }
+            .onDisappear {
+                removeMonitor()
+            }
+    }
+
+    private func installMonitor() {
+        guard monitorToken == nil else { return }
+        monitorToken = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            MainActor.assumeIsolated {
+                handleKeyEvent(event) ? nil : event
+            }
+        }
+    }
+
+    private func removeMonitor() {
+        if let token = monitorToken {
+            NSEvent.removeMonitor(token)
+            monitorToken = nil
+        }
+    }
+
+    @MainActor
+    private func handleKeyEvent(_ event: NSEvent) -> Bool {
+        guard let window = NSApp.keyWindow, window.attachedSheet == nil else { return false }
+        // 텍스트 입력 필드나 텍스트 뷰에 포커스가 있을 때는 타이핑을 가로채지 않습니다.
+        if let responder = window.firstResponder {
+            if responder is NSTextView || responder is NSTextField {
+                return false
+            }
+        }
+
+        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
+
+        // ⌘ 단축키
+        if flags.contains(.command) {
+            if flags == .command && chars == "z" {
+                editor.undo()
+                return true
+            }
+            if flags == [.command, .shift] && chars == "z" {
+                editor.redo()
+                return true
+            }
+            if flags == .command && chars == "b" {
+                editor.splitAtPlayhead()
+                return true
+            }
+            if flags == .command && (event.keyCode == 51 || event.keyCode == 117) {
+                editor.deleteSelectedItem()
+                return true
+            }
+            if flags == .command && (chars == "+" || chars == "=") {
+                editor.zoomTimeline(byFactor: 1.35)
+                return true
+            }
+            if flags == .command && chars == "-" {
+                editor.zoomTimeline(byFactor: 1.0 / 1.35)
+                return true
+            }
+            if flags == .command && chars == "0" {
+                editor.fitTimelineToView()
+                return true
+            }
+            return false
+        }
+
+        // Control 조합은 시스템 기본 동작 유지
+        if flags.contains(.control) { return false }
+
+        // ⌥← / ⌥→ : 선택한 항목(자막 · 오버레이 · 오디오 · 클립) 미세 이동
+        if flags.contains(.option) {
+            let step = flags.contains(.shift) ? 0.5 : 0.1
+            if event.keyCode == 123 { // Left
+                editor.nudgeSelectedItem(by: -step)
+                return true
+            }
+            if event.keyCode == 124 { // Right
+                editor.nudgeSelectedItem(by: step)
+                return true
+            }
+            return false
+        }
+
+        // 특수 키코드 (화살표 · 스페이스 · 백스페이스 · Home/End · Esc · Tab)
+        switch event.keyCode {
+        case 49: // Space
+            editor.togglePlayback()
+            return true
+        case 123: // Left Arrow
+            let delta: Double = flags.contains(.shift) ? 5.0 : 1.0
+            editor.seek(to: max(0, editor.currentTime - delta))
+            return true
+        case 124: // Right Arrow
+            let delta: Double = flags.contains(.shift) ? 5.0 : 1.0
+            editor.seek(to: min(editor.duration, editor.currentTime + delta))
+            return true
+        case 126: // Up Arrow — 위 트랙 선택
+            editor.selectAdjacentTrack(direction: -1)
+            syncInspectorForFocusedTrack()
+            return true
+        case 125: // Down Arrow — 아래 트랙 선택
+            editor.selectAdjacentTrack(direction: 1)
+            syncInspectorForFocusedTrack()
+            return true
+        case 48: // Tab / Shift+Tab — 현재 트랙의 다음/이전 항목 선택
+            editor.selectAdjacentItem(direction: flags.contains(.shift) ? -1 : 1)
+            return true
+        case 51, 117: // Delete / Forward Delete — 선택 항목 삭제
+            editor.deleteSelectedItem()
+            return true
+        case 115: // Home
+            editor.seek(to: 0)
+            return true
+        case 119: // End
+            editor.seek(to: editor.duration)
+            return true
+        case 53: // Esc
+            if editor.isShowingEditorShortcutsPopover {
+                editor.isShowingEditorShortcutsPopover = false
+                return true
+            }
+            editor.clearSelection()
+            return true
+        default:
+            break
+        }
+
+        // 단일 문자 단축키 (Shift 포함 '?' 포함)
+        if chars == "?" || (flags == .shift && chars == "/") {
+            editor.isShowingEditorShortcutsPopover.toggle()
+            return true
+        }
+
+        guard flags.isEmpty || flags == .shift else { return false }
+
+        switch chars {
+        case "k":
+            editor.togglePlayback()
+            return true
+        case "j":
+            editor.seek(to: max(0, editor.currentTime - (flags.contains(.shift) ? 1.0 : 5.0)))
+            return true
+        case "l":
+            editor.seek(to: min(editor.duration, editor.currentTime + (flags.contains(.shift) ? 1.0 : 5.0)))
+            return true
+        case ",":
+            editor.seek(to: max(0, editor.currentTime - 0.04))
+            return true
+        case ".":
+            editor.seek(to: min(editor.duration, editor.currentTime + 0.04))
+            return true
+        case "[":
+            editor.selectAdjacentItem(direction: -1)
+            return true
+        case "]":
+            editor.selectAdjacentItem(direction: 1)
+            return true
+        case "b", "s":
+            editor.splitAtPlayhead()
+            return true
+        case "i":
+            editor.trimStartToPlayhead()
+            return true
+        case "o":
+            editor.trimEndToPlayhead()
+            return true
+        case "m":
+            editor.toggleMuteSelectedTrack()
+            return true
+        case "v":
+            editor.toggleVisibilitySelectedTrack()
+            return true
+        case "n":
+            editor.snapEnabled.toggle()
+            editor.statusMessage = editor.snapEnabled ? "자석 스냅 켜짐" : "자석 스냅 꺼짐"
+            return true
+        case "c":
+            editor.addCueAtPlayhead()
+            onFocusInspector(.subtitle)
+            return true
+        case "+", "=":
+            editor.zoomTimeline(byFactor: 1.35)
+            return true
+        case "-":
+            editor.zoomTimeline(byFactor: 1.0 / 1.35)
+            return true
+        case "0":
+            editor.fitTimelineToView()
+            return true
+        default:
+            return false
+        }
+    }
+
+    @MainActor
+    private func syncInspectorForFocusedTrack() {
+        switch editor.focusedTrack {
+        case .videoOverlay, .mainVideo:
+            onFocusInspector(.clip)
+        case .audioLane, .bgm:
+            onFocusInspector(.effects)
+        case .subtitleTrack:
+            onFocusInspector(.subtitle)
+        }
+    }
+}
+
+/// 편집 모드의 마우스 · 키보드 조작 단축키를 한눈에 보여주는 치트시트 팝오버입니다.
+struct EditorShortcutsCheatSheetView: View {
+    private let sections: [(title: String, items: [(key: String, desc: String)])] = [
+        ("재생 · 탐색", [
+            ("Space / K", "재생 · 일시 정지"),
+            ("← / →", "1초 이동 (⇧: 5초)"),
+            ("J / L", "5초 뒤로 · 앞으로 (⇧: 1초)"),
+            (", / .", "프레임 단위 이동 (±0.04초)"),
+            ("Home / End", "타임라인 맨 앞 · 맨 끝")
+        ]),
+        ("트랙 · 항목 선택", [
+            ("↑ / ↓", "위 · 아래 트랙 포커스 이동"),
+            ("[ / ] 또는 Tab", "현재 트랙의 이전 · 다음 항목 선택"),
+            ("트랙 우클릭", "분할 · 음소거 · 표시 · 복제 · 삭제 메뉴"),
+            ("Esc", "현재 선택 해제")
+        ]),
+        ("편집 · 미세 조작", [
+            ("B / S / ⌘B", "재생 위치에서 클립 분할"),
+            ("I / O", "선택 클립 앞(In) · 뒤(Out) 자르기"),
+            ("⌥← / ⌥→", "선택 항목 0.1초 미세 이동 (⇧⌥: 0.5초)"),
+            ("C", "현재 위치에 새 자막 추가"),
+            ("M / V", "선택 트랙 음소거 / 표시·숨김 토글"),
+            ("⌫ (Delete)", "선택 항목 삭제 (자막·오버레이·오디오·클립)"),
+            ("N", "자석 스냅 켜기 · 끄기"),
+            ("+ / - / 0", "타임라인 확대 · 축소 · 전체 맞춤"),
+            ("⌘Z / ⇧⌘Z", "실행 취소 · 다시 실행")
+        ])
+    ]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("편집 모드 키보드 · 마우스 조작 안내", systemImage: "keyboard")
+                    .font(.headline)
+                Spacer()
+                Text("? 로 열기/닫기")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            Divider()
+            ForEach(sections, id: \.title) { section in
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(section.title)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    ForEach(section.items, id: \.key) { item in
+                        HStack {
+                            Text(item.key)
+                                .font(.caption.monospaced().weight(.semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.secondary.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
+                            Spacer()
+                            Text(item.desc)
+                                .font(.caption)
+                                .foregroundStyle(.primary)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .frame(width: 340)
+    }
+}
