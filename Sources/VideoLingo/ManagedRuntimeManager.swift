@@ -346,6 +346,9 @@ final class ManagedRuntimeManager {
         guard let executable = executableURL(for: role) else {
             throw VideoLingoError.modelUnavailable("\(role.executable) 실행 파일을 찾지 못했습니다. ./scripts/build_managed_runtimes.sh를 실행해 런타임을 준비하세요.")
         }
+        if !Self.portAvailable(role.port) {
+            await Self.reclaimOrphanProcess(for: role)
+        }
         guard Self.portAvailable(role.port) else {
             throw VideoLingoError.modelUnavailable("로컬 포트 \(role.port)가 이미 사용 중입니다.")
         }
@@ -522,6 +525,51 @@ final class ManagedRuntimeManager {
         request.timeoutInterval = 1
         guard let (_, response) = try? await URLSession.shared.data(for: request) else { return false }
         return (response as? HTTPURLResponse)?.statusCode == 200
+    }
+
+    /// 이전 앱 인스턴스가 비정상 종료되며 남아 포트를 점유한 자체 런타임(llama-server / whisper-server) 고아 프로세스를 정리합니다.
+    nonisolated private static func reclaimOrphanProcess(for role: ManagedRuntimeRole) async {
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/bin/ps")
+        task.arguments = ["-ax", "-o", "pid=,command="]
+        let pipe = Pipe()
+        task.standardOutput = pipe
+        task.standardError = FileHandle.nullDevice
+        guard (try? task.run()) != nil else { return }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        task.waitUntilExit()
+
+        let output = String(decoding: data, as: UTF8.self)
+        let portToken = "--port \(role.port)"
+        let executableToken = role.executable
+        var orphanPIDs: [pid_t] = []
+
+        for rawLine in output.split(separator: "\n") {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            guard line.contains("ManagedRuntime"),
+                  line.contains(executableToken),
+                  line.contains(portToken) else { continue }
+            let parts = line.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
+            if let first = parts.first, let pid = pid_t(first), pid > 0 {
+                orphanPIDs.append(pid)
+            }
+        }
+
+        guard !orphanPIDs.isEmpty else { return }
+        for pid in orphanPIDs {
+            kill(pid, SIGTERM)
+        }
+        for _ in 0..<15 {
+            if portAvailable(role.port) { return }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        for pid in orphanPIDs {
+            kill(pid, SIGKILL)
+        }
+        for _ in 0..<10 {
+            if portAvailable(role.port) { return }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
     }
 
     nonisolated private static func portAvailable(_ port: Int) -> Bool {
