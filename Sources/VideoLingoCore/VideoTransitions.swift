@@ -346,3 +346,81 @@ public enum VideoTransitionEngine {
         return (parts.joined(separator: ";"), currentV, hasAudio ? currentA : nil)
     }
 }
+
+/// V1의 두 클립이 맞닿는 쪽만 변경합니다. 길이는 양쪽을 합친 전환 시간입니다.
+public enum ClipAudioTransition: String, CaseIterable, Sendable {
+    case fade = "줄였다 키우기 · 무음"
+    case dip = "줄였다 키우기 · 30%"
+    case cross = "크로스페이드"
+    case lead = "J컷 · 다음 소리 먼저"
+    case tail = "L컷 · 앞 소리 연장"
+    case fadeOut = "앞 소리만 줄이기"
+    case fadeIn = "다음 소리만 키우기"
+    case off = "음향 전환 해제"
+
+    public static func current(_ left: VideoClipSegment, _ right: VideoClipSegment) -> (type: Self, duration: Double) {
+        let lead = right.audioLeadIn, tail = left.audioTailOut
+        if lead > 0 || tail > 0 { return (lead > 0 && tail > 0 ? .cross : lead > 0 ? .lead : .tail, lead + tail) }
+        let a = left.fadeOutDuration, b = right.fadeInDuration
+        if a > 0 && b > 0 { return ((left.fadeOutFloor ?? 0) > 0 ? .dip : .fade, a + b) }
+        return (a > 0 ? .fadeOut : b > 0 ? .fadeIn : .off, a + b)
+    }
+
+    /// 양쪽의 사용 가능한 오디오 여유를 독립적으로 계산합니다.
+    public static func capacity(_ left: VideoClipSegment, _ right: VideoClipSegment) -> (lead: Double, tail: Double) {
+        guard left.detachedAudioID == nil, right.detachedAudioID == nil,
+              abs(left.playbackRate - 1) < 0.005, abs(right.playbackRate - 1) < 0.005 else { return (0,0) }
+        return (min(right.headHandle, left.effectiveDuration * 0.4), min(left.tailHandle, right.effectiveDuration * 0.4))
+    }
+
+    @discardableResult
+    public func apply(to clips: inout [VideoClipSegment], at i: Int, duration: Double) -> Bool {
+        guard i > 0, clips.indices.contains(i), duration.isFinite else { return false }
+        var left = clips[i-1], right = clips[i]
+        let seconds = min(6, max(0.05, duration))
+        left.fadeOutDuration = 0
+        right.fadeInDuration = 0
+        left.fadeOutFloor = nil
+        right.fadeInFloor = nil
+        left.audioTailOut = 0
+        right.audioLeadIn = 0
+        let capacity = Self.capacity(left, right)
+        let a = min(seconds / 2, left.effectiveDuration * 0.45)
+        let b = min(seconds / 2, right.effectiveDuration * 0.45)
+        var fallback = false
+        switch self {
+        case .off: break
+        case .fade, .dip:
+            left.fadeOutDuration = a
+            right.fadeInDuration = b
+            if self == .dip { left.fadeOutFloor = 0.3; right.fadeInFloor = 0.3 }
+        case .fadeOut: left.fadeOutDuration = min(seconds, left.effectiveDuration * 0.45)
+        case .fadeIn: right.fadeInDuration = min(seconds, right.effectiveDuration * 0.45)
+        case .cross, .lead, .tail:
+            let lead = self == .tail ? 0 : min(capacity.lead, self == .lead ? seconds : seconds / 2)
+            let tail = self == .lead ? 0 : min(capacity.tail, seconds - lead)
+            right.audioLeadIn = self == .cross ? min(capacity.lead, seconds - tail) : lead
+            left.audioTailOut = tail
+            if right.audioLeadIn + left.audioTailOut < 0.01 {
+                left.audioTailOut = 0
+                right.audioLeadIn = 0
+                left.fadeOutDuration = a
+                right.fadeInDuration = b
+                fallback = true
+            }
+        }
+        clips[i-1] = left
+        clips[i] = right
+        return fallback
+    }
+}
+
+extension VideoClipSegment {
+    public var hasAudioEnvelope: Bool {
+        fadeInDuration > 0 || fadeOutDuration > 0 || audioLeadIn > 0 || audioTailOut > 0
+    }
+    public var effectiveFadeIn: Double { min(fadeInDuration, effectiveDuration * 0.45) }
+    public var effectiveFadeOut: Double { min(fadeOutDuration, effectiveDuration * 0.45) }
+    public var incomingGain: Double { min(1, max(0, fadeInFloor ?? 0)) }
+    public var outgoingGain: Double { min(1, max(0, fadeOutFloor ?? 0)) }
+}

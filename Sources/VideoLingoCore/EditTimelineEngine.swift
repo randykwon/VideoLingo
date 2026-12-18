@@ -72,6 +72,8 @@ public enum EditTimelineEngine {
         var leftClip = clip
         leftClip.sourceEnd = splitSourceTime
         leftClip.fadeOutDuration = 0
+        leftClip.fadeOutFloor = nil
+        leftClip.audioTailOut = 0
 
         var rightClip = VideoClipSegment(
             sourcePath: clip.sourcePath,
@@ -87,6 +89,8 @@ public enum EditTimelineEngine {
         )
 
         rightClip.detachedAudioID = clip.detachedAudioID
+        rightClip.fadeOutFloor = clip.fadeOutFloor
+        rightClip.audioTailOut = clip.audioTailOut
         var updated = project
         updated.clips.replaceSubrange(target.clipIndex...target.clipIndex, with: [leftClip, rightClip])
         updated.updatedAt = .now

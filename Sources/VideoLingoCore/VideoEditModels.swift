@@ -515,6 +515,9 @@ public struct VideoClipSegment: Codable, Sendable, Equatable, Identifiable, Hash
     /// 오디오 페이드 인/아웃 길이(초).
     public var fadeInDuration: TimeInterval
     public var fadeOutDuration: TimeInterval
+    /// 경계에서 유지할 음량 비율. 기존 프로젝트의 nil은 무음까지 페이드합니다.
+    public var fadeInFloor: Double?
+    public var fadeOutFloor: Double?
     /// 이 클립으로 진입할 때 적용하는 영상 전환 효과(디졸브·암전·와이프·슬라이드·원형·줌 등).
     public var transitionIn: VideoClipTransition
     /// J컷: 이 클립의 소리를 화면보다 먼저(초) 들려줍니다. 앞 클립 소리와 크로스페이드합니다.
@@ -562,7 +565,7 @@ public struct VideoClipSegment: Codable, Sendable, Equatable, Identifiable, Hash
 
     private enum CodingKeys: String, CodingKey {
         case id, detachedAudioID, sourcePath, displayName, sourceDuration, sourceStart, sourceEnd, playbackRate, volume, isMuted, fadeInDuration, fadeOutDuration, transitionIn
-        case audioLeadIn, audioTailOut, punchInScale
+        case audioLeadIn, audioTailOut, punchInScale, fadeInFloor, fadeOutFloor
     }
 
     public init(from decoder: Decoder) throws {
@@ -594,6 +597,8 @@ public struct VideoClipSegment: Codable, Sendable, Equatable, Identifiable, Hash
             transitionIn: transitionIn
         )
         detachedAudioID = try c.decodeIfPresent(UUID.self, forKey: .detachedAudioID)
+        fadeInFloor = try c.decodeIfPresent(Double.self, forKey: .fadeInFloor)
+        fadeOutFloor = try c.decodeIfPresent(Double.self, forKey: .fadeOutFloor)
         audioLeadIn = try c.decodeIfPresent(TimeInterval.self, forKey: .audioLeadIn) ?? 0
         audioTailOut = try c.decodeIfPresent(TimeInterval.self, forKey: .audioTailOut) ?? 0
         punchInScale = try c.decodeIfPresent(Double.self, forKey: .punchInScale)

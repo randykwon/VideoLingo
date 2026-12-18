@@ -123,9 +123,15 @@ public struct AIEditConform: Sendable {
                     }
                     if offset > 0.00001 {
                         clip.fadeInDuration = 0
+                        clip.fadeInFloor = nil
+                        clip.audioLeadIn = 0
                         clip.transitionIn = VideoClipTransition()
                     }
-                    if last < placement.timelineEnd - 0.00001 { clip.fadeOutDuration = 0 }
+                    if last < placement.timelineEnd - 0.00001 {
+                        clip.fadeOutDuration = 0
+                        clip.fadeOutFloor = nil
+                        clip.audioTailOut = 0
+                    }
                     clip.id = UUID()
                     clip.sourceStart = sourceIn
                     clip.sourceEnd = sourceOut
