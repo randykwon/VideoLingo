@@ -1288,6 +1288,29 @@ final class AppModel {
         }
     }
 
+    /// 시청 멀티 뷰에서 열려 있는 영상들을 그대로 편집 모드의 '멀티 보기' 작업 공간으로 넘겨 편집을 시작합니다.
+    func openMultiViewInEditor(urls: [URL]) {
+        var seen: Set<String> = []
+        let validURLs: [URL] = urls.compactMap { raw in
+            let std = raw.standardizedFileURL
+            let path = std.path(percentEncoded: false)
+            guard FileManager.default.fileExists(atPath: path), seen.insert(path).inserted else { return nil }
+            return std
+        }
+        guard let first = validURLs.first else { return }
+
+        multiView.pauseAll()
+        isViewingMultiView = false
+
+        if mediaURL == nil {
+            loadVideo(first, remember: true)
+        }
+        playerMode = .editing
+        editor.importURLsToMediaBin(validURLs)
+        editor.setPreviewLayoutMode(.multiView)
+        editor.statusMessage = "멀티 뷰 영상 \(validURLs.count)개를 편집 멀티 보기로 불러왔습니다."
+    }
+
     func openVideoFolder() {
         let panel = NSOpenPanel()
         panel.title = String(localized: "재생할 영상 폴더를 선택하세요")

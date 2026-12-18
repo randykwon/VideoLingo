@@ -1265,6 +1265,13 @@ struct ViewingMultiViewWorkspace: View {
                 .help("끄면 마우스를 올린 영상에만 조작 바가 표시됩니다")
 
             if !controller.tiles.isEmpty {
+                Button("멀티 편집", systemImage: "scissors") {
+                    model.openMultiViewInEditor(urls: controller.tiles.map(\.url))
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .help("현재 멀티 뷰에 열린 영상 \(controller.tiles.count)개를 편집 모드 '멀티 보기'로 가져와 바로 편집")
+
                 Button("모두 닫기", systemImage: "trash", role: .destructive) {
                     if controller.tiles.count > 1 {
                         showClearConfirm = true

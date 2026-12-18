@@ -515,6 +515,103 @@ extension VideoEditorModel {
         multiViewController.syncSlots(with: project.mediaBin, useProxy: project.useProxiesForPreview)
     }
 
+    /// 멀티 보기 슬롯의 현재 재생 위치 기준 [current - preRoll ... current + postRoll] 구간을 원클릭으로 V1 타임라인에 추가합니다.
+    func quickCutMultiViewSlot(_ slot: EditorMultiViewSlot, preRoll: Double = 1.0, postRoll: Double = 4.0) {
+        let start = max(0, slot.currentTime - preRoll)
+        let end = min(slot.duration, max(start + 0.5, slot.currentTime + postRoll))
+        guard end - start >= 0.3 else { return }
+
+        let clip = VideoClipSegment(
+            sourcePath: slot.sourcePath,
+            displayName: slot.displayName,
+            sourceDuration: slot.duration,
+            sourceStart: start,
+            sourceEnd: end
+        )
+        mutateProject(rebuildComposition: true) { proj in
+            proj.clips.append(clip)
+        }
+        selectedClipID = clip.id
+        statusMessage = "⚡ '\(slot.displayName)' \(VideoEditorModel.formatTimestamp(start))–\(VideoEditorModel.formatTimestamp(end)) (\(String(format: "%.1fs", clip.effectiveDuration))) 퀵 컷 추가 (⌘Z 되돌리기)"
+    }
+
+    /// 멀티 보기 전체 슬롯(또는 동기 재생 시 메인 타임라인)을 지정한 초만큼 앞/뒤로 이동합니다.
+    func stepMultiViewSlots(by delta: Double) {
+        if multiViewController.playbackMode == .synced {
+            seek(to: max(0, min(duration, currentTime + delta)))
+        } else {
+            for slot in multiViewController.slots {
+                slot.seek(to: slot.currentTime + delta, exact: false)
+            }
+        }
+    }
+
+    /// 멀티 보기에 열려 있는 2~4개 영상의 IN~OUT 구간을 한 번에 분할 화면(좌우 2분할 · 상하 2분할 · 4분할 그리드)으로 타임라인에 배치합니다.
+    func composeSplitScreenFromMultiView(layout: VideoOverlayLayout) {
+        let slots = multiViewController.slots
+        let neededCount = layout == .splitGridBottomRight ? min(4, slots.count) : 2
+        guard slots.count >= 2 else {
+            errorMessage = "분할 화면을 구성하려면 멀티 보기에 2개 이상의 영상이 필요합니다."
+            return
+        }
+
+        let picked = Array(slots.prefix(neededCount))
+        let commonDuration = max(1.0, picked.map(\.selectedDuration).min() ?? 5.0)
+        let baseStart = project.totalDuration
+
+        let baseSlot = picked[0]
+        let baseClip = VideoClipSegment(
+            sourcePath: baseSlot.sourcePath,
+            displayName: baseSlot.displayName,
+            sourceDuration: baseSlot.duration,
+            sourceStart: baseSlot.inPoint,
+            sourceEnd: min(baseSlot.duration, baseSlot.inPoint + commonDuration)
+        )
+
+        var next = project
+        next.clips.append(baseClip)
+
+        let overlayLayouts: [VideoOverlayLayout]
+        if layout == .splitGridBottomRight {
+            // V1이 좌상단(0,0,0.5,0.5)에 자동 배치되고, 나머지 슬롯을 우상단·좌하단·우하단에 배치
+            switch picked.count {
+            case 2: overlayLayouts = [.splitGridBottomRight]
+            case 3: overlayLayouts = [.pipTopRight, .splitGridBottomRight]
+            default: overlayLayouts = [.pipTopRight, .pipBottomLeft, .splitGridBottomRight]
+            }
+        } else {
+            overlayLayouts = [layout]
+        }
+
+        var nextOrder = (next.overlayClips.map(\.layerOrder).max() ?? -1) + 1
+        for (offset, ovLayout) in overlayLayouts.enumerated() {
+            let slotIndex = offset + 1
+            guard slotIndex < picked.count else { break }
+            let slot = picked[slotIndex]
+            let ov = VideoOverlayClip(
+                sourcePath: slot.sourcePath,
+                displayName: slot.displayName,
+                isImage: false,
+                sourceDuration: slot.duration,
+                sourceStart: slot.inPoint,
+                sourceEnd: min(slot.duration, slot.inPoint + commonDuration),
+                timelineStart: baseStart,
+                layout: ovLayout,
+                pipScale: layout == .splitGridBottomRight ? 0.46 : 0.32,
+                cornerRadius: 0,
+                isMuted: true,
+                layerOrder: nextOrder
+            )
+            nextOrder += 1
+            next = EditTimelineEngine.addOverlay(ov, to: nil, in: next)
+        }
+
+        commitProject(next, rebuildComposition: true)
+        selectedClipID = baseClip.id
+        seek(to: baseStart)
+        statusMessage = "\(picked.count)개 영상을 '\(layout.title)' (\(String(format: "%.1fs", commonDuration)))으로 타임라인에 일괄 배치했습니다."
+    }
+
     // MARK: - Phase C: 멀티캠 자동 동기화 · 라이브 스위칭(1~4) · AI SmartSwitch
 
     /// 미디어 빈의 영상들(최대 4대)로 멀티캠 세션을 생성하거나 엽니다.

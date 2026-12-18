@@ -227,12 +227,24 @@ final class EditorMultiViewController {
 // MARK: - 멀티 보기 편집 메인 뷰 (최대 8영상 동시 모니터링 + IN/OUT 구간 지정 + 편집 결과 동시 확인)
 
 struct EditorMultiViewWorkspace: View {
+    @Environment(AppModel.self) private var appModel
     let editor: VideoEditorModel
     let onSelectOverlay: (UUID) -> Void
 
     @State private var isDropTargeted = false
 
     private var controller: EditorMultiViewController { editor.multiViewController }
+
+    private var importableViewingMultiViewURLs: [URL] {
+        let existingPaths = Set(editor.project.mediaBin.map(\.sourcePath))
+        var seen: Set<String> = []
+        return appModel.multiView.tiles.compactMap { tile in
+            let std = tile.url.standardizedFileURL
+            let path = std.path(percentEncoded: false)
+            guard !existingPaths.contains(path), seen.insert(path).inserted else { return nil }
+            return std
+        }
+    }
 
     var body: some View {
         @Bindable var controller = controller
@@ -246,6 +258,16 @@ struct EditorMultiViewWorkspace: View {
                 .controlSize(.small)
                 .help("여러 영상 파일 또는 폴더를 열어 동시에 비교·편집")
 
+                let pendingFromViewing = importableViewingMultiViewURLs
+                if !pendingFromViewing.isEmpty {
+                    Button("시청 멀티뷰 가져오기 (\(pendingFromViewing.count))", systemImage: "arrow.down.to.line") {
+                        editor.importURLsToMediaBin(pendingFromViewing)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("시청 모드 멀티 뷰에 열려 있는 영상 \(pendingFromViewing.count)개를 편집 멀티 보기로 가져옵니다")
+                }
+
                 Picker("재생 방식", selection: $controller.playbackMode) {
                     ForEach(EditorMultiViewPlaybackMode.allCases) { mode in
                         Text(mode.rawValue).tag(mode)
@@ -257,19 +279,55 @@ struct EditorMultiViewWorkspace: View {
                 .fixedSize()
                 .help("개별 탐색: 각 영상을 독립 재생·스크러빙 / 동기 재생: 메인 타임라인과 모든 영상을 동시 재생")
 
-                Button {
-                    if controller.playbackMode == .synced {
-                        editor.togglePlayback()
-                    } else {
-                        controller.togglePlayAll()
+                HStack(spacing: 3) {
+                    Button {
+                        editor.stepMultiViewSlots(by: -5)
+                    } label: {
+                        Image(systemName: "gobackward.5")
                     }
-                } label: {
-                    let running = controller.playbackMode == .synced ? editor.isPlaying : controller.allPlaying
-                    Label(running ? "모두 정지" : "모두 재생", systemImage: running ? "pause.fill" : "play.fill")
+                    .help("모든 슬롯 5초 뒤로")
+
+                    Button {
+                        if controller.playbackMode == .synced {
+                            editor.togglePlayback()
+                        } else {
+                            controller.togglePlayAll()
+                        }
+                    } label: {
+                        let running = controller.playbackMode == .synced ? editor.isPlaying : controller.allPlaying
+                        Label(running ? "모두 정지" : "모두 재생", systemImage: running ? "pause.fill" : "play.fill")
+                    }
+
+                    Button {
+                        editor.stepMultiViewSlots(by: 5)
+                    } label: {
+                        Image(systemName: "goforward.5")
+                    }
+                    .help("모든 슬롯 5초 앞으로")
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .disabled(controller.slots.isEmpty)
+
+                Menu {
+                    Button("좌우 2분할 일괄 배치 (1·2번)", systemImage: "rectangle.split.2x1") {
+                        editor.composeSplitScreenFromMultiView(layout: .splitLeftRight)
+                    }
+                    Button("상하 2분할 일괄 배치 (1·2번)", systemImage: "rectangle.split.1x2") {
+                        editor.composeSplitScreenFromMultiView(layout: .splitTopBottom)
+                    }
+                    Divider()
+                    Button("4분할 그리드 일괄 배치 (1~\(min(4, max(2, controller.slots.count)))번)", systemImage: "square.grid.2x2") {
+                        editor.composeSplitScreenFromMultiView(layout: .splitGridBottomRight)
+                    }
+                } label: {
+                    Label("분할 배치", systemImage: "rectangle.split.2x2")
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .controlSize(.small)
+                .disabled(controller.slots.count < 2)
+                .help("현재 멀티 보기에 열린 2~4개 영상의 IN~OUT 구간을 한 번에 분할 화면으로 타임라인에 배치")
 
                 Spacer(minLength: 4)
 
@@ -319,6 +377,13 @@ struct EditorMultiViewWorkspace: View {
             EditorFileDropHelper.handle(providers) { editor.importURLsToMediaBin([$0]) }
         }
         .onAppear {
+            editor.ensurePrimaryClipInMediaBin()
+            if editor.project.mediaBin.filter({ !$0.isImage }).count <= 1 {
+                let viewingURLs = importableViewingMultiViewURLs
+                if !viewingURLs.isEmpty {
+                    editor.importURLsToMediaBin(viewingURLs)
+                }
+            }
             editor.syncMultiViewSlots()
             controller.startPolling()
         }
@@ -379,6 +444,9 @@ struct EditorMultiViewWorkspace: View {
                                     slot.outPoint = t
                                     editor.updateMediaBinAsset(id: slot.assetID) { $0.outPoint = t }
                                     editor.statusMessage = "'\(slot.displayName)' OUT 지점: \(VideoEditorModel.formatTimestamp(t))"
+                                },
+                                onQuickCut: {
+                                    editor.quickCutMultiViewSlot(slot)
                                 },
                                 onAppendV1: {
                                     if let asset = editor.project.mediaBin.first(where: { $0.id == slot.assetID }) {
@@ -468,6 +536,7 @@ private struct EditorMultiViewTileCard: View {
     let onToggleAudio: () -> Void
     let onMarkIn: () -> Void
     let onMarkOut: () -> Void
+    let onQuickCut: () -> Void
     let onAppendV1: () -> Void
     let onInsertV1: () -> Void
     let onAddV2: (VideoOverlayLayout) -> Void
@@ -585,6 +654,13 @@ private struct EditorMultiViewTileCard: View {
 
                     Spacer(minLength: 2)
 
+                    Button {
+                        onQuickCut()
+                    } label: {
+                        Label("5초", systemImage: "bolt.fill")
+                    }
+                    .tint(.orange)
+                    .help("현재 시점 기준 5초(-1초 ~ +4초)를 즉시 V1 타임라인에 퀵 컷 추가")
                     Button("+ V1", action: onAppendV1)
                         .help("지정한 IN~OUT 구간을 V1 타임라인 끝에 추가")
                     Button("삽입", action: onInsertV1)
