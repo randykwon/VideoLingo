@@ -716,7 +716,21 @@ private struct MultiViewMontageSheet: View {
     let appModel: AppModel
     @Environment(\.dismiss) private var dismiss
     @State private var excluded = Set<UUID>()
-    @State private var brief = "인상적인 장면으로 시작해서 자연스럽게 이어지는 하이라이트로 만들어줘."
+    private enum Length: String, CaseIterable {
+        case full = "원본 전체"
+        case synced = "동시 촬영"
+        case highlights = "하이라이트"
+    }
+
+    @State private var length = Length.full
+    @State private var style = MultiViewMontage.Style.even
+    @State private var interval = 6.0
+    @State private var useMarks = false
+    @State private var useAI = true
+    @State private var keepAudio = false
+    @State private var soundtrack: AudioBGMTrack?
+    @State private var plannedDuration = 0.0
+    @State private var brief = ""
     @State private var seconds = 30
     @State private var clips = [VideoClipSegment]()
     @State private var player = AVPlayer()
@@ -730,13 +744,26 @@ private struct MultiViewMontageSheet: View {
         editor.multiViewController.slots.compactMap { slot in
             guard !excluded.contains(slot.id),
                   var asset = editor.project.mediaBin.first(where: { $0.id == slot.assetID }) else { return nil }
-            asset.inPoint = max(0, slot.inPoint)
-            asset.outPoint = min(asset.duration, slot.outPoint)
+            asset.inPoint = useRanges ? max(0, slot.inPoint) : 0
+            asset.outPoint = useRanges ? min(asset.duration, slot.outPoint) : asset.duration
             return asset
         }
     }
 
-    private var draft: VideoEditProject { VideoEditProject(title: "AI 합본", clips: clips) }
+    private var useRanges: Bool { length == .highlights || useMarks }
+    private var requestsAI: Bool { length == .highlights || useAI }
+    private var longest: MediaBinAsset? { sources.max { $0.selectedDuration < $1.selectedDuration } }
+    private var estimate: Double {
+        let sum = sources.reduce(0) { $0 + $1.selectedDuration }
+        switch length {
+        case .full: return sum
+        case .synced: return longest?.selectedDuration ?? 0
+        case .highlights: return min(sum, Double(seconds))
+        }
+    }
+    private var draft: VideoEditProject {
+        VideoEditProject(title: "AI 합본", clips: clips, audioTracks: soundtrack.map { [$0] } ?? [])
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -756,7 +783,7 @@ private struct MultiViewMontageSheet: View {
             Divider()
             HStack {
                 if clips.isEmpty {
-                    Text(editor.aiEditPreference.mode.title).foregroundStyle(.secondary)
+                    Text(requestsAI ? editor.aiEditPreference.mode.title : "Mac에서 규칙에 따라 편집").foregroundStyle(.secondary)
                     Spacer()
                     if job != nil {
                         Button("생성 취소") { job?.cancel() }
@@ -769,20 +796,28 @@ private struct MultiViewMontageSheet: View {
                     Button("합본만 MP4로 저장…") { save() }.disabled(editor.isExporting)
                     Button("V1 끝에 이어 붙이기") {
                         guard editor.project.id == sourceID else { problem = "현재 프로젝트가 변경되었습니다."; return }
-                        editor.appendMainSequence(clips)
+                        editor.appendMainSequence(clips, soundtrack: soundtrack)
                         editor.setPreviewLayoutMode(.single)
                         dismiss()
                     }.buttonStyle(.borderedProminent)
                 }
             }
         }
-        .padding(20).frame(width: 730, height: 515)
+        .padding(20).frame(width: 750, height: 590)
         .onDisappear { job?.cancel(); player.pause(); player.replaceCurrentItem(with: nil) }
     }
 
     private var setup: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("사용할 영상 \(sources.count)개 · 각 영상의 IN–OUT 안에서 장면을 골라 전체 화면으로 연결합니다.")
+            Picker("길이", selection: $length) {
+                ForEach(Length.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }.pickerStyle(.segmented).labelsHidden()
+            HStack {
+                Text("영상 \(sources.count)개").bold()
+                if length != .highlights { Toggle("IN–OUT 구간만 사용", isOn: $useMarks) }
+                Spacer()
+                Text("예상 길이  \(VideoEditorModel.formatTimestamp(estimate))").monospacedDigit()
+            }
             ScrollView {
                 ForEach(editor.multiViewController.slots) { slot in
                     HStack {
@@ -790,23 +825,55 @@ private struct MultiViewMontageSheet: View {
                             if yes { excluded.remove(slot.id) } else { excluded.insert(slot.id) }
                         })).lineLimit(1).truncationMode(.middle)
                         Spacer()
-                        Text(String(format: "%.2f – %.2f초", slot.inPoint, slot.outPoint)).monospacedDigit()
+                        if length == .synced && keepAudio && slot.assetID == longest?.id {
+                            Image(systemName: "speaker.wave.2.fill").foregroundStyle(Color.accentColor)
+                        }
+                        Text(useRanges ? String(format: "%.2f – %.2f초", slot.inPoint, slot.outPoint)
+                             : VideoEditorModel.formatTimestamp(slot.duration)).monospacedDigit()
                     }.padding(.vertical, 3)
                 }
+            }.frame(minHeight: 68)
+            Divider()
+            if length == .highlights {
+                Stepper("목표 길이  \(seconds)초", value: $seconds, in: 5...600, step: 5)
+            } else {
+                if length == .synced {
+                    Text("시작점을 같은 시각으로 맞추고 가장 긴 영상이 끝날 때까지 화면을 전환합니다.").foregroundStyle(.secondary)
+                    Toggle("가장 긴 영상의 음성 유지", isOn: $keepAudio)
+                } else {
+                    Text("각 영상의 순서를 유지하며 모든 구간을 한 번씩 사용합니다.").foregroundStyle(.secondary)
+                }
+                HStack {
+                    Picker("혼합 방식", selection: $style) {
+                        ForEach(MultiViewMontage.Style.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }.frame(width: 215)
+                    Spacer()
+                    Text("전환 간격 약 \(Int(interval))초").monospacedDigit()
+                    Slider(value: $interval, in: 1...60, step: 1).frame(width: 185)
+                }
+                Text(style == .dialogue ? "주변 자막의 끝에 맞춥니다. 자막이 없는 구간은 일정한 간격으로 전환합니다." :
+                     style == .rhythm ? "짧고 긴 컷을 번갈아 배치합니다. 영상 길이에 따라 간격이 조정됩니다." :
+                     "전체 길이와 원본별 분량에 맞춰 간격을 조정합니다.").font(.caption).foregroundStyle(.secondary)
+                Toggle("LLM으로 장면을 분석해 영상 순서 결정", isOn: $useAI)
             }
-            Stepper("목표 길이  \(seconds)초", value: $seconds, in: 5...600, step: 5)
-            TextField("편집 방향과 원하는 장면 순서", text: $brief, axis: .vertical)
-                .lineLimit(2...4).textFieldStyle(.roundedBorder)
-            Text("편집용 LLM에 파일명, 장면 설명, 기존 자막 일부와 편집 지시가 전달됩니다. 원본 영상은 Mac에서 분석합니다.")
-                .font(.callout).foregroundStyle(.secondary)
+            if requestsAI {
+                TextField("편집 지시 · 예시  전경으로 시작해서 인물과 풍경을 번갈아 보여줘", text: $brief, axis: .vertical)
+                    .lineLimit(1...2).textFieldStyle(.roundedBorder)
+                Text("편집용 LLM에 파일명, 장면 설명, 자막 일부와 편집 지시를 보냅니다. 원본은 Mac에서 분석합니다.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }
     }
 
     private var review: some View {
         HStack(alignment: .top, spacing: 14) {
             VStack(alignment: .leading) {
-                Text(String(format: "%d컷 · %.1f초 / 목표 %d초", clips.count, draft.totalDuration, seconds)).bold()
+                Text("\(length.rawValue) · \(clips.count)컷 · \(VideoEditorModel.formatTimestamp(draft.totalDuration))").bold()
+                if abs(draft.totalDuration - plannedDuration) > 0.01 {
+                    Text("초기 길이 \(VideoEditorModel.formatTimestamp(plannedDuration))에서 변경됨").foregroundStyle(.orange)
+                }
                 ScrollView {
+                    LazyVStack {
                     ForEach(EditTimelineEngine.clipPlacements(in: clips), id: \.clip.id) { item in
                         let i = item.clipIndex
                         HStack {
@@ -819,10 +886,11 @@ private struct MultiViewMontageSheet: View {
                                 }
                             }.buttonStyle(.plain)
                             Spacer()
-                            Button("위로", systemImage: "chevron.up") { clips.swapAt(i, i-1) }.disabled(i == 0)
-                            Button("아래로", systemImage: "chevron.down") { clips.swapAt(i, i+1) }.disabled(i+1 == clips.count)
-                            Button("제외", systemImage: "minus.circle") { clips.remove(at: i) }.disabled(clips.count == 1)
+                            Button("위로", systemImage: "chevron.up") { clips.swapAt(i, i-1) }.disabled(soundtrack != nil).disabled(i == 0)
+                            Button("아래로", systemImage: "chevron.down") { clips.swapAt(i, i+1) }.disabled(soundtrack != nil).disabled(i+1 == clips.count)
+                            Button("제외", systemImage: "minus.circle") { clips.remove(at: i) }.disabled(clips.count == 1 || soundtrack != nil)
                         }.labelStyle(.iconOnly).controlSize(.small).padding(.vertical, 3)
+                    }
                     }
                 }
             }
@@ -830,30 +898,63 @@ private struct MultiViewMontageSheet: View {
                 VideoPlayer(player: player).frame(width: 330, height: 210)
                     .task(id: clips) { await preview() }
                 if let previewError { Text(previewError).foregroundStyle(.orange) }
-                Text("합본은 선택한 영상과 원본 음성만 포함합니다. 기존 프로젝트는 유지됩니다.").font(.callout).foregroundStyle(.secondary)
+                Text(soundtrack == nil ? "합본은 각 컷의 원본 음성을 사용합니다." : "연속 음성과 화면의 싱크를 위해 컷 순서와 길이가 고정됩니다.").font(.callout).foregroundStyle(.secondary)
             }.frame(width: 330)
         }
     }
 
     private func generate() {
-        let candidates = MultiViewMontage.candidates(sources, target: Double(seconds))
+        let inputs = sources
+        let isFull = length != .highlights
+        let candidates = isFull ? MultiViewMontage.chapters(inputs) : MultiViewMontage.candidates(inputs, target: Double(seconds))
         guard !candidates.isEmpty else { problem = "서로 다른 영상 2개 이상에서 각각 0.2초 이상의 구간을 지정해주세요."; return }
         problem = nil
+        soundtrack = nil
         sourceID = editor.project.id
-        status = "편집용 LLM 연결 중…"
+        plannedDuration = estimate
+        status = "편집 준비 중…"
+        let audio = length == .synced && keepAudio ? longest : nil
         job = Task {
             defer { job = nil }
             do {
-                let llm = try await AIEditPlannerService.resolveLLM(preference: editor.aiEditPreference, appModel: appModel)
+                if let audio {
+                    guard try await AVURLAsset(url: audio.sourceURL).loadTracks(withMediaType: .audio).first != nil else {
+                        throw VideoLingoError.modelUnavailable("가장 긴 영상에 음성이 없습니다. 음성 유지 옵션을 해제해주세요.")
+                    }
+                }
+                let analyzer = VideoEditSignalAnalyzer.shared
+                let language = editor.preferredSubtitleLanguage
+                let model = editor.preferredTranslationModel
+                var ranked = [VideoClipSegment]()
+                var label = "규칙 기반"
+                if requestsAI {
+                    status = "편집용 LLM 연결 중…"
+                    let llm = try await AIEditPlannerService.resolveLLM(preference: editor.aiEditPreference, appModel: appModel)
+                    try Task.checkCancellation()
+                    status = "대표 장면 \(candidates.count)개와 자막 분석 중…"
+                    let catalog = try await analyzer.montageCatalog(candidates, language: language, model: model)
+                    try Task.checkCancellation()
+                    status = "\(llm.displayLabel) · 장면 순서 구성 중…"
+                    let result = try await MultiClipAIAssemblerService.montage(candidates, catalog: catalog, brief: brief, llm: llm, fullLength: isFull)
+                    ranked = result.clips
+                    label = llm.displayLabel + (result.supplemented > 0 ? " · 장면 \(result.supplemented)개 순서 자동 보충" : "")
+                }
                 try Task.checkCancellation()
-                status = "장면 \(candidates.count)개와 자막 분석 중…"
-                let catalog = try await VideoEditSignalAnalyzer.shared.montageCatalog(candidates, language: editor.preferredSubtitleLanguage, model: editor.preferredTranslationModel)
+                var sequence = ranked
+                if isFull {
+                    let ends = style == .dialogue ? try await analyzer.montageDialogue(inputs, language: language, model: model) : [:]
+                    sequence = try MultiViewMontage.fullLength(inputs, synchronized: length == .synced, style: style, interval: interval,
+                                                             ranked: ranked, dialogueEnds: ends)
+                    label += " · " + style.rawValue
+                    if style == .dialogue && ends.values.allSatisfy(\.isEmpty) { label += " · 자막이 없어 균등 교차 적용" }
+                }
                 try Task.checkCancellation()
-                status = "\(llm.displayLabel) · 컷 선택 및 순서 구성 중…"
-                let result = try await MultiClipAIAssemblerService.montage(candidates, catalog: catalog, brief: brief, llm: llm)
-                try Task.checkCancellation()
-                clips = result.clips
-                status = llm.displayLabel + (result.supplemented > 0 ? " · 부족한 구간 \(result.supplemented)컷 자동 보충" : "")
+                if let audio {
+                    for i in sequence.indices { sequence[i].isMuted = true }
+                    soundtrack = MultiViewMontage.continuousAudio(audio)
+                }
+                clips = sequence
+                status = label
             } catch {
                 status = ""
                 if !Task.isCancelled { problem = error.localizedDescription }

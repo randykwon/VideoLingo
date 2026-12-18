@@ -1131,3 +1131,127 @@ public enum MultiViewMontage {
         return (result, result.count - selected)
     }
 }
+
+extension MultiViewMontage {
+    public enum Style: String, CaseIterable, Sendable {
+        case even = "균등 교차"
+        case rhythm = "리듬 교차"
+        case dialogue = "대화 중심"
+    }
+
+    /// 모델에는 영상당 최대 네 장면만 제시합니다. 실제 컷 경계는 원본 시간으로 계산합니다.
+    public static func chapters(_ assets: [MediaBinAsset]) -> [Candidate] {
+        guard (2...8).contains(assets.count), Set(assets.map(\.sourcePath)).count == assets.count,
+              assets.allSatisfy({ !$0.isImage && $0.duration.isFinite && $0.inPoint >= 0 && $0.outPoint <= $0.duration && $0.outPoint - $0.inPoint >= 0.2 }) else { return [] }
+        return assets.flatMap { asset -> [Candidate] in
+            let n = max(1, Int(min(4, asset.selectedDuration / 0.2)))
+            return (0..<n).map { i in
+                let start = asset.inPoint + asset.selectedDuration * Double(i) / Double(n)
+                let end = i + 1 == n ? asset.outPoint : asset.inPoint + asset.selectedDuration * Double(i + 1) / Double(n)
+                return Candidate(clip: segment(asset, start, end), quota: n)
+            }
+        }
+    }
+
+    private static func segment(_ asset: MediaBinAsset, _ start: Double, _ end: Double) -> VideoClipSegment {
+        VideoClipSegment(sourcePath: asset.sourcePath, displayName: asset.displayName, sourceDuration: asset.duration,
+                         sourceStart: start, sourceEnd: end)
+    }
+
+    public static func continuousAudio(_ source: MediaBinAsset) -> AudioBGMTrack {
+        var track = AudioBGMTrack(sourcePath: source.sourcePath, sourceDuration: source.duration, volume: 1,
+                                  isLooping: false, fadeInDuration: 0, fadeOutDuration: 0, duckDuringSubtitles: false)
+        track.segment = AudioSourceRange(start: source.inPoint, end: source.outPoint, rate: 1, originallyMuted: false)
+        return track
+    }
+
+    /// 원본별 진행 순서를 보존하고 장면 순위로 각 구간의 카메라 순서를 정합니다.
+    public static func fullLength(_ assets: [MediaBinAsset], synchronized: Bool, style: Style, interval: Double,
+                                  ranked: [VideoClipSegment] = [], dialogueEnds: [String: [Double]] = [:]) throws -> [VideoClipSegment] {
+        guard !chapters(assets).isEmpty, interval.isFinite, interval >= 1,
+              let longest = assets.map(\.selectedDuration).max() else { throw VideoLingoError.invalidPayload }
+        let pace = max(interval, longest / Double(synchronized ? 480 : 480 / assets.count))
+        let rhythm = [0.55, 1.45, 0.8, 1.2]
+        func weight(_ i: Int) -> Double { style == .rhythm ? rhythm[i % rhythm.count] : 1 }
+        func rank(_ asset: MediaBinAsset, _ offset: Double) -> Int {
+            let t = asset.inPoint + offset
+            return ranked.firstIndex { $0.sourcePath == asset.sourcePath && $0.sourceStart <= t && t < $0.sourceEnd } ?? ranked.count
+        }
+        func snap(_ asset: MediaBinAsset, _ time: Double, width: Double) -> Double {
+            guard style == .dialogue, let ends = dialogueEnds[asset.sourcePath] else { return time }
+            let tolerance = min(2.5, width * 0.35)
+            return ends.lazy.filter { abs($0 - time) <= tolerance }.min { abs($0 - time) < abs($1 - time) } ?? time
+        }
+        var result = [VideoClipSegment]()
+        if !synchronized {
+            // 같은 라운드에 각 원본의 같은 진행률을 배치해 짧은 영상도 끝까지 분산합니다.
+            let rounds = max(2, Int((longest / pace).rounded(.up)))
+            var rows = [[VideoClipSegment]](repeating: [], count: rounds)
+            for (index, asset) in assets.enumerated() {
+                let count = min(rounds, max(1, Int(min(Double(rounds), asset.selectedDuration / (style == .dialogue ? 0.8 : 0.5)))))
+                let weights = (0..<count).map { weight($0 + index) }
+                let sum = weights.reduce(0, +)
+                var progress = 0.0
+                var start = asset.inPoint
+                for i in 0..<count {
+                    progress += weights[i]
+                    let boundary = asset.inPoint + asset.selectedDuration * progress / sum
+                    let end = i + 1 == count ? asset.outPoint : snap(asset, boundary, width: asset.selectedDuration / sum)
+                    let row = (2 * i + 1) * rounds / (2 * count)
+                    rows[row].append(segment(asset, start, end))
+                    start = end
+                }
+            }
+            for var row in rows {
+                func priority(_ clip: VideoClipSegment) -> Int {
+                    let middle = (clip.sourceStart + clip.sourceEnd) / 2
+                    return ranked.firstIndex { $0.sourcePath == clip.sourcePath && $0.sourceStart <= middle && middle < $0.sourceEnd } ?? ranked.count
+                }
+                row.sort { priority($0) < priority($1) }
+                if row.count > 1, row.first?.sourcePath == result.last?.sourcePath { row.swapAt(0, 1) }
+                result += row
+            }
+            return result
+        }
+
+        // IN 지점을 같은 시각으로 맞춥니다. 첫 순회에서 모든 카메라에 최소 한 컷을 확보합니다.
+        let minimum = EditTimelineEngine.minimumClipDuration
+        var time = 0.0
+        var pending = assets
+        var lastUsed = [String: Int]()
+        while time < longest - 0.000001 {
+            let choices = pending.isEmpty ? assets : pending
+            var available = choices.filter { $0.selectedDuration >= time + minimum - 0.000001 }
+            guard !available.isEmpty else { throw VideoLingoError.modelUnavailable("모든 영상을 한 번씩 표시하기에 겹치는 시간이 짧습니다. 원본 전체를 선택해주세요.") }
+            available.sort {
+                let a = lastUsed[$0.sourcePath] ?? -1, b = lastUsed[$1.sourcePath] ?? -1
+                if a != b { return a < b }
+                return rank($0, time) < rank($1, time)
+            }
+            func deadline(excluding chosen: MediaBinAsset) -> Double {
+                let others = pending.filter { $0.id != chosen.id }.map(\.selectedDuration).sorted()
+                return others.enumerated().reduce(longest) { min($0, $1.element - Double($1.offset + 1) * minimum) }
+            }
+            guard let asset = available.first(where: { deadline(excluding: $0) >= time + minimum - 0.000001 }) else {
+                throw VideoLingoError.modelUnavailable("겹치는 시간이 짧아 모든 카메라를 사용할 수 없습니다. 원본 전체를 선택해주세요.")
+            }
+            let limit = min(asset.selectedDuration, deadline(excluding: asset))
+            let width = max(minimum, min(pace, longest / Double(assets.count * 2)) * weight(result.count))
+            let proposed = snap(asset, asset.inPoint + time + width, width: width) - asset.inPoint
+            var end = min(limit, max(time + minimum, proposed))
+            if longest - end < minimum && limit >= longest { end = longest }
+            if end < longest && longest - end < minimum { end = longest - minimum }
+            guard end > time + 0.099999 else { throw VideoLingoError.modelUnavailable("전환 구간이 너무 짧습니다. 원본 전체를 선택해주세요.") }
+            pending.removeAll { $0.id == asset.id }
+            lastUsed[asset.sourcePath] = result.count
+            if result.last?.sourcePath == asset.sourcePath {
+                result[result.count - 1].sourceEnd = min(asset.outPoint, asset.inPoint + end)
+            } else {
+                result.append(segment(asset, asset.inPoint + time, min(asset.outPoint, asset.inPoint + end)))
+            }
+            time = end
+        }
+        guard pending.isEmpty else { throw VideoLingoError.invalidPayload }
+        return result
+    }
+}

@@ -1213,7 +1213,7 @@ extension VideoEditorModel {
 }
 
 extension VideoEditorModel {
-    func appendMainSequence(_ clips: [VideoClipSegment], movingLayers: Bool = false) {
+    func appendMainSequence(_ clips: [VideoClipSegment], movingLayers: Bool = false, soundtrack: AudioBGMTrack? = nil) {
         guard let first = clips.first else { return }
         let start = project.totalDuration
         var next = project
@@ -1222,6 +1222,11 @@ extension VideoEditorModel {
             next.overlayClips.removeAll { ids.contains($0.id) }
         }
         next.clips += clips
+        if var soundtrack {
+            soundtrack.timelineStart = start
+            if next.audioTracks.contains(where: { $0.isSolo == true }) { soundtrack.isSolo = true }
+            next.audioTracks.append(soundtrack)
+        }
         if next.subtitleTracks.isEmpty {
             next.subtitleTracks.append(EditableSubtitleTrack(name: "자막 1", language: preferredSubtitleLanguage))
         }

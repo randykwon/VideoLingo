@@ -3825,3 +3825,49 @@ private func finishingProject() -> VideoEditProject {
     let options = try? JSONDecoder().decode(VideoEditExportOptions.self, from: Data(#"{"mode":"burnInMP4"}"#.utf8))
     #expect(options?.broadcast == BroadcastDeliveryOptions())
 }
+
+@Test func fullMontagePreservesEveryFrameRangeAndUsesRankings() throws {
+    let inputs = [MediaBinAsset(sourcePath: "/one.mp4", duration: 36, inPoint: 3, outPoint: 33),
+                  MediaBinAsset(sourcePath: "/two.mp4", duration: 18, inPoint: 4, outPoint: 17)]
+    let ranks = MultiViewMontage.chapters(inputs).reversed().map(\.clip)
+    for style in MultiViewMontage.Style.allCases {
+        let clips = try MultiViewMontage.fullLength(inputs, synchronized: false, style: style, interval: 5,
+            ranked: ranks, dialogueEnds: ["/one.mp4": [5, 7.5, 14, 20, 29]])
+        #expect(clips.first?.sourcePath == "/two.mp4")
+        #expect(abs(VideoEditProject(clips: clips).totalDuration - 43) < 0.000001)
+        for asset in inputs {
+            let parts = clips.filter { $0.sourcePath == asset.sourcePath }
+            #expect(parts.first?.sourceStart == asset.inPoint && parts.last?.sourceEnd == asset.outPoint)
+            for (a,b) in zip(parts,parts.dropFirst()) { #expect(a.sourceEnd == b.sourceStart) }
+        }
+        if style == .dialogue { #expect(clips.contains { $0.sourceEnd == 7.5 }) }
+        if style == .rhythm { #expect(Set(clips.map(\.effectiveDuration)).count > 2) }
+    }
+}
+
+@Test func concurrentMontageCoversLongestOnce() throws {
+    for count in 2...8 {
+        let assets = (0..<count).map { MediaBinAsset(sourcePath: "/\($0).mp4", duration: Double($0 + 2) * 7, inPoint: 1) }
+        for style in MultiViewMontage.Style.allCases {
+            let clips = try MultiViewMontage.fullLength(assets, synchronized: true, style: style, interval: 6)
+            #expect(Set(clips.map(\.sourcePath)).count == count)
+            var cursor = 0.0
+            for clip in clips {
+                #expect(abs(clip.sourceStart - 1 - cursor) < 0.000001)
+                #expect(clip.sourceEnd <= clip.sourceDuration)
+                cursor += clip.effectiveDuration
+            }
+            let audio = MultiViewMontage.continuousAudio(assets[count-1])
+            #expect(!audio.isLooping && abs(cursor - audio.effectiveDuration) < 0.000001)
+        }
+    }
+}
+
+@Test func longMontageBoundsWorkAndRejectsImpossibleSync() throws {
+    let assets = (0..<8).map { MediaBinAsset(sourcePath: "/\($0).mp4", duration: 7200) }
+    let clips = try MultiViewMontage.fullLength(assets, synchronized: false, style: .even, interval: 1)
+    #expect(clips.count <= 480 && VideoEditProject(clips: clips).totalDuration == 57600)
+    #expect(MultiViewMontage.chapters(assets).count == 32)
+    let short = (0..<4).map { MediaBinAsset(sourcePath: "/\($0).mp4", duration: 0.5) }
+    #expect(throws: (any Error).self) { try MultiViewMontage.fullLength(short, synchronized: true, style: .even, interval: 1) }
+}

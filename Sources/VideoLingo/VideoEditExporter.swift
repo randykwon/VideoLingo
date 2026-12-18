@@ -194,12 +194,21 @@ enum VideoEditCompositionBuilder {
         let audioParamsB = compAudioTrackB.map { AVMutableAudioMixInputParameters(track: $0) }
         var usedB = false
 
+        var sourceTracks = [URL: (AVAssetTrack, AVAssetTrack?)]()
+        var assets = [AVURLAsset]()
+        defer { withExtendedLifetime(assets) {} }
         for (clipIndex, clip) in clips.enumerated() {
+            try Task.checkCancellation()
             let effectiveURL = proxyMap[clip.sourcePath].map { URL(fileURLWithPath: $0) } ?? clip.sourceURL
-            let asset = AVURLAsset(url: effectiveURL)
-            let videoTracks = try await asset.loadTracks(withMediaType: .video)
-            guard let srcVideo = videoTracks.first else { continue }
-            let srcAudio = (try? await asset.loadTracks(withMediaType: .audio))?.first
+            if sourceTracks[effectiveURL] == nil {
+                let asset = AVURLAsset(url: effectiveURL)
+                guard let video = try await asset.loadTracks(withMediaType: .video).first else {
+                    throw VideoLingoError.modelUnavailable("영상 트랙을 읽을 수 없습니다. " + clip.displayName)
+                }
+                assets.append(asset)
+                sourceTracks[effectiveURL] = (video, try? await asset.loadTracks(withMediaType: .audio).first)
+            }
+            guard let (srcVideo, srcAudio) = sourceTracks[effectiveURL] else { throw VideoLingoError.invalidPayload }
 
             let start = CMTime(seconds: clip.sourceStart, preferredTimescale: 600)
             let rawLength = CMTime(seconds: clip.trimmedSourceDuration, preferredTimescale: 600)
