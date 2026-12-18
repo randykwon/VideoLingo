@@ -1144,16 +1144,15 @@ private struct EditGrammarDirectorPanel: View {
                     .font(.caption)
                     .fixedSize(horizontal: false, vertical: true)
                 if !editor.directorCriticNotes.isEmpty {
-                    DisclosureGroup("비평가 의견 \(editor.directorCriticNotes.count)개") {
-                        VStack(alignment: .leading, spacing: 3) {
-                            ForEach(editor.directorCriticNotes, id: \.self) { note in
-                                Text(note).font(.caption2).foregroundStyle(.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
+                    VStack(alignment: .leading, spacing: 3) {
+                        Label("비평가 의견", systemImage: "text.bubble")
+                            .font(.caption.weight(.semibold))
+                        ForEach(editor.directorCriticNotes, id: \.self) { note in
+                            Text("· " + note).font(.caption2).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .font(.caption)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 List(Array(editor.directorShots.enumerated()), id: \.offset) { _, shot in
                     Button {
