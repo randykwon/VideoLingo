@@ -3357,3 +3357,36 @@ import Testing
 
 
 
+
+@Test func multiViewMontageRespectsTrimAndUsesEverySource() throws {
+    let inputs = [MediaBinAsset(sourcePath: "/a.mp4", duration: 30, inPoint: 4, outPoint: 24),
+                  MediaBinAsset(sourcePath: "/b.mp4", duration: 50, inPoint: 10, outPoint: 13)]
+    let options = MultiViewMontage.candidates(inputs, target: 15)
+    let result = try MultiViewMontage.assemble(#"<think>ignore</think>{"order":[5,3,3,900,0,-1]}"#, candidates: options)
+    #expect(result.supplemented == 1)
+    #expect(result.clips.map(\.sourcePath) == ["/b.mp4", "/a.mp4", "/a.mp4"])
+    #expect(result.clips[0].sourceStart == 10 && result.clips[0].sourceEnd == 13)
+    #expect(result.clips.dropFirst().allSatisfy { $0.sourceStart >= 4 && $0.sourceEnd <= 24 })
+    #expect(VideoEditProject(clips: result.clips).totalDuration == 15)
+    #expect(throws: (any Error).self) { try MultiViewMontage.assemble(#"{"order":[42]}"#, candidates: options) }
+    let long = MultiViewMontage.candidates(inputs, target: 80)
+    let all = try MultiViewMontage.assemble(#"{"order":[1,2,3]}"#, candidates: long)
+    #expect(VideoEditProject(clips: all.clips).totalDuration == 23)
+}
+
+@Test func mainChannelSelectionAndSwitch() throws {
+    let a = VideoOverlayClip(sourcePath: "/a.mp4", sourceDuration: 20, sourceStart: 2, sourceEnd: 12, layout: .pipTopRight)
+    let b = VideoOverlayClip(sourcePath: "/b.mp4", sourceDuration: 10, sourceEnd: 10, layerOrder: 1)
+    let logo = VideoOverlayClip(sourcePath: "/logo.png", sourceDuration: 10)
+    let p = VideoEditProject(clips: [VideoClipSegment(sourcePath: "/c.mp4", sourceDuration: 10)], overlayClips: [a,b,logo])
+    let clips = EditTimelineEngine.mainClips(from: p, orderedIDs: [b.id,logo.id,b.id,a.id], originalSound: true)
+    #expect(clips.map(\.id) == [b.id,a.id])
+    #expect(clips.last?.sourceStart == 2 && clips.last?.sourceEnd == 12 && clips.last?.isMuted == false)
+    let switched = try #require(EditTimelineEngine.switchPicture(in: p, at: 4, to: a.id))
+    let active = MultiVideoEngine.activeOverlays(in: switched.overlayClips, at: 6)
+    #expect(active.count == 1 && active.first?.layout == .fullCutaway && active.first?.sourceStart == 6)
+    #expect(switched.overlayClips.first(where: { $0.id == logo.id })?.timelineStart == 0)
+    let back = try #require(EditTimelineEngine.switchPicture(in: switched, at: 7, to: nil))
+    #expect(MultiVideoEngine.activeOverlays(in: back.overlayClips, at: 8).isEmpty)
+    #expect(EditTimelineEngine.switchPicture(in: p, at: 0.1, to: a.id) == nil)
+}
