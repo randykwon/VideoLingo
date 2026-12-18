@@ -3444,7 +3444,8 @@ private func directorAngles(duration: Double, talks: [(Int, Double, Double)], fr
     let angles = directorAngles(duration: 40, talks: [(0, 0, 40)], framings: [.medium, .close, .wide])
     let shots = EditGrammarDirector.plan(angles: angles, style: EditGrammarPreset.talkShow.style)
     #expect(shots.first?.angle == 2 && shots.first?.reason.hasPrefix("넓은 샷") == true)
-    #expect(shots.contains { $0.reason.hasPrefix("반응") })
+    // 듣는 사람의 반응은 전체 화면 또는 PiP로 들어갑니다.
+    #expect(shots.contains { $0.reason.contains("반응") })
     // 한 샷이 가장 긴 샷 길이를 크게 넘지 않습니다.
     #expect(shots.allSatisfy { $0.duration <= EditGrammarPreset.talkShow.style.maxShotSeconds * 1.6 })
 }

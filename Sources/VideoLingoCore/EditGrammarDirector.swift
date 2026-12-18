@@ -178,11 +178,16 @@ public enum EditGrammarDirector {
         let steps = max(1, Int((duration * hz).rounded(.up)))
         var energy = Array(repeating: Array(repeating: 0.0, count: steps), count: angles.count)
         var available = Array(repeating: Array(repeating: false, count: steps), count: angles.count)
+        // 카메라마다 마이크 감도가 달라서 상위 95% 값으로 맞춥니다. 거의 조용한 카메라가
+        // 커 보이지 않도록 가장 큰 카메라의 30%보다 작게는 맞추지 않습니다.
+        let p95 = angles.map { angle -> Double in
+            let sorted = angle.energyEnvelope.map { Double($0) }.sorted()
+            return sorted.isEmpty ? 0 : sorted[min(sorted.count - 1, Int(Double(sorted.count) * 0.95))]
+        }
+        let loudest = p95.max() ?? 0
         for (a, angle) in angles.enumerated() {
             let env = angle.energyEnvelope.map { Double($0) }
-            // 카메라마다 마이크 감도가 달라서 상위 95% 값으로 맞춥니다.
-            let sorted = env.sorted()
-            let ref = sorted.isEmpty ? 1 : max(1e-4, sorted[min(sorted.count - 1, Int(Double(sorted.count) * 0.95))])
+            let ref = max(1e-4, p95[a], loudest * 0.3)
             for s in 0..<steps {
                 let t = Double(s) / hz
                 let src = t - angle.audioOffsetSeconds
@@ -198,7 +203,6 @@ public enum EditGrammarDirector {
         var raw: [Int?] = (0..<steps).map { s in
             let ranked = angles.indices.filter { available[$0][s] }.sorted { energy[$0][s] > energy[$1][s] }
             guard let best = ranked.first, energy[best][s] >= 0.12 else { return nil }
-            if ranked.count > 1, energy[best][s] < energy[ranked[1]][s] * 1.15 { return nil }
             return best
         }
         // 앞뒤 1초 다수결로 순간 잡음을 지웁니다.
@@ -219,6 +223,8 @@ public enum EditGrammarDirector {
         var start: TimeInterval
         var end: TimeInterval
         var speaker: Int?
+        /// 말하는 사람을 비추는 앵글들. 같은 사람을 여러 크기로 찍으면 둘 이상입니다.
+        var speakerAngles: Set<Int> = []
         var participants: Set<Int>
         var emphasis: Double
         var isExchange = false
@@ -324,6 +330,15 @@ public enum EditGrammarDirector {
             merged.remove(at: b)
         }
 
+        // 말하는 사람과 거의 같은 크기로 들리는 앵글은 같은 사람을 찍는 앵글로 봅니다.
+        for i in merged.indices {
+            guard let k = merged[i].speaker else { continue }
+            let lo = step(merged[i].start), hi = min(steps, max(lo + 1, step(merged[i].end)))
+            func mean(_ a: Int) -> Double { lo < hi ? track.energy[a][lo..<hi].reduce(0, +) / Double(hi - lo) : 0 }
+            let top = mean(k)
+            merged[i].speakerAngles = Set(angles.indices.filter { $0 == k || (top > 0 && mean($0) >= top * 0.8) })
+        }
+
         // 긴 구간은 반응 컷을 넣을 수 있게 나눕니다.
         let chunkLength = max(minShot, min(style.maxShotSeconds * 0.7, style.maxShotSeconds - minShot))
         var result: [Segment] = []
@@ -377,21 +392,22 @@ public enum EditGrammarDirector {
         let framing = { (a: Int) in angles[a].framing ?? .medium }
         var cost = 0.0
 
-        if let k = seg.speaker {
+        if seg.speaker != nil {
+            let speaking = { (a: Int?) in a.map { seg.speakerAngles.contains($0) } ?? false }
             switch c.layout {
-            case .single where c.angle == k: break
+            case .single where speaking(c.angle): break
             case .single: cost += style.speakerFocus * 1.2
-            case .split: cost += c.visible.contains(k) ? style.speakerFocus * 0.15 : style.speakerFocus * 1.2
-            case .pip: cost += c.angle == k ? 0.05 : (c.companion == k ? style.speakerFocus * 0.6 : style.speakerFocus * 1.2)
+            case .split: cost += c.visible.contains(where: speaking) ? style.speakerFocus * 0.15 : style.speakerFocus * 1.2
+            case .pip: cost += speaking(c.angle) ? 0.05 : (speaking(c.companion) ? style.speakerFocus * 0.6 : style.speakerFocus * 1.2)
             }
             // 반응: 대사가 길어지면 듣는 사람을 보여줍니다.
             if seg.isContinuation {
-                if c.layout == .single, c.angle != k, framing(c.angle) != .wide { cost -= style.reaction * 1.3 }
-                if c.layout == .pip, c.angle == k { cost -= style.reaction * 0.8 }
+                if c.layout == .single, !speaking(c.angle), framing(c.angle) != .wide { cost -= style.reaction * 1.3 }
+                if c.layout == .pip, speaking(c.angle), !speaking(c.companion) { cost -= style.reaction * 0.8 }
             }
             // 감정 강조: 강한 대사는 말하는 사람 클로즈업으로.
-            if seg.emphasis > 0.45, c.layout == .single, c.angle == k {
-                switch framing(k) {
+            if seg.emphasis > 0.45, c.layout == .single, speaking(c.angle) {
+                switch framing(c.angle) {
                 case .close: cost -= style.emphasis * seg.emphasis * 1.0
                 case .wide: cost += style.emphasis * seg.emphasis * 0.5
                 case .medium: cost -= style.emphasis * seg.emphasis * 0.3
@@ -516,7 +532,7 @@ public enum EditGrammarDirector {
             }
             var angle = c.angle, companion = c.companion
             // 2분할에서는 말하는 사람을 왼쪽에 둡니다.
-            if c.layout == .split, let speaker = seg.speaker, let other = companion, other == speaker {
+            if c.layout == .split, let other = companion, seg.speakerAngles.contains(other), !seg.speakerAngles.contains(angle) {
                 companion = angle
                 angle = other
             }
@@ -537,14 +553,14 @@ public enum EditGrammarDirector {
             return seg.isExchange ? "빠른 대화 · \(label(angle))·\(other) 2분할" : "\(label(angle))·\(other) 2분할"
         case .pip:
             let inset = companion.map(label) ?? ""
-            if let k = seg.speaker, k == angle { return "\(label(angle)) 발화 · \(inset) 반응 PiP" }
+            if seg.speakerAngles.contains(angle) { return "\(label(angle)) 발화 · \(inset) 반응 PiP" }
             return "\(label(angle)) · \(inset) PiP"
         case .single:
             if index == 0, framing == .wide { return "넓은 샷으로 시작 · \(label(angle))" }
             guard let k = seg.speaker else {
                 return framing == .wide ? "침묵 · 넓은 샷 \(label(angle))" : "침묵 · \(label(angle))"
             }
-            if k != angle { return "반응 · \(label(angle)) (\(label(k)) 발화 중)" }
+            if !seg.speakerAngles.contains(angle) { return "반응 · \(label(angle)) (\(label(k)) 발화 중)" }
             if seg.emphasis > 0.45, framing == .close { return "감정 강조 · \(label(angle)) 클로즈업" }
             return "발화 · \(label(angle))"
         }
