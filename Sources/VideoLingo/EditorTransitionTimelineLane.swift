@@ -22,7 +22,7 @@ struct EditorTransitionTimelineLane: View {
                 .fill(editor.focusedTrack == .transitionTrack ? Color.indigo.opacity(0.08) : Color.secondary.opacity(0.04))
 
             // 클립 경계 가이드 점선
-            ForEach(placements) { placement in
+            ForEach(placements, id: \.clip.id) { placement in
                 let boundaryX = CGFloat(placement.timelineStart) * pps
                 if placement.clipIndex > 0 {
                     Rectangle()
@@ -34,7 +34,7 @@ struct EditorTransitionTimelineLane: View {
             }
 
             // 각 클립 경계의 전환 블록 또는 '+' 추가 노드
-            ForEach(placements) { placement in
+            ForEach(placements, id: \.clip.id) { placement in
                 let clip = placement.clip
                 let boundaryX = CGFloat(placement.timelineStart) * pps
                 let isSelected = editor.selectedClipID == clip.id && editor.focusedTrack == .transitionTrack

@@ -31,9 +31,13 @@ struct EditorKeyboardMonitorModifier: ViewModifier {
     private func installMonitor() {
         guard monitorToken == nil else { return }
         monitorToken = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            MainActor.assumeIsolated {
-                handleKeyEvent(event) ? nil : event
+            let keyCode = event.keyCode
+            let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
+            let handled = MainActor.assumeIsolated {
+                handleKeyEvent(keyCode: keyCode, flags: flags, chars: chars)
             }
+            return handled ? nil : event
         }
     }
 
@@ -45,7 +49,7 @@ struct EditorKeyboardMonitorModifier: ViewModifier {
     }
 
     @MainActor
-    private func handleKeyEvent(_ event: NSEvent) -> Bool {
+    private func handleKeyEvent(keyCode: UInt16, flags: NSEvent.ModifierFlags, chars: String) -> Bool {
         guard let window = NSApp.keyWindow, window.attachedSheet == nil else { return false }
         // 텍스트 입력 필드나 텍스트 뷰에 포커스가 있을 때는 타이핑을 가로채지 않습니다.
         if let responder = window.firstResponder {
@@ -53,9 +57,6 @@ struct EditorKeyboardMonitorModifier: ViewModifier {
                 return false
             }
         }
-
-        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
-        let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
 
         // ⌘ 단축키
         if flags.contains(.command) {
@@ -71,7 +72,7 @@ struct EditorKeyboardMonitorModifier: ViewModifier {
                 editor.splitAtPlayhead()
                 return true
             }
-            if flags == .command && (event.keyCode == 51 || event.keyCode == 117) {
+            if flags == .command && (keyCode == 51 || keyCode == 117) {
                 editor.deleteSelectedItem()
                 return true
             }
@@ -96,11 +97,11 @@ struct EditorKeyboardMonitorModifier: ViewModifier {
         // ⌥← / ⌥→ : 선택한 항목(자막 · 오버레이 · 오디오 · 클립) 미세 이동
         if flags.contains(.option) {
             let step = flags.contains(.shift) ? 0.5 : 0.1
-            if event.keyCode == 123 { // Left
+            if keyCode == 123 { // Left
                 editor.nudgeSelectedItem(by: -step)
                 return true
             }
-            if event.keyCode == 124 { // Right
+            if keyCode == 124 { // Right
                 editor.nudgeSelectedItem(by: step)
                 return true
             }
@@ -108,7 +109,7 @@ struct EditorKeyboardMonitorModifier: ViewModifier {
         }
 
         // 특수 키코드 (화살표 · 스페이스 · 백스페이스 · Home/End · Esc · Tab)
-        switch event.keyCode {
+        switch keyCode {
         case 49: // Space
             editor.togglePlayback()
             return true

@@ -2715,7 +2715,7 @@ private struct EditorTimelineView: View {
                         }
                         .contextMenu {
                             Button("BGM 파일 선택…", systemImage: "music.note.list") {
-                                editor.selectBGMWithPanel()
+                                editor.chooseBGMTrackWithPanel()
                                 onSelectBGM()
                             }
                             if editor.project.bgmTrack != nil {
@@ -2725,7 +2725,8 @@ private struct EditorTimelineView: View {
                                 }
                                 Divider()
                                 Button("BGM 제거", systemImage: "trash", role: .destructive) {
-                                    editor.removeBGM()
+                                    editor.mutateProject(rebuildComposition: true) { $0.bgmTrack = nil }
+                                    editor.statusMessage = "BGM 트랙을 제거했습니다."
                                 }
                             }
                         }

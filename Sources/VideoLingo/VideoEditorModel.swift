@@ -942,10 +942,7 @@ final class VideoEditorModel {
            let cue = track.cues.first(where: { $0.id == cueID }) {
             let newStart = max(0, cue.startTime + deltaSeconds)
             let dur = cue.duration
-            updateCue(trackID: track.id, cueID: cueID) {
-                $0.startTime = newStart
-                $0.endTime = newStart + dur
-            }
+            updateCue(trackID: track.id, cueID: cueID, startTime: newStart, endTime: newStart + dur)
             statusMessage = String(format: "자막 미세 이동 (%+.1fs → %@)", deltaSeconds, Self.formatTimestamp(newStart))
         } else if let ovID = selectedOverlayID,
                   let ov = project.overlayClips.first(where: { $0.id == ovID }) {
