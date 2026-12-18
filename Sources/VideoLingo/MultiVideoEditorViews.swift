@@ -848,7 +848,7 @@ struct MulticamMonitorView: View {
         let session = editor.project.multicamSession
         let angles = session?.angles ?? []
         let activeIdx = editor.activeMulticamAngleIndex
-        let companionIdx = session?.companionAngleIndex(at: editor.currentTime)
+        let companions = session?.companionAngleIndices(at: editor.currentTime) ?? []
         let activeLayout = session?.cuts.last(where: { $0.timelineTime <= editor.currentTime + 0.02 })?.layout
 
         VStack(spacing: 0) {
@@ -915,13 +915,13 @@ struct MulticamMonitorView: View {
                         .overlay(
                             RoundedRectangle(cornerRadius: 6, style: .continuous)
                                 .strokeBorder(
-                                    isLive ? Color.red : (idx == companionIdx ? Color.orange : Color.white.opacity(0.22)),
-                                    lineWidth: isLive || idx == companionIdx ? 3 : 1
+                                    isLive ? Color.red : (companions.contains(idx) ? Color.orange : Color.white.opacity(0.22)),
+                                    lineWidth: isLive || companions.contains(idx) ? 3 : 1
                                 )
                         )
                         .overlay(alignment: .bottomTrailing) {
-                            if idx == companionIdx, let activeLayout {
-                                Text(activeLayout == .split ? "2분할 오른쪽" : "PiP")
+                            if companions.contains(idx), let activeLayout {
+                                Text(activeLayout == .split ? "2분할 오른쪽" : activeLayout.title)
                                     .font(.caption2.weight(.semibold))
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2)
@@ -1075,6 +1075,18 @@ private struct EditGrammarDirectorPanel: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
+            Picker("방식", selection: $editor.directorMode) {
+                ForEach(DirectorMode.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+
+            if editor.directorMode == .music {
+                Text("기준 카메라 소리에서 박자를 찾아 마디마다 컷합니다. 조용한 부분은 단독, 고조되면 2분할, 클라이맥스는 4분할로 늘어납니다.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
             Picker("연출", selection: $editor.directorPreset) {
                 Text("AI가 결정").tag(EditGrammarPreset?.none)
                 Divider()
@@ -1101,6 +1113,10 @@ private struct EditGrammarDirectorPanel: View {
             Toggle("듣는 사람 반응 찾기 (리액션 분할)", isOn: $editor.directorDetectsReactions)
                 .font(.caption)
                 .help("카메라마다 얼굴 움직임을 1초 간격으로 분석해 웃음·끄덕임 같은 반응을 2분할·반응 컷으로 보여줍니다. 처음 한 번은 시간이 걸립니다.")
+            Toggle("비평가 검토 후 다시 자르기", isOn: $editor.directorUsesCritic)
+                .font(.caption)
+                .help("규칙(그리고 AI가 결정일 때는 LLM) 비평가가 단조로운 리듬, 화자가 안 보이는 구간, 분할 남용을 찾아 최대 두 번 다시 자르고 가장 좋은 결과를 고릅니다.")
+            }
 
             HStack {
                 if editor.isRunningDirector {
@@ -1124,6 +1140,18 @@ private struct EditGrammarDirectorPanel: View {
                 Text(editor.directorSummary)
                     .font(.caption)
                     .fixedSize(horizontal: false, vertical: true)
+                if !editor.directorCriticNotes.isEmpty {
+                    DisclosureGroup("비평가 의견 \(editor.directorCriticNotes.count)개") {
+                        VStack(alignment: .leading, spacing: 3) {
+                            ForEach(editor.directorCriticNotes, id: \.self) { note in
+                                Text(note).font(.caption2).foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .font(.caption)
+                }
                 List(Array(editor.directorShots.enumerated()), id: \.offset) { _, shot in
                     Button {
                         editor.seek(to: shot.start)
@@ -1149,9 +1177,27 @@ private struct EditGrammarDirectorPanel: View {
                 }
                 .listStyle(.plain)
                 .frame(height: 200)
-                Text("확인한 뒤 'V1 타임라인 반영'을 누르면 컷과 분할·PiP가 타임라인에 들어갑니다.")
+                Text("확인한 뒤 'V1 타임라인 반영'을 누르면 컷과 분할·PiP·4분할이 타임라인에 들어갑니다.")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
+            }
+
+            Divider()
+            HStack {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("다국어 멀티 보기").font(.caption.weight(.semibold))
+                    Text("반영한 2분할 구간의 자막을 말하는 사람 쪽 또는 원문·번역 좌우로 나눕니다.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer()
+                Menu("자막 배치") {
+                    ForEach(MultiViewSubtitlePlacement.Mode.allCases) { mode in
+                        Button(mode.title) { editor.placeSubtitlesForMultiView(mode) }
+                    }
+                }
+                .fixedSize()
             }
         }
         .padding(16)

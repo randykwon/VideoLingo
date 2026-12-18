@@ -155,6 +155,11 @@ final class VideoEditorModel {
     var directorPreset: EditGrammarPreset?
     /// 얼굴 움직임으로 듣는 사람의 반응을 찾아 리액션 분할에 씁니다.
     var directorDetectsReactions = true
+    /// 대화 연출(편집 문법) 또는 음악 몽타주(박자 그리드).
+    var directorMode: DirectorMode = .dialogue
+    /// 비평가가 결과를 점검해 한두 번 다시 자르게 합니다.
+    var directorUsesCritic = true
+    var directorCriticNotes: [String] = []
     var isRunningDirector = false
     var directorShots: [EditGrammarShot] = []
     var directorSummary = ""

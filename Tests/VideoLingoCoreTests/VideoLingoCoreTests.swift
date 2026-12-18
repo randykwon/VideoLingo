@@ -3504,3 +3504,95 @@ private func directorAngles(duration: Double, talks: [(Int, Double, Double)], fr
     #expect(direction.emphasis == [1: 0.9] && direction.summary == "빠른 토크쇼")
     #expect(throws: (any Error).self) { try EditGrammarPrompt.parse("모르겠어요", lineCount: 3, fallback: .init()) }
 }
+
+@Test func directorSplitsScreenForStrongListenerReactions() {
+    var angles = directorAngles(duration: 24, talks: [(0, 0, 24)], framings: [.medium, .medium])
+    // CAM2는 12~15초에 크게 웃습니다(얼굴 움직임).
+    angles[0].motionEnvelope = Array(repeating: 0.02, count: 24)
+    angles[1].motionEnvelope = (0..<24).map { $0 >= 12 && $0 < 15 ? 0.2 : 0.02 }
+    let shots = EditGrammarDirector.plan(angles: angles, style: EditGrammarPreset.talkShow.style)
+    let during = shots.first { $0.start <= 13 && 13 < $0.end }
+    #expect(during?.visibleAngles.contains(1) == true)
+    #expect(during?.reason.contains("반응") == true)
+    // 반응이 없으면 같은 구간에서 분할하지 않습니다.
+    angles[1].motionEnvelope = Array(repeating: 0.02, count: 24)
+    let calm = EditGrammarDirector.plan(angles: angles, style: EditGrammarPreset.talkShow.style)
+    #expect(!calm.contains { $0.reason.hasPrefix("리액션 분할") || $0.reason.hasPrefix("크게 반응") })
+}
+
+@Test func musicMontageFindsTempoAndGrowsTheGrid() {
+    // 120 BPM(0.5초 간격) 킥, 앞 16초는 작게, 뒤 16초는 크게.
+    let hz = 50.0
+    let envelope = (0..<Int(32 * hz)).map { i -> Float in
+        let t = Double(i) / hz
+        let pulse = t.truncatingRemainder(dividingBy: 0.5) < 0.06 ? 1.0 : 0.15
+        return Float(pulse * (t < 16 ? 0.3 : 1.0))
+    }
+    let beat = MusicBeatAnalyzer.beats(envelope: envelope, hz: hz)
+    #expect(abs(beat.bpm - 120) < 3)
+    #expect(beat.times.count >= 60)
+
+    let angles = directorAngles(duration: 32, talks: [], framings: [.wide, .medium, .close, .medium])
+    let shots = MusicGridDirector.plan(angles: angles, beats: beat.times, energy: envelope, hz: hz, duration: 32)
+    #expect(shots.first?.start == 0 && shots.last?.end == 32)
+    #expect(shots.filter { $0.end <= 16 }.allSatisfy { $0.layout == .single })
+    #expect(shots.contains { $0.layout == .grid && $0.visibleAngles.count == 4 })
+    // 컷은 마디(2초) 경계에 놓입니다.
+    #expect(shots.dropFirst().allSatisfy { abs(($0.start / 2).rounded() * 2 - $0.start) < 0.1 })
+
+    // 4분할은 V1 + 오버레이 세 칸이 됩니다.
+    var session = MulticamSession(angles: angles, cuts: EditGrammarDirector.cuts(from: shots))
+    session.isAudioSynced = true
+    let materialized = MultiVideoEngine.materializeMulticam(session: session)
+    #expect(Set(materialized.overlays.map(\.layout)).isSuperset(of: [.gridTopRight, .gridBottomLeft, .splitGridBottomRight]))
+    let grid = materialized.overlays.filter { $0.layout == .gridTopRight }
+    #expect(MultiVideoEngine.baseVideoFrame(for: grid) == NormalizedOverlayFrame(x: 0, y: 0, width: 0.5, height: 0.5))
+}
+
+@Test func criticFlagsMonotonyAndRecutsBetter() {
+    let angles = directorAngles(duration: 60, talks: [(0, 0, 60)], framings: [.medium, .medium])
+    // 같은 길이로 두 카메라를 번갈아 자른, 화자가 절반만 보이는 컷.
+    let monotone = (0..<12).map { k in
+        EditGrammarShot(start: Double(k) * 5, end: Double(k + 1) * 5, layout: .single, angle: k % 2, companion: nil, reason: "")
+    }
+    let critique = EditGrammarCritic.review(shots: monotone, angles: angles, style: EditGrammarPreset.interview.style)
+    #expect(critique.notes.contains { $0.contains("단조") })
+    #expect(critique.notes.contains { $0.contains("말하는 사람") })
+    #expect(critique.revisedStyle.speakerFocus > EditGrammarPreset.interview.style.speakerFocus)
+
+    let recut = EditGrammarDirector.plan(angles: angles, style: critique.revisedStyle)
+    #expect(EditGrammarCritic.review(shots: recut, angles: angles, style: critique.revisedStyle).score > critique.score)
+
+    let verdict = try? EditGrammarCritic.parseLLM(#"{"verdict":"revise","notes":["반응이 부족합니다"],"style":{"reaction":0.9}}"#, base: critique.revisedStyle)
+    #expect(verdict?.accept == false && verdict?.style.reaction == 0.9 && verdict?.notes == ["반응이 부족합니다"])
+    #expect(verdict?.style.speakerFocus == critique.revisedStyle.speakerFocus)
+}
+
+@Test func multiViewSubtitlesFollowTheSpeakerSide() throws {
+    // CAM1이 0~6초, CAM2가 6~12초에 말합니다. 전체 구간 좌우 2분할(왼쪽 CAM1, 오른쪽 CAM2).
+    let angles = directorAngles(duration: 12, talks: [(0, 0, 6), (1, 6, 12)], framings: [.medium, .medium])
+    let session = MulticamSession(angles: angles, cuts: [MulticamCutEvent(timelineTime: 0, angleIndex: 0, layout: .split, companionAngle: 1)])
+    let built = MultiVideoEngine.materializeMulticam(session: session)
+    let original = EditableSubtitleTrack(name: "원문", language: "en", cues: [
+        EditableSubtitleCue(startTime: 1, endTime: 4, text: "Hello"),
+        EditableSubtitleCue(startTime: 7, endTime: 10, text: "Hi"),
+    ])
+    let translated = EditableSubtitleTrack(name: "번역", language: "ko", cues: [
+        EditableSubtitleCue(startTime: 1, endTime: 4, text: "안녕하세요"),
+    ])
+    let project = VideoEditProject(clips: built.clips, overlayClips: built.overlays, multicamSession: session, subtitleTracks: [original, translated])
+
+    let speaker = MultiViewSubtitlePlacement.apply(.speaker, to: project)
+    #expect(speaker.project.subtitleTracks[0].cues.map(\.zone) == [.left, .right])
+    #expect(speaker.project.subtitleTracks[1].cues.map(\.zone) == [.left])
+    let language = MultiViewSubtitlePlacement.apply(.language, to: project)
+    #expect(language.project.subtitleTracks.map { $0.cues.first?.zone } == [.left, .right])
+    let reset = MultiViewSubtitlePlacement.apply(.center, to: speaker.project)
+    #expect(reset.changed == 3 && reset.project.subtitleTracks.allSatisfy { $0.cues.allSatisfy { $0.zone == nil } })
+
+    // 저장 후에도 남고, ASS 자막은 해당 쪽 절반에 여백을 둡니다.
+    let saved = try JSONDecoder().decode(VideoEditProject.self, from: JSONEncoder().encode(speaker.project))
+    #expect(saved.subtitleTracks[0].cues.map(\.zone) == [.left, .right])
+    let ass = ASSSubtitleExporter.ass(tracks: saved.subtitleTracks, playResX: 1920, playResY: 1080)
+    #expect(ass.contains(",48,1008,0,,Hello") && ass.contains(",1008,48,0,,Hi"))
+}
