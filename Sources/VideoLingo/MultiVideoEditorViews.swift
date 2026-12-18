@@ -864,11 +864,12 @@ struct MulticamMonitorView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color.black.opacity(0.92))
             } else {
-                let columns = angles.count <= 2
-                    ? [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)]
-                    : [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)]
-
-                LazyVGrid(columns: columns, spacing: 6) {
+                // 카메라 화면이 미리보기 높이를 넘지 않게 칸 크기를 맞춥니다(아래 조작 줄이 가려지지 않도록).
+                GeometryReader { geo in
+                    let rows = CGFloat(max(1, (angles.count + 1) / 2))
+                    let tileWidth = max(80, min((geo.size.width - 26) / 2, (geo.size.height - 20 - 6 * (rows - 1)) / rows * 16 / 9))
+                    let columns = [GridItem(.fixed(tileWidth), spacing: 6), GridItem(.fixed(tileWidth), spacing: 6)]
+                    LazyVGrid(columns: columns, spacing: 6) {
                     ForEach(Array(angles.enumerated()), id: \.element.id) { idx, angle in
                         let isLive = idx == activeIdx
                         ZStack(alignment: .topLeading) {
@@ -936,7 +937,9 @@ struct MulticamMonitorView: View {
                         }
                     }
                 }
-                .padding(10)
+                    .padding(10)
+                    .frame(width: geo.size.width, height: geo.size.height)
+                }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color.black)
                 // 키보드 1~4 라이브 스위칭 단축키
