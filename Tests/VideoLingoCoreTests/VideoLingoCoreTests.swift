@@ -4540,3 +4540,19 @@ private func storySourceProject() -> VideoEditProject {
     let shiftedAgain = EditTimelineEngine.moveOverlay(in:free, id:layer.id, to:2, by:0)
     #expect(EditTimelineEngine.syncingLinkedAudio(from:free, to:shiftedAgain)?.audioTracks == free.audioTracks)
 }
+
+@Test func streamingMediaAcceptsIndividualVideosAndRetainsYouTubeIDs() {
+    let reel = "https://www.instagram.com/reel/ABC12345678/?igsh=demo"
+    #expect(StreamingMediaURL.normalize(reel)?.absoluteString == reel)
+    #expect(StreamingMediaURL.site(reel) == "instagram.com")
+    #expect(StreamingMediaURL.normalize("instagram.com/p/ABC12345678/")?.host == "instagram.com")
+    #expect(YouTubeURLValidator.extractVideoID(reel) == nil)
+    #expect(StreamingMediaURL.normalize("vimeo.com/123456")?.absoluteString == "https://vimeo.com/123456")
+    #expect(StreamingMediaURL.normalize("dQw4w9WgXcQ") == YouTubeURLValidator.normalize("dQw4w9WgXcQ"))
+    #expect(StreamingMediaURL.site("youtu.be/dQw4w9WgXcQ") == "YouTube")
+    let stream = "https://cdn.example.org/movie.m3u8?token=abc%2Bdef&expires=123"
+    #expect(StreamingMediaURL.normalize(stream)?.absoluteString == stream)
+    for invalid in ["", "not a url", "file:///tmp/a.mp4", "ftp://example.org/video", "https://user:pw@example.org/media", "https://example.org/a\n--output", "--exec", "https://example.org:99999/x"] {
+        #expect(StreamingMediaURL.normalize(invalid) == nil)
+    }
+}

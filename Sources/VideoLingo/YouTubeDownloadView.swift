@@ -184,7 +184,7 @@ struct YouTubeDownloadView: View {
                 .disabled(manager.urlInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !manager.isYtdlpAvailable)
             }
 
-            Text("YouTube · Vimeo · 네이버TV · TikTok 등 yt-dlp 지원 사이트의 영상 한 편을 저장합니다. 로그인 또는 DRM이 필요한 영상은 제한될 수 있습니다.")
+            Text("YouTube · Instagram 릴스 · Vimeo · 네이버TV · TikTok 등 yt-dlp 지원 사이트의 영상 한 편을 저장합니다. 로그인 또는 DRM이 필요한 영상은 제한될 수 있습니다.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
 
             HStack(spacing: 12) {
