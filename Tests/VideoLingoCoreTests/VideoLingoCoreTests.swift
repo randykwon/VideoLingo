@@ -2801,3 +2801,30 @@ import Testing
     #expect(applied.filter { $0.recognitionKind == .combined }.count == 2)
     #expect(applied.filter { $0.recognitionKind == .voice }.count == 1)
 }
+
+@Test func faceClusteringEnforcesCannotLinkCoOccurrenceAndTrackletHAC() {
+    let src = "/twins.mp4"
+    // 같은 프레임(t=5.0)에 나란히 등장한 두 사람: 임베딩이 매우 가까워도(Cannot-Link) 절대 같은 인물로 합쳐지면 안 됨!
+    let leftPerson = FaceSample(
+        sourcePath: src, sourceDuration: 30, timestamp: 5.0,
+        faceCenterX: 0.25, faceCenterY: 0.5, faceArea: 0.06,
+        captureQuality: 0.9, embedding: [1.0, 0.05, 0.0, 0.0]
+    )
+    let rightPerson = FaceSample(
+        sourcePath: src, sourceDuration: 30, timestamp: 5.0,
+        faceCenterX: 0.75, faceCenterY: 0.5, faceArea: 0.06,
+        captureQuality: 0.9, embedding: [0.99, 0.08, 0.0, 0.0]
+    )
+    // t=6.0에 왼쪽 사람이 연속 이동(트랙릿 연결)
+    let leftPersonNext = FaceSample(
+        sourcePath: src, sourceDuration: 30, timestamp: 6.0,
+        faceCenterX: 0.27, faceCenterY: 0.51, faceArea: 0.06,
+        captureQuality: 0.88, embedding: [0.995, 0.06, 0.0, 0.0]
+    )
+
+    let people = PersonStoryEngine.clusterFaces(
+        [leftPerson, rightPerson, leftPersonNext],
+        distanceThreshold: 0.35
+    )
+    #expect(people.count == 2)
+}
