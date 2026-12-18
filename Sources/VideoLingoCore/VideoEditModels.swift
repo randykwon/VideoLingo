@@ -43,6 +43,8 @@ public struct VideoEditProject: Codable, Sendable, Equatable, Identifiable {
     public var cropFocusX: Double
     public var resolutionPreset: VideoEditResolutionPreset
     public var exportOptions: VideoEditExportOptions
+    /// 원본을 샷 카드로 나눈 색인(단계별 AI 편집·화면 설명). 없으면 nil.
+    public var footageIndex: FootageIndex?
     public var updatedAt: Date
 
     public init(
@@ -63,6 +65,7 @@ public struct VideoEditProject: Codable, Sendable, Equatable, Identifiable {
         cropFocusX: Double = 0.5,
         resolutionPreset: VideoEditResolutionPreset = .original,
         exportOptions: VideoEditExportOptions = VideoEditExportOptions(),
+        footageIndex: FootageIndex? = nil,
         updatedAt: Date = .now
     ) {
         self.id = id
@@ -82,11 +85,12 @@ public struct VideoEditProject: Codable, Sendable, Equatable, Identifiable {
         self.cropFocusX = min(1, max(0, cropFocusX.isFinite ? cropFocusX : 0.5))
         self.resolutionPreset = resolutionPreset
         self.exportOptions = exportOptions
+        self.footageIndex = footageIndex
         self.updatedAt = updatedAt
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, clips, mediaBin, overlayClips, multicamSession, useProxiesForPreview, subtitleTracks, audioTracks, bgmTrack, dubbingTrack, privacyBlur, colorEffect, aspectPreset, cropFocusX, resolutionPreset, exportOptions, updatedAt
+        case id, title, clips, mediaBin, overlayClips, multicamSession, useProxiesForPreview, subtitleTracks, audioTracks, bgmTrack, dubbingTrack, privacyBlur, colorEffect, aspectPreset, cropFocusX, resolutionPreset, exportOptions, footageIndex, updatedAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -109,6 +113,7 @@ public struct VideoEditProject: Codable, Sendable, Equatable, Identifiable {
         cropFocusX = min(1, max(0, rawFocus.isFinite ? rawFocus : 0.5))
         resolutionPreset = try c.decodeIfPresent(VideoEditResolutionPreset.self, forKey: .resolutionPreset) ?? .original
         exportOptions = try c.decodeIfPresent(VideoEditExportOptions.self, forKey: .exportOptions) ?? VideoEditExportOptions()
+        footageIndex = try? c.decodeIfPresent(FootageIndex.self, forKey: .footageIndex)
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? .now
     }
 

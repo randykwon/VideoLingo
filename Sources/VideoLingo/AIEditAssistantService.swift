@@ -214,7 +214,7 @@ actor VideoEditSignalAnalyzer {
         return entries
     }
 
-    private nonisolated static func extractFrame(
+    nonisolated static func extractFrame(
         url: URL,
         maxDimension: CGFloat,
         at seconds: TimeInterval
@@ -262,7 +262,7 @@ actor VideoEditSignalAnalyzer {
         }
     }
 
-    private func classifySceneFrame(_ cgImage: CGImage) -> (description: String, tags: [String]) {
+    nonisolated func classifySceneFrame(_ cgImage: CGImage) -> (description: String, tags: [String]) {
         let classifyReq = VNClassifyImageRequest()
         let faceReq = VNDetectFaceRectanglesRequest()
         let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
@@ -648,7 +648,8 @@ actor AIEditPlannerService {
         let rawResponse = try await client.complete(
             instructions: promptPair.system,
             prompt: effectiveUserPrompt,
-            maximumTokens: llm.maxOutputTokens
+            maximumTokens: llm.maxOutputTokens,
+            schema: AIEditPlanParser.schema
         )
 
         do {
@@ -669,7 +670,8 @@ actor AIEditPlannerService {
             let repairedResponse = try await client.complete(
                 instructions: promptPair.system,
                 prompt: try await llm.fittedPrompt(system: promptPair.system, user: repairPrompt),
-                maximumTokens: llm.maxOutputTokens
+                maximumTokens: llm.maxOutputTokens,
+                schema: AIEditPlanParser.schema
             )
             return try AIEditPlanParser.parse(
                 rawOutput: repairedResponse,

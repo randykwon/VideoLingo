@@ -157,7 +157,7 @@ extension VideoEditorModel {
                 let prompt = BRollPlanner.llmPrompt(cues: Array(cues.prefix(160)), assets: assets)
                 let client = ExternalLLMClient(configuration: llm.configuration, timeout: 120, maxAttempts: 1)
                 if let user = try? await llm.fittedPrompt(system: prompt.system, user: prompt.user),
-                   let raw = try? await client.complete(instructions: prompt.system, prompt: user, maximumTokens: min(1500, llm.maxOutputTokens)) {
+                   let raw = try? await client.complete(instructions: prompt.system, prompt: user, maximumTokens: min(1500, llm.maxOutputTokens), schema: BRollPlanner.schema) {
                     matches = BRollPlanner.parseLLM(raw, cues: Array(cues.prefix(160)), assets: assets)
                     usedLLM = true
                 }

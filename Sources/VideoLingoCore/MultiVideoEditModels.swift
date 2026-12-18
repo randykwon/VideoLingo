@@ -50,6 +50,8 @@ public struct MediaBinAsset: Codable, Sendable, Equatable, Identifiable, Hashabl
     public var transcriptSummary: String
     /// Phase D: Apple Vision 시맨틱 장면 태그 (AI B-Roll 자동 매칭 입력).
     public var visualTags: [String]
+    /// 비전 LLM이 쓴 화면 설명(B-Roll 대사 매칭용). 없으면 nil.
+    public var visualDescription: String?
     public var addedAt: Date
 
     public init(

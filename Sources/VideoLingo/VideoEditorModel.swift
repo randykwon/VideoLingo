@@ -316,6 +316,17 @@ final class VideoEditorModel {
     var aiIncludeHookIntro: Bool = true
     var aiPromptText: String = ""
     var isRunningAIEdit = false
+    /// 영상 샷 색인 · 단계별 AI 편집 상태.
+    var isBuildingFootageIndex = false
+    var storyDecisions: [StagedStoryEditor.Decision] = []
+    var storySummary = ""
+    var storyTargetSeconds: Double = 60
+    var aiUseVisionLLM: Bool = UserDefaults.standard.object(forKey: "aiEdit.useVisionLLM") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(aiUseVisionLLM, forKey: "aiEdit.useVisionLLM") }
+    }
+    var aiVisionModel: String = UserDefaults.standard.string(forKey: "aiEdit.visionModel") ?? "" {
+        didSet { UserDefaults.standard.set(aiVisionModel, forKey: "aiEdit.visionModel") }
+    }
     var aiEditStatusMessage = ""
     var aiEditErrorMessage: String?
     var aiSilencePadding = 0.14
@@ -348,7 +359,7 @@ final class VideoEditorModel {
     var selectedStyleProfileID: UUID = VideoEditorModel.loadSelectedStyleProfileID() {
         didSet { UserDefaults.standard.set(selectedStyleProfileID.uuidString, forKey: "aiEdit.selectedStyleProfileID") }
     }
-    @ObservationIgnored private var aiEditTask: Task<Void, Never>?
+    @ObservationIgnored var aiEditTask: Task<Void, Never>?
 
     // Undo / Redo
     private(set) var canUndo = false
@@ -3777,7 +3788,7 @@ final class VideoEditorModel {
         return decoded
     }
 
-    private func persistVariants() {
+    func persistVariants() {
         guard let mediaURL = primarySourceURL else { return }
         let fileURL = variantsFileURL(for: mediaURL)
         let snapshot = savedVariants

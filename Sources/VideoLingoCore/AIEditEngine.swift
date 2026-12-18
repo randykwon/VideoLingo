@@ -770,7 +770,20 @@ public enum AIEditPromptBuilder {
             if let faceX = signals.detectedFaceFocusX {
                 lines.append(String(format: "DetectedFaceFocusX: %.2f", faceX))
             }
-            if !signals.visualScenes.isEmpty {
+            if let index = project.footageIndex, index.covers(project) {
+                let shots = index.timelineCards(for: project)
+                if !shots.isEmpty {
+                    lines.append("\n=== SHOT LOG (timeline seconds · what is on screen) ===")
+                    for item in shots.prefix(80) {
+                        var desc: [String] = []
+                        if let s = ShotCard.shotTitles[item.card.shot] { desc.append(s) }
+                        if let q = ShotCard.qualityTitles[item.card.quality] { desc.append("⚠︎" + q) }
+                        if !item.card.visual.isEmpty { desc.append(item.card.visual) }
+                        guard !desc.isEmpty else { continue }
+                        lines.append(String(format: "[%.1f-%.1f] %@", item.start, item.end, desc.joined(separator: " · ")))
+                    }
+                }
+            } else if !signals.visualScenes.isEmpty {
                 lines.append("\n=== VISUAL SCENE INDEX ===")
                 for scene in signals.visualScenes.prefix(40) {
                     let tags = scene.tags.isEmpty ? "" : " [\(scene.tags.prefix(5).joined(separator: ", "))]"
@@ -862,6 +875,26 @@ public enum AIEditPromptBuilder {
 }
 
 public enum AIEditPlanParser {
+    /// 편집 계획 JSON 스키마 — 서버가 지원하면 형식을 문법으로 강제합니다.
+    public static let schema = LLMResponseSchema(name: "edit_plan", schemaJSON: """
+    {"type":"object","properties":{
+    "summary":{"type":"string"},
+    "operations":{"type":"array","items":{"type":"object","properties":{
+    "type":{"type":"string","enum":["cutRange","keepRanges","setSpeed","refineSubtitle","highlightKeywords","splitLongSubtitles","setAspectAndCrop","setColorEffect","configureBGM","configureAudio"]},
+    "start":{"type":"number"},"end":{"type":"number"},
+    "ranges":{"type":"array","items":{"type":"object","properties":{"start":{"type":"number"},"end":{"type":"number"}},"required":["start","end"]}},
+    "rate":{"type":"number"},"cueIndex":{"type":"integer"},"newText":{"type":"string"},
+    "keywords":{"type":"array","items":{"type":"string"}},"maxCharsPerLine":{"type":"integer"},
+    "preset":{"type":"string"},"focusX":{"type":"number"},"normalizeLoudness":{"type":"boolean"},
+    "ducking":{"type":"boolean"},"volume":{"type":"number"},"duckingFactor":{"type":"number"},
+    "reason":{"type":"string"}},"required":["type","reason"]}},
+    "highlights":{"type":"array","items":{"type":"object","properties":{
+    "title":{"type":"string"},"start":{"type":"number"},"end":{"type":"number"},"hookScore":{"type":"integer"},
+    "reason":{"type":"string"},"hookIntro":{"type":"object","properties":{"start":{"type":"number"},"end":{"type":"number"}}}},
+    "required":["title","start","end","reason"]}}},
+    "required":["summary","operations"]}
+    """)
+
     private struct RawPlan: Decodable {
         let summary: String?
         let operations: [RawOperation]?

@@ -11,7 +11,7 @@ import UniformTypeIdentifiers
 final class FaceModelManager {
     static let shared = FaceModelManager()
 
-    static let activeModelNameKey = "VideoLingo.activeCoreMLFaceModelName"
+    nonisolated static let activeModelNameKey = "VideoLingo.activeCoreMLFaceModelName"
 
     struct CatalogModel: Identifiable, Sendable {
         let id: String
@@ -298,7 +298,7 @@ final class FaceModelManager {
                 self.installStatus = "CoreML 모델 컴파일 및 검증 중…"
                 self.installProgress = 0.90
 
-                let compiledTemp = try MLModel.compileModel(at: mlpackageURL)
+                let compiledTemp = try await MLModel.compileModel(at: mlpackageURL)
                 let targetCompiled = self.modelsDirectory.appending(path: "\(model.fileStem).mlmodelc", directoryHint: .isDirectory)
                 if fm.fileExists(atPath: targetCompiled.path) {
                     try fm.removeItem(at: targetCompiled)

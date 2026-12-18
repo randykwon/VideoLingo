@@ -110,6 +110,16 @@ public enum BRollPlanner {
         for token in normalized(asset.transcriptSummary).split(separator: " ") where token.count >= 2 && line.contains(token) {
             score += 0.5
         }
+        // 비전 LLM이 한국어로 쓴 화면 설명: 대사와 같은 낱말(조사 뗀 앞 2글자 이상)이 있으면 가산합니다.
+        if let description = asset.visualDescription, !description.isEmpty {
+            let words = Set(normalized(description).split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init).filter { $0.count >= 2 })
+            var hits = 0
+            for word in words {
+                let stem = word.count > 2 ? String(word.prefix(word.count - 1)) : word
+                if line.contains(word) || (stem.count >= 2 && line.contains(stem)) { hits += 1 }
+            }
+            score += min(3, Double(hits))
+        }
         return score
     }
 
@@ -315,6 +325,7 @@ public enum BRollPlanner {
         }
         let list = assets.map { a in
             var s = "\(a.id.uuidString) \"\((a.displayName as NSString).deletingPathExtension)\""
+            if let d = a.visualDescription, !d.isEmpty { s += " looks like: " + d.prefix(160) }
             if !a.visualTags.isEmpty { s += " tags: " + a.visualTags.prefix(8).joined(separator: ", ") }
             if !a.transcriptSummary.isEmpty { s += " about: " + a.transcriptSummary.prefix(120) }
             s += a.isImage ? " (image)" : String(format: " (%.0fs)", a.duration)
@@ -322,6 +333,11 @@ public enum BRollPlanner {
         }
         return (system, "B-ROLL ASSETS:\n" + list.joined(separator: "\n") + "\n\nLINES:\n" + lines.joined(separator: "\n"))
     }
+
+    public static let schema = LLMResponseSchema(name: "broll_matches", schemaJSON: """
+    {"type":"object","properties":{"matches":{"type":"array","items":{"type":"object","properties":{
+    "line":{"type":"integer"},"asset":{"type":"string"},"reason":{"type":"string"}},"required":["line","asset","reason"]}}},"required":["matches"]}
+    """)
 
     public static func parseLLM(_ raw: String, cues: [EditableSubtitleCue], assets: [MediaBinAsset]) -> [Match] {
         guard let data = AIEditPlanParser.extractJSONObject(from: raw).data(using: .utf8),
