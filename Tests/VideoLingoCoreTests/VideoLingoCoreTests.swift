@@ -3068,6 +3068,42 @@ import Testing
     #expect(prompt.contains("인사말"))
 }
 
+@Test func savedClipStoryLibrarySavePinDuplicateRenameDeleteAndRoundTrip() throws {
+    let beat = PersonStoryBeat(
+        personID: UUID(), personName: "지영", colorHex: "#F43F5E",
+        sourcePath: "/v.mp4", sourceDuration: 30,
+        startTime: 1, endTime: 5, title: "오프닝", note: "환한 미소", transition: .crossDissolve
+    )
+    let draft = PersonStoryDraft(title: "브이로그 컷", template: .aiNarrative, summary: "1장면", beats: [beat])
+
+    var lib = SavedClipStoryLibrary()
+    let s1 = lib.save(draft: draft, name: "1차 편집", note: "초안")
+    let s2 = lib.save(draft: draft, name: "2차 편집", note: "최종 후보")
+    #expect(lib.stories.count == 2)
+    #expect(s1.uniqueSpeakerNames == ["지영"])
+
+    lib.togglePin(id: s1.id)
+    #expect(lib.stories.first?.id == s1.id)
+
+    let copy = lib.duplicate(id: s2.id)
+    #expect(copy != nil)
+    #expect(lib.stories.count == 3)
+
+    lib.rename(id: s2.id, name: "최종본", note: "업로드용")
+    #expect(lib.stories.first(where: { $0.id == s2.id })?.name == "최종본")
+
+    if let copyID = copy?.id {
+        lib.delete(id: copyID)
+    }
+    #expect(lib.stories.count == 2)
+
+    let data = try SavedClipStoryLibrary.encode(lib)
+    let decoded = try SavedClipStoryLibrary.decode(data)
+    #expect(decoded.stories.count == 2)
+    #expect(decoded.stories.first?.isPinned == true)
+}
+
+
 
 
 
