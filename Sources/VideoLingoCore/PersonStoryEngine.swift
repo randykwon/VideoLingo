@@ -2337,9 +2337,9 @@ public enum PersonStoryEngine {
                 sourceDuration: seg.sourceDuration,
                 startTime: start,
                 endTime: end,
+                averageFaceFocusX: seg.averageFaceFocusX,
                 peakQuality: seg.peakQuality,
                 sampleCount: seg.sampleCount,
-                averageFaceFocusX: seg.averageFaceFocusX,
                 transcriptSnippet: seg.transcriptSnippet
             )
         }
