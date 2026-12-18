@@ -472,13 +472,8 @@ struct EditorSidebarView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List(selection: Binding(
-                    get: { editor.selectedClipID },
-                    set: { newID in
-                        editor.selectedClipID = newID
-                        if let p = placements.first(where: { $0.clip.id == newID }) {
-                            editor.seek(to: p.timelineStart)
-                        }
-                    }
+                    get: { editor.selectedClipIDs },
+                    set: { editor.selectClipRows($0) }
                 )) {
                     ForEach(placements, id: \.clip.id) { placement in
                         HStack(spacing: 8) {
@@ -515,6 +510,7 @@ struct EditorSidebarView: View {
                         .padding(.vertical, 2)
                         .tag(placement.clip.id)
                         .contextMenu {
+                            ClipSelectionActions(editor: editor, id: placement.clip.id)
                             ClipAudioAction(editor: editor, clipID: placement.clip.id, detachedID: placement.clip.detachedAudioID)
                             Divider()
                             Button("위로 이동", systemImage: "arrow.up") {
@@ -772,9 +768,16 @@ struct VideoEditorWorkspaceView: View {
                 .disabled(editor.project.clips.isEmpty)
                 .help("영상 화면의 장면 전환을 자동 분석해 컷 지점 일괄 분할")
 
-                Menu("컷 붙이기", systemImage: "link") {
+                Menu("정밀 편집", systemImage: "slider.horizontal.3") {
+                    if let id = editor.selectedClipID { PrecisionEditControls(editor: editor, id: id) }
+                }
+                .disabled(editor.selectedClipIDs.count != 1)
+                .help("클립 하나를 선택해 롤링·슬립·슬라이드 편집")
+
+                Menu(editor.selectedClipIDs.count > 1 ? "\(editor.selectedClipIDs.count)개 선택" : "컷 붙이기", systemImage: "link") {
                     if let selected = editor.selectedClipID,
                        let index = editor.project.clips.firstIndex(where: { $0.id == selected }) {
+                        if editor.selectedClipIDs.count > 1 { ClipSelectionActions(editor: editor, id: selected) }
                         CutJoinActions(editor: editor, index: index)
                         Divider()
                     }
@@ -783,7 +786,7 @@ struct VideoEditorWorkspaceView: View {
                 }
                 .fixedSize()
                 .disabled(editor.project.clips.count < 2)
-                .help("같은 원본에서 이어지는 컷을 다시 붙입니다. 자동 컷을 붙이면 함께 생성한 전환도 제거됩니다.")
+                .help("Shift+클릭으로 범위를 선택한 뒤 우클릭해 병합할 수 있습니다. 자동 컷을 붙이면 함께 생성한 전환도 제거됩니다.")
 
                 Button("앞 자르기", systemImage: "arrow.right.to.line") {
                     editor.trimStartToPlayhead()
@@ -3138,6 +3141,66 @@ private struct EditorTimelineView: View {
 
 // MARK: - 격리된 V1 클립 블록 (독립 드래그 재배치 · 좌/우 트림 핸들 · 전환 효과 드롭 타겟)
 
+private struct ClipSelectionActions: View {
+    @Bindable var editor: VideoEditorModel
+    let id: UUID
+
+    var body: some View {
+        let ids = editor.selectedClipIDs
+        if ids.count > 1 && ids.contains(id) {
+            if let range = EditTimelineEngine.selectedRange(in: editor.project.clips, ids: ids) {
+                let render = EditTimelineEngine.mergedSegment(editor.project.clips[range]) == nil
+                Button(render ? "선택한 \(ids.count)개 병합 (새 영상 생성)" : "선택한 \(ids.count)개 병합", systemImage: "link") {
+                    editor.mergeSelectedClips()
+                }
+                .disabled(editor.isExporting)
+            } else {
+                Text("연속된 클립만 병합할 수 있습니다")
+            }
+            Button("선택한 \(ids.count)개 리플 삭제", systemImage: "trash", role: .destructive) {
+                editor.deleteClipSelection()
+            }.disabled(ids.count >= editor.project.clips.count)
+            Divider()
+        } else {
+            Menu("정밀 편집", systemImage: "slider.horizontal.3") {
+                PrecisionEditControls(editor: editor, id: id)
+            }
+        }
+    }
+}
+
+private struct PrecisionEditControls: View {
+    @Bindable var editor: VideoEditorModel
+    let id: UUID
+
+    var body: some View {
+        Picker("기준 프레임률", selection: $editor.editFPS) {
+            ForEach([24000.0/1001, 24, 25, 30000.0/1001, 30, 50, 60000.0/1001, 60], id: \.self) { fps in
+                Text("\(fps.formatted(.number.precision(.fractionLength(0...3)))) fps").tag(fps)
+            }
+        }.pickerStyle(.menu)
+        Picker("이동 폭", selection: $editor.editFrames) {
+            ForEach([1, 5, 10, 30], id: \.self) { Text("\($0)프레임").tag($0) }
+        }.pickerStyle(.menu)
+        Divider()
+        ForEach(EditTimelineEngine.PrecisionEdit.allCases, id: \.rawValue) { tool in
+            Menu(tool.rawValue) {
+                switch tool {
+                case .rollIn, .rollOut: Text("인접한 두 클립의 경계 이동")
+                case .slip: Text("위치와 길이를 유지하고 원본 구간 이동")
+                case .slide: Text("양옆을 트림하며 클립 위치 이동")
+                }
+                Button("−\(editor.editFrames)프레임", systemImage: "arrow.left") {
+                    editor.precisionEdit(tool, id: id, forward: false)
+                }
+                Button("+\(editor.editFrames)프레임", systemImage: "arrow.right") {
+                    editor.precisionEdit(tool, id: id, forward: true)
+                }
+            }
+        }
+    }
+}
+
 private struct CutJoinActions: View {
     let editor: VideoEditorModel
     let index: Int
@@ -3166,7 +3229,7 @@ private struct VideoClipBlockView: View {
 
     var body: some View {
         let clip = placement.clip
-        let isSelected = editor.selectedClipID == clip.id
+        let isSelected = editor.selectedClipIDs.contains(clip.id)
         let x = CGFloat(placement.timelineStart) * pps
         let w = max(0, CGFloat(placement.timelineEnd) * pps - x)
         let thumbCount = max(1, min(12, Int(ceil(w / 68))))
@@ -3251,7 +3314,7 @@ private struct VideoClipBlockView: View {
             .allowsHitTesting(false)
 
             // 선택된 V1 클립 좌/우 끝점 드래그 트림 핸들
-            if isSelected && w >= 32 {
+            if isSelected && editor.selectedClipIDs.count == 1 && w >= 32 {
                 HStack(spacing: 0) {
                     Color.white.opacity(0.42)
                         .frame(width: 6)
@@ -3309,7 +3372,12 @@ private struct VideoClipBlockView: View {
                 .onEnded { value in
                     guard let index = editor.project.clips.firstIndex(where: { $0.id == clip.id }) else { return }
                     let target = editor.insertionIndex(at: placement.timelineStart + clip.effectiveDuration / 2 + value.translation.width / pps)
-                    editor.moveClip(id: clip.id, by: target - index - (target > index ? 1 : 0))
+                    if isSelected && editor.selectedClipIDs.count > 1 {
+                        let indices = editor.project.clips.indices.filter { editor.selectedClipIDs.contains(editor.project.clips[$0].id) }
+                        editor.moveClips(fromOffsets: IndexSet(indices), toOffset: target)
+                    } else {
+                        editor.moveClip(id: clip.id, by: target - index - (target > index ? 1 : 0))
+                    }
                 }
         )
         .dropDestination(for: String.self) { payloads, _ in
@@ -3327,10 +3395,11 @@ private struct VideoClipBlockView: View {
             isTransitionDropTargeted = targeted
         }
         .onTapGesture {
-            editor.selectedClipID = clip.id
+            editor.selectClip(clip.id, extending: NSEvent.modifierFlags.contains(.shift))
             onSelectClip()
         }
         .contextMenu {
+            ClipSelectionActions(editor: editor, id: clip.id)
             CutJoinActions(editor: editor, index: placement.clipIndex)
             if placement.clipIndex > 0 {
                 AudioJoinMenu(editor: editor, id: clip.id)

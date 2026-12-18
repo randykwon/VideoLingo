@@ -14,6 +14,9 @@ final class VideoEditorModel {
     var project = VideoEditProject() {
         didSet {
             if oldValue.clips != project.clips {
+                if oldValue.clips.map(\.id) != project.clips.map(\.id) {
+                    selectedClipID = project.clips.first(where: { $0.id == clipFocus })?.id
+                }
                 cachedClipPlacements = EditTimelineEngine.clipPlacements(in: project.clips)
             }
             if oldValue.subtitleTracks != project.subtitleTracks {
@@ -34,7 +37,152 @@ final class VideoEditorModel {
     }
     private(set) var detachingClipID: UUID?
     @ObservationIgnored private var detachTask: Task<Void, Never>?
-    var selectedClipID: UUID?
+    private(set) var selectedClipIDs: Set<UUID> = []
+    private var clipFocus: UUID?
+    @ObservationIgnored private var clipAnchor: UUID?
+    var selectedClipID: UUID? {
+        get { clipFocus }
+        set {
+            clipFocus = newValue
+            clipAnchor = newValue
+            selectedClipIDs = Set([newValue].compactMap { $0 })
+        }
+    }
+
+    func selectClip(_ id: UUID, extending: Bool) {
+        guard let end = project.clips.firstIndex(where: { $0.id == id }) else { return }
+        if extending, let start = project.clips.firstIndex(where: { $0.id == clipAnchor }) {
+            selectedClipIDs = Set(project.clips[min(start,end)...max(start,end)].map(\.id))
+            clipFocus = id
+        } else {
+            selectedClipID = id
+        }
+        focusMainClips()
+    }
+
+    func selectClipRows(_ ids: Set<UUID>) {
+        guard ids != selectedClipIDs else { return }
+        let ordered = project.clips.map(\.id).filter(ids.contains)
+        guard let first = ordered.first else { selectedClipID = nil; return }
+        if let anchor = clipAnchor, ids.contains(anchor) {
+            clipFocus = anchor == ordered.last ? first : ordered.last
+        } else {
+            clipAnchor = first
+            clipFocus = ordered.last
+        }
+        selectedClipIDs = Set(ordered)
+        focusMainClips()
+        if let p = clipPlacements.first(where: { $0.clip.id == clipFocus }) { seek(to: p.timelineStart) }
+    }
+
+    private func focusMainClips() {
+        selectedCueID = nil
+        selectedAudioTrackID = nil
+        selectedOverlayID = nil
+        focusedTrack = .mainVideo
+    }
+
+    var editFPS = 30.0
+    var editFrames = 1
+
+    func precisionEdit(_ tool: EditTimelineEngine.PrecisionEdit, id: UUID, forward: Bool) {
+        let delta = (forward ? 1.0 : -1.0) * Double(editFrames) / editFPS
+        guard let i = project.clips.firstIndex(where: { $0.id == id }),
+              let next = EditTimelineEngine.adjusting(project.clips, at: i, tool: tool, delta: delta) else {
+            statusMessage = "인접 클립 또는 원본 여유 구간이 부족합니다. 이동 폭과 페이드를 확인하세요."
+            return
+        }
+        pause()
+        mutateProject(rebuildComposition: true) { $0.clips = next }
+        selectClip(id, extending: false)
+        let p = clipPlacements[i]
+        seek(to: tool == .rollOut ? p.timelineEnd : p.timelineStart)
+        statusMessage = "\(tool.rawValue) \(forward ? "+" : "−")\(editFrames)프레임 · \(editFPS) fps"
+    }
+
+    func deleteClipSelection() {
+        let ids = selectedClipIDs
+        guard ids.count < project.clips.count, let first = project.clips.firstIndex(where: { ids.contains($0.id) }) else {
+            statusMessage = "영상 클립은 하나 이상 남겨 주세요."
+            return
+        }
+        var next = project
+        for clip in project.clips.reversed() where ids.contains(clip.id) {
+            next = EditTimelineEngine.deleteClip(in: next, clipID: clip.id, rippleSubtitles: rippleSubtitles)
+        }
+        commitProject(next, rebuildComposition: true)
+        selectedClipID = next.clips[min(first, next.clips.count - 1)].id
+        statusMessage = "클립 \(ids.count)개 리플 삭제 · ⌘Z로 되돌리기"
+    }
+
+    func mergeSelectedClips() {
+        guard !isExporting else { return }
+        let snapshot = project
+        guard let range = EditTimelineEngine.selectedRange(in: snapshot.clips, ids: selectedClipIDs) else {
+            statusMessage = "Shift+클릭으로 연속된 클립을 선택하세요."
+            return
+        }
+        let slice = snapshot.clips[range]
+        if let merged = EditTimelineEngine.mergedSegment(slice) {
+            replaceSelection(range, with: merged)
+            return
+        }
+        var clips = Array(slice)
+        let first = clips[0]
+        guard first.audioLeadIn == 0, clips.last?.audioTailOut == 0,
+              clips.allSatisfy({ $0.detachedAudioID == nil }) else {
+            statusMessage = "분리된 음성을 복원하고 선택 구간 바깥으로 이어지는 J/L컷을 제거한 뒤 병합하세요."
+            return
+        }
+        clips[0].transitionIn = VideoClipTransition()
+        let draft = VideoEditProject(clips: clips)
+        let directory = projectFileURL(for: primarySourceURL ?? first.sourceURL)
+            .deletingLastPathComponent().appending(path: "MergedClips")
+        let url = directory.appending(path: "\(UUID().uuidString).mp4")
+        let exporter = VideoEditExporter()
+        activeExporter = exporter
+        isExporting = true
+        exportProgress = 0
+        exportStatusMessage = "클립 병합 중…"
+        errorMessage = nil
+        exportTask = Task { [weak self] in
+            defer {
+                self?.isExporting = false
+                self?.activeExporter = nil
+                self?.exportStatusMessage = ""
+            }
+            do {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                let output = try await exporter.export(project: draft, to: url) { [weak self] progress, _ in
+                    Task { @MainActor in self?.exportProgress = progress }
+                }
+                let duration = try await AVURLAsset(url: output).load(.duration).seconds
+                try Task.checkCancellation()
+                guard let self, self.project.id == snapshot.id, self.project.clips == snapshot.clips else {
+                    throw CancellationError()
+                }
+                guard abs(duration - draft.totalDuration) < 0.05 else {
+                    try? FileManager.default.removeItem(at: output)
+                    self.errorMessage = "병합 후 길이가 달라 적용하지 않았습니다. 내부 영상 전환을 확인하세요."
+                    return
+                }
+                var merged = VideoClipSegment(sourcePath: output.path, displayName: "병합 · \(first.displayName)",
+                                              sourceDuration: draft.totalDuration, transitionIn: first.transitionIn)
+                merged.autoCutTransition = first.autoCutTransition
+                self.replaceSelection(range, with: merged)
+            } catch {
+                try? FileManager.default.removeItem(at: url)
+                self?.statusMessage = "병합을 취소했습니다. 기존 클립을 유지합니다."
+                if !(error is CancellationError) && !Task.isCancelled { self?.errorMessage = error.localizedDescription }
+            }
+        }
+    }
+
+    private func replaceSelection(_ range: Range<Int>, with merged: VideoClipSegment) {
+        mutateProject(rebuildComposition: true) { $0.clips.replaceSubrange(range, with: [merged]) }
+        selectClip(merged.id, extending: false)
+        statusMessage = "클립 \(range.count)개 병합 완료 · ⌘Z로 되돌리기"
+    }
     var selectedTrackID: UUID?
     var selectedCueID: UUID?
     var rippleSubtitles = true
@@ -455,9 +603,12 @@ final class VideoEditorModel {
 
     /// 사이드바 클립 목록에서 드래그 앤 드롭으로 V1 클립 순서를 재배치합니다 (⌘Z 복구 지원).
     func moveClips(fromOffsets source: IndexSet, toOffset destination: Int) {
-        mutateProject(rebuildComposition: true) { proj in
-            proj.clips.move(fromOffsets: source, toOffset: destination)
-        }
+        var next = project.clips
+        next.move(fromOffsets: source, toOffset: destination)
+        guard next != project.clips else { return }
+        let ids = selectedClipIDs
+        mutateProject(rebuildComposition: true) { $0.clips = next }
+        if ids.count > 1 { selectClipRows(ids) }
         statusMessage = "클립 순서를 변경했습니다."
     }
 
@@ -792,7 +943,7 @@ final class VideoEditorModel {
 
     func stepFrame(forward: Bool) {
         pause()
-        let step = 1.0 / 30.0
+        let step = 1.0 / editFPS
         seek(to: currentTime + (forward ? step : -step))
     }
 
@@ -854,6 +1005,8 @@ final class VideoEditorModel {
             commitProject(next, rebuildComposition: true)
             selectedAudioTrackID = nil
             statusMessage = "선택한 오디오 클립을 삭제했습니다."
+        } else if selectedClipIDs.count > 1 {
+            deleteClipSelection()
         } else if let clipID = selectedClipID, project.clips.count > 1 {
             deleteClip(id: clipID)
         }
