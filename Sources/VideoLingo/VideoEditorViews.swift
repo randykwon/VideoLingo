@@ -430,6 +430,28 @@ struct EditorSidebarView: View {
                     }
                 }
 
+                Button {
+                    editor.isShowingSceneCutSheet = true
+                } label: {
+                    HStack(spacing: 5) {
+                        if editor.isDetectingSceneCuts {
+                            ProgressView().controlSize(.mini)
+                            Text("화면 컷 분석 중 (\(Int((editor.sceneCutProgress * 100).rounded()))%)…")
+                                .lineLimit(1)
+                        } else {
+                            Image(systemName: "scissors.badge.ellipsis")
+                            Text("화면 분석 자동 컷 인식…")
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(placements.isEmpty)
+                .help("영상 화면의 장면 전환을 자동 분석해 컷 지점을 탐지하고 타임라인을 일괄 분할합니다")
+
                 Text("클립 \(placements.count)개 · 전체 \(VideoEditorModel.formatTimestamp(editor.duration))")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
@@ -648,6 +670,12 @@ struct VideoEditorWorkspaceView: View {
         .modifier(EditorKeyboardMonitorModifier(editor: editor) { tab in
             inspectorTab = tab
         })
+        .sheet(isPresented: Binding(
+            get: { editor.isShowingSceneCutSheet },
+            set: { editor.isShowingSceneCutSheet = $0 }
+        )) {
+            SceneCutDetectionSheetView(editor: editor)
+        }
     }
 
     private var editorTopToolbar: some View {
@@ -737,6 +765,12 @@ struct VideoEditorWorkspaceView: View {
                 .keyboardShortcut("b", modifiers: .command)
                 .disabled(editor.project.clips.isEmpty)
                 .help("현재 재생 위치에서 클립 분할 (⌘B)")
+
+                Button("자동 컷", systemImage: "scissors.badge.ellipsis") {
+                    editor.isShowingSceneCutSheet = true
+                }
+                .disabled(editor.project.clips.isEmpty)
+                .help("영상 화면의 장면 전환을 자동 분석해 컷 지점 일괄 분할")
 
                 Button("앞 자르기", systemImage: "arrow.right.to.line") {
                     editor.trimStartToPlayhead()

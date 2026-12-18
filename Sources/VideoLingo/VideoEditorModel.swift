@@ -101,6 +101,19 @@ final class VideoEditorModel {
     var clipSTTReplaceExisting: Bool = true
     @ObservationIgnored private var clipSTTTask: Task<Void, Never>?
 
+    /// 화면 분석 자동 컷 인식 상태.
+    var isDetectingSceneCuts = false
+    var sceneCutProgress: Double = 0
+    var sceneCutStatus = ""
+    var sceneCutError: String?
+    var detectedSceneCuts: [DetectedSceneCut] = []
+    var sceneCutThumbnails: [UUID: NSImage] = [:]
+    var sceneCutSensitivity: SceneCutDetectionSensitivity = .balanced
+    var sceneCutMinGapSeconds: Double = 1.2
+    var sceneCutAutoTransition: VideoTransitionType = .none
+    var isShowingSceneCutSheet = false
+    @ObservationIgnored private var sceneCutTask: Task<Void, Never>?
+
     // MARK: - 멀티 영상 편집 상태 (Phase A: 미디어 빈·프록시 / Phase B: V2 오버레이 / Phase C: 멀티캠 / Phase D: AI 스토리 조립)
     var selectedOverlayID: UUID?
     var selectedAudioTrackID: UUID?
@@ -2141,6 +2154,108 @@ final class VideoEditorModel {
                 self.clipSTTStatus = ""
             }
         }
+    }
+
+    // MARK: - 화면 분석 자동 컷 인식 (Scene Cut Detection)
+
+    func cancelSceneCutDetection() {
+        sceneCutTask?.cancel()
+        sceneCutTask = nil
+        isDetectingSceneCuts = false
+        sceneCutStatus = "자동 컷 분석이 취소되었습니다."
+    }
+
+    func detectSceneCutsInTimeline() {
+        let placements = clipPlacements
+        guard !placements.isEmpty else {
+            sceneCutError = "화면을 분석할 클립이 타임라인에 없습니다."
+            return
+        }
+        sceneCutTask?.cancel()
+        isDetectingSceneCuts = true
+        sceneCutProgress = 0.02
+        sceneCutError = nil
+        sceneCutStatus = "영상 화면 프레임 분석 준비 중…"
+        detectedSceneCuts = []
+        sceneCutThumbnails = [:]
+
+        let projectID = project.id
+        let sensitivity = sceneCutSensitivity
+        let minGap = sceneCutMinGapSeconds
+
+        sceneCutTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let result = try await SceneCutDetectionService.shared.detectCuts(
+                    placements: placements,
+                    sensitivity: sensitivity,
+                    minCutGap: minGap,
+                    onProgress: { [weak self] prog, msg in
+                        Task { @MainActor [weak self] in
+                            self?.sceneCutProgress = prog
+                            self?.sceneCutStatus = msg
+                        }
+                    }
+                )
+                guard !Task.isCancelled, self.project.id == projectID else { return }
+                self.detectedSceneCuts = result.cuts
+                var decodedThumbs: [UUID: NSImage] = [:]
+                for (id, data) in result.thumbnailJPEGByCutID {
+                    if let img = NSImage(data: data) {
+                        decodedThumbs[id] = img
+                    }
+                }
+                self.sceneCutThumbnails = decodedThumbs
+                self.isDetectingSceneCuts = false
+                self.sceneCutProgress = 1.0
+                if result.cuts.isEmpty {
+                    self.sceneCutStatus = "감지된 장면 전환 컷이 없습니다. 민감도를 '미세 컷 포함'으로 높여보세요."
+                } else {
+                    self.sceneCutStatus = "\(result.cuts.count)개의 장면 전환 컷을 감지했습니다 (\(result.engineLabel))."
+                }
+            } catch is CancellationError {
+                self.isDetectingSceneCuts = false
+            } catch {
+                self.isDetectingSceneCuts = false
+                self.sceneCutError = error.localizedDescription
+                self.sceneCutStatus = ""
+            }
+        }
+    }
+
+    func toggleDetectedSceneCut(id: UUID) {
+        guard let idx = detectedSceneCuts.firstIndex(where: { $0.id == id }) else { return }
+        detectedSceneCuts[idx].isSelected.toggle()
+    }
+
+    func setAllDetectedSceneCutsSelected(_ selected: Bool) {
+        for idx in detectedSceneCuts.indices {
+            detectedSceneCuts[idx].isSelected = selected
+        }
+    }
+
+    /// 선택한 자동 컷 지점들로 V1 타임라인 클립을 한 번에 분할합니다 (`⌘Z` 되돌리기 지원).
+    func applySelectedSceneCutsToTimeline() {
+        let selectedCount = detectedSceneCuts.filter(\.isSelected).count
+        guard selectedCount > 0 else {
+            sceneCutError = "타임라인에 적용할 컷을 1개 이상 선택하세요."
+            return
+        }
+        let applied = SceneCutDetectionEngine.applyCuts(
+            detectedSceneCuts,
+            to: project,
+            autoTransition: sceneCutAutoTransition,
+            transitionDuration: 0.5
+        )
+        guard applied.splitCount > 0 else {
+            sceneCutError = "클립 양 끝과 너무 가까운 컷 외에 분할 가능한 지점이 없습니다."
+            return
+        }
+        commitProject(applied.project, rebuildComposition: true)
+        let transNote = sceneCutAutoTransition != .none ? " · '\(sceneCutAutoTransition.shortTitle)' 전환 자동 적용" : ""
+        statusMessage = "✂️ 화면 분석 자동 컷 \(applied.splitCount)곳을 타임라인에 일괄 분할했습니다\(transNote) (⌘Z 되돌리기)."
+        sceneCutStatus = "\(applied.splitCount)개 컷 분할 적용 완료!"
+        isShowingSceneCutSheet = false
     }
 
     func splitAtPlayhead() {
