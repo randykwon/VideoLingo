@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import AVKit
 import Observation
 import SwiftUI
 import UniformTypeIdentifiers
@@ -231,6 +232,7 @@ struct EditorMultiViewWorkspace: View {
     let editor: VideoEditorModel
     let onSelectOverlay: (UUID) -> Void
 
+    @State private var montageOpen = false
     @State private var isDropTargeted = false
 
     private var controller: EditorMultiViewController { editor.multiViewController }
@@ -257,6 +259,18 @@ struct EditorMultiViewWorkspace: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
                 .help("여러 영상 파일 또는 폴더를 열어 동시에 비교·편집")
+
+                Button("AI 자동 편집", systemImage: "wand.and.stars") {
+                    editor.pause()
+                    controller.slots.forEach { $0.pause() }
+                    montageOpen = true
+                }
+                .controlSize(.small)
+                .disabled(controller.slots.count < 2)
+                .help("두 개 이상의 영상에서 장면을 골라 하나의 영상으로 합칩니다.")
+                .sheet(isPresented: $montageOpen) {
+                    MultiViewMontageSheet(editor: editor, appModel: appModel)
+                }
 
                 let pendingFromViewing = importableViewingMultiViewURLs
                 if !pendingFromViewing.isEmpty {
@@ -689,5 +703,188 @@ private struct EditorMultiViewTileCard: View {
                 .strokeBorder(isSelected ? Color.accentColor : Color.white.opacity(0.18), lineWidth: isSelected ? 2 : 1)
         )
         .onTapGesture(perform: onSelect)
+    }
+}
+
+private struct MultiViewMontageSheet: View {
+    let editor: VideoEditorModel
+    let appModel: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var excluded = Set<UUID>()
+    @State private var brief = "인상적인 장면으로 시작해서 자연스럽게 이어지는 하이라이트로 만들어줘."
+    @State private var seconds = 30
+    @State private var clips = [VideoClipSegment]()
+    @State private var player = AVPlayer()
+    @State private var job: Task<Void, Never>?
+    @State private var status = ""
+    @State private var problem: String?
+    @State private var previewError: String?
+    @State private var sourceID: UUID?
+
+    private var sources: [MediaBinAsset] {
+        editor.multiViewController.slots.compactMap { slot in
+            guard !excluded.contains(slot.id),
+                  var asset = editor.project.mediaBin.first(where: { $0.id == slot.assetID }) else { return nil }
+            asset.inPoint = max(0, slot.inPoint)
+            asset.outPoint = min(asset.duration, slot.outPoint)
+            return asset
+        }
+    }
+
+    private var draft: VideoEditProject { VideoEditProject(title: "AI 합본", clips: clips) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("멀티 보기 · AI 자동 편집").font(.title2.bold())
+                Spacer()
+                Button("닫기") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            if clips.isEmpty { setup.disabled(job != nil) } else { review }
+            if let problem { Text(problem).foregroundStyle(.red).textSelection(.enabled) }
+            if !status.isEmpty {
+                HStack {
+                    if job != nil { ProgressView().controlSize(.small) }
+                    Text(status).foregroundStyle(.secondary)
+                }
+            }
+            Divider()
+            HStack {
+                if clips.isEmpty {
+                    Text(editor.aiEditPreference.mode.title).foregroundStyle(.secondary)
+                    Spacer()
+                    if job != nil {
+                        Button("생성 취소") { job?.cancel() }
+                    } else {
+                        Button("편집안 생성") { generate() }.disabled(sources.count < 2).buttonStyle(.borderedProminent)
+                    }
+                } else {
+                    Button("다시 설정") { player.pause(); clips = []; status = ""; problem = nil }
+                    Spacer()
+                    Button("합본만 MP4로 저장…") { save() }.disabled(editor.isExporting)
+                    Button("V1 끝에 이어 붙이기") {
+                        guard editor.project.id == sourceID else { problem = "현재 프로젝트가 변경되었습니다."; return }
+                        editor.appendMainSequence(clips)
+                        editor.setPreviewLayoutMode(.single)
+                        dismiss()
+                    }.buttonStyle(.borderedProminent)
+                }
+            }
+        }
+        .padding(20).frame(width: 730, height: 515)
+        .onDisappear { job?.cancel(); player.pause(); player.replaceCurrentItem(with: nil) }
+    }
+
+    private var setup: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("사용할 영상 \(sources.count)개 · 각 영상의 IN–OUT 안에서 장면을 골라 전체 화면으로 연결합니다.")
+            ScrollView {
+                ForEach(editor.multiViewController.slots) { slot in
+                    HStack {
+                        Toggle(slot.displayName, isOn: Binding(get: { !excluded.contains(slot.id) }, set: { yes in
+                            if yes { excluded.remove(slot.id) } else { excluded.insert(slot.id) }
+                        })).lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        Text(String(format: "%.2f – %.2f초", slot.inPoint, slot.outPoint)).monospacedDigit()
+                    }.padding(.vertical, 3)
+                }
+            }
+            Stepper("목표 길이  \(seconds)초", value: $seconds, in: 5...600, step: 5)
+            TextField("편집 방향과 원하는 장면 순서", text: $brief, axis: .vertical)
+                .lineLimit(2...4).textFieldStyle(.roundedBorder)
+            Text("편집용 LLM에 파일명, 장면 설명, 기존 자막 일부와 편집 지시가 전달됩니다. 원본 영상은 Mac에서 분석합니다.")
+                .font(.callout).foregroundStyle(.secondary)
+        }
+    }
+
+    private var review: some View {
+        HStack(alignment: .top, spacing: 14) {
+            VStack(alignment: .leading) {
+                Text(String(format: "%d컷 · %.1f초 / 목표 %d초", clips.count, draft.totalDuration, seconds)).bold()
+                ScrollView {
+                    ForEach(EditTimelineEngine.clipPlacements(in: clips), id: \.clip.id) { item in
+                        let i = item.clipIndex
+                        HStack {
+                            Button {
+                                player.seek(to: CMTime(seconds: item.timelineStart, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+                            } label: {
+                                VStack(alignment: .leading) {
+                                    Text("\(i+1). \(item.clip.displayName)").lineLimit(1).truncationMode(.middle)
+                                    Text(String(format: "%.2f – %.2f초", item.clip.sourceStart, item.clip.sourceEnd)).monospacedDigit().foregroundStyle(.secondary)
+                                }
+                            }.buttonStyle(.plain)
+                            Spacer()
+                            Button("위로", systemImage: "chevron.up") { clips.swapAt(i, i-1) }.disabled(i == 0)
+                            Button("아래로", systemImage: "chevron.down") { clips.swapAt(i, i+1) }.disabled(i+1 == clips.count)
+                            Button("제외", systemImage: "minus.circle") { clips.remove(at: i) }.disabled(clips.count == 1)
+                        }.labelStyle(.iconOnly).controlSize(.small).padding(.vertical, 3)
+                    }
+                }
+            }
+            VStack {
+                VideoPlayer(player: player).frame(width: 330, height: 210)
+                    .task(id: clips) { await preview() }
+                if let previewError { Text(previewError).foregroundStyle(.orange) }
+                Text("합본은 선택한 영상과 원본 음성만 포함합니다. 기존 프로젝트는 유지됩니다.").font(.callout).foregroundStyle(.secondary)
+            }.frame(width: 330)
+        }
+    }
+
+    private func generate() {
+        let candidates = MultiViewMontage.candidates(sources, target: Double(seconds))
+        guard !candidates.isEmpty else { problem = "서로 다른 영상 2개 이상에서 각각 0.2초 이상의 구간을 지정해주세요."; return }
+        problem = nil
+        sourceID = editor.project.id
+        status = "편집용 LLM 연결 중…"
+        job = Task {
+            defer { job = nil }
+            do {
+                let llm = try await AIEditPlannerService.resolveLLM(preference: editor.aiEditPreference, appModel: appModel)
+                try Task.checkCancellation()
+                status = "장면 \(candidates.count)개와 자막 분석 중…"
+                let catalog = try await VideoEditSignalAnalyzer.shared.montageCatalog(candidates, language: editor.preferredSubtitleLanguage, model: editor.preferredTranslationModel)
+                try Task.checkCancellation()
+                status = "\(llm.displayLabel) · 컷 선택 및 순서 구성 중…"
+                let result = try await MultiClipAIAssemblerService.montage(candidates, catalog: catalog, brief: brief, llm: llm)
+                try Task.checkCancellation()
+                clips = result.clips
+                status = llm.displayLabel + (result.supplemented > 0 ? " · 부족한 구간 \(result.supplemented)컷 자동 보충" : "")
+            } catch {
+                status = ""
+                if !Task.isCancelled { problem = error.localizedDescription }
+            }
+        }
+    }
+
+    private func preview() async {
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        previewError = nil
+        let project = draft
+        do {
+            try await Task.sleep(for: .milliseconds(180))
+            let built = try await VideoEditCompositionBuilder.build(project: project)
+            try Task.checkCancellation()
+            let item = AVPlayerItem(asset: built.composition)
+            item.audioMix = built.audioMix
+            item.videoComposition = VideoEditCompositionBuilder.makeVideoComposition(for: built, project: project, burnInSubtitles: false)
+            player.replaceCurrentItem(with: item)
+        } catch {
+            if !Task.isCancelled { previewError = error.localizedDescription }
+        }
+    }
+
+    private func save() {
+        player.pause()
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.mpeg4Movie]
+        panel.nameFieldStringValue = "AI 합본.mp4"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard !editor.project.mediaBin.contains(where: { $0.sourceURL.standardizedFileURL == url.standardizedFileURL }) else {
+            problem = "원본 영상과 다른 이름으로 저장해주세요."
+            return
+        }
+        editor.startExport(to: url, draft: draft)
+        dismiss()
     }
 }

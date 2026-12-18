@@ -3362,7 +3362,7 @@ import Testing
     let inputs = [MediaBinAsset(sourcePath: "/a.mp4", duration: 30, inPoint: 4, outPoint: 24),
                   MediaBinAsset(sourcePath: "/b.mp4", duration: 50, inPoint: 10, outPoint: 13)]
     let options = MultiViewMontage.candidates(inputs, target: 15)
-    let result = try MultiViewMontage.assemble(#"<think>ignore</think>{"order":[5,3,3,900,0,-1]}"#, candidates: options)
+    let result = try MultiViewMontage.assemble(#"<think>ignore</think>{"order":[4,3,3,900,0,-1]}"#, candidates: options)
     #expect(result.supplemented == 1)
     #expect(result.clips.map(\.sourcePath) == ["/b.mp4", "/a.mp4", "/a.mp4"])
     #expect(result.clips[0].sourceStart == 10 && result.clips[0].sourceEnd == 13)
