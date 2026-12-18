@@ -8,6 +8,7 @@ struct PersonStorySidebarView: View {
     @State private var includeMediaBin = false
     @State private var expandedPersonID: UUID?
     @State private var zoomedPersonID: UUID?
+    @State private var isShowingRelationshipSheet = false
     @State private var editingPersonID: UUID?
     @State private var editingNameDraft = ""
 
@@ -40,6 +41,9 @@ struct PersonStorySidebarView: View {
                 }
             }
             .padding(12)
+        }
+        .sheet(isPresented: $isShowingRelationshipSheet) {
+            PersonRelationshipSheetView(editor: editor)
         }
     }
 
@@ -167,12 +171,22 @@ struct PersonStorySidebarView: View {
                     Button {
                         editor.autoMergeSimilarPeople()
                     } label: {
-                        Label("유사 자동 합치기", systemImage: "wand.and.stars")
+                        Label("자동 합치기", systemImage: "wand.and.stars")
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .help("얼굴 특징이 비슷한 동일인물 후보를 자동으로 하나로 합칩니다.")
                 }
+
+                Button {
+                    isShowingRelationshipSheet = true
+                } label: {
+                    Label("인물 관계도 보기 (\(editor.personRelationshipGraph.edges.count)개 연결)", systemImage: "point.3.connected.trianglepath.dotted")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("공동 출연과 교차 대화 빈도를 바탕으로 인물 간 관계도를 시각화하고 바로 합치기/분리/스토리 구성을 할 수 있습니다.")
             }
 
             ForEach(editor.recognizedPeople) { person in
@@ -338,6 +352,13 @@ struct PersonStorySidebarView: View {
                         }
                     }
 
+                    Button {
+                        editor.splitPersonAuto(person.id)
+                    } label: {
+                        Label("2명으로 자동 분리", systemImage: "rectangle.split.2x1")
+                    }
+                    .disabled(person.appearances.count < 2 && editor.lastFaceSamples.count < 2)
+
                     Divider()
 
                     Button(role: .destructive) {
@@ -375,6 +396,17 @@ struct PersonStorySidebarView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             }
                             .buttonStyle(.plain)
+
+                            if person.appearances.count >= 2 {
+                                Button {
+                                    editor.splitAppearance(seg.id, from: person.id)
+                                } label: {
+                                    Image(systemName: "person.crop.circle.badge.minus")
+                                        .font(.caption)
+                                }
+                                .buttonStyle(.borderless)
+                                .help("이 출연 구간을 별도 인물로 수동 분리")
+                            }
 
                             Button {
                                 editor.addAppearanceToPersonStory(person: person, segment: seg)
@@ -456,19 +488,33 @@ struct PersonStorySidebarView: View {
             }
 
             let others = editor.recognizedPeople.filter { $0.id != person.id }
-            if !others.isEmpty {
-                Menu {
-                    ForEach(others) { target in
-                        Button("\(target.name)과(와) 합치기") {
-                            zoomedPersonID = nil
-                            editor.mergePerson(sourceID: person.id, into: target.id)
+            HStack(spacing: 6) {
+                if !others.isEmpty {
+                    Menu {
+                        ForEach(others) { target in
+                            Button("\(target.name)과(와) 합치기") {
+                                zoomedPersonID = nil
+                                editor.mergePerson(sourceID: person.id, into: target.id)
+                            }
                         }
+                    } label: {
+                        Label("합치기", systemImage: "person.2.badge.plus")
+                            .frame(maxWidth: .infinity)
                     }
+                    .controlSize(.small)
+                }
+
+                Button {
+                    zoomedPersonID = nil
+                    editor.splitPersonAuto(person.id)
                 } label: {
-                    Label("다른 동일인물과 합치기", systemImage: "person.2.badge.plus")
+                    Label("2명 분리", systemImage: "rectangle.split.2x1")
                         .frame(maxWidth: .infinity)
                 }
+                .buttonStyle(.bordered)
                 .controlSize(.small)
+                .disabled(person.appearances.count < 2 && editor.lastFaceSamples.count < 2)
+                .help("이 인물에 다른 사람이 섞여 있으면 얼굴 특징 기준으로 2명으로 자동 분리합니다.")
             }
         }
         .padding(14)
@@ -740,5 +786,237 @@ struct PersonStorySidebarView: View {
         let m = total / 60
         let s = total % 60
         return String(format: "%d:%02d", m, s)
+    }
+}
+
+// MARK: - 인물 간 관계도 (공동 출연 · 교차 대화 네트워크 시트)
+
+struct PersonRelationshipSheetView: View {
+    @Environment(\.dismiss) private var dismiss
+    let editor: VideoEditorModel
+    @State private var focusedPersonID: UUID?
+
+    private var graph: PersonStoryEngine.PersonRelationshipGraph {
+        editor.personRelationshipGraph
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Label("인물 관계도 (공동 출연 · 교차 대화)", systemImage: "point.3.connected.trianglepath.dotted")
+                    .font(.headline)
+                Spacer()
+                Button("유사 자동 합치기", systemImage: "wand.and.stars") {
+                    editor.autoMergeSimilarPeople()
+                }
+                .controlSize(.small)
+                Button("닫기") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                    .controlSize(.small)
+            }
+            .padding(14)
+
+            Divider()
+
+            HSplitView {
+                graphCanvasPane
+                    .frame(minWidth: 380, maxWidth: .infinity, maxHeight: .infinity)
+
+                relationshipListPane
+                    .frame(minWidth: 250, idealWidth: 280, maxWidth: 320, maxHeight: .infinity)
+            }
+        }
+        .frame(width: 720, height: 520)
+    }
+
+    private var graphCanvasPane: some View {
+        GeometryReader { geo in
+            let nodes = graph.nodes
+            let center = CGPoint(x: geo.size.width * 0.5, y: geo.size.height * 0.5)
+            let radius = max(70, min(geo.size.width, geo.size.height) * 0.34)
+            let positions: [UUID: CGPoint] = Dictionary(uniqueKeysWithValues: nodes.enumerated().map { idx, p in
+                let angle = (2.0 * .pi * Double(idx) / Double(max(1, nodes.count))) - (.pi / 2.0)
+                return (p.id, CGPoint(x: center.x + CGFloat(cos(angle)) * radius, y: center.y + CGFloat(sin(angle)) * radius))
+            })
+
+            ZStack {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture { focusedPersonID = nil }
+
+                if nodes.count < 2 {
+                    ContentUnavailableView(
+                        "관계도를 표시할 인물이 부족합니다",
+                        systemImage: "person.2.slash",
+                        description: Text("최소 2명 이상의 인물이 인식되어야 관계도를 볼 수 있습니다.")
+                    )
+                } else {
+                    Canvas { ctx, _ in
+                        for edge in graph.edges {
+                            guard let pA = positions[edge.personAID], let pB = positions[edge.personBID] else { continue }
+                            let highlighted = focusedPersonID == nil || focusedPersonID == edge.personAID || focusedPersonID == edge.personBID
+                            var path = Path()
+                            path.move(to: pA)
+                            path.addLine(to: pB)
+                            let lineWidth = CGFloat(1.5 + edge.strength * 4.5)
+                            let color = edge.coAppearanceCount > 0 ? Color.accentColor : Color.secondary
+                            let style = edge.coAppearanceCount > 0
+                                ? StrokeStyle(lineWidth: lineWidth, lineCap: .round)
+                                : StrokeStyle(lineWidth: lineWidth, lineCap: .round, dash: [6, 4])
+                            ctx.stroke(path, with: .color(color.opacity(highlighted ? 0.78 : 0.16)), style: style)
+                        }
+                    }
+
+                    // 상위 관계 엣지 중앙 라벨
+                    ForEach(graph.edges.prefix(8)) { edge in
+                        if let pA = positions[edge.personAID], let pB = positions[edge.personBID] {
+                            let mid = CGPoint(x: (pA.x + pB.x) * 0.5, y: (pA.y + pB.y) * 0.5)
+                            let highlighted = focusedPersonID == nil || focusedPersonID == edge.personAID || focusedPersonID == edge.personBID
+                            Text(edge.relationLabel)
+                                .font(.caption2.weight(.medium))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(.regularMaterial, in: Capsule())
+                                .opacity(highlighted ? 0.95 : 0.2)
+                                .position(mid)
+                        }
+                    }
+
+                    // 인물 원형 노드
+                    ForEach(nodes) { person in
+                        if let pos = positions[person.id] {
+                            let badge = Color(subtitleHex: person.colorHex)
+                            let isFocused = focusedPersonID == person.id
+                            let isConnected = focusedPersonID == nil || isFocused || graph.edges.contains {
+                                ($0.personAID == focusedPersonID && $0.personBID == person.id) ||
+                                ($0.personBID == focusedPersonID && $0.personAID == person.id)
+                            }
+                            VStack(spacing: 4) {
+                                Group {
+                                    if let img = editor.personThumbnails[person.id] {
+                                        Image(nsImage: img)
+                                            .resizable()
+                                            .scaledToFill()
+                                            .frame(width: isFocused ? 64 : 52, height: isFocused ? 64 : 52)
+                                            .clipShape(Circle())
+                                    } else {
+                                        Circle()
+                                            .fill(badge.opacity(0.22))
+                                            .frame(width: isFocused ? 64 : 52, height: isFocused ? 64 : 52)
+                                            .overlay {
+                                                Image(systemName: "person.fill")
+                                                    .foregroundStyle(badge)
+                                            }
+                                    }
+                                }
+                                .overlay(Circle().strokeBorder(badge, lineWidth: isFocused ? 3 : 2))
+                                .shadow(color: .black.opacity(0.25), radius: 5, y: 2)
+
+                                Text(person.name)
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1)
+                                    .background(.regularMaterial, in: Capsule())
+                            }
+                            .opacity(isConnected ? 1.0 : 0.3)
+                            .position(pos)
+                            .onTapGesture {
+                                withAnimation(.snappy(duration: 0.18)) {
+                                    focusedPersonID = (focusedPersonID == person.id) ? nil : person.id
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .background(.quaternary.opacity(0.25))
+    }
+
+    private var relationshipListPane: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let focusID = focusedPersonID, let person = graph.nodes.first(where: { $0.id == focusID }) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(person.name)
+                        .font(.subheadline.weight(.semibold))
+                    Text("\(person.appearances.count)개 출연 구간 · 총 \(Int(person.totalScreenTime.rounded()))초")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        let others = graph.nodes.filter { $0.id != person.id }
+                        if !others.isEmpty {
+                            Menu("합치기") {
+                                ForEach(others) { target in
+                                    Button("\(target.name)에 합치기") {
+                                        editor.mergePerson(sourceID: person.id, into: target.id)
+                                        focusedPersonID = target.id
+                                    }
+                                }
+                            }
+                            .controlSize(.small)
+                        }
+                        Button("2명 분리") {
+                            editor.splitPersonAuto(person.id)
+                        }
+                        .controlSize(.small)
+                        .disabled(person.appearances.count < 2 && editor.lastFaceSamples.count < 2)
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+
+            Text("관계 요약 (\(graph.edges.count))")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            if graph.edges.isEmpty {
+                ContentUnavailableView(
+                    "동시·교차 출연 없음",
+                    systemImage: "arrow.triangle.branch",
+                    description: Text("인물들이 같은 장면에 함께 나오거나 4초 이내로 교차 등장하면 관계가 자동 연결됩니다.")
+                )
+            } else {
+                List {
+                    ForEach(graph.edges.filter {
+                        focusedPersonID == nil || $0.personAID == focusedPersonID || $0.personBID == focusedPersonID
+                    }) { edge in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text("\(edge.personAName) ↔ \(edge.personBName)")
+                                    .font(.callout.weight(.medium))
+                                Spacer()
+                                Text(edge.relationLabel)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            HStack(spacing: 8) {
+                                if edge.coAppearanceCount > 0 {
+                                    Text("공동 \(Int(edge.coAppearanceDuration.rounded()))초 (\(edge.coAppearanceCount)회)")
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                                if edge.dialogueTurnCount > 0 {
+                                    Text("교차 \(edge.dialogueTurnCount)회")
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Button("교차 스토리") {
+                                    editor.buildDialogueStoryForRelationship(edge)
+                                    dismiss()
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                            }
+                        }
+                        .padding(.vertical, 3)
+                    }
+                }
+                .listStyle(.bordered)
+            }
+        }
+        .padding(12)
     }
 }

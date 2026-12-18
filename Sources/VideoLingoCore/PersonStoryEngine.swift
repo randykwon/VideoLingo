@@ -567,6 +567,304 @@ public enum PersonStoryEngine {
         return (current, mergedCount)
     }
 
+    // MARK: - 인물 자동 분리 (K=2 임베딩 분할) & 수동 구간 분리
+
+    /// 한 클러스터에 서로 다른 두 인물이 섞인 경우, 가장 거리가 먼 두 얼굴 샘플을 시드로 K=2 분할합니다.
+    public static func autoSplitPerson(
+        personID: UUID,
+        in people: [RecognizedPerson],
+        allSamples: [FaceSample],
+        mergeGapSeconds: TimeInterval = 2.5,
+        minAppearanceDuration: TimeInterval = 0.8,
+        padSeconds: TimeInterval = 0.4,
+        transcriptsBySource: [String: [EditableSubtitleCue]] = [:]
+    ) -> [RecognizedPerson] {
+        guard let targetIdx = people.firstIndex(where: { $0.id == personID }) else { return people }
+        let target = people[targetIdx]
+
+        // 해당 인물의 출연 구간에 속하는 얼굴 샘플을 수집합니다.
+        let matchedSamples = allSamples.filter { sample in
+            !sample.embedding.isEmpty && target.appearances.contains { seg in
+                seg.sourcePath == sample.sourcePath &&
+                sample.timestamp >= seg.startTime - 0.5 &&
+                sample.timestamp <= seg.endTime + 0.5
+            }
+        }
+
+        let nextColor = personPaletteHexes[people.count % personPaletteHexes.count]
+
+        if matchedSamples.count >= 2 {
+            // 가장 거리가 먼 두 샘플을 2-means 초기 시드로 선택합니다.
+            var seedA = matchedSamples[0]
+            var seedB = matchedSamples[1]
+            var maxDist: Float = -1
+            let capped = Array(matchedSamples.prefix(120))
+            for i in 0..<(capped.count - 1) {
+                for j in (i + 1)..<capped.count {
+                    let d = cosineDistance(capped[i].embedding, capped[j].embedding)
+                    if d > maxDist {
+                        maxDist = d
+                        seedA = capped[i]
+                        seedB = capped[j]
+                    }
+                }
+            }
+
+            var centA = seedA.embedding
+            var centB = seedB.embedding
+            var groupA: [FaceSample] = []
+            var groupB: [FaceSample] = []
+
+            for _ in 0..<4 {
+                groupA.removeAll(keepingCapacity: true)
+                groupB.removeAll(keepingCapacity: true)
+                for s in matchedSamples {
+                    if cosineDistance(s.embedding, centA) <= cosineDistance(s.embedding, centB) {
+                        groupA.append(s)
+                    } else {
+                        groupB.append(s)
+                    }
+                }
+                if groupA.isEmpty || groupB.isEmpty { break }
+                centA = averageEmbedding(groupA.map(\.embedding))
+                centB = averageEmbedding(groupB.map(\.embedding))
+            }
+
+            if !groupA.isEmpty && !groupB.isEmpty {
+                let segA = buildAppearanceSegments(
+                    from: groupA,
+                    mergeGapSeconds: mergeGapSeconds,
+                    minDuration: minAppearanceDuration,
+                    padSeconds: padSeconds,
+                    transcriptsBySource: transcriptsBySource
+                )
+                let segB = buildAppearanceSegments(
+                    from: groupB,
+                    mergeGapSeconds: mergeGapSeconds,
+                    minDuration: minAppearanceDuration,
+                    padSeconds: padSeconds,
+                    transcriptsBySource: transcriptsBySource
+                )
+                if !segA.isEmpty && !segB.isEmpty {
+                    let bestThumbA = groupA.max { $0.captureQuality < $1.captureQuality }?.thumbnailJPEGData ?? target.thumbnailJPEGData
+                    let bestThumbB = groupB.max { $0.captureQuality < $1.captureQuality }?.thumbnailJPEGData ?? target.thumbnailJPEGData
+                    let personA = RecognizedPerson(
+                        id: target.id,
+                        name: "\(target.name)-A",
+                        colorHex: target.colorHex,
+                        thumbnailJPEGData: bestThumbA,
+                        appearances: segA,
+                        centroidEmbedding: centA
+                    )
+                    let personB = RecognizedPerson(
+                        name: "\(target.name)-B",
+                        colorHex: nextColor,
+                        thumbnailJPEGData: bestThumbB,
+                        appearances: segB,
+                        centroidEmbedding: centB
+                    )
+                    var updated = people
+                    updated[targetIdx] = personA
+                    updated.insert(personB, at: min(updated.count, targetIdx + 1))
+                    return updated
+                }
+            }
+        }
+
+        // 샘플이 부족하지만 출연 구간이 2개 이상이면 구간을 절반으로 수동 분리합니다.
+        guard target.appearances.count >= 2 else { return people }
+        let mid = target.appearances.count / 2
+        let leftSegs = Array(target.appearances[..<mid])
+        let rightSegs = Array(target.appearances[mid...])
+        var updated = people
+        updated[targetIdx] = RecognizedPerson(
+            id: target.id,
+            name: "\(target.name)-A",
+            colorHex: target.colorHex,
+            thumbnailJPEGData: target.thumbnailJPEGData,
+            appearances: leftSegs,
+            centroidEmbedding: target.centroidEmbedding
+        )
+        updated.insert(RecognizedPerson(
+            name: "\(target.name)-B",
+            colorHex: nextColor,
+            thumbnailJPEGData: target.thumbnailJPEGData,
+            appearances: rightSegs,
+            centroidEmbedding: target.centroidEmbedding
+        ), at: min(updated.count, targetIdx + 1))
+        return updated
+    }
+
+    /// 특정 인물의 개별 출연 구간 1개를 별도 인물로 수동 분리합니다.
+    public static func splitAppearanceIntoNewPerson(
+        personID: UUID,
+        segmentID: UUID,
+        in people: [RecognizedPerson]
+    ) -> [RecognizedPerson] {
+        guard let pIdx = people.firstIndex(where: { $0.id == personID }) else { return people }
+        var person = people[pIdx]
+        guard person.appearances.count >= 2,
+              let sIdx = person.appearances.firstIndex(where: { $0.id == segmentID })
+        else { return people }
+
+        let extracted = person.appearances.remove(at: sIdx)
+        let newColor = personPaletteHexes[people.count % personPaletteHexes.count]
+        let splitPerson = RecognizedPerson(
+            name: "분리 인물 \(people.count + 1)",
+            colorHex: newColor,
+            thumbnailJPEGData: person.thumbnailJPEGData,
+            appearances: [extracted],
+            centroidEmbedding: person.centroidEmbedding
+        )
+        var updated = people
+        updated[pIdx] = person
+        updated.insert(splitPerson, at: min(updated.count, pIdx + 1))
+        return updated
+    }
+
+    private static func averageEmbedding(_ vectors: [[Float]]) -> [Float] {
+        guard let first = vectors.first, !first.isEmpty else { return [] }
+        var sum = [Float](repeating: 0, count: first.count)
+        var count: Float = 0
+        for v in vectors where v.count == first.count {
+            for i in 0..<first.count { sum[i] += v[i] }
+            count += 1
+        }
+        guard count > 0 else { return first }
+        return l2Normalize(sum.map { $0 / count })
+    }
+
+    // MARK: - 인물 간 관계도 (공동 출연 · 교차 대화 네트워크)
+
+    public struct PersonRelationshipEdge: Codable, Sendable, Equatable, Identifiable {
+        public var id: String
+        public var personAID: UUID
+        public var personBID: UUID
+        public var personAName: String
+        public var personBName: String
+        public var coAppearanceDuration: TimeInterval
+        public var coAppearanceCount: Int
+        public var dialogueTurnCount: Int
+        /// 0.0 ~ 1.0 정규화된 관계 강도.
+        public var strength: Double
+        public var relationLabel: String
+
+        public init(
+            personAID: UUID,
+            personBID: UUID,
+            personAName: String,
+            personBName: String,
+            coAppearanceDuration: TimeInterval,
+            coAppearanceCount: Int,
+            dialogueTurnCount: Int,
+            strength: Double,
+            relationLabel: String
+        ) {
+            self.id = "\(personAID.uuidString)-\(personBID.uuidString)"
+            self.personAID = personAID
+            self.personBID = personBID
+            self.personAName = personAName
+            self.personBName = personBName
+            self.coAppearanceDuration = max(0, coAppearanceDuration)
+            self.coAppearanceCount = max(0, coAppearanceCount)
+            self.dialogueTurnCount = max(0, dialogueTurnCount)
+            self.strength = min(1, max(0, strength.isFinite ? strength : 0))
+            self.relationLabel = relationLabel
+        }
+    }
+
+    public struct PersonRelationshipGraph: Sendable, Equatable {
+        public var nodes: [RecognizedPerson]
+        public var edges: [PersonRelationshipEdge]
+
+        public init(nodes: [RecognizedPerson] = [], edges: [PersonRelationshipEdge] = []) {
+            self.nodes = nodes
+            self.edges = edges
+        }
+    }
+
+    /// 인물들의 동시 출연(겹치는 구간) 및 교차 대화(4초 이내 번갈아 등장)를 분석해 인물 관계도를 생성합니다.
+    public static func buildRelationshipGraph(
+        from people: [RecognizedPerson],
+        turnGapSeconds: TimeInterval = 4.0
+    ) -> PersonRelationshipGraph {
+        guard people.count >= 2 else {
+            return PersonRelationshipGraph(nodes: people, edges: [])
+        }
+
+        struct RawEdge {
+            let a: RecognizedPerson
+            let b: RecognizedPerson
+            let coDuration: TimeInterval
+            let coCount: Int
+            let turns: Int
+            let rawScore: Double
+        }
+
+        var rawEdges: [RawEdge] = []
+        for i in 0..<(people.count - 1) {
+            for j in (i + 1)..<people.count {
+                let a = people[i]
+                let b = people[j]
+                var coDuration: TimeInterval = 0
+                var coCount = 0
+                var turns = 0
+
+                for segA in a.appearances {
+                    for segB in b.appearances where segA.sourcePath == segB.sourcePath {
+                        let overlap = min(segA.endTime, segB.endTime) - max(segA.startTime, segB.startTime)
+                        if overlap > 0.1 {
+                            coDuration += overlap
+                            coCount += 1
+                        } else {
+                            let gap = max(segA.startTime - segB.endTime, segB.startTime - segA.endTime)
+                            if gap >= 0 && gap <= turnGapSeconds {
+                                turns += 1
+                            }
+                        }
+                    }
+                }
+
+                let score = coDuration * 1.2 + Double(coCount) * 2.0 + Double(turns) * 1.5
+                if score > 0.01 {
+                    rawEdges.append(RawEdge(a: a, b: b, coDuration: coDuration, coCount: coCount, turns: turns, rawScore: score))
+                }
+            }
+        }
+
+        let maxScore = rawEdges.map(\.rawScore).max() ?? 1.0
+        let edges: [PersonRelationshipEdge] = rawEdges
+            .sorted { $0.rawScore > $1.rawScore }
+            .map { item in
+                let norm = min(1.0, max(0.15, item.rawScore / max(1.0, maxScore)))
+                let label: String
+                if item.coCount > 0 && item.turns >= 2 {
+                    label = "공동 출연 · 대화 빈번"
+                } else if item.coDuration >= 5.0 || item.coCount >= 2 {
+                    label = "주요 공동 출연"
+                } else if item.turns >= 2 {
+                    label = "교차 대화"
+                } else if item.coCount > 0 {
+                    label = "함께 등장"
+                } else {
+                    label = "연속 등장"
+                }
+                return PersonRelationshipEdge(
+                    personAID: item.a.id,
+                    personBID: item.b.id,
+                    personAName: item.a.name,
+                    personBName: item.b.name,
+                    coAppearanceDuration: item.coDuration,
+                    coAppearanceCount: item.coCount,
+                    dialogueTurnCount: item.turns,
+                    strength: norm,
+                    relationLabel: label
+                )
+            }
+
+        return PersonRelationshipGraph(nodes: people, edges: edges)
+    }
+
     // MARK: - 결정론적 스토리 자동 편성
 
     /// 선택된 인물과 템플릿에 따라 스토리보드 초안을 즉시 생성합니다.

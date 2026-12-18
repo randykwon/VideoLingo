@@ -211,6 +211,54 @@ extension VideoEditorModel {
         if personStoryDraft != nil { buildLocalPersonStoryDraft() }
     }
 
+    /// 한 인물에 다른 얼굴이 섞인 경우 임베딩 K=2 자동 분리(또는 구간 절반 분리)를 수행합니다.
+    func splitPersonAuto(_ personID: UUID) {
+        let before = recognizedPeople.count
+        let transcripts = buildSourceTranscriptMap()
+        let updated = PersonStoryEngine.autoSplitPerson(
+            personID: personID,
+            in: recognizedPeople,
+            allSamples: lastFaceSamples,
+            minAppearanceDuration: faceCaptureMinDuration,
+            padSeconds: faceCapturePadSeconds,
+            transcriptsBySource: transcripts
+        )
+        guard updated.count > before else {
+            personScanStatus = "분리할 수 있는 추가 얼굴 샘플이나 출연 구간이 부족합니다."
+            return
+        }
+        applyRecognizedPeople(updated, preserveSelection: true)
+        personScanStatus = "인물을 2명으로 자동 분리했습니다 (총 \(updated.count)명)."
+        if personStoryDraft != nil { buildLocalPersonStoryDraft() }
+    }
+
+    /// 특정 인물의 개별 출연 구간 1개를 별도 인물로 수동 분리합니다.
+    func splitAppearance(_ segmentID: UUID, from personID: UUID) {
+        let before = recognizedPeople.count
+        let updated = PersonStoryEngine.splitAppearanceIntoNewPerson(
+            personID: personID,
+            segmentID: segmentID,
+            in: recognizedPeople
+        )
+        guard updated.count > before else { return }
+        applyRecognizedPeople(updated, preserveSelection: true)
+        personScanStatus = "선택한 출연 구간을 별도 인물로 분리했습니다 (총 \(updated.count)명)."
+        if personStoryDraft != nil { buildLocalPersonStoryDraft() }
+    }
+
+    /// 현재 인식된 인물들의 공동 출연·교차 대화 기반 관계도를 계산합니다.
+    var personRelationshipGraph: PersonStoryEngine.PersonRelationshipGraph {
+        PersonStoryEngine.buildRelationshipGraph(from: recognizedPeople)
+    }
+
+    /// 관계도에서 선택한 두 인물로 교차 대화 스토리보드를 즉시 생성합니다.
+    func buildDialogueStoryForRelationship(_ edge: PersonStoryEngine.PersonRelationshipEdge) {
+        selectedPersonIDs = [edge.personAID, edge.personBID]
+        personStoryTemplate = .dialogue
+        buildLocalPersonStoryDraft()
+        personScanStatus = "\(edge.personAName) ↔ \(edge.personBName) 교차 대화 스토리를 구성했습니다."
+    }
+
     func deletePerson(_ personID: UUID) {
         recognizedPeople.removeAll { $0.id == personID }
         selectedPersonIDs.remove(personID)

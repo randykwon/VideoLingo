@@ -2660,3 +2660,60 @@ import Testing
     #expect(batch.targetID == p1.id)
     #expect(batch.people[0].appearances.count == 3)
 }
+
+@Test func personStorySplitAndRelationshipGraphWorkCorrectly() {
+    let src = "/scene.mp4"
+    let mixed = RecognizedPerson(
+        name: "인물 1",
+        colorHex: "#3B82F6",
+        appearances: [
+            PersonAppearanceSegment(sourcePath: src, sourceDuration: 60, startTime: 0, endTime: 10),
+            PersonAppearanceSegment(sourcePath: src, sourceDuration: 60, startTime: 20, endTime: 30)
+        ],
+        centroidEmbedding: [0.5, 0.5, 0.0, 0.0]
+    )
+    let samples = [
+        FaceSample(sourcePath: src, sourceDuration: 60, timestamp: 2, embedding: [1, 0, 0, 0]),
+        FaceSample(sourcePath: src, sourceDuration: 60, timestamp: 5, embedding: [0.98, 0.05, 0, 0]),
+        FaceSample(sourcePath: src, sourceDuration: 60, timestamp: 22, embedding: [0, 1, 0, 0]),
+        FaceSample(sourcePath: src, sourceDuration: 60, timestamp: 26, embedding: [0.04, 0.99, 0, 0])
+    ]
+
+    // 자동 K=2 분리 검증
+    let autoSplit = PersonStoryEngine.autoSplitPerson(personID: mixed.id, in: [mixed], allSamples: samples)
+    #expect(autoSplit.count == 2)
+    #expect(autoSplit[0].name == "인물 1-A" && autoSplit[1].name == "인물 1-B")
+
+    // 개별 구간 수동 분리 검증
+    let manualSplit = PersonStoryEngine.splitAppearanceIntoNewPerson(
+        personID: mixed.id,
+        segmentID: mixed.appearances[1].id,
+        in: [mixed]
+    )
+    #expect(manualSplit.count == 2)
+    #expect(manualSplit[0].appearances.count == 1 && manualSplit[1].appearances.count == 1)
+
+    // 관계도(공동 출연 + 교차 대화) 검증
+    let alice = RecognizedPerson(
+        name: "Alice",
+        colorHex: "#3B82F6",
+        appearances: [
+            PersonAppearanceSegment(sourcePath: src, sourceDuration: 60, startTime: 0, endTime: 10),
+            PersonAppearanceSegment(sourcePath: src, sourceDuration: 60, startTime: 15, endTime: 22)
+        ]
+    )
+    let bob = RecognizedPerson(
+        name: "Bob",
+        colorHex: "#EC4899",
+        appearances: [
+            PersonAppearanceSegment(sourcePath: src, sourceDuration: 60, startTime: 4, endTime: 12),   // 6초 공동 출연
+            PersonAppearanceSegment(sourcePath: src, sourceDuration: 60, startTime: 23, endTime: 30)   // 1초 간격 교차 대화
+        ]
+    )
+    let graph = PersonStoryEngine.buildRelationshipGraph(from: [alice, bob])
+    #expect(graph.nodes.count == 2)
+    #expect(graph.edges.count == 1)
+    #expect(graph.edges[0].coAppearanceCount == 1)
+    #expect(abs(graph.edges[0].coAppearanceDuration - 6.0) < 0.01)
+    #expect(graph.edges[0].dialogueTurnCount >= 1)
+}
