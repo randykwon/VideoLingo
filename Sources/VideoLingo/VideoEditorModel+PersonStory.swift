@@ -194,24 +194,90 @@ extension VideoEditorModel {
         personScanStatus = "인물 스캔이 취소되었습니다."
     }
 
-    /// 캐시된 얼굴/목소리 샘플을 현재 민감도·캡쳐 길이 설정으로 재분류합니다 (영상 재스캔 불필요).
+    /// 캐시된 얼굴/목소리 샘플을 현재 민감도·캡쳐 길이 설정으로 백그라운드에서 비동기 재분류합니다 (메인 스레드 버벅거림 방지).
     func reclusterDetectedFaces() {
         guard !lastFaceSamples.isEmpty || !lastVoiceSamples.isEmpty else { return }
+        personReclusterTask?.cancel()
+        isReclusteringPeople = true
+
+        let mode = personRecognitionMode
+        let sensitivity = Float(faceClusterSensitivity)
+        let minDuration = faceCaptureMinDuration
+        let padSeconds = faceCapturePadSeconds
+        let boundaryMode = faceCaptureBoundaryMode
+        let faceSamples = lastFaceSamples
+        let voiceSamples = lastVoiceSamples
         let transcripts = buildSourceTranscriptMap()
-        let clustered = clusterFromCachedSamples(
-            mode: personRecognitionMode,
-            sensitivity: Float(faceClusterSensitivity),
-            minDuration: faceCaptureMinDuration,
-            padSeconds: faceCapturePadSeconds,
-            transcripts: transcripts
-        )
-        applyRecognizedPeople(clustered, preserveSelection: false)
-        let modeDesc = faceCaptureBoundaryMode == .dialogueSentence
-            ? "대사 끝 기준"
-            : "앞뒤 ±\(String(format: "%.1f", faceCapturePadSeconds))초 / 최소 \(String(format: "%.1f", faceCaptureMinDuration))초"
-        personScanStatus = "\(clustered.count)명 · \(modeDesc)"
-        if personStoryDraft != nil {
-            buildLocalPersonStoryDraft()
+
+        personReclusterTask = Task { [weak self] in
+            // 연속 클릭/토글 시 불필요한 중복 연산을 막기 위한 짧은 디바운스
+            try? await Task.sleep(for: .milliseconds(45))
+            guard !Task.isCancelled else { return }
+
+            let computed = await Task.detached(priority: .userInitiated) { () -> (
+                    people: [RecognizedPerson],
+                    faces: [RecognizedPerson],
+                    voices: [RecognizedPerson],
+                    mappings: [PersonStoryEngine.FaceVoiceMappingCandidate]
+                ) in
+                switch mode {
+                case .face:
+                    let faces = PersonStoryEngine.clusterFaces(
+                        faceSamples,
+                        distanceThreshold: sensitivity,
+                        minAppearanceDuration: minDuration,
+                        padSeconds: padSeconds,
+                        boundaryMode: boundaryMode,
+                        transcriptsBySource: transcripts
+                    )
+                    return (faces, faces, [], [])
+                case .voice:
+                    let voices = PersonStoryEngine.clusterVoices(
+                        voiceSamples,
+                        distanceThreshold: sensitivity,
+                        minAppearanceDuration: minDuration,
+                        padSeconds: padSeconds,
+                        boundaryMode: boundaryMode,
+                        transcriptsBySource: transcripts
+                    )
+                    return (voices, [], voices, [])
+                case .faceAndVoice:
+                    let faces = PersonStoryEngine.clusterFaces(
+                        faceSamples,
+                        distanceThreshold: sensitivity,
+                        minAppearanceDuration: minDuration,
+                        padSeconds: padSeconds,
+                        boundaryMode: boundaryMode,
+                        transcriptsBySource: transcripts
+                    )
+                    let voices = PersonStoryEngine.clusterVoices(
+                        voiceSamples,
+                        distanceThreshold: sensitivity,
+                        minAppearanceDuration: minDuration,
+                        padSeconds: padSeconds,
+                        boundaryMode: boundaryMode,
+                        transcriptsBySource: transcripts
+                    )
+                    let mappings = PersonStoryEngine.estimateFaceVoiceMappings(facePeople: faces, voicePeople: voices)
+                    let combined = PersonStoryEngine.applyFaceVoiceMappings(mappings, facePeople: faces, voicePeople: voices)
+                    return (combined, faces, voices, mappings)
+                }
+            }.value
+
+            guard !Task.isCancelled, let self else { return }
+            if !computed.faces.isEmpty { self.lastFacePeople = computed.faces }
+            if !computed.voices.isEmpty { self.lastVoicePeople = computed.voices }
+            if mode == .faceAndVoice { self.faceVoiceMappings = computed.mappings }
+            self.applyRecognizedPeople(computed.people, preserveSelection: false)
+            self.isReclusteringPeople = false
+
+            let modeDesc = boundaryMode == .dialogueSentence
+                ? "대사 끝 기준"
+                : "앞뒤 ±\(String(format: "%.1f", padSeconds))초 / 최소 \(String(format: "%.1f", minDuration))초"
+            self.personScanStatus = "\(computed.people.count)명 · \(modeDesc)"
+            if self.personStoryDraft != nil {
+                self.buildLocalPersonStoryDraft()
+            }
         }
     }
 

@@ -1235,6 +1235,9 @@ private struct PersonCaptureSettingsFloatingView: View {
     let onClose: () -> Void
 
     @State private var presetNameDraft = ""
+    @State private var sensitivityDraft: Double = 0.24
+    @State private var padDraft: Double = 0.4
+    @State private var minDurationDraft: Double = 0.8
 
     private var hasCachedSamples: Bool {
         !editor.lastFaceSamples.isEmpty || !editor.lastVoiceSamples.isEmpty
@@ -1246,9 +1249,19 @@ private struct PersonCaptureSettingsFloatingView: View {
                 Label("인물 구분 · 캡쳐 조절", systemImage: "slider.horizontal.3")
                     .font(.subheadline.weight(.semibold))
                 Spacer()
-                Text(editor.recognizedPeople.isEmpty ? "대기 중" : "\(editor.recognizedPeople.count)명 구분됨")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                if editor.isReclusteringPeople {
+                    HStack(spacing: 4) {
+                        ProgressView()
+                            .controlSize(.mini)
+                        Text("재분류 중…")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    Text(editor.recognizedPeople.isEmpty ? "대기 중" : "\(editor.recognizedPeople.count)명 구분됨")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
             }
 
             // 저장된 프리셋 & 기본 프리셋 빠른 적용
@@ -1307,12 +1320,13 @@ private struct PersonCaptureSettingsFloatingView: View {
                     Text(editor.personRecognitionMode == .voice ? "목소리 구분 민감도" : "얼굴 구분 민감도")
                         .font(.caption.weight(.medium))
                     Spacer()
-                    Text(String(format: "%.2f", editor.faceClusterSensitivity))
+                    Text(String(format: "%.2f", sensitivityDraft))
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
-                Slider(value: $editor.faceClusterSensitivity, in: 0.12...0.45, step: 0.02) { editing in
+                Slider(value: $sensitivityDraft, in: 0.12...0.45, step: 0.02) { editing in
                     if !editing {
+                        editor.faceClusterSensitivity = sensitivityDraft
                         editor.saveCurrentPersonSettingsAsDefault(silent: true)
                         if hasCachedSamples {
                             editor.reclusterDetectedFaces()
@@ -1354,12 +1368,13 @@ private struct PersonCaptureSettingsFloatingView: View {
                     Text("캡쳐 앞뒤 여유")
                         .font(.caption.weight(.medium))
                     Spacer()
-                    Text(String(format: "±%.1f초", editor.faceCapturePadSeconds))
+                    Text(String(format: "±%.1f초", padDraft))
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
-                Slider(value: $editor.faceCapturePadSeconds, in: 0.0...5.0, step: 0.2) { editing in
+                Slider(value: $padDraft, in: 0.0...5.0, step: 0.2) { editing in
                     if !editing {
+                        editor.faceCapturePadSeconds = padDraft
                         editor.saveCurrentPersonSettingsAsDefault(silent: true)
                         if hasCachedSamples {
                             editor.reclusterDetectedFaces()
@@ -1374,12 +1389,13 @@ private struct PersonCaptureSettingsFloatingView: View {
                     Text("최소 캡쳐 길이")
                         .font(.caption.weight(.medium))
                     Spacer()
-                    Text(String(format: "%.1f초", editor.faceCaptureMinDuration))
+                    Text(String(format: "%.1f초", minDurationDraft))
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
-                Slider(value: $editor.faceCaptureMinDuration, in: 0.5...10.0, step: 0.5) { editing in
+                Slider(value: $minDurationDraft, in: 0.5...10.0, step: 0.5) { editing in
                     if !editing {
+                        editor.faceCaptureMinDuration = minDurationDraft
                         editor.saveCurrentPersonSettingsAsDefault(silent: true)
                         if hasCachedSamples {
                             editor.reclusterDetectedFaces()
@@ -1456,6 +1472,20 @@ private struct PersonCaptureSettingsFloatingView: View {
         }
         .padding(16)
         .frame(width: 350)
+        .onAppear {
+            sensitivityDraft = editor.faceClusterSensitivity
+            padDraft = editor.faceCapturePadSeconds
+            minDurationDraft = editor.faceCaptureMinDuration
+        }
+        .onChange(of: editor.faceClusterSensitivity) { _, newValue in
+            if abs(sensitivityDraft - newValue) > 0.0001 { sensitivityDraft = newValue }
+        }
+        .onChange(of: editor.faceCapturePadSeconds) { _, newValue in
+            if abs(padDraft - newValue) > 0.0001 { padDraft = newValue }
+        }
+        .onChange(of: editor.faceCaptureMinDuration) { _, newValue in
+            if abs(minDurationDraft - newValue) > 0.0001 { minDurationDraft = newValue }
+        }
     }
 }
 

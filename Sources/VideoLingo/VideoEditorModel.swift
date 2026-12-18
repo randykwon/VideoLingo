@@ -153,9 +153,11 @@ final class VideoEditorModel {
     var selectedPersonIDs: Set<UUID> = []
     var personThumbnails: [UUID: NSImage] = [:]
     var isScanningPeople = false
+    var isReclusteringPeople = false
     var personScanProgress: Double = 0
     var personScanStatus = ""
     var personScanError: String?
+    @ObservationIgnored var personReclusterTask: Task<Void, Never>?
     var faceClusterSensitivity: Double = 0.24
     /// 인물 얼굴·목소리 감지 순간 앞뒤로 확장할 여유 시간(초).
     var faceCapturePadSeconds: Double = 0.4
