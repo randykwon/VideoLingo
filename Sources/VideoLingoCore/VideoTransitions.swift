@@ -2,20 +2,82 @@ import Foundation
 
 // MARK: - 영상 클립 전환 효과 (Video Transitions) 모델 & FFmpeg xfade 엔진
 
+/// 영상 전환 효과 카테고리입니다.
+public enum VideoTransitionCategory: String, Codable, Sendable, CaseIterable, Identifiable {
+    case fade
+    case wipe
+    case slide
+    case geometric
+    case dynamic
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .fade: "페이드"
+        case .wipe: "와이프"
+        case .slide: "밀기"
+        case .geometric: "도형"
+        case .dynamic: "특수"
+        }
+    }
+}
+
 /// 클립과 클립 사이(또는 클립 진입 시) 적용하는 영상 전환 효과 종류입니다.
 public enum VideoTransitionType: String, Codable, Sendable, CaseIterable, Identifiable {
     case none
+    // 페이드 · 빛
     case crossDissolve
     case fadeToBlack
     case fadeToWhite
+    case fadeGrays
+    case distance
+    case hBlur
+    // 와이프 · 방향
     case wipeLeft
     case wipeRight
+    case wipeUp
+    case wipeDown
+    case wipeDiagonalTL
+    case wipeDiagonalBR
+    case smoothLeft
+    case smoothRight
+    // 슬라이드 · 밀기
     case slideLeft
+    case slideRight
     case slideUp
+    case slideDown
+    // 도형 · 개폐
     case circleOpen
+    case circleClose
+    case circleCrop
+    case rectCrop
+    case radial
+    case horzOpen
+    case vertOpen
+    // 다이내믹 · 특수
     case zoomIn
+    case pixelize
+    case dissolve
+    case squeezeH
+    case squeezeV
 
     public var id: String { rawValue }
+
+    public var category: VideoTransitionCategory {
+        switch self {
+        case .none, .crossDissolve, .fadeToBlack, .fadeToWhite, .fadeGrays, .distance, .hBlur:
+            return .fade
+        case .wipeLeft, .wipeRight, .wipeUp, .wipeDown, .wipeDiagonalTL, .wipeDiagonalBR, .smoothLeft, .smoothRight:
+            return .wipe
+        case .slideLeft, .slideRight, .slideUp, .slideDown:
+            return .slide
+        case .circleOpen, .circleClose, .circleCrop, .rectCrop, .radial, .horzOpen, .vertOpen:
+            return .geometric
+        case .zoomIn, .pixelize, .dissolve, .squeezeH, .squeezeV:
+            return .dynamic
+        }
+    }
 
     public var title: String {
         switch self {
@@ -23,12 +85,33 @@ public enum VideoTransitionType: String, Codable, Sendable, CaseIterable, Identi
         case .crossDissolve: "크로스 디졸브"
         case .fadeToBlack: "암전 (블랙)"
         case .fadeToWhite: "화이트 플래시"
+        case .fadeGrays: "흑백 페이드"
+        case .distance: "컬러 디졸브"
+        case .hBlur: "모션 블러 전환"
         case .wipeLeft: "왼쪽 와이프"
         case .wipeRight: "오른쪽 와이프"
+        case .wipeUp: "위로 와이프"
+        case .wipeDown: "아래로 와이프"
+        case .wipeDiagonalTL: "대각선 좌상 와이프"
+        case .wipeDiagonalBR: "대각선 우하 와이프"
+        case .smoothLeft: "부드러운 왼쪽 와이프"
+        case .smoothRight: "부드러운 오른쪽 와이프"
         case .slideLeft: "왼쪽 밀기"
+        case .slideRight: "오른쪽 밀기"
         case .slideUp: "위로 밀기"
+        case .slideDown: "아래로 밀기"
         case .circleOpen: "원형 열기"
+        case .circleClose: "원형 닫기"
+        case .circleCrop: "아이리스 원형 크롭"
+        case .rectCrop: "사각 프레임 크롭"
+        case .radial: "시계 회전 와이프"
+        case .horzOpen: "커튼 가로 열기"
+        case .vertOpen: "셔터 세로 열기"
         case .zoomIn: "줌 인 전환"
+        case .pixelize: "픽셀 모자이크"
+        case .dissolve: "스파클 디졸브"
+        case .squeezeH: "가로 압축 전환"
+        case .squeezeV: "세로 압축 전환"
         }
     }
 
@@ -38,12 +121,33 @@ public enum VideoTransitionType: String, Codable, Sendable, CaseIterable, Identi
         case .crossDissolve: "디졸브"
         case .fadeToBlack: "암전"
         case .fadeToWhite: "화이트"
+        case .fadeGrays: "흑백페이드"
+        case .distance: "컬러디졸브"
+        case .hBlur: "모션블러"
         case .wipeLeft: "와이프←"
         case .wipeRight: "와이프→"
+        case .wipeUp: "와이프↑"
+        case .wipeDown: "와이프↓"
+        case .wipeDiagonalTL: "대각선↖"
+        case .wipeDiagonalBR: "대각선↘"
+        case .smoothLeft: "소프트←"
+        case .smoothRight: "소프트→"
         case .slideLeft: "밀기←"
+        case .slideRight: "밀기→"
         case .slideUp: "밀기↑"
-        case .circleOpen: "원형"
+        case .slideDown: "밀기↓"
+        case .circleOpen: "원형열기"
+        case .circleClose: "원형닫기"
+        case .circleCrop: "아이리스"
+        case .rectCrop: "사각크롭"
+        case .radial: "시계회전"
+        case .horzOpen: "커튼열기"
+        case .vertOpen: "셔터열기"
         case .zoomIn: "줌인"
+        case .pixelize: "모자이크"
+        case .dissolve: "스파클"
+        case .squeezeH: "가로압축"
+        case .squeezeV: "세로압축"
         }
     }
 
@@ -53,12 +157,33 @@ public enum VideoTransitionType: String, Codable, Sendable, CaseIterable, Identi
         case .crossDissolve: "circle.lefthalf.filled"
         case .fadeToBlack: "moon.fill"
         case .fadeToWhite: "sun.max.fill"
+        case .fadeGrays: "circle.righthalf.filled"
+        case .distance: "paintpalette"
+        case .hBlur: "wind"
         case .wipeLeft: "arrow.left.to.line"
         case .wipeRight: "arrow.right.to.line"
+        case .wipeUp: "arrow.up.to.line"
+        case .wipeDown: "arrow.down.to.line"
+        case .wipeDiagonalTL: "arrow.up.left"
+        case .wipeDiagonalBR: "arrow.down.right"
+        case .smoothLeft: "chevron.left.2"
+        case .smoothRight: "chevron.right.2"
         case .slideLeft: "rectangle.lefthalf.inset.filled.arrow.left"
+        case .slideRight: "rectangle.righthalf.inset.filled.arrow.right"
         case .slideUp: "rectangle.tophalf.inset.filled"
+        case .slideDown: "rectangle.bottomhalf.inset.filled"
         case .circleOpen: "circle.circle"
+        case .circleClose: "circle.inset.filled"
+        case .circleCrop: "camera.aperture"
+        case .rectCrop: "rectangle.center.inset.filled"
+        case .radial: "clock.arrow.circlepath"
+        case .horzOpen: "rectangle.split.2x1"
+        case .vertOpen: "rectangle.split.1x2"
         case .zoomIn: "plus.magnifyingglass"
+        case .pixelize: "square.grid.3x3.fill"
+        case .dissolve: "sparkles"
+        case .squeezeH: "arrow.left.and.right.righttriangle.left.righttriangle.right"
+        case .squeezeV: "arrow.up.and.down.righttriangle.up.righttriangle.down"
         }
     }
 
@@ -69,12 +194,33 @@ public enum VideoTransitionType: String, Codable, Sendable, CaseIterable, Identi
         case .crossDissolve: "fade"
         case .fadeToBlack: "fadeblack"
         case .fadeToWhite: "fadewhite"
+        case .fadeGrays: "fadegrays"
+        case .distance: "distance"
+        case .hBlur: "hblur"
         case .wipeLeft: "wipeleft"
         case .wipeRight: "wiperight"
+        case .wipeUp: "wipeup"
+        case .wipeDown: "wipedown"
+        case .wipeDiagonalTL: "wipetl"
+        case .wipeDiagonalBR: "wipebr"
+        case .smoothLeft: "smoothleft"
+        case .smoothRight: "smoothright"
         case .slideLeft: "slideleft"
+        case .slideRight: "slideright"
         case .slideUp: "slideup"
+        case .slideDown: "slidedown"
         case .circleOpen: "circleopen"
+        case .circleClose: "circleclose"
+        case .circleCrop: "circlecrop"
+        case .rectCrop: "rectcrop"
+        case .radial: "radial"
+        case .horzOpen: "horzopen"
+        case .vertOpen: "vertopen"
         case .zoomIn: "zoomin"
+        case .pixelize: "pixelize"
+        case .dissolve: "dissolve"
+        case .squeezeH: "squeezeh"
+        case .squeezeV: "squeezev"
         }
     }
 }
