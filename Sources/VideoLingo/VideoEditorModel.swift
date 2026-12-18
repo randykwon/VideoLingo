@@ -23,6 +23,9 @@ final class VideoEditorModel {
                 rebuildOverlapCache(previous: oldValue.subtitleTracks)
             }
             if oldValue.audioTracks != project.audioTracks {
+                if let selectedAudioTrackID, !project.audioTracks.contains(where: { $0.id == selectedAudioTrackID }) {
+                    self.selectedAudioTrackID = nil
+                }
                 cachedAudioLanes = project.audioLanes
             }
             if oldValue.audioTracks != project.audioTracks || oldValue.bgmTrack != project.bgmTrack {
@@ -1011,9 +1014,7 @@ final class VideoEditorModel {
         } else if let ovID = selectedOverlayID {
             deleteOverlay(id: ovID)
         } else if let audioID = selectedAudioTrackID {
-            let next = EditTimelineEngine.removeAudio(in: project, trackID: audioID, restoreOriginal: false)
-            commitProject(next, rebuildComposition: true)
-            selectedAudioTrackID = nil
+            removeAudio(audioID)
             statusMessage = "선택한 오디오 클립을 삭제했습니다."
         } else if selectedClipIDs.count > 1 {
             deleteClipSelection()
@@ -2562,7 +2563,16 @@ final class VideoEditorModel {
         commitProject(updated, rebuildComposition: true)
     }
 
-    func detachAudio(from id: UUID) {
+    func setAudioLink(videoID: UUID, audioID: UUID, linked: Bool) {
+        guard let next = EditTimelineEngine.settingLink(in: project, videoID: videoID, audioID: audioID, linked: linked) else {
+            errorMessage = "영상과 분리 음성의 원본 구간과 배속이 일치해야 연결할 수 있습니다. 반복 설정도 확인하세요."
+            return
+        }
+        commitProject(next, rebuildComposition: true)
+        statusMessage = linked ? "영상·음성 연결 완료 · 함께 분할, 이동, 삭제됩니다." : "연결 해제 · 음성을 독립적으로 편집할 수 있습니다."
+    }
+
+    func detachAudio(from id: UUID, linked: Bool = false) {
         guard detachingClipID == nil else { return }
         let snapshot = project
         let candidate = EditTimelineEngine.detachAudio(in: snapshot, clipID: id)
@@ -2592,10 +2602,11 @@ final class VideoEditorModel {
                 audio.segment?.detachedID = next.audioTracks[index].segment?.detachedID
                 audio.laneID = next.audioTracks[index].laneID
                 audio.isSolo = next.audioTracks[index].isSolo
+                audio.linkedVideoID = linked ? id : nil
                 next.audioTracks[index] = audio
                 let row = next.audioLanes.firstIndex { $0.id == audio.lane } ?? index
                 commitProject(next, rebuildComposition: true)
-                statusMessage = "A\(row + 2) 음성 분리 완료" + (audio.isMuted ? " · 음소거 상태" : "")
+                statusMessage = "A\(row + 2) 음성 분리 완료" + (linked ? " · 영상 연결됨" : "") + (audio.isMuted ? " · 음소거 상태" : "")
             } catch is CancellationError {
                 statusMessage = "음성 분리 취소"
             } catch {
@@ -2608,6 +2619,16 @@ final class VideoEditorModel {
     func cancelAudioSeparation() { detachTask?.cancel() }
 
     func cutAudio(_ id: UUID, action: EditTimelineEngine.AudioCut) {
+        if let audio = project.audioTracks.first(where: { $0.id == id }), audio.linkedVideoID != nil {
+            guard audio.canCut(at: currentTime) else { return }
+            switch action {
+            case .split: splitAtPlayhead()
+            case .trimStart: trimStartToPlayhead()
+            case .trimEnd: trimEndToPlayhead()
+            }
+            selectedAudioTrackID = nil
+            return
+        }
         let next = EditTimelineEngine.cutAudio(in: project, trackID: id, at: currentTime, action: action)
         guard next != project else { return }
         commitProject(next, rebuildComposition: !isUsingMPVEngine)
@@ -2615,6 +2636,10 @@ final class VideoEditorModel {
     }
 
     func removeAudio(_ id: UUID, restoreOriginal: Bool = false) {
+        if !restoreOriginal, let videoID = project.audioTracks.first(where: { $0.id == id })?.linkedVideoID {
+            deleteClip(id: videoID)
+            return
+        }
         let next = EditTimelineEngine.removeAudio(in: project, trackID: id, restoreOriginal: restoreOriginal)
         guard next != project else { return }
         commitProject(next, rebuildComposition: true)
@@ -3095,6 +3120,10 @@ final class VideoEditorModel {
         rebuildComposition: Bool,
         targetTime: TimeInterval? = nil
     ) {
+        guard let next = EditTimelineEngine.syncingLinkedAudio(from: project, to: next) else {
+            errorMessage = "연결 음성의 원본 범위를 벗어납니다. 연결을 해제한 뒤 다시 편집하세요."
+            return
+        }
         undoStack.append(project)
         if undoStack.count > maxUndoCount {
             undoStack.removeFirst(undoStack.count - maxUndoCount)

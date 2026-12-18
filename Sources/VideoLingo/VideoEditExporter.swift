@@ -1356,7 +1356,7 @@ actor VideoEditExporter {
             }
             xArgs += ["-c:v", videoCodec, "-q:v", "80"]
             if useHEVC { xArgs += ["-tag:v", "hvc1"] }
-            xArgs += ["-movflags", "+faststart", mergedURL.path]
+            xArgs += ["-t", String(project.totalDuration), "-movflags", "+faststart", mergedURL.path]
             try await runFFmpeg(executable: ffmpeg, arguments: xArgs)
         } else {
             onProgress(0.70 * progressScale, "클립 병합 중…")

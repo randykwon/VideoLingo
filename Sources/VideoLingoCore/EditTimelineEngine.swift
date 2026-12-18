@@ -1157,3 +1157,81 @@ extension EditTimelineEngine {
         return next
     }
 }
+
+extension EditTimelineEngine {
+    /// 같은 원본에서 분리된 음성만 연결합니다. 위치만 달라졌다면 영상 시작점에 맞춥니다.
+    public static func settingLink(in project: VideoEditProject, videoID: UUID, audioID: UUID,
+                                   linked: Bool) -> VideoEditProject? {
+        guard let p = clipPlacements(in: project.clips).first(where: { $0.clip.id == videoID }),
+              let group = p.clip.detachedAudioID,
+              let i = project.audioTracks.firstIndex(where: { $0.id == audioID }),
+              project.audioTracks[i].segment?.detachedID == group else { return nil }
+        var next = project
+        let audio = project.audioTracks[i]
+        if linked {
+            guard !audio.isLooping, audio.linkedVideoID == nil,
+                  !project.audioTracks.contains(where: { $0.linkedVideoID == videoID }),
+                  abs(audio.effectiveDuration - p.clip.effectiveDuration) < 0.001,
+                  abs(audio.playbackRate - p.clip.playbackRate) < 0.001,
+                  audio.sourcePath != p.clip.sourcePath || abs(audio.sourceStart - p.clip.sourceStart) < 0.001
+            else { return nil }
+            next.audioTracks[i].timelineStart = p.timelineStart
+            next.audioTracks[i].linkedVideoID = videoID
+            if !isFree(next.audioTracks[i], among: project.audioTracks.filter({ $0.lane == audio.lane })) {
+                next.audioTracks[i].laneID = UUID()
+            }
+        } else {
+            guard audio.linkedVideoID == videoID else { return nil }
+            next.audioTracks[i].linkedVideoID = nil
+        }
+        next.updatedAt = .now
+        return next
+    }
+
+    /// V1 편집 전후를 비교해 분할된 조각의 원본 오프셋과 레인, 페이드, 음량을 유지합니다.
+    public static func syncingLinkedAudio(from old: VideoEditProject, to next: VideoEditProject) -> VideoEditProject? {
+        guard old.clips != next.clips, next.audioTracks.contains(where: { $0.linkedVideoID != nil }) else { return next }
+        let placements = clipPlacements(in: next.clips)
+        let oldIDs = Set(old.clips.map(\.id))
+        var output = next
+        var tracks = next.audioTracks.filter { $0.linkedVideoID == nil }
+        var used = Set<UUID>()
+        for audio in next.audioTracks {
+            guard let id = audio.linkedVideoID else { continue }
+            guard let base = old.clips.first(where: { $0.id == id }),
+                  let group = base.detachedAudioID, group == audio.segment?.detachedID else {
+                tracks.append(audio)
+                continue
+            }
+            let offset = audio.sourceStart - base.sourceStart
+            for p in placements where p.clip.detachedAudioID == group {
+                let clip = p.clip
+                let original = clip.id == id
+                guard original || (!oldIDs.contains(clip.id) && clip.sourceStart >= base.sourceStart - 0.000001
+                    && clip.sourceEnd <= base.sourceEnd + 0.000001) else { continue }
+                guard used.insert(clip.id).inserted else { continue }
+                let start = offset + clip.sourceStart, end = offset + clip.sourceEnd
+                guard start >= -0.000001, end <= audio.sourceDuration + 0.000001 else { return nil }
+                var part = audio
+                if !original {
+                    part.id = UUID()
+                    part.laneID = audio.lane
+                    part.fadeInDuration = 0
+                }
+                if clip.sourceEnd < base.sourceEnd && placements.contains(where: {
+                    $0.clip.detachedAudioID == group && !oldIDs.contains($0.clip.id)
+                        && abs($0.clip.sourceStart - clip.sourceEnd) < 0.000001
+                }) { part.fadeOutDuration = 0 }
+                part.linkedVideoID = clip.id
+                part.timelineStart = p.timelineStart
+                part.segment?.start = max(0, start)
+                part.segment?.end = min(audio.sourceDuration, end)
+                part.segment?.rate = clip.playbackRate
+                if !isFree(part, among: tracks.filter({ $0.lane == part.lane })) { part.laneID = UUID() }
+                tracks.append(part)
+            }
+        }
+        output.audioTracks = tracks
+        return output
+    }
+}

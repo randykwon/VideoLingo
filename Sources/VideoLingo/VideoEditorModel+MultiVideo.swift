@@ -1081,6 +1081,18 @@ extension VideoEditorModel {
     }
 
     func editAudio(_ id: UUID, _ change: (inout AudioBGMTrack) -> Void) {
+        if let track = project.audioTracks.first(where: { $0.id == id }), track.linkedVideoID != nil {
+            var edited = track
+            change(&edited)
+            if edited.timelineStart != track.timelineStart {
+                moveAudio(id, to: edited.timelineStart, by: 0)
+                return
+            }
+            guard edited.segment == track.segment, !edited.isLooping else {
+                statusMessage = "배속은 연결된 영상에서 조정하세요. 반복하려면 연결을 해제하세요."
+                return
+            }
+        }
         let next = EditTimelineEngine.updateAudio(in: project, id: id, change)
         guard next.audioTracks != project.audioTracks else { return }
         let added = next.audioLanes.count > project.audioLanes.count
@@ -1089,6 +1101,12 @@ extension VideoEditorModel {
     }
 
     func moveAudio(_ id: UUID, to start: Double, by delta: Int) {
+        if let track = project.audioTracks.first(where: { $0.id == id }), let video = track.linkedVideoID,
+           let index = project.clips.firstIndex(where: { $0.id == video }) {
+            let target = insertionIndex(at: start + track.effectiveDuration / 2)
+            moveClip(id: video, by: target - index - (target > index ? 1 : 0))
+            return
+        }
         let next = EditTimelineEngine.moveAudio(in: project, id: id, to: start, by: delta)
         guard next.audioTracks != project.audioTracks else { return }
         commitProject(next, rebuildComposition: !isUsingMPVEngine)
@@ -1107,6 +1125,10 @@ extension VideoEditorModel {
     func deleteAudioLane(_ id: UUID) {
         let clips = project.audioTracks.filter { $0.lane == id }
         guard !clips.isEmpty else { return }
+        guard !clips.contains(where: { $0.linkedVideoID != nil }) else {
+            errorMessage = "영상에 연결된 음성이 있습니다. 연결 해제 후 트랙을 삭제하세요."
+            return
+        }
         let next = clips.reduce(project) { EditTimelineEngine.removeAudio(in: $0, trackID: $1.id, restoreOriginal: false) }
         commitProject(next, rebuildComposition: true)
         statusMessage = "오디오 트랙을 삭제했습니다."
