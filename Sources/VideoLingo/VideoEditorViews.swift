@@ -772,6 +772,19 @@ struct VideoEditorWorkspaceView: View {
                 .disabled(editor.project.clips.isEmpty)
                 .help("영상 화면의 장면 전환을 자동 분석해 컷 지점 일괄 분할")
 
+                Menu("컷 붙이기", systemImage: "link") {
+                    if let selected = editor.selectedClipID,
+                       let index = editor.project.clips.firstIndex(where: { $0.id == selected }) {
+                        CutJoinActions(editor: editor, index: index)
+                        Divider()
+                    }
+                    Button("자동 컷 모두 붙이기") { editor.rejoinCuts(.automatic) }
+                    Button("연속된 컷 모두 붙이기") { editor.rejoinCuts(.continuous) }
+                }
+                .fixedSize()
+                .disabled(editor.project.clips.count < 2)
+                .help("같은 원본에서 이어지는 컷을 다시 붙입니다. 자동 컷을 붙이면 함께 생성한 전환도 제거됩니다.")
+
                 Button("앞 자르기", systemImage: "arrow.right.to.line") {
                     editor.trimStartToPlayhead()
                 }
@@ -3125,6 +3138,21 @@ private struct EditorTimelineView: View {
 
 // MARK: - 격리된 V1 클립 블록 (독립 드래그 재배치 · 좌/우 트림 핸들 · 전환 효과 드롭 타겟)
 
+private struct CutJoinActions: View {
+    let editor: VideoEditorModel
+    let index: Int
+
+    var body: some View {
+        let clips = editor.project.clips
+        if index > 0, clips.indices.contains(index) {
+            Button("앞 클립과 붙이기", systemImage: "link") { editor.rejoinCuts(.before(clips[index].id)) }
+        }
+        if clips.indices.contains(index + 1) {
+            Button("뒤 클립과 붙이기", systemImage: "link") { editor.rejoinCuts(.before(clips[index + 1].id)) }
+        }
+    }
+}
+
 private struct VideoClipBlockView: View {
     let editor: VideoEditorModel
     let placement: TimelineClipPlacement
@@ -3140,14 +3168,14 @@ private struct VideoClipBlockView: View {
         let clip = placement.clip
         let isSelected = editor.selectedClipID == clip.id
         let x = CGFloat(placement.timelineStart) * pps
-        let w = max(24, CGFloat(clip.effectiveDuration) * pps)
-        let thumbCount = max(1, min(12, Int(ceil((w - 2) / 68))))
+        let w = max(0, CGFloat(placement.timelineEnd) * pps - x)
+        let thumbCount = max(1, min(12, Int(ceil(w / 68))))
         let thumbs = editor.clipThumbnails[clip.id] ?? []
-        let waveBuckets = max(24, min(280, Int(ceil((w - 2) / 3.5))))
+        let waveBuckets = max(24, min(280, Int(ceil(w / 3.5))))
         let waveform = editor.clipWaveforms[clip.id] ?? []
 
         ZStack(alignment: .leading) {
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
+            Rectangle()
                 .fill(isSelected ? Color.accentColor.opacity(0.85) : Color.blue.opacity(0.55))
 
             if !thumbs.isEmpty {
@@ -3160,28 +3188,28 @@ private struct VideoClipBlockView: View {
                             .clipped()
                     }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .clipShape(Rectangle())
                 .overlay {
                     LinearGradient(
                         colors: [Color.black.opacity(0.55), Color.black.opacity(0.18), Color.black.opacity(0.52)],
                         startPoint: .top,
                         endPoint: .bottom
                     )
-                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .clipShape(Rectangle())
                 }
             }
 
             if clip.detachedAudioID == nil && !waveform.isEmpty {
                 EditorClipWaveformOverlay(peaks: waveform)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .clipShape(Rectangle())
                     .allowsHitTesting(false)
             }
 
             if let signals = editor.lastSignalProfile, signals.sourcePath == clip.sourcePath, !signals.silences.isEmpty {
                 EditorClipSilenceShadingOverlay(clip: clip, silences: signals.silences)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .clipShape(Rectangle())
                     .allowsHitTesting(false)
             }
 
@@ -3261,18 +3289,19 @@ private struct VideoClipBlockView: View {
                                 .onEnded { _ in trimOrigin = nil }
                         )
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .clipShape(Rectangle())
             }
         }
-        .frame(width: w - 2, height: laneHeight - 8, alignment: .leading)
+        .frame(width: w, height: laneHeight - 8, alignment: .leading)
+        .clipped()
         .overlay {
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
+            Rectangle()
                 .strokeBorder(
                     isTransitionDropTargeted ? Color.purple : (isSelected ? Color.white : Color.white.opacity(0.28)),
                     lineWidth: isTransitionDropTargeted ? 2.5 : (isSelected ? 2 : 0.75)
                 )
         }
-        .offset(x: x + 1 + dragOffsetX)
+        .offset(x: x + dragOffsetX)
         .zIndex(dragOffsetX != 0 ? 1 : 0)
         .gesture(
             DragGesture(minimumDistance: 4)
@@ -3302,6 +3331,7 @@ private struct VideoClipBlockView: View {
             onSelectClip()
         }
         .contextMenu {
+            CutJoinActions(editor: editor, index: placement.clipIndex)
             if placement.clipIndex > 0 {
                 AudioJoinMenu(editor: editor, id: clip.id)
                 Button("앞 접합부 미리듣기", systemImage: "play.circle") { editor.auditionJoin(placement) }

@@ -2323,6 +2323,24 @@ final class VideoEditorModel {
         isShowingSceneCutSheet = false
     }
 
+    func rejoinCuts(_ scope: EditTimelineEngine.JoinScope) {
+        let joined = EditTimelineEngine.joining(project.clips, scope: scope)
+        let count = project.clips.count - joined.count
+        guard count > 0 else {
+            statusMessage = "붙일 수 있는 컷이 없습니다. 같은 원본의 연속 구간과 배속·음향·전환 설정을 확인하세요."
+            return
+        }
+        let reference: UUID?
+        if case .before(let id) = scope { reference = id } else { reference = selectedClipID }
+        let time = clipPlacements.first(where: { $0.clip.id == reference })?.timelineStart ?? currentTime
+        mutateProject(rebuildComposition: true) { $0.clips = joined }
+        selectedClipID = EditTimelineEngine.locate(timelineTime: time, in: joined)?.placement.clip.id
+        focusedTrack = .mainVideo
+        selectedOverlayID = nil
+        selectedAudioTrackID = nil
+        statusMessage = "컷 \(count)곳을 다시 붙였습니다. ⌘Z로 되돌릴 수 있습니다."
+    }
+
     func splitAtPlayhead() {
         let result = EditTimelineEngine.splitClip(in: project, at: currentTime)
         guard let rightID = result.rightClipID else {
@@ -3069,9 +3087,19 @@ final class VideoEditorModel {
             guard let self, self.isUsingMPVEngine, !self.activeMPVTransitioningClip else { return }
             let placements = self.clipPlacements
             guard placements.indices.contains(self.activeMPVClipIndex) else { return }
-            let placement = placements[self.activeMPVClipIndex]
-
-            if playing && sourceTime >= placement.clip.sourceEnd - 0.04 {
+            var placement = placements[self.activeMPVClipIndex]
+            // 같은 파일에서 연속된 컷은 디코더를 되감지 않고 재생 좌표만 넘깁니다.
+            while playing, sourceTime >= placement.clip.sourceEnd - 0.04,
+                  self.activeMPVClipIndex + 1 < placements.count {
+                let next = placements[self.activeMPVClipIndex + 1]
+                guard EditTimelineEngine.isContinuous(placement.clip, next.clip) else { break }
+                if sourceTime < placement.clip.sourceEnd { break }
+                self.activeMPVClipIndex += 1
+                placement = next
+            }
+            let continuousNext = self.activeMPVClipIndex + 1 < placements.count &&
+                EditTimelineEngine.isContinuous(placement.clip, placements[self.activeMPVClipIndex + 1].clip)
+            if playing && !continuousNext && sourceTime >= placement.clip.sourceEnd - 0.04 {
                 if self.activeMPVClipIndex + 1 < placements.count {
                     self.activeMPVTransitioningClip = true
                     let nextPlacement = placements[self.activeMPVClipIndex + 1]

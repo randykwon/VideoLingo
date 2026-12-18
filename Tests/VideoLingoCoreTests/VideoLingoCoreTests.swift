@@ -4385,3 +4385,45 @@ private func storySourceProject() -> VideoEditProject {
     clips[1].detachedAudioID = UUID()
     #expect(clips[1].monitorGain(at: 0.4) == 0)
 }
+
+@Test func automaticRejoinPreservesManualCutAndOriginalSettings() throws {
+    var source = VideoClipSegment(sourcePath: "/join.mov", sourceDuration: 30, sourceStart: 2, sourceEnd: 26,
+                                  playbackRate: 1.5, volume: 0.8, fadeInDuration: 0.2, fadeOutDuration: 0.4)
+    source.punchInScale = 1.12
+    source.fadeOutFloor = 0.3
+    source.detachedAudioID = UUID()
+    let original = VideoEditProject(clips: [source])
+    let manual = EditTimelineEngine.splitClip(in: original, at: 8).project
+    let cuts = [14.0, 1.234, 1.234, 6.75, 8.0].map {
+        AutoDetectedSceneCut(sourcePath: source.sourcePath, sourceTime: 2 + $0 * 1.5, timelineTime: $0)
+    }
+    let split = SceneCutDetectionEngine.applyCuts(cuts, to: manual, autoTransition: .crossDissolve)
+    #expect(split.splitCount == 3)
+    let saved = try JSONDecoder().decode(VideoEditProject.self, from: JSONEncoder().encode(split.project))
+    #expect(abs(saved.totalDuration - original.totalDuration) < 0.000001)
+    for (a,b) in zip(saved.clips, saved.clips.dropFirst()) { #expect(a.sourceEnd == b.sourceStart) }
+    let joined = EditTimelineEngine.joining(saved.clips, scope: .automatic)
+    #expect(joined == manual.clips)
+    #expect(EditTimelineEngine.joining(joined, scope: .continuous) == original.clips)
+    #expect(EditTimelineEngine.joining(saved.clips, scope: .before(saved.clips[1].id)).count == 4)
+}
+
+@Test func rejoinProtectsEditedBoundariesAndRendersContinuousCuts() {
+    let source = VideoClipSegment(sourcePath: "/join.mov", sourceDuration: 10)
+    let raw = VideoEditProject(clips: [source])
+    let split = SceneCutDetectionEngine.applyCuts([.init(sourcePath: source.sourcePath, sourceTime: 4, timelineTime: 4)], to: raw).project
+    #expect(EditTimelineEngine.joining(split.clips, scope: .continuous) == raw.clips)
+    for edit in 0..<6 {
+        var clips = split.clips
+        switch edit {
+        case 0: clips[1].sourceStart += 0.01
+        case 1: clips[1].playbackRate = 2
+        case 2: clips[1].isMuted = true
+        case 3: clips[1].transitionIn = .init(type: .wipeLeft)
+        case 4: clips[0].fadeOutDuration = 0.2
+        default: clips[1].sourcePath = "/other.mov"
+        }
+        #expect(EditTimelineEngine.joining(clips, scope: .automatic) == clips)
+        #expect(EditTimelineEngine.joining(clips, scope: .continuous) == clips)
+    }
+}

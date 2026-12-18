@@ -150,7 +150,8 @@ enum VideoEditCompositionBuilder {
     }
 
     static func build(project: VideoEditProject, useProxies: Bool = false) async throws -> BuiltComposition {
-        let clips = project.clips
+        // 단순 분할은 한 번에 읽어 경계마다 디코딩·오디오 패딩을 반복하지 않습니다.
+        let clips = EditTimelineEngine.joining(project.clips, scope: .continuous)
         let proxyMap: [String: String] = (useProxies && project.useProxiesForPreview)
             ? Dictionary(
                 project.mediaBin.compactMap { asset in
@@ -924,6 +925,8 @@ actor VideoEditExporter {
         onProgress: @escaping @Sendable (Double, String) -> Void
     ) async throws -> URL {
         isCancelled = false
+        var project = project
+        project.clips = EditTimelineEngine.joining(project.clips, scope: .continuous)
         let options = project.exportOptions
         lastBroadcastOutput = nil
 
