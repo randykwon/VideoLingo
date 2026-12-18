@@ -50,6 +50,39 @@ public struct ExternalLLMClient: Sendable {
     /// 시스템 지시와 사용자 프롬프트를 보내고 응답 본문만 돌려줍니다.
     /// 일시적 네트워크 오류나 429/5xx 응답은 지수 백오프로 재시도하며, 작업 취소는 즉시 전파합니다.
     public func complete(instructions: String, prompt: String, maximumTokens: Int) async throws -> String {
+        let messages: [[String: Any]] = [
+            ["role": "system", "content": instructions],
+            ["role": "user", "content": prompt]
+        ]
+        return try await sendChatRequest(messages: messages, maximumTokens: maximumTokens)
+    }
+
+    /// 오픈웨이트 VLM(Qwen3-VL · Qwen2.5-VL · InternVL · Gemma3 등 OpenAI 호환 멀티모달 서버)에
+    /// 텍스트 프롬프트와 JPEG 이미지 목록을 함께 전송해 응답 본문을 반환합니다.
+    public func completeWithImages(
+        instructions: String,
+        prompt: String,
+        jpegImages: [Data],
+        maximumTokens: Int = 1200
+    ) async throws -> String {
+        var userContent: [[String: Any]] = [
+            ["type": "text", "text": prompt]
+        ]
+        for jpeg in jpegImages where !jpeg.isEmpty {
+            let b64 = jpeg.base64EncodedString()
+            userContent.append([
+                "type": "image_url",
+                "image_url": ["url": "data:image/jpeg;base64,\(b64)"]
+            ])
+        }
+        let messages: [[String: Any]] = [
+            ["role": "system", "content": instructions],
+            ["role": "user", "content": userContent]
+        ]
+        return try await sendChatRequest(messages: messages, maximumTokens: maximumTokens)
+    }
+
+    private func sendChatRequest(messages: [[String: Any]], maximumTokens: Int) async throws -> String {
         var request = URLRequest(url: configuration.endpoint)
         request.httpMethod = "POST"
         request.timeoutInterval = timeout
@@ -65,10 +98,7 @@ public struct ExternalLLMClient: Sendable {
             "temperature": 0,
             "stream": false,
             "max_tokens": tokenBudget,
-            "messages": [
-                ["role": "system", "content": instructions],
-                ["role": "user", "content": prompt]
-            ]
+            "messages": messages
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
