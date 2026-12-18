@@ -501,6 +501,77 @@ extension VideoEditorModel {
         }
     }
 
+    /// 매번 새로운 컨셉·출연진·전환 조합으로 랜덤 AI 스토리를 생성합니다.
+    /// 편집용 LLM이 연결되어 있으면 AI가 기승전결을 편성하고, 미연결 시에도 랜덤 로컬 스토리보드를 즉시 제공합니다.
+    func generateRandomAIStory(appModel: AppModel) {
+        guard !recognizedPeople.isEmpty else {
+            personStoryError = "먼저 인물 스캔을 실행해 주세요."
+            return
+        }
+
+        let recipe = PersonStoryEngine.pickRandomStoryRecipe(
+            from: recognizedPeople,
+            excludingConceptID: lastRandomStoryConceptID
+        )
+        lastRandomStoryConceptID = recipe.concept.id
+        selectedPersonIDs = recipe.selectedPersonIDs
+        personStoryTemplate = .aiNarrative
+        personStoryTargetDuration = recipe.targetDuration
+        personStoryTransition = recipe.transition
+        personStoryPrompt = recipe.prompt
+
+        let randomFallback = PersonStoryEngine.buildRandomLocalStoryDraft(
+            recipe: recipe,
+            people: recognizedPeople
+        )
+
+        personStoryTask?.cancel()
+        isGeneratingPersonStory = true
+        personStoryError = nil
+
+        let peopleSnapshot = recognizedPeople
+        let preference = aiEditPreference
+
+        personStoryTask = Task { [weak self] in
+            do {
+                let llm = try await AIEditPlannerService.resolveLLM(preference: preference, appModel: appModel)
+                let prompt = PersonStoryEngine.buildAIStoryPrompt(
+                    people: peopleSnapshot,
+                    selectedPersonIDs: recipe.selectedPersonIDs,
+                    userInstruction: "[\(recipe.concept.title)] \(recipe.prompt) 매번 참신한 순서와 제목으로 구성해줘.",
+                    targetDuration: recipe.targetDuration
+                )
+                let client = ExternalLLMClient(configuration: llm.configuration, timeout: 120, maxAttempts: 2)
+                let raw = try await client.complete(
+                    instructions: "당신은 창의적인 영상 스토리 편집자입니다. 반드시 요청된 JSON 객체만 반환하세요.",
+                    prompt: prompt,
+                    maximumTokens: 1600
+                )
+                guard let self else { return }
+                var parsed = PersonStoryEngine.parseAIStoryResponse(
+                    raw,
+                    people: peopleSnapshot,
+                    selectedPersonIDs: recipe.selectedPersonIDs,
+                    fallbackDraft: randomFallback
+                )
+                if !parsed.title.hasPrefix("🎲") {
+                    parsed.title = "🎲 \(parsed.title)"
+                }
+                self.personStoryDraft = parsed
+                self.isGeneratingPersonStory = false
+                self.personScanStatus = "랜덤 AI 스토리 생성 완료: \(recipe.concept.title)"
+            } catch is CancellationError {
+                guard let self else { return }
+                self.isGeneratingPersonStory = false
+            } catch {
+                guard let self else { return }
+                self.personStoryDraft = randomFallback
+                self.isGeneratingPersonStory = false
+                self.personScanStatus = "랜덤 스토리 생성 완료: \(recipe.concept.title) (로컬 자동 편성)"
+            }
+        }
+    }
+
     // MARK: - 스토리보드 세부 편집 & 타임라인 적용
 
     func addAppearanceToPersonStory(person: RecognizedPerson, segment: PersonAppearanceSegment) {

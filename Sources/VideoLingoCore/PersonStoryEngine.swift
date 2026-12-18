@@ -1703,6 +1703,239 @@ public enum PersonStoryEngine {
         return PersonStoryDraft(title: title, template: template, summary: summary, beats: beats)
     }
 
+    // MARK: - 랜덤 AI 스토리 컨셉 & 레시피 생성기
+
+    public struct RandomStoryConcept: Sendable, Equatable, Identifiable {
+        public let id: String
+        public let title: String
+        public let prompt: String
+        public let recommendedDuration: TimeInterval
+        public let transition: VideoTransitionType
+        public let prefersDialogue: Bool
+        public let prefersHookOpener: Bool
+
+        public init(
+            id: String,
+            title: String,
+            prompt: String,
+            recommendedDuration: TimeInterval,
+            transition: VideoTransitionType,
+            prefersDialogue: Bool,
+            prefersHookOpener: Bool
+        ) {
+            self.id = id
+            self.title = title
+            self.prompt = prompt
+            self.recommendedDuration = recommendedDuration
+            self.transition = transition
+            self.prefersDialogue = prefersDialogue
+            self.prefersHookOpener = prefersHookOpener
+        }
+    }
+
+    public struct RandomStoryRecipe: Sendable, Equatable {
+        public let concept: RandomStoryConcept
+        public let selectedPersonIDs: Set<UUID>
+        public let targetDuration: TimeInterval
+        public let transition: VideoTransitionType
+        public let prompt: String
+    }
+
+    public static let randomStoryConcepts: [RandomStoryConcept] = [
+        RandomStoryConcept(
+            id: "trailer",
+            title: "영화 예고편 컷",
+            prompt: "영화 예고편처럼 가장 강렬한 표정이나 대사를 오프닝 훅으로 배치하고, 점점 긴장감이 고조되는 리듬으로 편집해줘.",
+            recommendedDuration: 35,
+            transition: .fadeToBlack,
+            prefersDialogue: false,
+            prefersHookOpener: true
+        ),
+        RandomStoryConcept(
+            id: "vlog",
+            title: "감성 브이로그",
+            prompt: "따뜻하고 자연스러운 브이로그처럼 인물들의 매력적인 순간을 부드러운 디졸브로 이어줘.",
+            recommendedDuration: 60,
+            transition: .crossDissolve,
+            prefersDialogue: false,
+            prefersHookOpener: false
+        ),
+        RandomStoryConcept(
+            id: "variety",
+            title: "예능 하이라이트",
+            prompt: "빠른 템포의 예능 하이라이트처럼 리액션과 핵심 대사 위주로 경쾌하고 지루하지 않게 구성해줘.",
+            recommendedDuration: 45,
+            transition: .slideLeft,
+            prefersDialogue: true,
+            prefersHookOpener: true
+        ),
+        RandomStoryConcept(
+            id: "tikitaka",
+            title: "티키타카 대화극",
+            prompt: "등장인물들의 대사가 주거니 받거니 이어지는 티키타카 리듬으로 번갈아 교차 편집해줘.",
+            recommendedDuration: 55,
+            transition: .none,
+            prefersDialogue: true,
+            prefersHookOpener: false
+        ),
+        RandomStoryConcept(
+            id: "shorts",
+            title: "30초 숏폼 임팩트",
+            prompt: "첫 3초 안에 시선을 사로잡는 장면을 앞에 두고 30초 내로 임팩트 있게 끝나는 숏폼 스토리를 만들어줘.",
+            recommendedDuration: 30,
+            transition: .zoomIn,
+            prefersDialogue: false,
+            prefersHookOpener: true
+        ),
+        RandomStoryConcept(
+            id: "documentary",
+            title: "인물 미니 다큐",
+            prompt: "선택된 주인공의 서사를 차분하게 따라가는 미니 다큐멘터리 기승전결로 구성해줘.",
+            recommendedDuration: 70,
+            transition: .crossDissolve,
+            prefersDialogue: false,
+            prefersHookOpener: false
+        ),
+        RandomStoryConcept(
+            id: "twist",
+            title: "반전 스토리 컷",
+            prompt: "초반에는 잔잔하게 시작하다가 후반에 분위기가 전환되는 기승전결 반전 스토리로 엮어줘.",
+            recommendedDuration: 50,
+            transition: .fadeToBlack,
+            prefersDialogue: false,
+            prefersHookOpener: false
+        ),
+        RandomStoryConcept(
+            id: "montage",
+            title: "감각적 몽타주",
+            prompt: "인물들의 다양한 순간을 리드미컬하게 이어 붙이는 뮤직비디오풍 감각적 몽타주로 만들어줘.",
+            recommendedDuration: 40,
+            transition: .crossDissolve,
+            prefersDialogue: false,
+            prefersHookOpener: true
+        )
+    ]
+
+    /// 인식된 인물 목록에서 매번 새로운 컨셉·출연진 조합의 랜덤 AI 스토리 레시피를 뽑습니다.
+    public static func pickRandomStoryRecipe(
+        from people: [RecognizedPerson],
+        excludingConceptID: String? = nil
+    ) -> RandomStoryRecipe {
+        let pool = randomStoryConcepts.filter {
+            $0.id != excludingConceptID && (!($0.prefersDialogue) || people.count >= 2)
+        }
+        let concept = (pool.isEmpty ? randomStoryConcepts : pool).randomElement() ?? randomStoryConcepts[0]
+
+        let selectedIDs: Set<UUID>
+        if people.count <= 1 {
+            selectedIDs = Set(people.map(\.id))
+        } else if concept.prefersDialogue {
+            let pickCount = min(people.count, Int.random(in: 2...min(3, people.count)))
+            selectedIDs = Set(people.shuffled().prefix(pickCount).map(\.id))
+        } else {
+            let pickCount = min(people.count, Int.random(in: 1...min(3, people.count)))
+            selectedIDs = Set(people.shuffled().prefix(pickCount).map(\.id))
+        }
+
+        return RandomStoryRecipe(
+            concept: concept,
+            selectedPersonIDs: selectedIDs,
+            targetDuration: concept.recommendedDuration,
+            transition: concept.transition,
+            prompt: concept.prompt
+        )
+    }
+
+    /// LLM 미연결 시에도 매번 다른 순서·훅·전환으로 신선한 랜덤 스토리보드를 생성합니다.
+    public static func buildRandomLocalStoryDraft(
+        recipe: RandomStoryRecipe,
+        people: [RecognizedPerson]
+    ) -> PersonStoryDraft {
+        let active = people.filter { recipe.selectedPersonIDs.isEmpty || recipe.selectedPersonIDs.contains($0.id) }
+        guard !active.isEmpty else {
+            return PersonStoryDraft(title: recipe.concept.title, template: .aiNarrative, summary: "선택된 인물이 없습니다.", beats: [])
+        }
+
+        var pool: [(person: RecognizedPerson, segment: PersonAppearanceSegment)] = []
+        for p in active {
+            for seg in p.appearances {
+                pool.append((p, seg))
+            }
+        }
+        guard !pool.isEmpty else {
+            return PersonStoryDraft(title: recipe.concept.title, template: .aiNarrative, summary: "출연 구간이 없습니다.", beats: [])
+        }
+
+        pool.shuffle()
+        var chosen: [(person: RecognizedPerson, segment: PersonAppearanceSegment)] = []
+        var accumulated: TimeInterval = 0
+        let budget = max(15, recipe.targetDuration)
+
+        // 훅 오프너 선호 컨셉이면 가장 선명/대사 있는 장면을 맨 앞에 배치
+        if recipe.concept.prefersHookOpener,
+           let hookIdx = pool.indices.max(by: {
+               let sA = pool[$0].segment.peakQuality + (pool[$0].segment.transcriptSnippet.isEmpty ? 0 : 0.4)
+               let sB = pool[$1].segment.peakQuality + (pool[$1].segment.transcriptSnippet.isEmpty ? 0 : 0.4)
+               return sA < sB
+           }) {
+            let hook = pool.remove(at: hookIdx)
+            chosen.append(hook)
+            accumulated += hook.segment.duration
+        }
+
+        for item in pool {
+            let overlaps = chosen.contains { existing in
+                existing.segment.sourcePath == item.segment.sourcePath &&
+                existing.segment.endTime > item.segment.startTime + 0.15 &&
+                existing.segment.startTime < item.segment.endTime - 0.15
+            }
+            if overlaps { continue }
+            if !chosen.isEmpty && accumulated + item.segment.duration > budget * 1.15 { continue }
+            chosen.append(item)
+            accumulated += item.segment.duration
+            if accumulated >= budget { break }
+        }
+
+        if recipe.concept.prefersDialogue && chosen.count >= 3 {
+            // 가능한 한 같은 인물이 연속되지 않도록 재배치
+            var reordered: [(person: RecognizedPerson, segment: PersonAppearanceSegment)] = [chosen.removeFirst()]
+            while !chosen.isEmpty {
+                let lastID = reordered.last?.person.id
+                if let diffIdx = chosen.firstIndex(where: { $0.person.id != lastID }) {
+                    reordered.append(chosen.remove(at: diffIdx))
+                } else {
+                    reordered.append(chosen.removeFirst())
+                }
+            }
+            chosen = reordered
+        }
+
+        let beats: [PersonStoryBeat] = chosen.enumerated().map { idx, item in
+            let tag = idx == 0 && recipe.concept.prefersHookOpener ? "훅 오프닝" : "장면 \(idx + 1)"
+            return PersonStoryBeat(
+                personID: item.person.id,
+                personName: item.person.name,
+                colorHex: item.person.colorHex,
+                sourcePath: item.segment.sourcePath,
+                sourceDuration: item.segment.sourceDuration,
+                startTime: item.segment.startTime,
+                endTime: item.segment.endTime,
+                title: "\(tag) · \(item.person.name)",
+                note: item.segment.transcriptSnippet.isEmpty ? recipe.concept.title : item.segment.transcriptSnippet,
+                transition: idx == 0 ? .none : recipe.transition,
+                faceFocusX: item.segment.averageFaceFocusX
+            )
+        }
+
+        let total = beats.reduce(0) { $0 + $1.duration }
+        return PersonStoryDraft(
+            title: "🎲 \(recipe.concept.title)",
+            template: .aiNarrative,
+            summary: "\(beats.count)개 장면 · 약 \(Int(total.rounded()))초 (\(recipe.concept.title))",
+            beats: beats
+        )
+    }
+
     // MARK: - LLM 기반 인물 스토리 편성 프롬프트 & 파서
 
     public struct IndexedAppearance: Sendable {

@@ -621,27 +621,39 @@ struct PersonStorySidebarView: View {
                 }
             }
 
-            Button {
-                editor.generatePersonStory(appModel: model)
-            } label: {
-                if editor.isGeneratingPersonStory {
-                    HStack(spacing: 6) {
-                        ProgressView().controlSize(.mini)
-                        Text("AI 스토리 구성 중…")
+            HStack(spacing: 6) {
+                Button {
+                    editor.generatePersonStory(appModel: model)
+                } label: {
+                    if editor.isGeneratingPersonStory {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.mini)
+                            Text("AI 스토리 구성 중…")
+                        }
+                        .frame(maxWidth: .infinity)
+                    } else {
+                        Label(
+                            editor.personStoryTemplate == .aiNarrative ? "AI 스토리 생성" : "스토리보드 만들기",
+                            systemImage: editor.personStoryTemplate.symbol
+                        )
+                        .frame(maxWidth: .infinity)
                     }
-                    .frame(maxWidth: .infinity)
-                } else {
-                    Label(
-                        editor.personStoryTemplate == .aiNarrative ? "AI 스토리 생성" : "스토리보드 만들기",
-                        systemImage: editor.personStoryTemplate.symbol
-                    )
-                    .frame(maxWidth: .infinity)
                 }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(editor.isGeneratingPersonStory || editor.selectedPersonIDs.isEmpty)
+                .help(editor.selectedPersonIDs.isEmpty ? "스토리에 포함할 인물을 1명 이상 선택하세요." : "선택한 인물들의 출연 구간으로 스토리보드를 생성합니다.")
+
+                Button {
+                    editor.generateRandomAIStory(appModel: model)
+                } label: {
+                    Label("랜덤 AI", systemImage: "dice")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(editor.isGeneratingPersonStory || editor.recognizedPeople.isEmpty)
+                .help("예고편·브이로그·예능·티키타카·숏폼 등 컨셉과 인물 조합을 매번 랜덤으로 뽑아 AI 스토리를 자동 생성합니다.")
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .disabled(editor.isGeneratingPersonStory || editor.selectedPersonIDs.isEmpty)
-            .help(editor.selectedPersonIDs.isEmpty ? "스토리에 포함할 인물을 1명 이상 선택하세요." : "선택한 인물들의 출연 구간으로 스토리보드를 생성합니다.")
         }
     }
 

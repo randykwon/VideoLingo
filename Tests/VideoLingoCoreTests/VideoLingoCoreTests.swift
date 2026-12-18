@@ -2828,3 +2828,32 @@ import Testing
     )
     #expect(people.count == 2)
 }
+
+@Test func randomAIStoryRecipeAndDraftGenerationWorkCorrectly() {
+    let src = "/clip.mp4"
+    let p1 = RecognizedPerson(
+        name: "인물 1",
+        colorHex: "#3B82F6",
+        appearances: [
+            PersonAppearanceSegment(sourcePath: src, sourceDuration: 90, startTime: 0, endTime: 10, peakQuality: 0.9, transcriptSnippet: "시작 대사"),
+            PersonAppearanceSegment(sourcePath: src, sourceDuration: 90, startTime: 30, endTime: 42, peakQuality: 0.85, transcriptSnippet: "핵심 대사")
+        ]
+    )
+    let p2 = RecognizedPerson(
+        name: "인물 2",
+        colorHex: "#EC4899",
+        appearances: [
+            PersonAppearanceSegment(sourcePath: src, sourceDuration: 90, startTime: 15, endTime: 25, peakQuality: 0.88, transcriptSnippet: "리액션")
+        ]
+    )
+
+    let recipe1 = PersonStoryEngine.pickRandomStoryRecipe(from: [p1, p2], excludingConceptID: nil)
+    let recipe2 = PersonStoryEngine.pickRandomStoryRecipe(from: [p1, p2], excludingConceptID: recipe1.concept.id)
+    #expect(recipe1.concept.id != recipe2.concept.id)
+    #expect(!recipe1.selectedPersonIDs.isEmpty)
+
+    let draft = PersonStoryEngine.buildRandomLocalStoryDraft(recipe: recipe1, people: [p1, p2])
+    #expect(draft.template == .aiNarrative)
+    #expect(!draft.beats.isEmpty)
+    #expect(draft.beats[0].transition == .none)
+}

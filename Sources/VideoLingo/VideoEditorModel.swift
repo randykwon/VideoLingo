@@ -144,6 +144,7 @@ final class VideoEditorModel {
     var personStoryError: String?
     @ObservationIgnored var lastFaceSamples: [FaceSample] = []
     @ObservationIgnored var lastVoiceSamples: [VoiceSample] = []
+    @ObservationIgnored var lastRandomStoryConceptID: String?
     @ObservationIgnored var personScanTask: Task<Void, Never>?
     @ObservationIgnored var personStoryTask: Task<Void, Never>?
 
