@@ -93,6 +93,15 @@ struct PersonStorySidebarView: View {
                 .disabled(editor.isScanningPeople || editor.project.clips.isEmpty)
                 .help(editor.project.clips.isEmpty ? "먼저 타임라인에 영상을 불러오세요." : "선택한 인식 방식(\(editor.personRecognitionMode.title))으로 영상 속 인물을 자동 분류합니다.")
 
+                Button {
+                    PersonCaptureSettingsFloatingPanelController.shared.toggle(editor: editor)
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("민감도 · 캡쳐 앞뒤 여유 · 최소 캡쳐 길이 플로팅 창 열기/닫기")
+
                 if editor.isScanningPeople {
                     Button("취소", role: .cancel) {
                         editor.cancelPersonScan()
@@ -203,66 +212,30 @@ struct PersonStorySidebarView: View {
                 personRow(person)
             }
 
-            if !editor.lastFaceSamples.isEmpty || !editor.lastVoiceSamples.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Text(editor.personRecognitionMode == .voice ? "목소리 구분 민감도" : "인물 구분 민감도")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Text(String(format: "%.2f", editor.faceClusterSensitivity))
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                    Slider(value: $editor.faceClusterSensitivity, in: 0.12...0.45, step: 0.02) { editing in
-                        if !editing {
-                            editor.reclusterDetectedFaces()
-                        }
-                    }
-                    .controlSize(.mini)
-                    Text("값이 작을수록 엄격하게 분리, 클수록 유사 얼굴을 같은 인물로 묶습니다.")
+            Button {
+                PersonCaptureSettingsFloatingPanelController.shared.toggle(editor: editor)
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "slider.horizontal.3")
                         .font(.caption2)
-                        .foregroundStyle(.tertiary)
-
-                    HStack {
-                        Text("캡쳐 앞뒤 여유")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Text(String(format: "±%.1f초", editor.faceCapturePadSeconds))
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.top, 4)
-                    Slider(value: $editor.faceCapturePadSeconds, in: 0.0...5.0, step: 0.2) { editing in
-                        if !editing {
-                            editor.reclusterDetectedFaces()
-                        }
-                    }
-                    .controlSize(.mini)
-
-                    HStack {
-                        Text("최소 캡쳐 길이")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Text(String(format: "%.1f초", editor.faceCaptureMinDuration))
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.top, 2)
-                    Slider(value: $editor.faceCaptureMinDuration, in: 0.5...10.0, step: 0.5) { editing in
-                        if !editing {
-                            editor.reclusterDetectedFaces()
-                        }
-                    }
-                    .controlSize(.mini)
-                    Text("얼굴이 잡힌 순간 앞뒤 여유와 최소 클립 길이를 재스캔 없이 즉시 조절합니다.")
+                    Text(String(
+                        format: "민감도 %.2f · 앞뒤 ±%.1f초 · 최소 %.1f초",
+                        editor.faceClusterSensitivity,
+                        editor.faceCapturePadSeconds,
+                        editor.faceCaptureMinDuration
+                    ))
+                    .font(.caption2.monospacedDigit())
+                    Spacer()
+                    Image(systemName: "arrow.up.right.square")
                         .font(.caption2)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                 }
-                .padding(.top, 4)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             }
+            .buttonStyle(.plain)
+            .help("클릭하여 민감도·캡쳐 앞뒤 여유·최소 캡쳐 길이를 조절하는 플로팅 창을 엽니다.")
         }
     }
 
@@ -1036,5 +1009,159 @@ struct PersonRelationshipSheetView: View {
             }
         }
         .padding(12)
+    }
+}
+
+// MARK: - 인물 민감도 · 캡쳐 앞뒤 여유 · 최소 캡쳐 길이 플로팅 패널
+
+@MainActor
+final class PersonCaptureSettingsFloatingPanelController {
+    static let shared = PersonCaptureSettingsFloatingPanelController()
+    private var panel: NSPanel?
+
+    private init() {}
+
+    func toggle(editor: VideoEditorModel) {
+        if let existing = panel, existing.isVisible {
+            existing.orderOut(nil)
+            return
+        }
+        show(editor: editor)
+    }
+
+    func show(editor: VideoEditorModel) {
+        let contentView = PersonCaptureSettingsFloatingView(editor: editor) { [weak self] in
+            self?.panel?.orderOut(nil)
+        }
+        if let existing = panel {
+            existing.contentView = NSHostingView(rootView: contentView)
+            existing.orderFront(nil)
+            return
+        }
+
+        let hosting = NSHostingView(rootView: contentView)
+        let newPanel = NSPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 270),
+            styleMask: [.titled, .closable, .utilityWindow, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        newPanel.title = "인물 캡쳐 · 민감도 설정"
+        newPanel.level = .floating
+        newPanel.isFloatingPanel = true
+        newPanel.hidesOnDeactivate = false
+        newPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        newPanel.isMovableByWindowBackground = true
+        newPanel.contentView = hosting
+        newPanel.center()
+        newPanel.orderFront(nil)
+        self.panel = newPanel
+    }
+}
+
+private struct PersonCaptureSettingsFloatingView: View {
+    @Bindable var editor: VideoEditorModel
+    let onClose: () -> Void
+
+    private var hasCachedSamples: Bool {
+        !editor.lastFaceSamples.isEmpty || !editor.lastVoiceSamples.isEmpty
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Label("인물 구분 · 캡쳐 조절", systemImage: "slider.horizontal.3")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Text(editor.recognizedPeople.isEmpty ? "대기 중" : "\(editor.recognizedPeople.count)명 구분됨")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text(editor.personRecognitionMode == .voice ? "목소리 구분 민감도" : "얼굴 구분 민감도")
+                        .font(.caption.weight(.medium))
+                    Spacer()
+                    Text(String(format: "%.2f", editor.faceClusterSensitivity))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                Slider(value: $editor.faceClusterSensitivity, in: 0.12...0.45, step: 0.02) { editing in
+                    if !editing && hasCachedSamples {
+                        editor.reclusterDetectedFaces()
+                    }
+                }
+                .controlSize(.small)
+                Text("작을수록 엄격하게 분리 · 클수록 유사 인물을 하나로 묶음")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("캡쳐 앞뒤 여유")
+                        .font(.caption.weight(.medium))
+                    Spacer()
+                    Text(String(format: "±%.1f초", editor.faceCapturePadSeconds))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                Slider(value: $editor.faceCapturePadSeconds, in: 0.0...5.0, step: 0.2) { editing in
+                    if !editing && hasCachedSamples {
+                        editor.reclusterDetectedFaces()
+                    }
+                }
+                .controlSize(.small)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("최소 캡쳐 길이")
+                        .font(.caption.weight(.medium))
+                    Spacer()
+                    Text(String(format: "%.1f초", editor.faceCaptureMinDuration))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                Slider(value: $editor.faceCaptureMinDuration, in: 0.5...10.0, step: 0.5) { editing in
+                    if !editing && hasCachedSamples {
+                        editor.reclusterDetectedFaces()
+                    }
+                }
+                .controlSize(.small)
+            }
+
+            Divider()
+
+            HStack(spacing: 8) {
+                Button("기본값") {
+                    editor.faceClusterSensitivity = 0.24
+                    editor.faceCapturePadSeconds = 0.4
+                    editor.faceCaptureMinDuration = 0.8
+                    if hasCachedSamples {
+                        editor.reclusterDetectedFaces()
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Spacer()
+
+                if hasCachedSamples {
+                    Button("지금 재분류") {
+                        editor.reclusterDetectedFaces()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+
+                Button("닫기", action: onClose)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+        }
+        .padding(16)
+        .frame(width: 320)
     }
 }
