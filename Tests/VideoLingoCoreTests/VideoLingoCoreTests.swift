@@ -4037,3 +4037,152 @@ private func finishingProject() -> VideoEditProject {
     }
     }
 }
+
+// MARK: - 영상 색인 · 단계별 AI 편집 · 스키마 강제
+
+private func storySourceProject() -> VideoEditProject {
+    // 원본 60초 하나를 통째로 올린 타임라인. 0~12초 A가 말함, 12~25초 B, 25~50초 말 없음, 50~58초 A.
+    let clip = VideoClipSegment(sourcePath: "/m/talk.mp4", sourceDuration: 60, sourceStart: 0, sourceEnd: 60)
+    let cues = [
+        EditableSubtitleCue(startTime: 1, endTime: 5, text: "오늘은 인공지능 편집을 이야기합니다", speaker: "A"),
+        EditableSubtitleCue(startTime: 5.2, endTime: 11, text: "현장에서 직접 써 본 결과를 말씀드릴게요", speaker: "A"),
+        EditableSubtitleCue(startTime: 12, endTime: 18, text: "저는 처음엔 반신반의했습니다", speaker: "B"),
+        EditableSubtitleCue(startTime: 18.3, endTime: 24.5, text: "그런데 결과물이 꽤 놀라웠어요", speaker: "B"),
+        EditableSubtitleCue(startTime: 50, endTime: 57.5, text: "결국 중요한 건 사람의 판단입니다", speaker: "A"),
+    ]
+    return VideoEditProject(clips: [clip], subtitleTracks: [EditableSubtitleTrack(cues: cues)])
+}
+
+@Test func footageIndexerSplitsBySpeakerAndCoversSource() {
+    let project = storySourceProject()
+    let cues = FootageIndexer.sourceCues(for: project)["/m/talk.mp4"] ?? []
+    #expect(cues.count == 5)
+    let cards = FootageIndexer.cards(sourcePath: "/m/talk.mp4", duration: 60, cues: cues, firstID: 1)
+    // 빈틈 없이 원본 전체를 덮고, 번호가 1부터 이어집니다.
+    #expect(cards.first?.start == 0 && abs((cards.last?.end ?? 0) - 60) < 1e-6)
+    for (a, b) in zip(cards, cards.dropFirst()) { #expect(abs(a.end - b.start) < 1e-6) }
+    #expect(cards.map(\.id) == Array(1...cards.count))
+    // A와 B의 대사가 다른 카드에 들어가고, 말 없는 25~50초는 20초 이하로 잘립니다.
+    let a = cards.first { $0.transcript.contains("현장에서") }
+    let b = cards.first { $0.transcript.contains("반신반의") }
+    #expect(a?.speaker == "A" && b?.speaker == "B" && a?.id != b?.id)
+    #expect(b?.transcript.contains("놀라웠어요") == true)
+    #expect(cards.allSatisfy { $0.duration <= 20 + 1e-6 && $0.duration >= 1.5 - 1e-6 })
+    #expect(cards.contains { $0.transcript.isEmpty && $0.start >= 24 && $0.end <= 51 })
+    let line = FootageIndexer.line(cards[0])
+    #expect(line.hasPrefix("#1 talk 00:00.0-") && line.contains("화자 A"))
+    #expect(FootageIndexer.chunks(cards, maxChars: 200).count > 1)
+    #expect(FootageIndexer.chunks(cards, maxChars: 200).flatMap { $0 }.map(\.id) == cards.map(\.id))
+}
+
+@Test func footageIndexMapsCuesThroughSpeedAndTimeline() {
+    // 두 클립: 원본 10~20초(2배속), 원본 0~5초. 타임라인 자막을 원본 시각으로 되돌립니다.
+    let a = VideoClipSegment(sourcePath: "/m/x.mp4", sourceDuration: 30, sourceStart: 10, sourceEnd: 20, playbackRate: 2)
+    let b = VideoClipSegment(sourcePath: "/m/x.mp4", sourceDuration: 30, sourceStart: 0, sourceEnd: 5)
+    let track = EditableSubtitleTrack(cues: [EditableSubtitleCue(startTime: 1, endTime: 2, text: "빠른 말"),
+                                             EditableSubtitleCue(startTime: 6, endTime: 7, text: "처음 말")])
+    let project = VideoEditProject(clips: [a, b], subtitleTracks: [track])
+    let cues = FootageIndexer.sourceCues(for: project)["/m/x.mp4"] ?? []
+    #expect(cues.count == 2)
+    #expect(abs(cues[0].start - 1) < 1e-6 && cues[0].text == "처음 말")
+    #expect(abs(cues[1].start - 12) < 1e-6 && abs(cues[1].end - 14) < 1e-6)
+    // 색인 카드를 타임라인 시각으로 되돌립니다(기존 AI 편집 프롬프트용).
+    let index = FootageIndex(cards: [ShotCard(id: 1, sourcePath: "/m/x.mp4", start: 12, end: 16, visual: "공장"),
+                                     ShotCard(id: 2, sourcePath: "/m/x.mp4", start: 0, end: 4)],
+                             visionLabel: "test", sourceDurations: ["/m/x.mp4": 30])
+    #expect(index.covers(project))
+    let mapped = index.timelineCards(for: project)
+    #expect(mapped.count == 2 && abs(mapped[0].start - 1) < 1e-6 && abs(mapped[0].end - 3) < 1e-6)
+    #expect(abs(mapped[1].start - 5) < 1e-6)
+    var withIndex = project
+    withIndex.footageIndex = index
+    let decoded = try? JSONDecoder().decode(VideoEditProject.self, from: JSONEncoder().encode(withIndex))
+    #expect(decoded?.footageIndex == index)
+    let prompt = AIEditPromptBuilder.buildPrompt(project: withIndex, signals: VideoEditSignalProfile(sourcePath: "/m/x.mp4", duration: 30),
+                                                 recipe: nil, userInstruction: "", targetDurationSeconds: nil, styleProfile: nil)
+    #expect(prompt.user.contains("SHOT LOG") && prompt.user.contains("[1.0-3.0] 공장"))
+}
+
+@Test func stagedStoryEditorPicksStructuresPrunesAndAssembles() {
+    var project = storySourceProject()
+    project.overlayClips = [VideoOverlayClip(sourcePath: "/m/b.mp4", sourceDuration: 10, timelineStart: 3)]
+    let cues = FootageIndexer.sourceCues(for: project)["/m/talk.mp4"] ?? []
+    let cards = FootageIndexer.cards(sourcePath: "/m/talk.mp4", duration: 60, cues: cues, firstID: 1)
+    let index = FootageIndex(cards: cards, visionLabel: "Apple Vision", sourceDurations: ["/m/talk.mp4": 60])
+    let aID = cards.first { $0.transcript.contains("현장에서") }!.id
+    let bID = cards.first { $0.transcript.contains("반신반의") }!.id
+    let endID = cards.first { $0.transcript.contains("판단") }!.id
+    let silentID = cards.first { $0.transcript.isEmpty }!.id
+
+    // 1단계 응답: 잘못된 번호와 중복은 버립니다.
+    let picksRaw = """
+    {"picks":[{"shot":\(endID),"score":95,"role":"hook","reason":"결론이 강함"},{"shot":\(aID),"score":80,"role":"key","reason":"주제 소개"},
+    {"shot":\(bID),"score":70,"role":"key","reason":"반전"},{"shot":\(silentID),"score":20,"role":"visual","reason":"빈 화면"},
+    {"shot":999,"score":90,"role":"key","reason":"없음"},{"shot":\(aID),"score":10,"role":"key","reason":"중복"}]}
+    """
+    let picks = StagedStoryEditor.parsePicks(picksRaw, valid: Set(cards.map(\.id)))
+    #expect(picks.map(\.shot) == [endID, aID, bID, silentID])
+    let prompt = StagedStoryEditor.structurePrompt(index: index, picks: picks, brief: "결론 먼저", targetSeconds: 30)
+    #expect(prompt.user.contains("#\(endID) talk") && prompt.user.contains("95 · hook"))
+
+    // 2단계 응답: 결론을 앞에, B는 일부만(원본 18~24.5초), 빈 화면을 본문에.
+    let bCard = index.card(bID)!
+    let structureRaw = """
+    ```json
+    {"summary":"결론부터 보여 주고 경험담으로 뒷받침","sequence":[
+    {"shot":\(endID),"part":"opening","reason":"결론으로 시작"},
+    {"shot":\(aID),"part":"body","reason":"주제"},
+    {"shot":\(bID),"part":"body","keepFrom":18.0,"keepTo":\(bCard.end + 5),"reason":"반전만"},
+    {"shot":\(silentID),"part":"body","reason":"쉼"},
+    {"shot":12345,"part":"body","reason":"없음"}]}
+    ```
+    """
+    let structure = StagedStoryEditor.parseStructure(structureRaw, index: index, allowed: Set(picks.map(\.shot)))
+    #expect(structure.steps.map(\.shot) == [endID, aID, bID, silentID])
+    #expect(structure.steps[2].keepFrom == 18 && structure.steps[2].keepTo == bCard.end)   // 샷 범위 안으로 잘림
+    #expect(structure.summary.hasPrefix("결론부터"))
+
+    // 3단계: 목표 30초 → 점수 낮은 빈 화면(본문)을 뺍니다. 시작은 지킵니다.
+    let pruned = StagedStoryEditor.prune(structure.steps, index: index, picks: picks, targetSeconds: 30)
+    #expect(pruned.dropped == [silentID])
+    #expect(pruned.steps.first?.shot == endID)
+
+    // 조립: 순서대로 원본 구간을 잇고 자막을 새 시각으로 옮깁니다. V2 오버레이는 뺍니다.
+    let result = StagedStoryEditor.assemble(project: project, index: index, steps: pruned.steps, picks: picks,
+                                            summary: structure.summary, dropped: pruned.dropped)
+    let clips = result.project.clips
+    #expect(clips.count == 3)
+    #expect(clips[0].sourceStart == index.card(endID)!.start && clips[2].sourceStart == 18)
+    #expect(result.project.overlayClips.isEmpty && result.removedOverlays == 1)
+    let out = result.project.subtitleTracks[0].cues
+    #expect(out.first?.text == "결국 중요한 건 사람의 판단입니다")
+    #expect(abs((out.first?.startTime ?? -1) - (50 - index.card(endID)!.start)) < 1e-6)
+    #expect(out.contains { $0.text.contains("놀라웠어요") } && !out.contains { $0.text.contains("반신반의") })
+    #expect(out.contains { $0.speaker == "A" })
+    #expect(result.decisions.map(\.part) == ["opening", "body", "body"] && result.decisions[0].score == 95)
+    #expect(abs(result.decisions[2].timelineEnd - result.project.totalDuration) < 1e-6)
+}
+
+@Test func visionAndSchemaParsing() {
+    let raw = """
+    {"shots":[{"n":1,"visual":"공장 생산 라인에서 로봇 팔이 부품을 옮김","shot":"wide","people":0,"quality":"ok","tags":["공장","로봇"]},
+    {"n":2,"visual":"","shot":"close","people":1,"quality":"ok","tags":[]},
+    {"n":3,"visual":"어두운 복도","shot":"weird","people":0,"quality":"foggy","tags":["복도"]}]}
+    """
+    let parsed = FootageIndexer.parseVision(raw, count: 3)
+    #expect(parsed.count == 2 && parsed[1]?.shot == "wide" && parsed[3]?.shot == "" && parsed[3]?.quality == "ok")
+    let prompt = FootageIndexer.visionPrompt(cards: [ShotCard(id: 7, sourcePath: "/m/a.mp4", start: 0, end: 5, transcript: "안녕")])
+    #expect(prompt.user.contains("n=1: 안녕") && prompt.system.contains("Korean"))
+    // 스키마는 모두 올바른 JSON이어야 서버가 받아 줍니다.
+    for schema in [AIEditPlanParser.schema, FootageIndexer.visionSchema, StagedStoryEditor.pickSchema, StagedStoryEditor.structureSchema, BRollPlanner.schema] {
+        let object = try? JSONSerialization.jsonObject(with: Data(schema.schemaJSON.utf8)) as? [String: Any]
+        #expect(object?["type"] as? String == "object", "\(schema.name)")
+    }
+    #expect(ExternalLLMClient.looksLikeSchemaRejection(Data(#"{"error":"Unsupported response_format type"}"#.utf8)))
+    #expect(!ExternalLLMClient.looksLikeSchemaRejection(Data(#"{"error":"model not found"}"#.utf8)))
+    // B-Roll: 비전 설명의 한국어 낱말이 대사와 맞으면 점수가 오릅니다.
+    var asset = MediaBinAsset(sourcePath: "/m/clip007.mp4", role: .bRoll, duration: 10)
+    #expect(BRollPlanner.score(text: "공장에서 로봇이 일합니다", asset: asset) == 0)
+    asset.visualDescription = "공장 생산 라인 · 로봇 팔 · 부품"
+    #expect(BRollPlanner.score(text: "공장에서 로봇이 일합니다", asset: asset) >= 2)
+}
