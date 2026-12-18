@@ -645,6 +645,9 @@ struct VideoEditorWorkspaceView: View {
         } message: {
             Text(editor.errorMessage ?? "")
         }
+        .modifier(EditorKeyboardMonitorModifier(editor: editor) { tab in
+            inspectorTab = tab
+        })
     }
 
     private var editorTopToolbar: some View {
@@ -761,8 +764,22 @@ struct VideoEditorWorkspaceView: View {
                 }
                 .labelStyle(.iconOnly)
                 .keyboardShortcut(.delete, modifiers: .command)
-                .disabled(editor.selectedCueID == nil && (editor.selectedClipID == nil || editor.project.clips.count <= 1))
-                .help("선택한 자막 또는 클립 삭제 (⌘⌫)")
+                .disabled(
+                    editor.selectedCueID == nil &&
+                    editor.selectedOverlayID == nil &&
+                    editor.selectedAudioTrackID == nil &&
+                    (editor.selectedClipID == nil || editor.project.clips.count <= 1)
+                )
+                .help("선택한 자막·오버레이·오디오·클립 삭제 (⌫ / ⌘⌫)")
+
+                Button("단축키 안내", systemImage: "keyboard") {
+                    editor.isShowingEditorShortcutsPopover.toggle()
+                }
+                .labelStyle(.iconOnly)
+                .help("편집 모드 키보드 · 마우스 조작 안내 (?)")
+                .popover(isPresented: $editor.isShowingEditorShortcutsPopover, arrowEdge: .bottom) {
+                    EditorShortcutsCheatSheetView()
+                }
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
@@ -2496,29 +2513,75 @@ private struct EditorTimelineView: View {
                             }
                             .padding(.horizontal, 10)
                             .frame(width: trackHeaderWidth, height: 34, alignment: .leading)
+                            .background(editor.focusedTrack == .videoOverlay(layer.id) ? Color.accentColor.opacity(0.14) : Color.clear)
                             .contentShape(Rectangle())
                             .onTapGesture {
+                                editor.focusedTrack = .videoOverlay(layer.id)
                                 editor.selectedOverlayID = layer.items.first?.id
                                 onSelectClip()
+                            }
+                            .contextMenu {
+                                Button("표시 / 숨김 (V)") { editor.toggleVideoLane(layer) }
+                                Button("V2 트랙에 영상·이미지 추가…") { editor.addOverlayClipWithPanel(lane: layer.id) }
+                                Divider()
+                                Button("트랙 삭제", role: .destructive) { editor.deleteVideoLane(layer.id) }
                             }
                             .help(layer.items.map(\.displayName).joined(separator: "\n"))
                             Divider()
                         }
                         HStack(spacing: 5) {
                             Image(systemName: "film")
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(editor.focusedTrack == .mainVideo ? Color.accentColor : .secondary)
                             Text("V1 · A1")
-                                .font(.caption.weight(.medium))
+                                .font(.caption.weight(editor.focusedTrack == .mainVideo ? .semibold : .medium))
+                            Spacer(minLength: 2)
+                            Button {
+                                editor.toggleAllV1Mute()
+                            } label: {
+                                Image(systemName: editor.isAllV1Muted ? "speaker.slash.fill" : "speaker.wave.2")
+                                    .font(.caption2)
+                                    .foregroundStyle(editor.isAllV1Muted ? Color.orange : Color.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .help(editor.isAllV1Muted ? "V1 원본 오디오 음소거 해제 (M)" : "V1 원본 오디오 전체 음소거 (M)")
                         }
                         .padding(.horizontal, 10)
                         .frame(width: trackHeaderWidth, height: videoLaneHeight, alignment: .leading)
+                        .background(editor.focusedTrack == .mainVideo ? Color.accentColor.opacity(0.14) : Color.clear)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            editor.focusedTrack = .mainVideo
+                            if editor.selectedClipID == nil { editor.selectedClipID = editor.project.clips.first?.id }
+                            onSelectClip()
+                        }
+                        .contextMenu {
+                            Button("클립 추가…", systemImage: "plus.rectangle.on.rectangle") { editor.addClipsWithPanel() }
+                            Button("현재 위치에서 분할 (B)", systemImage: "scissors") { editor.splitAtPlayhead() }
+                                .disabled(editor.project.clips.isEmpty)
+                            Button(editor.isAllV1Muted ? "V1 오디오 음소거 해제 (M)" : "V1 오디오 전체 음소거 (M)",
+                                   systemImage: editor.isAllV1Muted ? "speaker.wave.2" : "speaker.slash") {
+                                editor.toggleAllV1Mute()
+                            }
+                            Divider()
+                            Button("타임라인 전체 맞추기 (0)", systemImage: "arrow.up.left.and.arrow.down.right") {
+                                editor.fitTimelineToView()
+                            }
+                        }
                         Divider()
                         ForEach(audio, id: \.element.id) { index, track in
                             AudioTrackHeader(editor: editor, index: index, lane: track)
                                 .frame(width: trackHeaderWidth, height: bgmLaneHeight)
+                                .background(editor.focusedTrack == .audioLane(track.id) ? Color.accentColor.opacity(0.14) : Color.clear)
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    editor.focusedTrack = .audioLane(track.id)
+                                    editor.selectedAudioTrackID = track.items.first?.id
+                                    onSelectBGM()
+                                }
                             Divider()
                         }
                         ForEach(editor.project.subtitleTracks) { track in
+                            let isSubFocused = editor.focusedTrack == .subtitleTrack(track.id) || editor.selectedTrack?.id == track.id
                             HStack(spacing: 4) {
                                 Button {
                                     editor.updateTrack(id: track.id) { $0.isVisible.toggle() }
@@ -2529,16 +2592,47 @@ private struct EditorTimelineView: View {
                                 }
                                 .buttonStyle(.plain)
                                 Text(track.name)
-                                    .font(.caption2.weight(editor.selectedTrack?.id == track.id ? .semibold : .regular))
+                                    .font(.caption2.weight(isSubFocused ? .semibold : .regular))
                                     .lineLimit(1)
                                     .truncationMode(.tail)
                             }
                             .padding(.horizontal, 8)
                             .frame(width: trackHeaderWidth, height: subtitleLaneHeight, alignment: .leading)
-                            .background(editor.selectedTrack?.id == track.id ? Color.accentColor.opacity(0.08) : Color.clear)
+                            .background(isSubFocused ? Color.accentColor.opacity(0.14) : Color.clear)
                             .contentShape(Rectangle())
                             .onTapGesture {
+                                editor.focusedTrack = .subtitleTrack(track.id)
                                 editor.selectedTrackID = track.id
+                            }
+                            .contextMenu {
+                                Button("현재 위치에 자막 추가 (C)", systemImage: "plus.bubble") {
+                                    editor.selectedTrackID = track.id
+                                    editor.addCueAtPlayhead()
+                                }
+                                Button(track.isVisible ? "트랙 숨기기 (V)" : "트랙 표시 (V)", systemImage: track.isVisible ? "eye.slash" : "eye") {
+                                    editor.updateTrack(id: track.id) { $0.isVisible.toggle() }
+                                }
+                                Divider()
+                                Button("싱크 +0.1초 이동") {
+                                    editor.selectedTrackID = track.id
+                                    editor.shiftSelectedTrack(by: 0.1)
+                                }
+                                Button("싱크 -0.1초 이동") {
+                                    editor.selectedTrackID = track.id
+                                    editor.shiftSelectedTrack(by: -0.1)
+                                }
+                                Button("겹침 자동 정리") {
+                                    editor.selectedTrackID = track.id
+                                    editor.resolveOverlapsInSelectedTrack()
+                                }
+                                Divider()
+                                Button("트랙 복제", systemImage: "plus.square.on.square") {
+                                    editor.duplicateSubtitleTrack(id: track.id)
+                                }
+                                Button("트랙 삭제", systemImage: "trash", role: .destructive) {
+                                    editor.deleteSubtitleTrack(id: track.id)
+                                }
+                                .disabled(editor.project.subtitleTracks.count <= 1)
                             }
                             Divider()
                         }
@@ -2547,13 +2641,45 @@ private struct EditorTimelineView: View {
                                 .font(.caption2)
                                 .foregroundStyle(editor.project.bgmTrack != nil ? .purple : .secondary)
                             Text("BGM")
-                                .font(.caption2.weight(.medium))
+                                .font(.caption2.weight(editor.focusedTrack == .bgm ? .semibold : .medium))
                                 .foregroundStyle(editor.project.bgmTrack != nil ? .primary : .secondary)
+                            Spacer(minLength: 2)
+                            if let bgm = editor.project.bgmTrack {
+                                Button {
+                                    editor.mutateProject(rebuildComposition: true) { $0.bgmTrack?.isMuted.toggle() }
+                                } label: {
+                                    Image(systemName: bgm.isMuted ? "speaker.slash.fill" : "speaker.wave.2")
+                                        .font(.caption2)
+                                        .foregroundStyle(bgm.isMuted ? Color.orange : Color.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .help(bgm.isMuted ? "BGM 음소거 해제 (M)" : "BGM 음소거 (M)")
+                            }
                         }
                         .padding(.horizontal, 8)
                         .frame(width: trackHeaderWidth, height: bgmLaneHeight, alignment: .leading)
+                        .background(editor.focusedTrack == .bgm ? Color.accentColor.opacity(0.14) : Color.clear)
                         .contentShape(Rectangle())
-                        .onTapGesture { onSelectBGM() }
+                        .onTapGesture {
+                            editor.focusedTrack = .bgm
+                            onSelectBGM()
+                        }
+                        .contextMenu {
+                            Button("BGM 파일 선택…", systemImage: "music.note.list") {
+                                editor.selectBGMWithPanel()
+                                onSelectBGM()
+                            }
+                            if editor.project.bgmTrack != nil {
+                                Button(editor.project.bgmTrack?.isMuted == true ? "BGM 음소거 해제 (M)" : "BGM 음소거 (M)",
+                                       systemImage: editor.project.bgmTrack?.isMuted == true ? "speaker.wave.2" : "speaker.slash") {
+                                    editor.mutateProject(rebuildComposition: true) { $0.bgmTrack?.isMuted.toggle() }
+                                }
+                                Divider()
+                                Button("BGM 제거", systemImage: "trash", role: .destructive) {
+                                    editor.removeBGM()
+                                }
+                            }
+                        }
                         Divider()
                         Spacer(minLength: 0)
                     }
