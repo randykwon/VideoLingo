@@ -4427,3 +4427,41 @@ private func storySourceProject() -> VideoEditProject {
         #expect(EditTimelineEngine.joining(clips, scope: .continuous) == clips)
     }
 }
+
+@Test func selectedCutRangeIsAtomic() throws {
+    var clips = (0..<5).map { i in
+        VideoClipSegment(sourcePath: "/source.mov", sourceDuration: 5, sourceStart: Double(i), sourceEnd: Double(i+1))
+    }
+    let ids = Set(clips[1...3].map(\.id))
+    let range = try #require(EditTimelineEngine.selectedRange(in: clips, ids: ids))
+    #expect(range == 1..<4)
+    #expect(EditTimelineEngine.selectedRange(in: clips, ids: [clips[0].id, clips[2].id]) == nil)
+    #expect(EditTimelineEngine.selectedRange(in: clips, ids: [clips[0].id, UUID()]) == nil)
+    clips[2].transitionIn = .init(type: .wipeLeft)
+    #expect(EditTimelineEngine.mergedSegment(clips[range]) == nil)
+    clips[2].autoCutTransition = clips[2].transitionIn
+    let merged = try #require(EditTimelineEngine.mergedSegment(clips[range]))
+    #expect(merged.id == clips[1].id)
+    #expect(merged.sourceStart == 1 && merged.sourceEnd == 4)
+    clips[3].volume = 0.2
+    #expect(EditTimelineEngine.mergedSegment(clips[range]) == nil)
+}
+
+@Test func precisionEditsKeepTimelineDuration() throws {
+    let clips = [2.0, 1.0, 0.5].map {
+        VideoClipSegment(sourcePath: "/source.mov", sourceDuration: 10, sourceStart: 2, sourceEnd: 8, playbackRate: $0)
+    }
+    for tool in EditTimelineEngine.PrecisionEdit.allCases {
+        let result = try #require(EditTimelineEngine.adjusting(clips, at: 1, tool: tool, delta: 0.5))
+        #expect(VideoEditProject(clips: result).totalDuration == 21)
+        #expect(EditTimelineEngine.adjusting(result, at: 1, tool: tool, delta: -0.5) == clips)
+        #expect(EditTimelineEngine.adjusting(clips, at: 1, tool: tool, delta: 20) == nil)
+        switch tool {
+        case .rollIn: #expect(result[0].sourceEnd == 9 && result[1].sourceStart == 2.5)
+        case .rollOut: #expect(result[1].sourceEnd == 8.5 && result[2].sourceStart == 2.25)
+        case .slide: #expect(result[1] == clips[1] && result[0].sourceEnd == 9 && result[2].sourceStart == 2.25)
+        case .slip: #expect(result[1].sourceStart == 2.5 && result[1].sourceEnd == 8.5)
+        }
+    }
+    #expect(EditTimelineEngine.adjusting(clips, at: 0, tool: .slide, delta: 0.1) == nil)
+}
