@@ -1703,7 +1703,7 @@ private struct EditorInspectorPane: View {
                 .controlSize(.small)
 
                 if placement.clipIndex > 0 {
-                    AudioJoinInspector(editor: editor, placement: placement).id(clip.id)
+                    AudioJoinInspector(editor: editor, placement: placement, left: editor.project.clips[placement.clipIndex-1]).id(clip.id)
                 }
 
                 // 영상 전환 효과 (클립 진입 / 클립 간 xfade)
@@ -3301,7 +3301,14 @@ private struct VideoClipBlockView: View {
             editor.selectedClipID = clip.id
             onSelectClip()
         }
-        .contextMenu { ClipAudioAction(editor: editor, clipID: clip.id, detachedID: clip.detachedAudioID) }
+        .contextMenu {
+            if placement.clipIndex > 0 {
+                AudioJoinMenu(editor: editor, id: clip.id)
+                Button("앞 접합부 미리듣기", systemImage: "play.circle") { editor.auditionJoin(placement) }
+                Divider()
+            }
+            ClipAudioAction(editor: editor, clipID: clip.id, detachedID: clip.detachedAudioID)
+        }
         .onChange(of: clip, initial: true) { _, _ in
             editor.ensureThumbnails(for: clip, desiredCount: thumbCount)
             if clip.detachedAudioID == nil { editor.ensureWaveform(for: clip, desiredBuckets: waveBuckets) }

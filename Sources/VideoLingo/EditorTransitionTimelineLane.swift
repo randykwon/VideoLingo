@@ -285,6 +285,8 @@ extension VideoEditorModel {
     }
 
     func auditionJoin(_ placement: TimelineClipPlacement) {
+        guard placement.clipIndex > 0, project.clips.indices.contains(placement.clipIndex),
+              project.clips[placement.clipIndex].id == placement.clip.id else { return }
         let left = project.clips[placement.clipIndex - 1]
         let join = ClipAudioTransition.current(left, placement.clip)
         seek(to: max(0, placement.timelineStart - max(1.5, join.duration + 0.5)))
@@ -317,11 +319,11 @@ struct AudioJoinMenu: View {
 struct AudioJoinInspector: View {
     let editor: VideoEditorModel
     let placement: TimelineClipPlacement
+    let left: VideoClipSegment
     @State private var draft: Double?
 
     var body: some View {
         let i = placement.clipIndex
-        let left = editor.project.clips[i-1]
         let right = placement.clip
         let current = ClipAudioTransition.current(left, right)
         let seconds = draft ?? (current.duration > 0 ? current.duration : 0.6)
@@ -360,7 +362,12 @@ struct AudioJoinInspector: View {
                         editor.setAudioJoin(current.type, before: nil, seconds: seconds)
                     }
                 }
-                if editor.isPreviewMuted { Text("미리보기 음소거 중 · 플레이어에서 음량을 올려주세요.") }
+                HStack {
+                    Label("미리듣기 음량", systemImage: editor.isPreviewMuted ? "speaker.slash" : "speaker.wave.2")
+                    Slider(value: Binding(get: { editor.previewVolume }, set: { editor.previewVolume = $0 }), in: 0...1)
+                    Text(editor.previewVolume.formatted(.percent)).monospacedDigit()
+                }.help("미리듣기 음량은 내보내기에 영향을 주지 않습니다.")
+
                 if editor.isUsingMPVEngine { Text("mpv에서는 두 음성의 겹침을 미리 들을 수 없습니다.") }
             }.font(.caption).controlSize(.small).padding(.vertical, 4)
         }
