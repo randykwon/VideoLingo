@@ -12,6 +12,7 @@ struct PersonStorySidebarView: View {
     @State private var isShowingFaceVoiceMappingSheet = false
     @State private var isShowingScanVersionSheet = false
     @State private var isShowingSpeakerSeparationSheet = false
+    @State private var isShowingSavedStorySheet = false
     @State private var isAIStoryAdvancedExpanded = false
     @State private var editingPersonID: UUID?
     @State private var editingNameDraft = ""
@@ -57,6 +58,9 @@ struct PersonStorySidebarView: View {
         }
         .sheet(isPresented: $isShowingSpeakerSeparationSheet) {
             SpeakerAudioSeparationSheetView(editor: editor)
+        }
+        .sheet(isPresented: $isShowingSavedStorySheet) {
+            SavedClipStoryManagerSheetView(editor: editor)
         }
     }
 
@@ -654,9 +658,20 @@ struct PersonStorySidebarView: View {
     private var storyBuilderSection: some View {
         @Bindable var editor = editor
         return VStack(alignment: .leading, spacing: 8) {
-            Text("스토리 구성")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+            HStack {
+                Text("스토리 구성")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button {
+                    isShowingSavedStorySheet = true
+                } label: {
+                    Label("스토리 보관함 (\(editor.savedClipStories.count))", systemImage: "books.vertical")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .help("저장해둔 클립 스토리를 관리하고 불러옵니다")
+            }
 
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
                 ForEach(PersonStoryTemplate.allCases) { tpl in
@@ -925,6 +940,14 @@ struct PersonStorySidebarView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
+                Button {
+                    editor.saveCurrentClipStory()
+                } label: {
+                    Label("저장", systemImage: "bookmark.fill")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .help("현재 만들어진 클립 스토리를 보관함에 저장합니다")
             }
 
             VStack(spacing: 5) {

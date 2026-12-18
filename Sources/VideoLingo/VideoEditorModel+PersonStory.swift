@@ -1280,4 +1280,114 @@ extension VideoEditorModel {
             customOutputDirectory: folder
         )
     }
+
+    // MARK: - 만들어진 클립 스토리 저장 · 관리 보관함
+
+    private func savedClipStoriesFileURL(for mediaURL: URL) -> URL {
+        let dir = MediaSidecarStore.existingResultsDirectoryURL(for: mediaURL)
+            ?? MediaSidecarStore.directoryURL(for: mediaURL)
+        return dir.appending(path: "saved-clip-stories.json")
+    }
+
+    func loadSavedClipStories(for mediaURL: URL) {
+        let fileURL = savedClipStoriesFileURL(for: mediaURL)
+        guard let data = try? Data(contentsOf: fileURL),
+              let lib = try? SavedClipStoryLibrary.decode(data) else {
+            savedClipStories = []
+            activeSavedClipStoryID = nil
+            return
+        }
+        savedClipStories = lib.stories
+        if let activeID = activeSavedClipStoryID, !savedClipStories.contains(where: { $0.id == activeID }) {
+            activeSavedClipStoryID = nil
+        }
+    }
+
+    @discardableResult
+    func saveCurrentClipStory(name: String? = nil, note: String = "") -> SavedClipStory? {
+        guard let draft = personStoryDraft, !draft.beats.isEmpty else {
+            personStoryError = "저장할 클립 스토리보드가 없습니다. 먼저 스토리를 생성하세요."
+            return nil
+        }
+        var lib = SavedClipStoryLibrary(stories: savedClipStories)
+        let saved = lib.save(
+            draft: draft,
+            name: name,
+            note: note,
+            autoFrameFace: personStoryAutoFrame
+        )
+        savedClipStories = lib.stories
+        activeSavedClipStoryID = saved.id
+        persistSavedClipStories(lib)
+        statusMessage = "클립 스토리 '\(saved.name)' 저장 완료 (\(saved.beatCount)장면 · \(Int(saved.totalDuration.rounded()))초)"
+        return saved
+    }
+
+    func loadSavedClipStory(id: UUID) {
+        guard let story = savedClipStories.first(where: { $0.id == id }) else { return }
+        personStoryDraft = story.draft
+        personStoryAutoFrame = story.autoFrameFace
+        activeSavedClipStoryID = story.id
+        statusMessage = "저장된 클립 스토리 '\(story.name)'을(를) 스토리보드로 불러왔습니다."
+    }
+
+    func applySavedClipStoryToTimeline(id: UUID, replaceTimeline: Bool = true) {
+        guard let story = savedClipStories.first(where: { $0.id == id }) else { return }
+        personStoryDraft = story.draft
+        personStoryAutoFrame = story.autoFrameFace
+        activeSavedClipStoryID = story.id
+        applyPersonStoryToTimeline(replaceTimeline: replaceTimeline)
+    }
+
+    func duplicateSavedClipStory(id: UUID) {
+        var lib = SavedClipStoryLibrary(stories: savedClipStories)
+        guard let copy = lib.duplicate(id: id) else { return }
+        savedClipStories = lib.stories
+        persistSavedClipStories(lib)
+        statusMessage = "클립 스토리 '\(copy.name)' 복제 완료"
+    }
+
+    func renameSavedClipStory(id: UUID, name: String, note: String) {
+        var lib = SavedClipStoryLibrary(stories: savedClipStories)
+        lib.rename(id: id, name: name, note: note)
+        savedClipStories = lib.stories
+        persistSavedClipStories(lib)
+    }
+
+    func togglePinSavedClipStory(id: UUID) {
+        var lib = SavedClipStoryLibrary(stories: savedClipStories)
+        lib.togglePin(id: id)
+        savedClipStories = lib.stories
+        persistSavedClipStories(lib)
+    }
+
+    func deleteSavedClipStory(id: UUID) {
+        var lib = SavedClipStoryLibrary(stories: savedClipStories)
+        lib.delete(id: id)
+        savedClipStories = lib.stories
+        if activeSavedClipStoryID == id {
+            activeSavedClipStoryID = nil
+        }
+        persistSavedClipStories(lib)
+    }
+
+    private func persistSavedClipStories(_ library: SavedClipStoryLibrary) {
+        guard let mediaURL = primarySourceURL ?? project.clips.first?.sourceURL else { return }
+        let fileURL = savedClipStoriesFileURL(for: mediaURL)
+        let previous = savedClipStoriesSaveTask
+        savedClipStoriesSaveTask = Task { [weak self] in
+            await previous?.value
+            do {
+                let data = try SavedClipStoryLibrary.encode(library)
+                try await Task.detached(priority: .utility) {
+                    let dir = fileURL.deletingLastPathComponent()
+                    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                    try data.write(to: fileURL, options: .atomic)
+                }.value
+            } catch {
+                guard let self else { return }
+                self.personStoryError = "클립 스토리 저장 실패: \(error.localizedDescription)"
+            }
+        }
+    }
 }

@@ -287,3 +287,149 @@ public struct PersonCaptureSettingsPreset: Codable, Sendable, Equatable, Identif
         )
     ]
 }
+
+// MARK: - 만들어진 클립 스토리 저장 · 관리 보관함
+
+/// 사용자가 생성·편집한 클립 스토리보드(`PersonStoryDraft`)를 이름·메모·고정 상태와 함께 영구 보관하는 모델입니다.
+public struct SavedClipStory: Codable, Sendable, Equatable, Identifiable {
+    public let id: UUID
+    public var name: String
+    public var note: String
+    public let createdAt: Date
+    public var updatedAt: Date
+    public var isPinned: Bool
+    public var autoFrameFace: Bool
+    public var draft: PersonStoryDraft
+
+    public var beatCount: Int { draft.beats.count }
+    public var totalDuration: TimeInterval { draft.totalDuration }
+    public var uniqueSpeakerNames: [String] {
+        var seen: Set<String> = []
+        return draft.beats.compactMap { beat in
+            let n = beat.personName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !n.isEmpty, seen.insert(n).inserted else { return nil }
+            return n
+        }
+    }
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        note: String = "",
+        createdAt: Date = Date(),
+        updatedAt: Date = Date(),
+        isPinned: Bool = false,
+        autoFrameFace: Bool = false,
+        draft: PersonStoryDraft
+    ) {
+        self.id = id
+        self.name = name
+        self.note = note
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.isPinned = isPinned
+        self.autoFrameFace = autoFrameFace
+        self.draft = draft
+    }
+}
+
+/// 단일 영상/프로젝트에 저장된 클립 스토리 보관함 컨테이너입니다.
+public struct SavedClipStoryLibrary: Codable, Sendable, Equatable {
+    public static let currentSchemaVersion = 1
+    public static let maxStoredStories = 100
+
+    public var schemaVersion: Int
+    public var stories: [SavedClipStory]
+
+    public init(
+        schemaVersion: Int = SavedClipStoryLibrary.currentSchemaVersion,
+        stories: [SavedClipStory] = []
+    ) {
+        self.schemaVersion = schemaVersion
+        self.stories = Self.sortedStories(stories)
+    }
+
+    @discardableResult
+    public mutating func save(
+        draft: PersonStoryDraft,
+        name: String? = nil,
+        note: String = "",
+        autoFrameFace: Bool = false,
+        now: Date = Date()
+    ) -> SavedClipStory {
+        let trimmedName = (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedName = trimmedName.isEmpty
+            ? (draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "클립 스토리 #\(stories.count + 1)" : draft.title)
+            : trimmedName
+        let item = SavedClipStory(
+            name: resolvedName,
+            note: note.trimmingCharacters(in: .whitespacesAndNewlines),
+            createdAt: now,
+            updatedAt: now,
+            isPinned: false,
+            autoFrameFace: autoFrameFace,
+            draft: draft
+        )
+        stories.insert(item, at: 0)
+        stories = Self.sortedStories(stories)
+        if stories.count > Self.maxStoredStories {
+            stories = Array(stories.prefix(Self.maxStoredStories))
+        }
+        return item
+    }
+
+    public mutating func rename(id: UUID, name: String, note: String, now: Date = Date()) {
+        guard let idx = stories.firstIndex(where: { $0.id == id }) else { return }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { stories[idx].name = trimmed }
+        stories[idx].note = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        stories[idx].updatedAt = now
+        stories = Self.sortedStories(stories)
+    }
+
+    public mutating func togglePin(id: UUID) {
+        guard let idx = stories.firstIndex(where: { $0.id == id }) else { return }
+        stories[idx].isPinned.toggle()
+        stories = Self.sortedStories(stories)
+    }
+
+    @discardableResult
+    public mutating func duplicate(id: UUID, now: Date = Date()) -> SavedClipStory? {
+        guard let original = stories.first(where: { $0.id == id }) else { return nil }
+        let copy = SavedClipStory(
+            name: "\(original.name) 복사본",
+            note: original.note,
+            createdAt: now,
+            updatedAt: now,
+            isPinned: false,
+            autoFrameFace: original.autoFrameFace,
+            draft: original.draft
+        )
+        stories.insert(copy, at: 0)
+        stories = Self.sortedStories(stories)
+        return copy
+    }
+
+    public mutating func delete(id: UUID) {
+        stories.removeAll { $0.id == id }
+    }
+
+    private static func sortedStories(_ list: [SavedClipStory]) -> [SavedClipStory] {
+        list.sorted { lhs, rhs in
+            if lhs.isPinned != rhs.isPinned { return lhs.isPinned && !rhs.isPinned }
+            return lhs.updatedAt > rhs.updatedAt
+        }
+    }
+
+    public static func encode(_ library: SavedClipStoryLibrary) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        return try encoder.encode(library)
+    }
+
+    public static func decode(_ data: Data) throws -> SavedClipStoryLibrary {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try decoder.decode(SavedClipStoryLibrary.self, from: data)
+    }
+}

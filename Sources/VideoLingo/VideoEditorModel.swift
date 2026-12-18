@@ -180,6 +180,10 @@ final class VideoEditorModel {
     /// 인물 스캔 결과 버전 이력(최신순) 및 현재 활성 버전 ID.
     var personScanVersions: [PersonScanVersion] = []
     var activePersonScanVersionID: UUID?
+    /// 저장된 클립 스토리 보관함 목록.
+    var savedClipStories: [SavedClipStory] = []
+    var activeSavedClipStoryID: UUID?
+    @ObservationIgnored var savedClipStoriesSaveTask: Task<Void, Never>?
     /// 인물 합치기·분리 작업의 다단계 실행 취소/다시 실행 스택.
     struct PersonEditUndoSnapshot {
         let people: [RecognizedPerson]
@@ -501,6 +505,7 @@ final class VideoEditorModel {
         lastSignalProfile = nil
         savedVariants = loadSavedVariants(for: mediaURL)
         loadSavedPersonScanVersions(for: mediaURL, autoRestoreLatest: true)
+        loadSavedClipStories(for: mediaURL)
         visualSceneSearchQuery = ""
         undoStack.removeAll()
         redoStack.removeAll()
