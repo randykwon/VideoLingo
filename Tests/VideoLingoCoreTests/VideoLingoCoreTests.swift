@@ -4556,3 +4556,37 @@ private func storySourceProject() -> VideoEditProject {
         #expect(StreamingMediaURL.normalize(invalid) == nil)
     }
 }
+
+@Test func sourceMarksFollowOriginalAfterCutsAndChangesOfSpeed() throws {
+    let a = VideoClipSegment(sourcePath: "a.mov", sourceDuration: 20, sourceStart: 2, sourceEnd: 12, playbackRate: 2)
+    let b = VideoClipSegment(sourcePath: "b.mov", sourceDuration: 4)
+    var project = VideoEditProject(clips: [a, b])
+    let placements = EditTimelineEngine.clipPlacements(in: project.clips)
+    let marks = SourceMark.updating([], in: placements, range: 1..<6, rating: .favorite, keywords: "Dance, #dance,  야외")
+    #expect(marks.count == 2)
+    #expect(marks[0].start == 4 && marks[0].end == 12)
+    #expect(marks[1].start == 0 && marks[1].end == 1)
+    #expect(marks[0].tags == ["Dance", "야외"])
+    project.sourceMarks = marks
+    let split = EditTimelineEngine.splitClip(in: project, at: 3).project
+    let moved = EditTimelineEngine.moveClip(in: split, clipID: b.id, by: -2)
+    let updated = EditTimelineEngine.clipPlacements(in: moved.clips)
+    #expect(marks[0].interval(in: updated[0]) == nil)
+    #expect(marks[0].interval(in: updated[1]) == 5..<7)
+    #expect(marks[0].interval(in: updated[2]) == 7..<9)
+    let saved = try JSONEncoder().encode(moved)
+    #expect(try JSONDecoder().decode(VideoEditProject.self, from: saved).sourceMarks == marks)
+    #expect(try JSONDecoder().decode(VideoEditProject.self, from: Data("{}".utf8)).sourceMarks.isEmpty)
+}
+
+@Test func replacingMiddleOfMarkedRangeKeepsBothSides() {
+    let clip = VideoClipSegment(sourcePath: "test.mov", sourceDuration: 10)
+    let p = EditTimelineEngine.clipPlacements(in: [clip])
+    let marks = SourceMark.updating([], in: p, range: nil, rating: .favorite, keywords: "A")
+    let replaced = SourceMark.updating(marks, in: p, range: 3..<5, rating: .rejected, keywords: "B")
+    #expect(Set(replaced.map(\.id)).count == 3)
+    let cleared = SourceMark.updating(replaced, in: p, range: 3..<5, rating: nil, keywords: "")
+    #expect(cleared.count == 2)
+    #expect(cleared[0].end == 3 && cleared[1].start == 5)
+    #expect(cleared.allSatisfy { $0.rating == .favorite && $0.tags == ["A"] })
+}

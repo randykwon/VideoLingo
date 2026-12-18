@@ -883,6 +883,7 @@ struct VideoEditorWorkspaceView: View {
                     EditorTransitionPreviewOverlay(editor: editor)
                     EditorPrivacyBlurPreviewOverlay(editor: editor)
                     EditorSubtitlePreviewOverlay(editor: editor)
+                    SkimPreview(skimmer: editor.skimmer)
                     if editor.showsSafeAreaGuides {
                         SafeAreaGuidesOverlay()
                     }
@@ -2574,7 +2575,135 @@ private struct AITransitionControls: View {
     }
 }
 
+private extension SourceMark.Rating {
+    var color: Color {
+        switch self {
+        case .favorite: .green
+        case .rejected: .red
+        case .keyword: .cyan
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .favorite: "star.fill"
+        case .rejected: "xmark.circle"
+        case .keyword: "tag.fill"
+        }
+    }
+}
+
+private struct SkimPreview: View {
+    let skimmer: SourceSkimmer
+    var body: some View {
+        if let time = skimmer.time, let image = skimmer.frame {
+            ZStack(alignment: .bottomLeading) {
+                Color.black
+                Image(decorative: image, scale: 1).resizable().scaledToFit()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                Text("V1 원본 · \(VideoEditorModel.formatTimestamp(time))")
+                    .font(.caption.monospacedDigit()).padding(6).background(.regularMaterial, in: Capsule()).padding()
+            }.allowsHitTesting(false)
+        }
+    }
+}
+
+private struct ReviewRangeOverlay: View {
+    let editor: VideoEditorModel
+    let pps: CGFloat
+
+    var body: some View {
+        ZStack(alignment: .leading) {
+            if let range = editor.markedInterval {
+                Rectangle().fill(.yellow.opacity(0.14)).overlay { Rectangle().strokeBorder(.yellow, lineWidth: 2) }
+                    .frame(width: (range.upperBound - range.lowerBound) * pps).offset(x: range.lowerBound * pps)
+            }
+            if let a = editor.selectionIn { Rectangle().fill(.yellow).frame(width: 2).offset(x: a * pps) }
+            if let b = editor.selectionOut { Rectangle().fill(.yellow).frame(width: 2).offset(x: b * pps) }
+            if let time = editor.skimmer.time { Rectangle().fill(.white).frame(width: 2).offset(x: time * pps) }
+        }.allowsHitTesting(false)
+    }
+}
+
+private struct SourceReviewPanel: View {
+    let editor: VideoEditorModel
+    @State private var tags = ""
+    @State private var search = ""
+    @State private var rating: SourceMark.Rating?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let marks = editor.project.sourceMarks.filter { mark in
+            (rating == nil || mark.rating == rating) && (search.isEmpty ||
+                URL(fileURLWithPath: mark.path).lastPathComponent.localizedCaseInsensitiveContains(search) ||
+                mark.tags.contains(where: { $0.localizedCaseInsensitiveContains(search) }))
+        }
+        let complete = editor.markedInterval != nil || (editor.selectionIn == nil && editor.selectionOut == nil && !editor.selectedClipIDs.isEmpty)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("구간 선별", systemImage: "star.square").font(.headline)
+                Spacer()
+                Text("V1 · \(editor.selectedClipIDs.count)개 선택").foregroundStyle(.secondary)
+            }
+            HStack {
+                Button("시작  \(editor.selectionIn.map(VideoEditorModel.formatTimestamp) ?? "⌥I")") { editor.setReviewPoint(start: true) }
+                Button("끝  \(editor.selectionOut.map(VideoEditorModel.formatTimestamp) ?? "⌥O")") { editor.setReviewPoint(start: false) }
+                Button("구간 해제") { editor.selectionIn = nil; editor.selectionOut = nil }
+            }
+            TextField("키워드 입력 (쉼표로 구분)", text: $tags).textFieldStyle(.roundedBorder)
+            HStack {
+                ForEach(SourceMark.Rating.allCases, id: \.self) { value in
+                    Button(value.rawValue, systemImage: value.icon) {
+                        editor.markSource(value, keywords: tags)
+                        tags = ""
+                    }.disabled(value == .keyword && tags.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }.disabled(!complete)
+            Text("구간 미지정 시 선택한 클립 전체에 표시합니다. 겹치는 표시는 교체되며 제외 후보도 재생과 출력에 포함됩니다.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Divider()
+            Picker("필터", selection: $rating) {
+                Text("전체").tag(nil as SourceMark.Rating?)
+                ForEach(SourceMark.Rating.allCases, id: \.self) { Text($0.rawValue).tag(Optional($0)) }
+            }.pickerStyle(.segmented).labelsHidden()
+            TextField("파일명 또는 키워드로 검색", text: $search).textFieldStyle(.roundedBorder)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 8) {
+                    if marks.isEmpty { Text("일치하는 구간이 없습니다.").foregroundStyle(.secondary) }
+                    ForEach(marks) { mark in
+                        HStack {
+                            Image(systemName: mark.rating.icon).foregroundStyle(mark.rating.color)
+                            VStack(alignment: .leading) {
+                                Text(URL(fileURLWithPath: mark.path).lastPathComponent).lineLimit(1).truncationMode(.middle)
+                                Text("\(VideoEditorModel.formatTimestamp(mark.start)) – \(VideoEditorModel.formatTimestamp(mark.end))")
+                                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                if !mark.tags.isEmpty {
+                                    Text(mark.tags.map { "#" + $0 }.joined(separator: " ")).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                            if let p = editor.clipPlacements.first(where: { mark.interval(in: $0) != nil }),
+                               let span = mark.interval(in: p) {
+                                Button("이동") {
+                                    editor.selectClip(p.clip.id, extending: false)
+                                    editor.seek(to: span.lowerBound)
+                                    dismiss()
+                                }
+                            } else { Text("V1 밖").font(.caption).foregroundStyle(.secondary) }
+                            Button("표시 제거", systemImage: "xmark") {
+                                editor.mutateProject { $0.sourceMarks.removeAll { $0.id == mark.id } }
+                            }.labelStyle(.iconOnly).help("원본 구간 표시만 제거")
+                        }
+                        Divider()
+                    }
+                }
+            }.frame(height: 192)
+        }.padding(14).controlSize(.small).frame(width: 400)
+    }
+}
+
 private struct TimelineClipTools: View {
+    @State private var review = false
     @State private var showAITransitions = false
     let editor: VideoEditorModel
     let onSelectCue: () -> Void
@@ -2606,6 +2735,9 @@ private struct TimelineClipTools: View {
             .disabled(editor.project.clips.isEmpty)
             .help("영상 화면의 장면 전환을 자동 분석해 컷 지점 일괄 분할")
 
+            Button("구간 선별", systemImage: "star.square") { review.toggle() }
+                .popover(isPresented: $review) { SourceReviewPanel(editor: editor) }
+                .help("⌥I·⌥O로 구간 지정 · F 즐겨찾기 · X 제외 후보 · U 표시 해제")
             MasterAudioButton(editor: editor)
             Button("AI 전환", systemImage: "wand.and.stars") { showAITransitions.toggle() }
                 .help("편집용 LLM으로 영상 FX와 음향 전환 자동 적용")
@@ -2721,6 +2853,13 @@ private struct EditorTimelineView: View {
                 .fixedSize()
                 .controlSize(.small)
                 .help("영상은 미리보기, 오디오는 BGM 행, 자막은 눈금자에 놓으세요.")
+
+                Toggle("스키밍", systemImage: "cursorarrow.motionlines", isOn: Binding(
+                    get: { editor.skimmer.enabled }, set: { editor.skimmer.enabled = $0 }
+                ))
+                .toggleStyle(.button).controlSize(.small).labelStyle(.iconOnly)
+                .disabled(editor.previewLayoutMode != .single)
+                .help("스키밍 · 일시 정지 후 V1 위에서 마우스를 움직여 원본 화면 미리 보기")
 
                 Toggle(isOn: $editor.snapEnabled) {
                     Label("스냅", systemImage: "magnet")
@@ -3150,6 +3289,15 @@ private struct EditorTimelineView: View {
             }
         }
         .frame(width: width, height: videoLaneHeight, alignment: .leading)
+        .overlay(alignment: .leading) { ReviewRangeOverlay(editor: editor, pps: pps) }
+        .onContinuousHover { phase in
+            guard editor.skimmer.enabled else { return }
+            if case .active(let point) = phase, !editor.isPlaying, editor.previewLayoutMode == .single,
+               NSEvent.pressedMouseButtons == 0 {
+                editor.skimmer.hover(point.x / pps, placements: editor.clipPlacements)
+            } else { editor.skimmer.stop() }
+        }
+        .onDisappear { editor.skimmer.stop() }
         .overlay(EditorDropZoneOverlay(isTargeted: isV1DropTargeted, label: "V1 타임라인에 클립 삽입", accent: .accentColor, compact: true))
         .dropDestination(for: URL.self) { urls, point in
             editor.acceptFiles(urls, at: point.x / pps, lane: .main)
@@ -3352,6 +3500,11 @@ private struct ClipSelectionActions: View {
     let id: UUID
 
     var body: some View {
+        Menu("원본 구간 선별", systemImage: "star.square") {
+            Button("즐겨찾기  F") { editor.markSource(.favorite, clipID: id) }
+            Button("제외 후보  X") { editor.markSource(.rejected, clipID: id) }
+            Button("표시 해제  U") { editor.markSource(nil, clipID: id) }
+        }
         let ids = editor.selectedClipIDs
         if ids.count > 1 && ids.contains(id) {
             if let range = EditTimelineEngine.selectedRange(in: editor.project.clips, ids: ids) {
@@ -3599,6 +3752,16 @@ private struct VideoClipBlockView: View {
                     isTransitionDropTargeted ? Color.purple : (isSelected ? Color.white : Color.white.opacity(0.28)),
                     lineWidth: isTransitionDropTargeted ? 2.5 : (isSelected ? 2 : 0.75)
                 )
+        }
+        .overlay(alignment: .topLeading) {
+            ForEach(editor.project.sourceMarks) { mark in
+                if let interval = mark.interval(in: placement) {
+                    Rectangle().fill(mark.rating.color)
+                        .frame(width: (interval.upperBound - interval.lowerBound) * pps, height: 4)
+                        .offset(x: (interval.lowerBound - placement.timelineStart) * pps)
+                        .allowsHitTesting(false)
+                }
+            }
         }
         .offset(x: x)
         .modifier(LinkedClipDragPreview(editor: editor, owner: clip.id, video: clip.id,

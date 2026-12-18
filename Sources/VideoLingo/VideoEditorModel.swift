@@ -4248,9 +4248,14 @@ final class SourceSkimmer {
                     next.requestedTimeToleranceAfter = next.requestedTimeToleranceBefore
                     generator = next
                 }
-                let image = try? await generator?.image(at: CMTime(seconds: t, preferredTimescale: 600))
+                guard let generator else { return }
+                let image: CGImage? = await withCheckedContinuation { continuation in
+                    generator.generateCGImageAsynchronously(for: CMTime(seconds: t, preferredTimescale: 600)) { frame, _, _ in
+                        continuation.resume(returning: frame)
+                    }
+                }
                 guard !Task.isCancelled else { return }
-                if pending == nil || pending?.0 == url { frame = image?.image }
+                if pending == nil || pending?.0 == url { frame = image }
                 try? await Task.sleep(for: .milliseconds(55))
             }
         }
