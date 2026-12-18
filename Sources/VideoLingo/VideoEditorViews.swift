@@ -2529,6 +2529,55 @@ private struct EditorTimelineView: View {
                             .help(layer.items.map(\.displayName).joined(separator: "\n"))
                             Divider()
                         }
+                        // FX · 화면 전환 효과 전용 트랙 헤더
+                        let activeTransitionCount = editor.project.clips.filter { $0.transitionIn.isActive }.count
+                        HStack(spacing: 5) {
+                            Image(systemName: "wand.and.stars")
+                                .font(.caption2)
+                                .foregroundStyle(editor.focusedTrack == .transitionTrack ? Color.indigo : (activeTransitionCount > 0 ? Color.purple : .secondary))
+                            Text("FX · 전환")
+                                .font(.caption2.weight(editor.focusedTrack == .transitionTrack ? .semibold : .medium))
+                            Spacer(minLength: 2)
+                            if activeTransitionCount > 0 {
+                                Text("\(activeTransitionCount)")
+                                    .font(.system(size: 9, weight: .bold).monospacedDigit())
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(Color.indigo.opacity(0.22), in: Capsule())
+                                    .foregroundStyle(Color.indigo)
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .frame(width: trackHeaderWidth, height: 30, alignment: .leading)
+                        .background(editor.focusedTrack == .transitionTrack ? Color.indigo.opacity(0.16) : Color.clear)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            editor.focusedTrack = .transitionTrack
+                            if editor.selectedClipID == nil {
+                                editor.selectedClipID = editor.project.clips.first?.id
+                            }
+                            onSelectClip()
+                        }
+                        .contextMenu {
+                            Button("모든 경계에 크로스 디졸브 적용", systemImage: "circle.lefthalf.filled") {
+                                editor.applyTransitionToAllClips(VideoClipTransition(type: .crossDissolve, duration: 0.6))
+                            }
+                            Button("모든 경계에 암전(블랙) 적용", systemImage: "moon.fill") {
+                                editor.applyTransitionToAllClips(VideoClipTransition(type: .fadeToBlack, duration: 0.6))
+                            }
+                            Button("모든 경계에 화이트 플래시 적용", systemImage: "sun.max.fill") {
+                                editor.applyTransitionToAllClips(VideoClipTransition(type: .fadeToWhite, duration: 0.5))
+                            }
+                            Button("모든 경계에 모션 블러 적용", systemImage: "wind") {
+                                editor.applyTransitionToAllClips(VideoClipTransition(type: .hBlur, duration: 0.5))
+                            }
+                            Divider()
+                            Button("모든 전환 효과 해제", systemImage: "trash", role: .destructive) {
+                                editor.applyTransitionToAllClips(VideoClipTransition(type: .none))
+                            }
+                        }
+                        .help("화면 전환 효과 전용 트랙 — 각 클립 경계의 전환 블록을 클릭·드래그·우클릭해 직접 편집하세요")
+                        Divider()
                         HStack(spacing: 5) {
                             Image(systemName: "film")
                                 .foregroundStyle(editor.focusedTrack == .mainVideo ? Color.accentColor : .secondary)
@@ -2713,6 +2762,14 @@ private struct EditorTimelineView: View {
                                     }
                                     Divider()
                                 }
+                                EditorTransitionTimelineLane(
+                                    editor: editor,
+                                    pps: effectivePPS,
+                                    width: contentWidth,
+                                    height: 30,
+                                    onSelectClip: onSelectClip
+                                )
+                                Divider()
                                 videoClipLane(pps: effectivePPS, width: contentWidth)
                                 Divider()
                                 ForEach(audio, id: \.element.id) { _, track in

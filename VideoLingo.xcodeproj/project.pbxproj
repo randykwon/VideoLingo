@@ -145,6 +145,7 @@
 		F60B18D54AB749FC03566017 /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7CD60344D8EAC5BD9D96EC7 /* main.swift */; };
 		F7E331D7AD07DA1808DA09B6 /* JobStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A14B444585205085F771932 /* JobStore.swift */; };
 		F87C467BADAE547727BEBA4D /* VideoEditorModel+PersonStory.swift in Sources */ = {isa = PBXBuildFile; fileRef = D3ABB325BF0F18370C90A149 /* VideoEditorModel+PersonStory.swift */; };
+		F93D699530C00D3FC3FB1D0E /* EditorTransitionTimelineLane.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B61809EF91C6402D954532D /* EditorTransitionTimelineLane.swift */; };
 		FBC956BD7DCCD8D70F7498B6 /* VideoRestorationBackends.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65EEAA8767BD178157A3F27A /* VideoRestorationBackends.swift */; };
 		FD622FF84922BCF6A0AF6D4F /* KeyboardShortcuts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 56255223A93BEE599B1BE55B /* KeyboardShortcuts.swift */; };
 		FD76F04FE5F46E56BCE9CF22 /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A4C1EAFEF20CEC31F93495A2 /* AppModel.swift */; };
@@ -267,6 +268,7 @@
 		56255223A93BEE599B1BE55B /* KeyboardShortcuts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardShortcuts.swift; sourceTree = "<group>"; };
 		58E675C725B41FABA7940A06 /* AIEditConform.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIEditConform.swift; sourceTree = "<group>"; };
 		5A73D91F2306D6FC89FFECCB /* ClipIntroSubtitleService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipIntroSubtitleService.swift; sourceTree = "<group>"; };
+		5B61809EF91C6402D954532D /* EditorTransitionTimelineLane.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorTransitionTimelineLane.swift; sourceTree = "<group>"; };
 		5B975878B17BF1110E0E42F2 /* EditorAssetBankManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorAssetBankManager.swift; sourceTree = "<group>"; };
 		5E326C207F6A06E6237E456B /* Security.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Security.framework; path = System/Library/Frameworks/Security.framework; sourceTree = SDKROOT; };
 		62775C242691BCD4B3C8EDBD /* SpeakerLabelRewriter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeakerLabelRewriter.swift; sourceTree = "<group>"; };
@@ -440,6 +442,7 @@
 				C95296AA003C64C37AC9577B /* EditorKeyboardController.swift */,
 				54B54F4154D01B8021186B65 /* EditorMultiView.swift */,
 				B5B06E6CB72384291BADC440 /* EditorProServices.swift */,
+				5B61809EF91C6402D954532D /* EditorTransitionTimelineLane.swift */,
 				46546950666544E955B03C39 /* EmbeddedAPIServer.swift */,
 				06DE0FDEAB3FF7BDD7ACC311 /* EngineAndRuntimeViews.swift */,
 				46A4E7731B6179DCD661AA9A /* HubGGUFPicker.swift */,
@@ -918,6 +921,7 @@
 				8549629F4EDB564FBC7BC04B /* EditorKeyboardController.swift in Sources */,
 				23E5CD996FD30633F227714D /* EditorMultiView.swift in Sources */,
 				686924097E7224F86B88F8D0 /* EditorProServices.swift in Sources */,
+				F93D699530C00D3FC3FB1D0E /* EditorTransitionTimelineLane.swift in Sources */,
 				71CA479FF422A0D6A92A495E /* EmbeddedAPIServer.swift in Sources */,
 				C073CA919D90111692956BCF /* EngineAndRuntimeViews.swift in Sources */,
 				62925534AD3F9EE17B48815A /* HubGGUFPicker.swift in Sources */,

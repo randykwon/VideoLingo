@@ -759,8 +759,14 @@ final class VideoEditorModel {
         pixelsPerSecond = min(140, max(minPixelsPerSecond, pixelsPerSecond * factor))
     }
 
-    /// 현재 선택한 자막(우선), 오버레이, 오디오 클립, 또는 V1 클립을 삭제합니다 (`⌫` / `⌘⌫`).
+    /// 현재 선택한 자막(우선), 오버레이, 오디오 클립, 전환 효과, 또는 V1 클립을 삭제합니다 (`⌫` / `⌘⌫`).
     func deleteSelectedItem() {
+        if focusedTrack == .transitionTrack, let clipID = selectedClipID,
+           let clip = project.clips.first(where: { $0.id == clipID }), clip.transitionIn.isActive {
+            updateClip(id: clipID) { $0.transitionIn.type = .none }
+            statusMessage = "선택한 클립의 전환 효과를 제거했습니다."
+            return
+        }
         if selectedCueID != nil {
             deleteSelectedCue()
         } else if let ovID = selectedOverlayID {
@@ -822,6 +828,7 @@ final class VideoEditorModel {
         for layer in project.videoLanes.reversed() {
             list.append(.videoOverlay(layer.id))
         }
+        list.append(.transitionTrack)
         list.append(.mainVideo)
         for lane in project.audioLanes {
             list.append(.audioLane(lane.id))
@@ -849,6 +856,14 @@ final class VideoEditorModel {
                 selectedOverlayID = lane.items.first?.id
             }
             statusMessage = "포커스: V2+ 오버레이 트랙"
+        case .transitionTrack:
+            selectedCueID = nil
+            selectedOverlayID = nil
+            selectedAudioTrackID = nil
+            if selectedClipID == nil {
+                selectedClipID = project.clips.first(where: { $0.transitionIn.isActive })?.id ?? project.clips.first?.id
+            }
+            statusMessage = "포커스: FX · 전환 효과 트랙"
         case .mainVideo:
             selectedCueID = nil
             selectedOverlayID = nil
@@ -903,7 +918,7 @@ final class VideoEditorModel {
             let item = lane.items[nextIdx]
             selectedAudioTrackID = item.id
             seek(to: item.timelineStart)
-        case .mainVideo, .bgm:
+        case .transitionTrack, .mainVideo, .bgm:
             let placements = clipPlacements
             guard !placements.isEmpty else { return }
             let idx = selectedClipID.flatMap { id in placements.firstIndex(where: { $0.clip.id == id }) } ?? 0
@@ -914,8 +929,15 @@ final class VideoEditorModel {
         }
     }
 
-    /// 현재 선택한 자막 큐 · 오버레이 · 오디오 클립을 `deltaSeconds`만큼 미세 이동합니다 (`⌥←` / `⌥→`).
+    /// 현재 선택한 자막 큐 · 오버레이 · 오디오 클립 · 전환 길이를 `deltaSeconds`만큼 미세 이동/조정합니다 (`⌥←` / `⌥→`).
     func nudgeSelectedItem(by deltaSeconds: Double) {
+        if focusedTrack == .transitionTrack, let clipID = selectedClipID,
+           let clip = project.clips.first(where: { $0.id == clipID }), clip.transitionIn.isActive {
+            let nextDur = min(2.0, max(0.2, ((clip.transitionIn.duration + deltaSeconds) * 10).rounded() / 10))
+            updateClip(id: clipID) { $0.transitionIn.duration = nextDur }
+            statusMessage = String(format: "전환 길이 조정: %.1f초", nextDur)
+            return
+        }
         if let cueID = selectedCueID, let track = selectedTrack,
            let cue = track.cues.first(where: { $0.id == cueID }) {
             let newStart = max(0, cue.startTime + deltaSeconds)
@@ -944,6 +966,17 @@ final class VideoEditorModel {
     /// 현재 포커스된 트랙의 음소거를 토글합니다 (`M`).
     func toggleMuteSelectedTrack() {
         switch focusedTrack {
+        case .transitionTrack:
+            if let clipID = selectedClipID,
+               let clip = project.clips.first(where: { $0.id == clipID }) {
+                if clip.transitionIn.isActive {
+                    updateClip(id: clipID) { $0.transitionIn.type = .none }
+                    statusMessage = "선택 클립 전환 효과 해제"
+                } else {
+                    updateClip(id: clipID) { $0.transitionIn = VideoClipTransition(type: .crossDissolve, duration: 0.6) }
+                    statusMessage = "선택 클립에 크로스 디졸브 적용"
+                }
+            }
         case .mainVideo:
             toggleAllV1Mute()
         case .audioLane(let laneID):

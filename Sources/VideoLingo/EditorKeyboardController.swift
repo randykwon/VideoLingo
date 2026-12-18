@@ -4,6 +4,7 @@ import SwiftUI
 /// 편집 모드 타임라인에서 현재 키보드/마우스 포커스를 가진 트랙 행을 식별합니다.
 enum EditorFocusedTrack: Equatable, Hashable {
     case videoOverlay(UUID)
+    case transitionTrack
     case mainVideo
     case audioLane(UUID)
     case subtitleTrack(UUID)
@@ -220,7 +221,7 @@ struct EditorKeyboardMonitorModifier: ViewModifier {
     @MainActor
     private func syncInspectorForFocusedTrack() {
         switch editor.focusedTrack {
-        case .videoOverlay, .mainVideo:
+        case .videoOverlay, .transitionTrack, .mainVideo:
             onFocusInspector(.clip)
         case .audioLane, .bgm:
             onFocusInspector(.effects)
