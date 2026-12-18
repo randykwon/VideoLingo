@@ -145,6 +145,7 @@ extension VideoEditorModel {
                 distanceThreshold: sensitivity,
                 minAppearanceDuration: minDuration,
                 padSeconds: padSeconds,
+                boundaryMode: faceCaptureBoundaryMode,
                 transcriptsBySource: transcripts
             )
             lastFacePeople = faces
@@ -155,6 +156,7 @@ extension VideoEditorModel {
                 distanceThreshold: sensitivity,
                 minAppearanceDuration: minDuration,
                 padSeconds: padSeconds,
+                boundaryMode: faceCaptureBoundaryMode,
                 transcriptsBySource: transcripts
             )
             lastVoicePeople = voices
@@ -165,6 +167,7 @@ extension VideoEditorModel {
                 distanceThreshold: sensitivity,
                 minAppearanceDuration: minDuration,
                 padSeconds: padSeconds,
+                boundaryMode: faceCaptureBoundaryMode,
                 transcriptsBySource: transcripts
             )
             let voices = PersonStoryEngine.clusterVoices(
@@ -172,6 +175,7 @@ extension VideoEditorModel {
                 distanceThreshold: sensitivity,
                 minAppearanceDuration: minDuration,
                 padSeconds: padSeconds,
+                boundaryMode: faceCaptureBoundaryMode,
                 transcriptsBySource: transcripts
             )
             lastFacePeople = faces
@@ -201,7 +205,10 @@ extension VideoEditorModel {
             transcripts: transcripts
         )
         applyRecognizedPeople(clustered, preserveSelection: false)
-        personScanStatus = "\(clustered.count)명 · 앞뒤 여유 ±\(String(format: "%.1f", faceCapturePadSeconds))초 / 최소 \(String(format: "%.1f", faceCaptureMinDuration))초"
+        let modeDesc = faceCaptureBoundaryMode == .dialogueSentence
+            ? "대사 끝 기준"
+            : "앞뒤 ±\(String(format: "%.1f", faceCapturePadSeconds))초 / 최소 \(String(format: "%.1f", faceCaptureMinDuration))초"
+        personScanStatus = "\(clustered.count)명 · \(modeDesc)"
         if personStoryDraft != nil {
             buildLocalPersonStoryDraft()
         }

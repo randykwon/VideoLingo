@@ -134,6 +134,8 @@ final class VideoEditorModel {
     var faceCapturePadSeconds: Double = 0.4
     /// 인물 캡쳐 1개 구간의 최소 보장 길이(초).
     var faceCaptureMinDuration: Double = 0.8
+    /// 인물 캡쳐 구간 경계 기준 (시간 기준 / 대사 끝 기준).
+    var faceCaptureBoundaryMode: PersonCaptureBoundaryMode = .fixedTime
     var personStoryTemplate: PersonStoryTemplate = .spotlight
     var personStoryTargetDuration: TimeInterval = 60
     var personStoryPrompt = ""

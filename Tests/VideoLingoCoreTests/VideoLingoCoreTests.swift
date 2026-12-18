@@ -2857,3 +2857,25 @@ import Testing
     #expect(!draft.beats.isEmpty)
     #expect(draft.beats[0].transition == .none)
 }
+
+@Test func dialogueSentenceBoundaryExtendsCaptureToEndOfSpeech() {
+    let src = "/talk.mp4"
+    // t=5.0에 짧은 얼굴 감지(시간 기준이면 4.6~5.4초), 하지만 자막 대사가 4.0~8.5초까지 이어짐
+    let sample = FaceSample(
+        sourcePath: src, sourceDuration: 30, timestamp: 5.0,
+        captureQuality: 0.9, embedding: [1, 0, 0, 0]
+    )
+    let cues = [
+        EditableSubtitleCue(startTime: 4.0, endTime: 8.5, text: "이 문장이 끝날 때까지 자연스럽게 잘라주세요.")
+    ]
+
+    let fixed = PersonStoryEngine.clusterFaces(
+        [sample], padSeconds: 0.4, boundaryMode: .fixedTime, transcriptsBySource: [src: cues]
+    )
+    let dialogue = PersonStoryEngine.clusterFaces(
+        [sample], padSeconds: 0.4, boundaryMode: .dialogueSentence, transcriptsBySource: [src: cues]
+    )
+    #expect(fixed[0].appearances[0].endTime < 6.0)
+    #expect(dialogue[0].appearances[0].startTime <= 4.0)
+    #expect(dialogue[0].appearances[0].endTime >= 8.5)
+}

@@ -130,6 +130,21 @@ public enum PersonRecognitionKind: String, Codable, Sendable, Equatable {
     }
 }
 
+/// 인물 캡쳐 구간의 시작·종료 경계를 결정하는 방식입니다.
+public enum PersonCaptureBoundaryMode: String, Codable, Sendable, CaseIterable, Identifiable {
+    case fixedTime
+    case dialogueSentence
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .fixedTime: "시간 기준"
+        case .dialogueSentence: "대사 끝 기준"
+        }
+    }
+}
+
 /// 오디오 파형(또는 화자 분리 자막)에서 추출된 단일 발화 음색 샘플입니다.
 public struct VoiceSample: Codable, Sendable, Equatable, Identifiable {
     public var id: UUID
@@ -388,6 +403,7 @@ public enum PersonStoryEngine {
         mergeGapSeconds: TimeInterval = 2.5,
         minAppearanceDuration: TimeInterval = 0.8,
         padSeconds: TimeInterval = 0.4,
+        boundaryMode: PersonCaptureBoundaryMode = .fixedTime,
         transcriptsBySource: [String: [EditableSubtitleCue]] = [:]
     ) -> [RecognizedPerson] {
         let validSamples = samples.filter { !$0.embedding.isEmpty }
@@ -576,6 +592,7 @@ public enum PersonStoryEngine {
                 mergeGapSeconds: mergeGapSeconds,
                 minDuration: minAppearanceDuration,
                 padSeconds: padSeconds,
+                boundaryMode: boundaryMode,
                 transcriptsBySource: transcriptsBySource
             )
             guard !segments.isEmpty else { continue }
@@ -609,6 +626,7 @@ public enum PersonStoryEngine {
         mergeGapSeconds: TimeInterval = 2.0,
         minAppearanceDuration: TimeInterval = 0.8,
         padSeconds: TimeInterval = 0.35,
+        boundaryMode: PersonCaptureBoundaryMode = .fixedTime,
         transcriptsBySource: [String: [EditableSubtitleCue]] = [:]
     ) -> [RecognizedPerson] {
         guard !samples.isEmpty else { return [] }
@@ -624,6 +642,7 @@ public enum PersonStoryEngine {
                     mergeGapSeconds: mergeGapSeconds,
                     minDuration: minAppearanceDuration,
                     padSeconds: padSeconds,
+                    boundaryMode: boundaryMode,
                     transcriptsBySource: transcriptsBySource
                 )
                 guard !segs.isEmpty else { continue }
@@ -688,6 +707,7 @@ public enum PersonStoryEngine {
                 mergeGapSeconds: mergeGapSeconds,
                 minDuration: minAppearanceDuration,
                 padSeconds: padSeconds,
+                boundaryMode: boundaryMode,
                 transcriptsBySource: transcriptsBySource
             )
             guard !segs.isEmpty else { continue }
@@ -713,6 +733,7 @@ public enum PersonStoryEngine {
         mergeGapSeconds: TimeInterval,
         minDuration: TimeInterval,
         padSeconds: TimeInterval,
+        boundaryMode: PersonCaptureBoundaryMode = .fixedTime,
         transcriptsBySource: [String: [EditableSubtitleCue]]
     ) -> [PersonAppearanceSegment] {
         let grouped = Dictionary(grouping: samples, by: \.sourcePath)
@@ -722,16 +743,27 @@ public enum PersonStoryEngine {
             let sorted = sourceSamples.sorted { $0.startTime < $1.startTime }
             guard let first = sorted.first else { continue }
             let sourceDuration = sorted.map(\.sourceDuration).max() ?? first.sourceDuration
+            let sourceCues = transcriptsBySource[sourcePath] ?? []
 
             var run: [VoiceSample] = [first]
             func flush(_ items: [VoiceSample]) {
                 guard let head = items.first else { return }
                 let maxEnd = items.map(\.endTime).max() ?? head.endTime
-                let rawStart = max(0, head.startTime - padSeconds)
-                let rawEnd = min(sourceDuration, max(maxEnd + padSeconds, rawStart + minDuration))
+                var rawStart = max(0, head.startTime - padSeconds)
+                var rawEnd = min(sourceDuration, max(maxEnd + padSeconds, rawStart + minDuration))
+                if boundaryMode == .dialogueSentence {
+                    let snapped = snapRangeToDialogue(
+                        rawStart: rawStart,
+                        rawEnd: rawEnd,
+                        sourceDuration: sourceDuration,
+                        cues: sourceCues
+                    )
+                    rawStart = snapped.start
+                    rawEnd = snapped.end
+                }
                 let peakEnergy = min(1.0, items.map(\.averageEnergy).max() ?? 0.5)
                 let snippet = matchingSnippet(
-                    in: transcriptsBySource[sourcePath] ?? [],
+                    in: sourceCues,
                     start: rawStart,
                     end: rawEnd
                 )
@@ -1078,6 +1110,7 @@ public enum PersonStoryEngine {
         mergeGapSeconds: TimeInterval,
         minDuration: TimeInterval,
         padSeconds: TimeInterval,
+        boundaryMode: PersonCaptureBoundaryMode = .fixedTime,
         transcriptsBySource: [String: [EditableSubtitleCue]]
     ) -> [PersonAppearanceSegment] {
         let grouped = Dictionary(grouping: samples, by: \.sourcePath)
@@ -1087,16 +1120,27 @@ public enum PersonStoryEngine {
             let sorted = sourceSamples.sorted { $0.timestamp < $1.timestamp }
             guard let first = sorted.first else { continue }
             let sourceDuration = sorted.map(\.sourceDuration).max() ?? first.sourceDuration
+            let sourceCues = transcriptsBySource[sourcePath] ?? []
 
             var run: [FaceSample] = [first]
             func flush(_ items: [FaceSample]) {
                 guard let head = items.first, let tail = items.last else { return }
-                let rawStart = max(0, head.timestamp - padSeconds)
-                let rawEnd = min(sourceDuration, max(tail.timestamp + padSeconds, rawStart + minDuration))
+                var rawStart = max(0, head.timestamp - padSeconds)
+                var rawEnd = min(sourceDuration, max(tail.timestamp + padSeconds, rawStart + minDuration))
+                if boundaryMode == .dialogueSentence {
+                    let snapped = snapRangeToDialogue(
+                        rawStart: rawStart,
+                        rawEnd: rawEnd,
+                        sourceDuration: sourceDuration,
+                        cues: sourceCues
+                    )
+                    rawStart = snapped.start
+                    rawEnd = snapped.end
+                }
                 let avgX = items.reduce(0.0) { $0 + $1.faceCenterX } / Double(items.count)
                 let peakQ = items.map(\.captureQuality).max() ?? 0.5
                 let snippet = matchingSnippet(
-                    in: transcriptsBySource[sourcePath] ?? [],
+                    in: sourceCues,
                     start: rawStart,
                     end: rawEnd
                 )
@@ -1127,6 +1171,27 @@ public enum PersonStoryEngine {
             if $0.sourcePath != $1.sourcePath { return $0.sourcePath < $1.sourcePath }
             return $0.startTime < $1.startTime
         }
+    }
+
+    /// 캡쳐 구간과 겹치는 자막 대사가 있으면 대사 시작~대사 끝(+여운)까지 경계를 자연스럽게 확장합니다.
+    public static func snapRangeToDialogue(
+        rawStart: TimeInterval,
+        rawEnd: TimeInterval,
+        sourceDuration: TimeInterval,
+        cues: [EditableSubtitleCue],
+        startMargin: TimeInterval = 0.10,
+        endMargin: TimeInterval = 0.18,
+        maxExpansionSeconds: TimeInterval = 12.0
+    ) -> (start: TimeInterval, end: TimeInterval) {
+        guard !cues.isEmpty else { return (rawStart, rawEnd) }
+        let overlapping = cues.filter { $0.endTime > rawStart && $0.startTime < rawEnd }
+        guard let firstCue = overlapping.min(by: { $0.startTime < $1.startTime }),
+              let lastCue = overlapping.max(by: { $0.endTime < $1.endTime })
+        else { return (rawStart, rawEnd) }
+
+        let targetStart = max(0, max(rawStart - maxExpansionSeconds, min(rawStart, firstCue.startTime - startMargin)))
+        let targetEnd = min(sourceDuration, min(rawEnd + maxExpansionSeconds, max(rawEnd, lastCue.endTime + endMargin)))
+        return (targetStart, max(targetStart + 0.1, targetEnd))
     }
 
     private static func matchingSnippet(

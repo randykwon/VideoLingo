@@ -235,12 +235,16 @@ struct PersonStorySidebarView: View {
                 HStack(spacing: 6) {
                     Image(systemName: "slider.horizontal.3")
                         .font(.caption2)
-                    Text(String(
-                        format: "민감도 %.2f · 앞뒤 ±%.1f초 · 최소 %.1f초",
-                        editor.faceClusterSensitivity,
-                        editor.faceCapturePadSeconds,
-                        editor.faceCaptureMinDuration
-                    ))
+                    Text(
+                        editor.faceCaptureBoundaryMode == .dialogueSentence
+                            ? String(format: "민감도 %.2f · 대사 끝 기준", editor.faceClusterSensitivity)
+                            : String(
+                                format: "민감도 %.2f · 앞뒤 ±%.1f초 · 최소 %.1f초",
+                                editor.faceClusterSensitivity,
+                                editor.faceCapturePadSeconds,
+                                editor.faceCaptureMinDuration
+                            )
+                    )
                     .font(.caption2.monospacedDigit())
                     Spacer()
                     Image(systemName: "arrow.up.right.square")
@@ -1133,7 +1137,7 @@ final class PersonCaptureSettingsFloatingPanelController {
 
         let hosting = NSHostingView(rootView: contentView)
         let newPanel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 320, height: 270),
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 340),
             styleMask: [.titled, .closable, .utilityWindow, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -1190,6 +1194,29 @@ private struct PersonCaptureSettingsFloatingView: View {
                     .foregroundStyle(.tertiary)
             }
 
+            VStack(alignment: .leading, spacing: 6) {
+                Text("캡쳐 길이 기준")
+                    .font(.caption.weight(.medium))
+                Picker("캡쳐 길이 기준", selection: $editor.faceCaptureBoundaryMode) {
+                    ForEach(PersonCaptureBoundaryMode.allCases) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .controlSize(.small)
+                .onChange(of: editor.faceCaptureBoundaryMode) { _, _ in
+                    if hasCachedSamples {
+                        editor.reclusterDetectedFaces()
+                    }
+                }
+                if editor.faceCaptureBoundaryMode == .dialogueSentence {
+                    Text("캡쳐 순간과 겹치는 자막 대사가 끝날 때까지 자동으로 연장해 말끝이 잘리지 않습니다 (대사 없는 구간은 아래 시간 기준 적용).")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Text("캡쳐 앞뒤 여유")
@@ -1229,6 +1256,7 @@ private struct PersonCaptureSettingsFloatingView: View {
             HStack(spacing: 8) {
                 Button("기본값") {
                     editor.faceClusterSensitivity = 0.24
+                    editor.faceCaptureBoundaryMode = .fixedTime
                     editor.faceCapturePadSeconds = 0.4
                     editor.faceCaptureMinDuration = 0.8
                     if hasCachedSamples {
