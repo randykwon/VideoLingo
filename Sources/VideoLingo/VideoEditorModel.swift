@@ -321,6 +321,15 @@ final class VideoEditorModel {
     var storyDecisions: [StagedStoryEditor.Decision] = []
     var storySummary = ""
     var storyTargetSeconds: Double = 60
+    /// 적용 전 단계별 편집 제안(검토·승인용).
+    var pendingStory: StoryProposal?
+    var storyReviewRounds: Int = UserDefaults.standard.object(forKey: "aiEdit.storyReviewRounds") as? Int ?? 2 {
+        didSet { UserDefaults.standard.set(storyReviewRounds, forKey: "aiEdit.storyReviewRounds") }
+    }
+    /// 대화형 편집 조수.
+    var chatTurns: [EditChatTurn] = []
+    var chatInput = ""
+    var isChatting = false
     var aiUseVisionLLM: Bool = UserDefaults.standard.object(forKey: "aiEdit.useVisionLLM") as? Bool ?? true {
         didSet { UserDefaults.standard.set(aiUseVisionLLM, forKey: "aiEdit.useVisionLLM") }
     }
@@ -2778,7 +2787,7 @@ final class VideoEditorModel {
         statusMessage = "다시 실행"
     }
 
-    private func needsPreviewRebuild(from old: VideoEditProject, to new: VideoEditProject) -> Bool {
+    func needsPreviewRebuild(from old: VideoEditProject, to new: VideoEditProject) -> Bool {
         old.clips != new.clips
             || old.useProxiesForPreview != new.useProxiesForPreview
             || old.audioTracks != new.audioTracks
