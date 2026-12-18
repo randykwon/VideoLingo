@@ -170,7 +170,7 @@ actor PersonRecognitionService {
 
             guard let embedding = computeFeaturePrint(for: faceCG) else { continue }
             let quality = Double(face.faceCaptureQuality ?? 0.5)
-            let thumbData = encodeThumbnailJPEG(faceCG, maxDimension: 144)
+            let thumbData = encodeThumbnailJPEG(faceCG, maxDimension: 320)
 
             samples.append(FaceSample(
                 sourcePath: sourcePath,
@@ -224,6 +224,6 @@ actor PersonRecognitionService {
         guard let tiff = nsImage.tiffRepresentation,
               let bitmap = NSBitmapImageRep(data: tiff)
         else { return nil }
-        return bitmap.representation(using: .jpeg, properties: [.compressionFactor: 0.72])
+        return bitmap.representation(using: .jpeg, properties: [.compressionFactor: 0.82])
     }
 }

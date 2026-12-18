@@ -7,6 +7,7 @@ struct PersonStorySidebarView: View {
     @Environment(AppModel.self) private var model
     @State private var includeMediaBin = false
     @State private var expandedPersonID: UUID?
+    @State private var zoomedPersonID: UUID?
     @State private var editingPersonID: UUID?
     @State private var editingNameDraft = ""
 
@@ -192,7 +193,22 @@ struct PersonStorySidebarView: View {
                 .buttonStyle(.plain)
                 .help("스토리 구성에 이 인물을 포함/제외합니다.")
 
-                faceAvatar(for: person, badgeColor: badgeColor)
+                Button {
+                    zoomedPersonID = (zoomedPersonID == person.id) ? nil : person.id
+                } label: {
+                    faceAvatar(for: person, badgeColor: badgeColor)
+                }
+                .buttonStyle(.plain)
+                .help("클릭하여 인물 얼굴 크게 보기")
+                .popover(
+                    isPresented: Binding(
+                        get: { zoomedPersonID == person.id },
+                        set: { if !$0, zoomedPersonID == person.id { zoomedPersonID = nil } }
+                    ),
+                    arrowEdge: .trailing
+                ) {
+                    enlargedFacePopover(for: person, badgeColor: badgeColor, isSelected: isSelected)
+                }
 
                 VStack(alignment: .leading, spacing: 2) {
                     if editingPersonID == person.id {
@@ -211,11 +227,17 @@ struct PersonStorySidebarView: View {
                                 editingNameDraft = person.name
                                 editingPersonID = person.id
                             }
+                            .onTapGesture {
+                                zoomedPersonID = (zoomedPersonID == person.id) ? nil : person.id
+                            }
                     }
 
                     Text("\(person.appearances.count)구간 · \(formatSeconds(person.totalScreenTime))")
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
+                        .onTapGesture {
+                            zoomedPersonID = (zoomedPersonID == person.id) ? nil : person.id
+                        }
                 }
 
                 Spacer(minLength: 4)
@@ -314,6 +336,61 @@ struct PersonStorySidebarView: View {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .strokeBorder(isSelected ? badgeColor.opacity(0.4) : Color.clear, lineWidth: 1)
         )
+    }
+
+    @ViewBuilder
+    private func enlargedFacePopover(for person: RecognizedPerson, badgeColor: Color, isSelected: Bool) -> some View {
+        VStack(spacing: 12) {
+            if let image = editor.personThumbnails[person.id] {
+                Image(nsImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 240, height: 240)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(badgeColor.opacity(0.85), lineWidth: 2)
+                    )
+                    .shadow(color: .black.opacity(0.25), radius: 8, y: 3)
+            } else {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(badgeColor.opacity(0.16))
+                    .frame(width: 240, height: 240)
+                    .overlay {
+                        Image(systemName: "person.fill")
+                            .font(.system(size: 64))
+                            .foregroundStyle(badgeColor)
+                    }
+            }
+
+            VStack(spacing: 3) {
+                Text(person.name)
+                    .font(.headline)
+                Text("\(person.appearances.count)개 출연 구간 · 총 \(formatSeconds(person.totalScreenTime))")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack(spacing: 8) {
+                if let best = person.appearances.max(by: { $0.peakQuality < $1.peakQuality }) ?? person.appearances.first {
+                    Button {
+                        editor.previewSourceTime(sourcePath: best.sourcePath, startTime: best.startTime)
+                    } label: {
+                        Label("등장 장면 보기", systemImage: "play.fill")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+
+                Button(isSelected ? "스토리 제외" : "스토리 포함") {
+                    editor.togglePersonSelection(person.id)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        }
+        .padding(14)
+        .frame(width: 268)
     }
 
     @ViewBuilder
