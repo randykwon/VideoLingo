@@ -807,6 +807,8 @@ final class SubtitleBurnInCompositor: @unchecked Sendable {
 
 /// 편집 프로젝트를 MP4(하드섭 / 소프트섭 / 무손실 빠른 컷) 또는 자막 파일로 내보내는 실행기입니다.
 actor VideoEditExporter {
+    /// 마지막 방송 납품 결과(QC 보고서·부가 파일).
+    private(set) var lastBroadcastOutput: BroadcastMasterService.Output?
     private var activeExportSession: AVAssetExportSession?
     private var activeFFmpegProcess: Process?
     private var isCancelled = false
@@ -907,6 +909,24 @@ actor VideoEditExporter {
     ) async throws -> URL {
         isCancelled = false
         let options = project.exportOptions
+        lastBroadcastOutput = nil
+
+        // 방송 납품: 편집본을 임시 MP4로 만든 뒤 규격 마스터(음량·색 범위·프레임레이트)로 다시 인코딩하고 QC합니다.
+        if options.broadcast.isEnabled, options.mode != .subtitleOnly {
+            let temp = FileManager.default.temporaryDirectory.appending(path: "vl-broadcast-\(UUID().uuidString).mp4")
+            defer { try? FileManager.default.removeItem(at: temp) }
+            var inner = project
+            inner.exportOptions.broadcast.isEnabled = false
+            inner.exportOptions.normalizeLoudness = false
+            inner.exportOptions.alsoSaveSRTSidecar = false
+            _ = try await export(project: inner, to: temp) { p, message in onProgress(p * 0.5, message) }
+            try checkNotCancelled()
+            let output = try await BroadcastMasterService.master(
+                input: temp, output: destinationURL, project: project, options: options.broadcast
+            ) { p, message in onProgress(0.5 + p * 0.5, message) }
+            lastBroadcastOutput = output
+            return output.masterURL
+        }
 
         switch options.mode {
         case .subtitleOnly:
