@@ -288,7 +288,7 @@ extension VideoEditorModel {
         Task { [weak self] in
             guard let self else { return }
             defer { self.isChatting = false }
-            func finish(_ update: (inout EditChatTurn) -> Void) {
+            @MainActor func finish(_ update: (inout EditChatTurn) -> Void) {
                 guard let i = self.chatTurns.firstIndex(where: { $0.id == turn.id }) else { return }
                 update(&self.chatTurns[i])
             }

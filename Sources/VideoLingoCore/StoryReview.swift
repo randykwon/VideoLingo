@@ -97,6 +97,14 @@ public enum StoryCritic {
         public var verdict: String
         public var applied: [String]
         public var notes: [Note]
+
+        public init(round: Int, score: Int, verdict: String, applied: [String], notes: [Note]) {
+            self.round = round
+            self.score = score
+            self.verdict = verdict
+            self.applied = applied
+            self.notes = notes
+        }
     }
 
     /// 규칙 검사.

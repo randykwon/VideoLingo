@@ -4221,3 +4221,76 @@ private func storySourceProject() -> VideoEditProject {
         }
     }
 }
+
+@Test func storyProposalReviewCriticAndChat() {
+    let project = storySourceProject()
+    let sourceCues = FootageIndexer.sourceCues(for: project)
+    let cues = sourceCues["/m/talk.mp4"] ?? []
+    let cards = FootageIndexer.cards(sourcePath: "/m/talk.mp4", duration: 60, cues: cues, firstID: 1)
+    let index = FootageIndex(cards: cards, visionLabel: "Apple Vision", sourceDurations: ["/m/talk.mp4": 60])
+    let aID = cards.first { $0.transcript.contains("현장에서") }!.id
+    let bID = cards.first { $0.transcript.contains("반신반의") }!.id
+    let endID = cards.first { $0.transcript.contains("판단") }!.id
+    let silentID = cards.first { $0.transcript.isEmpty }!.id
+    let picks = [
+        StagedStoryEditor.Pick(shot: endID, score: 95, role: "hook", reason: "결론"),
+        StagedStoryEditor.Pick(shot: aID, score: 80, role: "key", reason: "주제"),
+        StagedStoryEditor.Pick(shot: bID, score: 70, role: "key", reason: "반전"),
+        StagedStoryEditor.Pick(shot: silentID, score: 20, role: "visual", reason: "빈 화면"),
+    ]
+    var proposal = StoryProposal(index: index, picks: picks,
+                                 steps: [StagedStoryEditor.Step(shot: endID, part: "opening", reason: "결론"),
+                                         StagedStoryEditor.Step(shot: aID, part: "body", reason: "주제")],
+                                 summary: "s", targetSeconds: 30, source: project)
+
+    // 4. 검토·승인: 후보 넣기, 끄기, 순서 바꾸기 → 꺼진 샷은 조립하지 않습니다.
+    #expect(proposal.alternates.map(\.shot) == [bID, silentID])
+    proposal.add(bID)
+    proposal.add(silentID)
+    #expect(proposal.steps.map(\.shot) == [endID, aID, bID, silentID])
+    proposal.toggle(silentID)
+    proposal.move(bID, by: -1)
+    #expect(proposal.steps.map(\.shot) == [endID, bID, aID, silentID] && proposal.enabledCount == 3)
+    let assembled = proposal.assemble()
+    #expect(assembled.project.clips.count == 3 && assembled.project.clips[1].sourceStart == index.card(bID)!.start)
+
+    // 5. 규칙 검사: 문장 중간에서 끊긴 샷과 같은 원본 점프컷을 잡습니다.
+    var cutMid = proposal
+    let bCard = index.card(bID)!
+    let bCue = cues.first { $0.text.contains("반신반의") }!
+    cutMid.steps[1].keepTo = (bCue.start + bCue.end) / 2
+    let notes = StoryCritic.lint(cutMid, sourceCues: sourceCues)
+    #expect(notes.contains { $0.shot == bID && $0.kind == "midSentenceOut" })
+    #expect(notes.contains { $0.kind == "jumpCut" })
+    let prompt = StoryCritic.prompt(cutMid, notes: notes, brief: "", sourceCues: sourceCues, withImages: true)
+    #expect(prompt.user.contains("RULE CHECK") && prompt.user.contains("UNUSED CANDIDATES") == false)
+    #expect(prompt.system.contains("outgoing shot"))
+
+    // 비평 응답 적용: 다듬기(샷 범위로 자름), 옮기기, 바꾸기, 없는 샷·마지막 한 개 빼기는 무시.
+    let raw = """
+    {"score":62,"verdict":"반전이 잘림","fixes":[
+    {"action":"trim","shot":\(bID),"keepFrom":\(bCard.start - 5),"keepTo":\(bCue.end + 0.1),"reason":"문장 끝까지"},
+    {"action":"move","shot":\(aID),"position":2,"reason":"주제를 먼저"},
+    {"action":"replace","shot":\(endID),"replacement":\(silentID),"reason":"조용히 시작"},
+    {"action":"drop","shot":777,"reason":"없음"}]}
+    """
+    let parsed = StoryCritic.parse(raw)!
+    #expect(parsed.score == 62 && parsed.fixes.count == 4)
+    let applied = StoryCritic.apply(parsed.fixes, to: &cutMid)
+    #expect(applied.count == 3)
+    #expect(cutMid.steps.filter(\.isEnabled).map(\.shot) == [silentID, aID, bID])
+    let bStep = cutMid.steps.first { $0.shot == bID }!
+    #expect(bStep.keepFrom == nil && abs((bStep.keepTo ?? 0) - min(bCard.end, bCue.end + 0.1)) < 1e-9)
+    #expect(cutMid.steps.first?.part == "opening")
+    var single = StoryProposal(index: index, picks: picks, steps: [StagedStoryEditor.Step(shot: aID, part: "body", reason: "")],
+                               summary: "", targetSeconds: nil, source: project)
+    #expect(StoryCritic.apply([StoryCritic.Fix(action: "drop", shot: aID, reason: "")], to: &single).isEmpty)
+
+    // 6. 대화: 재생 위치·선택 자막 표시와 이전 대화를 넣습니다.
+    let cueID = project.subtitleTracks[0].cues[1].id
+    let chat = EditChat.prompt(project: project, context: EditChat.Context(playhead: project.subtitleTracks[0].cues[1].startTime + 0.1, selectedCueID: cueID),
+                               history: [EditChat.Turn(user: "앞부분 잘라", reply: "잘랐습니다")], message: "이 자막 짧게")
+    #expect(chat.user.contains("← SELECTED") && chat.user.contains("← PLAYHEAD"))
+    #expect(chat.user.contains("user: 앞부분 잘라") && chat.user.hasSuffix("USER MESSAGE: 이 자막 짧게"))
+    #expect(chat.system.contains("refineSubtitle"))
+}
