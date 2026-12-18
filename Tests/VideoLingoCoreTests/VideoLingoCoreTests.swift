@@ -2741,3 +2741,63 @@ import Testing
     #expect(fused[0].appearances.count == 2)
     #expect(fused[1].recognitionKind == .voice)
 }
+
+@Test func faceVoiceIdentityEstimationPrioritizesSoloOverlapAndAppliesMappings() {
+    let src = "/panel.mp4"
+    // 얼굴 A: 0~10초 단독, 10~20초 B와 공동
+    let faceA = RecognizedPerson(
+        name: "얼굴 A",
+        colorHex: "#3B82F6",
+        recognitionKind: .face,
+        appearances: [PersonAppearanceSegment(sourcePath: src, sourceDuration: 40, startTime: 0, endTime: 20)]
+    )
+    // 얼굴 B: 10~20초 A와 공동, 20~30초 단독
+    let faceB = RecognizedPerson(
+        name: "얼굴 B",
+        colorHex: "#EC4899",
+        recognitionKind: .face,
+        appearances: [PersonAppearanceSegment(sourcePath: src, sourceDuration: 40, startTime: 10, endTime: 30)]
+    )
+    // 화자 1: 1~9초(A 단독) + 12~14초(공동) -> 얼굴 A로 고신뢰도 추정되어야 함
+    let voice1 = RecognizedPerson(
+        name: "화자 1",
+        colorHex: "#10B981",
+        recognitionKind: .voice,
+        appearances: [
+            PersonAppearanceSegment(sourcePath: src, sourceDuration: 40, startTime: 1, endTime: 9),
+            PersonAppearanceSegment(sourcePath: src, sourceDuration: 40, startTime: 12, endTime: 14)
+        ]
+    )
+    // 화자 2: 21~29초(B 단독) -> 얼굴 B로 추정되어야 함
+    let voice2 = RecognizedPerson(
+        name: "화자 2",
+        colorHex: "#F59E0B",
+        recognitionKind: .voice,
+        appearances: [PersonAppearanceSegment(sourcePath: src, sourceDuration: 40, startTime: 21, endTime: 29)]
+    )
+    // 화자 3: 32~38초(화면 밖 내레이터) -> 매핑 없음(nil)
+    let voice3 = RecognizedPerson(
+        name: "화자 3",
+        colorHex: "#8B5CF6",
+        recognitionKind: .voice,
+        appearances: [PersonAppearanceSegment(sourcePath: src, sourceDuration: 40, startTime: 32, endTime: 38)]
+    )
+
+    let mappings = PersonStoryEngine.estimateFaceVoiceMappings(
+        facePeople: [faceA, faceB],
+        voicePeople: [voice1, voice2, voice3]
+    )
+    #expect(mappings.count == 3)
+    let m1 = mappings.first { $0.voicePersonID == voice1.id }
+    let m2 = mappings.first { $0.voicePersonID == voice2.id }
+    let m3 = mappings.first { $0.voicePersonID == voice3.id }
+
+    #expect(m1?.facePersonID == faceA.id && (m1?.confidence ?? 0) >= 0.75 && m1?.isApproved == true)
+    #expect(m2?.facePersonID == faceB.id && (m2?.confidence ?? 0) >= 0.75 && m2?.isApproved == true)
+    #expect(m3?.facePersonID == nil && m3?.isApproved == false)
+
+    let applied = PersonStoryEngine.applyFaceVoiceMappings(mappings, facePeople: [faceA, faceB], voicePeople: [voice1, voice2, voice3])
+    #expect(applied.count == 3) // faceA(combined), faceB(combined), voice3(offscreen)
+    #expect(applied.filter { $0.recognitionKind == .combined }.count == 2)
+    #expect(applied.filter { $0.recognitionKind == .voice }.count == 1)
+}
