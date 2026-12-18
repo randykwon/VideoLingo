@@ -841,11 +841,15 @@ struct EditorOverlayInspectorSection: View {
 
 struct MulticamMonitorView: View {
     let editor: VideoEditorModel
+    @Environment(AppModel.self) private var model
+    @State private var showsDirector = false
 
     var body: some View {
         let session = editor.project.multicamSession
         let angles = session?.angles ?? []
         let activeIdx = editor.activeMulticamAngleIndex
+        let companionIdx = session?.companionAngleIndex(at: editor.currentTime)
+        let activeLayout = session?.cuts.last(where: { $0.timelineTime <= editor.currentTime + 0.02 })?.layout
 
         VStack(spacing: 0) {
             if angles.isEmpty {
@@ -910,8 +914,22 @@ struct MulticamMonitorView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .strokeBorder(isLive ? Color.red : Color.white.opacity(0.22), lineWidth: isLive ? 3 : 1)
+                                .strokeBorder(
+                                    isLive ? Color.red : (idx == companionIdx ? Color.orange : Color.white.opacity(0.22)),
+                                    lineWidth: isLive || idx == companionIdx ? 3 : 1
+                                )
                         )
+                        .overlay(alignment: .bottomTrailing) {
+                            if idx == companionIdx, let activeLayout {
+                                Text(activeLayout == .split ? "2분할 오른쪽" : "PiP")
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(.orange, in: Capsule())
+                                    .foregroundStyle(.black)
+                                    .padding(6)
+                            }
+                        }
                         .contentShape(Rectangle())
                         .onTapGesture {
                             editor.switchMulticamAngle(to: idx)
@@ -959,6 +977,23 @@ struct MulticamMonitorView: View {
                 .controlSize(.small)
                 .disabled(angles.count < 2 || editor.isSyncingMulticam)
                 .help("각 카메라의 발화 오디오 에너지를 분석해 말하는 사람 카메라로 컷 전환을 자동 생성")
+
+                Button {
+                    showsDirector.toggle()
+                } label: {
+                    if editor.isRunningDirector {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Label("편집 감독", systemImage: "film.stack")
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(angles.count < 2)
+                .help("편집 규칙에 맞춰 단독·2분할·PiP 컷을 자동으로 연출")
+                .popover(isPresented: $showsDirector, arrowEdge: .top) {
+                    EditGrammarDirectorPanel(editor: editor, appModel: model)
+                }
 
                 Text("컷 \(session?.cuts.count ?? 0)회 · 키 1–\(max(1, angles.count)) 라이브 전환")
                     .font(.caption.monospacedDigit())
@@ -1021,5 +1056,101 @@ private struct PictureInPictureDrag: ViewModifier {
         default:
             content.offset(x: origin.x, y: origin.y)
         }
+    }
+}
+
+// MARK: - 편집 문법 감독 패널
+
+private struct EditGrammarDirectorPanel: View {
+    @Bindable var editor: VideoEditorModel
+    let appModel: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("편집 감독").font(.headline)
+                Text("대사마다 말하는 사람, 반응, 빠른 대화를 읽고 단독·2분할·PiP 컷을 고릅니다.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Picker("연출", selection: $editor.directorPreset) {
+                Text("AI가 결정").tag(EditGrammarPreset?.none)
+                Divider()
+                ForEach(EditGrammarPreset.allCases) { preset in
+                    Text(preset.title).tag(EditGrammarPreset?.some(preset))
+                }
+            }
+            .pickerStyle(.menu)
+
+            if let preset = editor.directorPreset {
+                Text(preset.subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                TextField("예: 토크쇼처럼 빠르게, 웃는 반응을 자주 보여줘", text: $editor.directorBrief, axis: .vertical)
+                    .textFieldStyle(.roundedBorder)
+                    .lineLimit(2...4)
+                Text("편집용 LLM이 요청을 편집 규칙으로 바꾸고 감정이 강한 대사를 고릅니다. LLM이 없으면 인터뷰 규칙을 씁니다.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            HStack {
+                if editor.isRunningDirector {
+                    ProgressView().controlSize(.small)
+                    Text(editor.multicamStatusMessage)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer()
+                    Button("취소") { editor.cancelEditGrammarDirector() }
+                } else {
+                    Spacer()
+                    Button("컷 만들기") { editor.runEditGrammarDirector(appModel: appModel) }
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
+                }
+            }
+
+            if !editor.directorShots.isEmpty, !editor.isRunningDirector {
+                Divider()
+                Text(editor.directorSummary)
+                    .font(.caption)
+                    .fixedSize(horizontal: false, vertical: true)
+                List(Array(editor.directorShots.enumerated()), id: \.offset) { _, shot in
+                    Button {
+                        editor.seek(to: shot.start)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Text(VideoEditorModel.formatTimestamp(shot.start))
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .frame(width: 58, alignment: .leading)
+                            Image(systemName: shot.layout == .split ? "rectangle.split.2x1" : (shot.layout == .pip ? "pip" : "rectangle"))
+                                .frame(width: 18)
+                            Text(shot.reason)
+                                .font(.caption)
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            Text(String(format: "%.1f초", shot.duration))
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.tertiary)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .listStyle(.plain)
+                .frame(height: 200)
+                Text("확인한 뒤 'V1 타임라인 반영'을 누르면 컷과 분할·PiP가 타임라인에 들어갑니다.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(16)
+        .frame(width: 420)
     }
 }

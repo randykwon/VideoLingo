@@ -39,7 +39,10 @@ extension VideoEditorModel {
                 }
                 try Task.checkCancellation()
 
-                var lines = Self.directorLines(for: angles, language: language, translationModel: translationModel)
+                let snapshot = angles
+                var lines = await Task.detached(priority: .utility) {
+                    Self.directorLines(for: snapshot, language: language, translationModel: translationModel)
+                }.value
                 let duration = MulticamSession(angles: angles).totalDuration
                 var style = (preset ?? .interview).style
                 var rationale = preset.map { "\($0.title) 프리셋" } ?? ""

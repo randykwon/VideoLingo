@@ -3401,3 +3401,105 @@ import Testing
     #expect(abs(VideoEditProject(clips: draft.clips).totalDuration - 64) < 0.000001)
     #expect(MultiViewMontage.candidates([assets[0],assets[0]], target: 30).isEmpty)
 }
+
+// MARK: - 편집 문법 감독
+
+/// 4Hz 발화 곡선을 만듭니다. `talks`의 구간에서 해당 카메라가 말합니다.
+private func directorAngles(duration: Double, talks: [(Int, Double, Double)], framings: [MulticamFraming]) -> [MulticamAngle] {
+    framings.enumerated().map { index, framing in
+        let envelope = (0..<Int(duration * 4)).map { step -> Float in
+            let t = Double(step) / 4
+            return talks.contains { $0.0 == index && t >= $0.1 && t < $0.2 } ? 0.9 : 0.05
+        }
+        var angle = MulticamAngle(label: "CAM \(index + 1)", sourcePath: "/cam\(index).mov", duration: duration, energyEnvelope: envelope, isAudioMaster: index == 0)
+        angle.framing = framing
+        return angle
+    }
+}
+
+@Test func directorFollowsSpeakersAndSplitsRapidExchanges() {
+    // 0~10초 CAM1, 10~20초 CAM2, 20~28초 1초씩 주고받기, 28~40초 CAM1.
+    var talks: [(Int, Double, Double)] = [(0, 0, 10), (1, 10, 20), (0, 28, 40)]
+    for k in 0..<8 { talks.append((k % 2, 20 + Double(k), 21 + Double(k))) }
+    let angles = directorAngles(duration: 40, talks: talks, framings: [.medium, .medium])
+
+    let show = EditGrammarDirector.plan(angles: angles, style: EditGrammarPreset.talkShow.style)
+    func shot(at t: Double, in shots: [EditGrammarShot]) -> EditGrammarShot? { shots.first { $0.start <= t && t < $0.end } }
+    #expect(shot(at: 5, in: show)?.angle == 0)
+    #expect(shot(at: 15, in: show)?.angle == 1)
+    #expect(shot(at: 24, in: show)?.layout == .split)
+    #expect(shot(at: 34, in: show).map { $0.angle == 0 || $0.layout != .single } == true)
+    // 샷은 빈틈없이 이어지고 최소 길이를 지킵니다.
+    #expect(show.first?.start == 0 && show.last?.end == 40)
+    #expect(zip(show, show.dropFirst()).allSatisfy { abs($0.end - $1.start) < 1e-9 })
+    #expect(show.allSatisfy { $0.duration >= 2 - 1e-9 })
+
+    // 분할을 쓰지 않는 스타일에서는 분할이 나오지 않습니다.
+    let calm = EditGrammarDirector.plan(angles: angles, style: EditGrammarPreset.documentary.style)
+    #expect(!calm.contains { $0.layout == .split })
+    #expect(calm.count < show.count)
+}
+
+@Test func directorOpensWideAndCutsToReactionsInLongLines() {
+    let angles = directorAngles(duration: 40, talks: [(0, 0, 40)], framings: [.medium, .close, .wide])
+    let shots = EditGrammarDirector.plan(angles: angles, style: EditGrammarPreset.talkShow.style)
+    #expect(shots.first?.angle == 2 && shots.first?.reason.hasPrefix("넓은 샷") == true)
+    #expect(shots.contains { $0.reason.hasPrefix("반응") })
+    // 한 샷이 가장 긴 샷 길이를 크게 넘지 않습니다.
+    #expect(shots.allSatisfy { $0.duration <= EditGrammarPreset.talkShow.style.maxShotSeconds * 1.6 })
+}
+
+@Test func directorUsesCloseUpsForEmphasizedLines() {
+    let angles = directorAngles(duration: 20, talks: [(0, 0, 20)], framings: [.medium, .medium, .close])
+    // CAM3은 CAM1을 가까이 찍은 카메라라고 보고 말하는 사람 가중치를 같게 둡니다.
+    var shared = angles
+    shared[2].energyEnvelope = shared[0].energyEnvelope
+    let lines = [
+        EditGrammarLine(start: 0, end: 6, text: "안녕하세요"),
+        EditGrammarLine(start: 6, end: 12, text: "정말 믿을 수 없어요!", emphasis: 1),
+        EditGrammarLine(start: 12, end: 20, text: "감사합니다"),
+    ]
+    let shots = EditGrammarDirector.plan(angles: shared, lines: lines, style: EditGrammarPreset.tension.style)
+    let emphasized = shots.first { $0.start <= 8 && 8 < $0.end }
+    #expect(emphasized?.angle == 2)
+    #expect(emphasized?.reason.contains("클로즈업") == true)
+}
+
+@Test func directorCutsMaterializeSplitAndPictureInPictureOverlays() throws {
+    let angles = directorAngles(duration: 12, talks: [(0, 0, 12)], framings: [.medium, .medium])
+    var session = MulticamSession(angles: angles, cuts: [
+        MulticamCutEvent(timelineTime: 0, angleIndex: 0),
+        MulticamCutEvent(timelineTime: 4, angleIndex: 0, reason: "분할", layout: .split, companionAngle: 1),
+        MulticamCutEvent(timelineTime: 8, angleIndex: 1, reason: "PiP", layout: .pip, companionAngle: 0),
+    ])
+    session.angles[1].audioOffsetSeconds = 1
+    let decoded = try JSONDecoder().decode(MulticamSession.self, from: JSONEncoder().encode(session))
+    #expect(decoded.cuts.map(\.layout) == [nil, .split, .pip] && decoded.companionAngleIndex(at: 5) == 1)
+
+    let result = MultiVideoEngine.materializeMulticam(session: decoded)
+    #expect(result.clips.count == 3)
+    #expect(result.overlays.map(\.layout) == [.splitLeftRight, .pipBottomRight])
+    #expect(result.overlays.map(\.timelineStart) == [4, 8])
+    #expect(result.overlays[0].sourceStart == 3 && result.overlays.allSatisfy { $0.laneID == session.id && $0.isMuted })
+
+    // 예전 형식(배치 정보 없음)도 그대로 읽힙니다.
+    let legacy = #"{"id":"6F1D2C1E-0000-4000-8000-000000000001","timelineTime":2,"angleIndex":1,"reason":"수동"}"#
+    let cut = try JSONDecoder().decode(MulticamCutEvent.self, from: Data(legacy.utf8))
+    #expect(cut.layout == nil && cut.companionAngle == nil)
+}
+
+@Test func directorPromptParsesStyleAndEmphasis() throws {
+    let raw = """
+    좋아요. ```json
+    {"style":{"pace":1.4,"split":"0.9","minShotSeconds":0.2,"maxShotSeconds":3},
+     "emphasisLines":[{"index":1,"strength":0.9},{"index":99,"strength":1}],
+     "summary":"빠른 토크쇼"}
+    ```
+    """
+    let direction = try EditGrammarPrompt.parse(raw, lineCount: 3, fallback: EditGrammarPreset.interview.style)
+    #expect(direction.style.pace == 1 && direction.style.split == 0.9)
+    #expect(direction.style.minShotSeconds == 1 && direction.style.maxShotSeconds == 3)
+    #expect(direction.style.speakerFocus == EditGrammarPreset.interview.style.speakerFocus)
+    #expect(direction.emphasis == [1: 0.9] && direction.summary == "빠른 토크쇼")
+    #expect(throws: (any Error).self) { try EditGrammarPrompt.parse("모르겠어요", lineCount: 3, fallback: .init()) }
+}
