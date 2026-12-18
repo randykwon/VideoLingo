@@ -18,40 +18,75 @@ actor PersonRecognitionService {
     }
 
     private var cachedCoreMLModel: VNCoreMLModel?
+    private var cachedCoreMLModelName: String?
     private var didAttemptCoreMLLoad = false
 
-    /// `Application Support/VideoLingo/FaceModels/` 또는 앱 번들에 ArcFace/MobileFaceNet CoreML 모델이 있으면 자동 로드합니다.
+    /// 새 CoreML 얼굴 모델 설치/변경/삭제 시 캐시를 초기화합니다.
+    func reloadCoreMLFaceModel() {
+        cachedCoreMLModel = nil
+        cachedCoreMLModelName = nil
+        didAttemptCoreMLLoad = false
+    }
+
+    /// 현재 활성화된 얼굴 인식 백엔드 이름을 반환합니다.
+    func activeBackendName() -> String {
+        _ = loadCoreMLFaceModelIfAvailable()
+        if let name = cachedCoreMLModelName {
+            return "CoreML (\(name))"
+        }
+        return "정렬 Vision+랜드마크"
+    }
+
+    /// `Application Support/VideoLingo/FaceModels/` 또는 앱 번들에 AdaFace/ArcFace/EdgeFace/MobileFaceNet CoreML 모델이 있으면 자동 로드합니다.
     private func loadCoreMLFaceModelIfAvailable() -> VNCoreMLModel? {
         if didAttemptCoreMLLoad { return cachedCoreMLModel }
         didAttemptCoreMLLoad = true
 
         let supportDir = URL.applicationSupportDirectory
             .appending(path: "VideoLingo/FaceModels", directoryHint: .isDirectory)
-        let candidateNames = ["ArcFace", "MobileFaceNet", "w600k_mbf", "FaceNet"]
-        var candidateURLs: [URL] = []
+        let preferredName = UserDefaults.standard.string(forKey: FaceModelManager.activeModelNameKey) ?? ""
 
+        var candidateNames: [String] = []
+        if !preferredName.isEmpty {
+            candidateNames.append(preferredName)
+        }
+        candidateNames.append(contentsOf: ["AdaFace", "w600k_r50", "ArcFace", "EdgeFace", "w600k_mbf", "MobileFaceNet", "FaceNet"])
+
+        // FaceModels 폴더에 사용자가 넣은 임의의 .mlmodelc/.mlpackage도 자동 발견
+        if let entries = try? FileManager.default.contentsOfDirectory(at: supportDir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
+            for entry in entries where ["mlmodelc", "mlpackage", "mlmodel"].contains(entry.pathExtension.lowercased()) {
+                let stem = entry.deletingPathExtension().lastPathComponent
+                if !candidateNames.contains(stem) {
+                    candidateNames.append(stem)
+                }
+            }
+        }
+
+        var candidateURLs: [(name: String, url: URL)] = []
         for name in candidateNames {
-            candidateURLs.append(supportDir.appending(path: "\(name).mlmodelc"))
-            candidateURLs.append(supportDir.appending(path: "\(name).mlpackage"))
+            candidateURLs.append((name, supportDir.appending(path: "\(name).mlmodelc")))
+            candidateURLs.append((name, supportDir.appending(path: "\(name).mlpackage")))
+            candidateURLs.append((name, supportDir.appending(path: "\(name).mlmodel")))
             if let bundled = Bundle.main.url(forResource: name, withExtension: "mlmodelc") {
-                candidateURLs.append(bundled)
+                candidateURLs.append((name, bundled))
             }
         }
 
         let config = MLModelConfiguration()
         config.computeUnits = .all
 
-        for url in candidateURLs where FileManager.default.fileExists(atPath: url.path) {
+        for item in candidateURLs where FileManager.default.fileExists(atPath: item.url.path) {
             do {
                 let compiledURL: URL
-                if url.pathExtension == "mlpackage" || url.pathExtension == "mlmodel" {
-                    compiledURL = try MLModel.compileModel(at: url)
+                if item.url.pathExtension == "mlpackage" || item.url.pathExtension == "mlmodel" {
+                    compiledURL = try MLModel.compileModel(at: item.url)
                 } else {
-                    compiledURL = url
+                    compiledURL = item.url
                 }
                 let mlModel = try MLModel(contentsOf: compiledURL, configuration: config)
                 let vnModel = try VNCoreMLModel(for: mlModel)
                 cachedCoreMLModel = vnModel
+                cachedCoreMLModelName = item.name
                 return vnModel
             } catch {
                 continue
@@ -69,7 +104,7 @@ actor PersonRecognitionService {
         guard !sources.isEmpty else { return [] }
 
         let coreMLModel = loadCoreMLFaceModelIfAvailable()
-        let backendTag = coreMLModel != nil ? "ArcFace CoreML" : "정렬 Vision+랜드마크"
+        let backendTag = cachedCoreMLModelName.map { "CoreML · \($0)" } ?? "정렬 Vision+랜드마크"
 
         var allSamples: [FaceSample] = []
         let totalSources = sources.count

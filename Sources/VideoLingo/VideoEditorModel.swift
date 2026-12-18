@@ -254,6 +254,25 @@ final class VideoEditorModel {
     @ObservationIgnored var personScanTask: Task<Void, Never>?
     @ObservationIgnored var personStoryTask: Task<Void, Never>?
 
+    // VLM 경계선 인물 검증 · 자연어 영상 검색 상태
+    var vlmSettings: VLMConnectionSettings = VideoEditorModel.loadPersistedVLMSettings()
+    var isRunningVLMVerification = false
+    var vlmVerificationProgress: Double = 0
+    var vlmVerificationStatus: String = ""
+    var vlmVerificationResults: [VLMFaceVerificationResult] = []
+    var vlmVerificationError: String?
+
+    var vlmSearchQuery: String = ""
+    var vlmSearchFrameCount: Int = 24
+    var isRunningVLMSearch = false
+    var vlmSearchProgress: Double = 0
+    var vlmSearchStatus: String = ""
+    var vlmSearchMatches: [VLMVideoSearchMatch] = []
+    var vlmSearchThumbnails: [UUID: NSImage] = [:]
+    var vlmSearchError: String?
+    @ObservationIgnored var vlmVerificationTask: Task<Void, Never>?
+    @ObservationIgnored var vlmSearchTask: Task<Void, Never>?
+
     // 인라인 AI 자막 번역 상태
     var isTranslatingCue = false
     var pendingAppleCueTranslation: PendingAppleCueTranslation?
