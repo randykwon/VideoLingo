@@ -934,10 +934,21 @@ struct VideoEditorWorkspaceView: View {
                     EditorTransitionPreviewOverlay(editor: editor)
                     EditorPrivacyBlurPreviewOverlay(editor: editor)
                     EditorSubtitlePreviewOverlay(editor: editor)
+                    if editor.showsSafeAreaGuides {
+                        SafeAreaGuidesOverlay()
+                    }
                     if editor.isBuildingPreview {
                         ProgressView("프리뷰 준비 중…")
                             .padding(12)
                             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+                    }
+                }
+                .sheet(isPresented: Binding(
+                    get: { editor.showsBroadcastQC && editor.broadcastQCReport != nil },
+                    set: { editor.showsBroadcastQC = $0 }
+                )) {
+                    if let report = editor.broadcastQCReport {
+                        BroadcastQCReportView(editor: editor, report: report)
                     }
                 }
                 .overlay(alignment: .topTrailing) {
@@ -2334,11 +2345,18 @@ private struct EditorInspectorPane: View {
                     .controlSize(.small)
                 }
                 Toggle("SRT 자막 파일 함께 저장", isOn: $editor.project.exportOptions.alsoSaveSRTSidecar)
-                Toggle("대사 음량 자동 정규화 (-16 LUFS)", isOn: $editor.project.exportOptions.normalizeLoudness)
-                    .font(.caption)
-                    .help("방송·유튜브 표준(-16 LUFS, True Peak -1.5 dBTP)으로 대사 음량을 일정하게 맞춥니다")
-                    .controlSize(.small)
+                if !editor.project.exportOptions.broadcast.isEnabled {
+                    Toggle("대사 음량 자동 정규화 (-16 LUFS)", isOn: $editor.project.exportOptions.normalizeLoudness)
+                        .font(.caption)
+                        .help("유튜브 기준(-16 LUFS, True Peak -1.5 dBTP)으로 대사 음량을 일정하게 맞춥니다. 방송 규격은 아래 '방송 납품 마스터'를 쓰세요.")
+                        .controlSize(.small)
+                }
+                Divider()
+                BroadcastDeliverySection(editor: editor)
             }
+
+            Divider()
+            BroadcastToolsSection(editor: editor)
 
             Text(exportModeDescription(editor.project.exportOptions.mode))
                 .font(.caption)

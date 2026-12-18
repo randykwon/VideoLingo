@@ -3,7 +3,7 @@ import VideoLingoCore
 
 /// 내보내기 설정의 '방송 납품' 묶음입니다.
 struct BroadcastDeliverySection: View {
-    @Environment(VideoEditorModel.self) private var editor
+    let editor: VideoEditorModel
 
     var body: some View {
         @Bindable var editor = editor
@@ -57,7 +57,7 @@ struct BroadcastDeliverySection: View {
 
 /// 방송 편집 도구(편집 마감·자막 규칙·인물 자막·QC·편집 목록·안전 영역)입니다.
 struct BroadcastToolsSection: View {
-    @Environment(VideoEditorModel.self) private var editor
+    let editor: VideoEditorModel
 
     var body: some View {
         @Bindable var editor = editor
@@ -120,7 +120,7 @@ struct BroadcastToolsSection: View {
 
 /// QC 결과 시트입니다. 문제를 누르면 그 위치로 이동합니다.
 struct BroadcastQCReportView: View {
-    @Environment(VideoEditorModel.self) private var editor
+    let editor: VideoEditorModel
     @Environment(\.dismiss) private var dismiss
     let report: BroadcastQCReport
 
