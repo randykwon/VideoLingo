@@ -126,6 +126,7 @@ public struct AIEditConform: Sendable {
                         clip.fadeInFloor = nil
                         clip.audioLeadIn = 0
                         clip.transitionIn = VideoClipTransition()
+                        clip.autoCutTransition = nil
                     }
                     if last < placement.timelineEnd - 0.00001 {
                         clip.fadeOutDuration = 0

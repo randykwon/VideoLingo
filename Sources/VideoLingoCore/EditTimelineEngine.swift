@@ -69,32 +69,69 @@ public enum EditTimelineEngine {
             return (project, nil)
         }
 
-        var leftClip = clip
-        leftClip.sourceEnd = splitSourceTime
-        leftClip.fadeOutDuration = 0
-        leftClip.fadeOutFloor = nil
-        leftClip.audioTailOut = 0
-
-        var rightClip = VideoClipSegment(
-            sourcePath: clip.sourcePath,
-            displayName: clip.displayName,
-            sourceDuration: clip.sourceDuration,
-            sourceStart: splitSourceTime,
-            sourceEnd: clip.sourceEnd,
-            playbackRate: clip.playbackRate,
-            volume: clip.volume,
-            isMuted: clip.isMuted,
-            fadeInDuration: 0,
-            fadeOutDuration: clip.fadeOutDuration
-        )
-
-        rightClip.detachedAudioID = clip.detachedAudioID
-        rightClip.fadeOutFloor = clip.fadeOutFloor
-        rightClip.audioTailOut = clip.audioTailOut
+        let (leftClip, rightClip) = pieces(of: clip, at: splitSourceTime)
         var updated = project
         updated.clips.replaceSubrange(target.clipIndex...target.clipIndex, with: [leftClip, rightClip])
         updated.updatedAt = .now
         return (updated, rightClip.id)
+    }
+
+    /// 양쪽에서 하나의 원본 시각을 공유합니다. 양 끝의 페이드와 기존 진입 효과만 보존합니다.
+    static func pieces(of clip: VideoClipSegment, at sourceTime: Double) -> (VideoClipSegment, VideoClipSegment) {
+        var left = clip, right = clip
+        left.sourceEnd = sourceTime
+        left.fadeOutDuration = 0
+        left.fadeOutFloor = nil
+        left.audioTailOut = 0
+        right.id = UUID()
+        right.sourceStart = sourceTime
+        right.transitionIn = VideoClipTransition()
+        right.autoCutTransition = nil
+        right.fadeInDuration = 0
+        right.fadeInFloor = nil
+        right.audioLeadIn = 0
+        return (left, right)
+    }
+
+    public static func isContinuous(_ left: VideoClipSegment, _ right: VideoClipSegment) -> Bool {
+        left.sourcePath == right.sourcePath && left.sourceDuration == right.sourceDuration &&
+        abs(left.sourceEnd - right.sourceStart) < 0.000001 &&
+        left.playbackRate == right.playbackRate && left.volume == right.volume &&
+        left.isMuted == right.isMuted && left.detachedAudioID == right.detachedAudioID &&
+        left.punchInScale == right.punchInScale &&
+        left.fadeOutDuration == 0 && right.fadeInDuration == 0 &&
+        left.audioTailOut == 0 && right.audioLeadIn == 0
+    }
+
+    public enum JoinScope: Sendable {
+        case before(UUID)
+        case automatic
+        case continuous
+    }
+
+    /// 지정한 경계만 제거합니다. 자동 전환은 해당 자동 컷을 되붙일 때만 제거합니다.
+    public static func joining(_ clips: [VideoClipSegment], scope: JoinScope) -> [VideoClipSegment] {
+        var result = [VideoClipSegment]()
+        result.reserveCapacity(clips.count)
+        for right in clips {
+            let automatic = right.autoCutTransition == right.transitionIn
+            let eligible: Bool
+            switch scope {
+            case .before(let id): eligible = right.id == id && (!right.transitionIn.isActive || automatic)
+            case .automatic: eligible = automatic
+            case .continuous: eligible = !right.transitionIn.isActive
+            }
+            guard eligible, let left = result.last, isContinuous(left, right) else {
+                result.append(right)
+                continue
+            }
+            let i = result.count - 1
+            result[i].sourceEnd = right.sourceEnd
+            result[i].fadeOutDuration = right.fadeOutDuration
+            result[i].fadeOutFloor = right.fadeOutFloor
+            result[i].audioTailOut = right.audioTailOut
+        }
+        return result
     }
 
     /// 클립을 삭제합니다. rippleSubtitles가 true면 삭제된 클립 구간에 겹친 자막을 잘라내고 이후 자막을 앞당깁니다.

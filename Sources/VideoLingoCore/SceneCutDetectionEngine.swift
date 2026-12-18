@@ -193,34 +193,36 @@ public enum SceneCutDetectionEngine {
         autoTransition: VideoTransitionType = .none,
         transitionDuration: TimeInterval = 0.5
     ) -> (project: VideoEditProject, splitCount: Int) {
-        let selectedTimes = cuts
-            .filter(\.isSelected)
-            .map(\.timelineTime)
-            .sorted(by: >) // 뒤에서부터 분할하면 앞쪽 타임라인 좌표가 변하지 않습니다.
-
+        let selected = cuts.filter { $0.isSelected && $0.timelineTime.isFinite && $0.sourceTime.isFinite }
+            .sorted { $0.timelineTime < $1.timelineTime }
+        guard !selected.isEmpty else { return (project, 0) }
+        var pieces = [VideoClipSegment]()
+        var cursor = 0
+        for placement in EditTimelineEngine.clipPlacements(in: project.clips) {
+            var remaining = placement.clip
+            let minimum = EditTimelineEngine.minimumClipDuration * max(1, remaining.playbackRate)
+            while cursor < selected.count, selected[cursor].timelineTime < placement.timelineEnd {
+                let cut = selected[cursor]
+                cursor += 1
+                let expected = placement.clip.sourceStart + (cut.timelineTime - placement.timelineStart) * remaining.playbackRate
+                guard cut.sourcePath == remaining.sourcePath, abs(expected - cut.sourceTime) < 0.000001,
+                      cut.sourceTime - remaining.sourceStart >= minimum - 0.000001,
+                      remaining.sourceEnd - cut.sourceTime >= minimum - 0.000001 else { continue }
+                let (left, right) = EditTimelineEngine.pieces(of: remaining, at: cut.sourceTime)
+                pieces.append(left)
+                remaining = right
+                if autoTransition != .none {
+                    remaining.transitionIn = VideoClipTransition(type: autoTransition, duration: transitionDuration)
+                }
+                remaining.autoCutTransition = remaining.transitionIn
+            }
+            pieces.append(remaining)
+        }
+        let splitCount = pieces.count - project.clips.count
+        guard splitCount > 0 else { return (project, 0) }
         var updated = project
-        var splitCount = 0
-        var createdRightClipIDs: [UUID] = []
-
-        for t in selectedTimes {
-            let res = EditTimelineEngine.splitClip(in: updated, at: t)
-            if let rightID = res.rightClipID {
-                updated = res.project
-                splitCount += 1
-                createdRightClipIDs.append(rightID)
-            }
-        }
-
-        if autoTransition != .none && !createdRightClipIDs.isEmpty {
-            let idSet = Set(createdRightClipIDs)
-            for idx in updated.clips.indices where idSet.contains(updated.clips[idx].id) {
-                updated.clips[idx].transitionIn = VideoClipTransition(
-                    type: autoTransition,
-                    duration: transitionDuration
-                )
-            }
-        }
-
+        updated.clips = pieces
+        updated.updatedAt = .now
         return (updated, splitCount)
     }
 }
