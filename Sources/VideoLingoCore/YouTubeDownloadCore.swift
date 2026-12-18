@@ -82,56 +82,152 @@ public enum YouTubeDownloadStatus: String, Codable, Sendable, Equatable {
     }
 }
 
+public enum YouTubeDownloadFilter: String, CaseIterable, Identifiable, Sendable {
+    case all
+    case active
+    case completed
+    case pinned
+    case failed
+    case missing
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .all: "전체"
+        case .active: "진행 중"
+        case .completed: "완료"
+        case .pinned: "즐겨찾기"
+        case .failed: "실패·취소"
+        case .missing: "파일 없음"
+        }
+    }
+}
+
+public enum YouTubeDownloadSortOrder: String, CaseIterable, Identifiable, Sendable {
+    case newest
+    case oldest
+    case titleAsc
+    case sizeDesc
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .newest: "최신순"
+        case .oldest: "오래된순"
+        case .titleAsc: "이름순"
+        case .sizeDesc: "용량 큰 순"
+        }
+    }
+}
+
 public struct YouTubeDownloadItem: Codable, Sendable, Equatable, Identifiable {
     public var id: UUID
     public var sourceURL: String
+    public var videoID: String?
     public var title: String
     public var quality: YouTubeDownloadQuality
     public var downloadSubtitles: Bool
     public var outputDirectory: String
     public var outputFilePath: String?
+    public var subtitleFilePaths: [String]
     public var status: YouTubeDownloadStatus
     public var progress: Double
     public var speedText: String
     public var etaText: String
     public var sizeText: String
+    public var fileSizeBytes: Int64?
     public var errorMessage: String?
+    public var isPinned: Bool
+    public var note: String
     public var createdAt: Date
+    public var completedAt: Date?
 
     public init(
         id: UUID = UUID(),
         sourceURL: String,
+        videoID: String? = nil,
         title: String? = nil,
         quality: YouTubeDownloadQuality = .p1080,
         downloadSubtitles: Bool = false,
         outputDirectory: String,
         outputFilePath: String? = nil,
+        subtitleFilePaths: [String] = [],
         status: YouTubeDownloadStatus = .queued,
         progress: Double = 0,
         speedText: String = "",
         etaText: String = "",
         sizeText: String = "",
+        fileSizeBytes: Int64? = nil,
         errorMessage: String? = nil,
-        createdAt: Date = .now
+        isPinned: Bool = false,
+        note: String = "",
+        createdAt: Date = .now,
+        completedAt: Date? = nil
     ) {
         self.id = id
         self.sourceURL = sourceURL
+        self.videoID = videoID ?? YouTubeURLValidator.extractVideoID(sourceURL)
         self.title = title ?? sourceURL
         self.quality = quality
         self.downloadSubtitles = downloadSubtitles
         self.outputDirectory = outputDirectory
         self.outputFilePath = outputFilePath
+        self.subtitleFilePaths = subtitleFilePaths
         self.status = status
         self.progress = min(1, max(0, progress.isFinite ? progress : 0))
         self.speedText = speedText
         self.etaText = etaText
         self.sizeText = sizeText
+        self.fileSizeBytes = fileSizeBytes
         self.errorMessage = errorMessage
+        self.isPinned = isPinned
+        self.note = note
         self.createdAt = createdAt
+        self.completedAt = completedAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, sourceURL, videoID, title, quality, downloadSubtitles
+        case outputDirectory, outputFilePath, subtitleFilePaths
+        case status, progress, speedText, etaText, sizeText, fileSizeBytes
+        case errorMessage, isPinned, note, createdAt, completedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        sourceURL = try c.decode(String.self, forKey: .sourceURL)
+        videoID = try c.decodeIfPresent(String.self, forKey: .videoID) ?? YouTubeURLValidator.extractVideoID(sourceURL)
+        title = try c.decode(String.self, forKey: .title)
+        quality = try c.decodeIfPresent(YouTubeDownloadQuality.self, forKey: .quality) ?? .p1080
+        downloadSubtitles = try c.decodeIfPresent(Bool.self, forKey: .downloadSubtitles) ?? false
+        outputDirectory = try c.decode(String.self, forKey: .outputDirectory)
+        outputFilePath = try c.decodeIfPresent(String.self, forKey: .outputFilePath)
+        subtitleFilePaths = try c.decodeIfPresent([String].self, forKey: .subtitleFilePaths) ?? []
+        status = try c.decodeIfPresent(YouTubeDownloadStatus.self, forKey: .status) ?? .completed
+        progress = try c.decodeIfPresent(Double.self, forKey: .progress) ?? 0
+        speedText = try c.decodeIfPresent(String.self, forKey: .speedText) ?? ""
+        etaText = try c.decodeIfPresent(String.self, forKey: .etaText) ?? ""
+        sizeText = try c.decodeIfPresent(String.self, forKey: .sizeText) ?? ""
+        fileSizeBytes = try c.decodeIfPresent(Int64.self, forKey: .fileSizeBytes)
+        errorMessage = try c.decodeIfPresent(String.self, forKey: .errorMessage)
+        isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
+        note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? .now
+        completedAt = try c.decodeIfPresent(Date.self, forKey: .completedAt)
     }
 
     public var outputFileURL: URL? {
         outputFilePath.map { URL(fileURLWithPath: $0) }
+    }
+
+    public var formattedFileSize: String {
+        if let bytes = fileSizeBytes, bytes > 0 {
+            return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+        }
+        return sizeText
     }
 }
 
@@ -172,6 +268,250 @@ public enum YouTubeURLValidator {
         else { return nil }
 
         return url
+    }
+
+    /// URL, 순수 11자리 ID, 또는 `제목 [videoID].mp4` 형식 문자열에서 11자리 YouTube 영상 ID를 추출합니다.
+    public static func extractVideoID(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        if isValidVideoID(trimmed) {
+            return trimmed
+        }
+
+        if let url = normalize(trimmed) {
+            if let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+               let v = components.queryItems?.first(where: { $0.name == "v" })?.value,
+               isValidVideoID(v) {
+                return v
+            }
+            let host = url.host?.lowercased() ?? ""
+            let pathParts = url.pathComponents.filter { $0 != "/" }
+            if host.contains("youtu.be"), let first = pathParts.first, isValidVideoID(first) {
+                return first
+            }
+            if pathParts.count >= 2,
+               ["shorts", "embed", "live", "v"].contains(pathParts[0].lowercased()),
+               isValidVideoID(pathParts[1]) {
+                return pathParts[1]
+            }
+        }
+
+        // 파일명 끝의 `[11자리ID]` 패턴 탐색
+        if let open = trimmed.lastIndex(of: "["),
+           let close = trimmed[open...].firstIndex(of: "]") {
+            let inside = String(trimmed[trimmed.index(after: open)..<close])
+            if isValidVideoID(inside) {
+                return inside
+            }
+        }
+        return nil
+    }
+
+    public static func isValidVideoID(_ s: String) -> Bool {
+        guard s.count == 11 else { return false }
+        return s.unicodeScalars.allSatisfy {
+            ($0.value >= 48 && $0.value <= 57) ||
+            ($0.value >= 65 && $0.value <= 90) ||
+            ($0.value >= 97 && $0.value <= 122) ||
+            $0 == "-" || $0 == "_"
+        }
+    }
+}
+
+// MARK: - YouTube 다운로드 히스토리 영구 저장 · 폴더 스캔 · 필터/정렬
+
+public enum YouTubeDownloadHistoryStore {
+    public static let supportedMediaExtensions: Set<String> = ["mp4", "m4a", "mov", "mkv", "webm"]
+    public static let supportedSubtitleExtensions: Set<String> = ["srt", "vtt", "ass"]
+
+    public static func defaultHistoryFileURL(fileManager: FileManager = .default) -> URL? {
+        guard let paths = try? AppPaths(fileManager: fileManager) else { return nil }
+        return paths.root.appending(path: "youtube-downloads.json")
+    }
+
+    public static func load(from fileURL: URL, fileManager: FileManager = .default) -> [YouTubeDownloadItem] {
+        guard fileManager.fileExists(atPath: fileURL.path),
+              let data = try? Data(contentsOf: fileURL)
+        else { return [] }
+
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard var decoded = try? decoder.decode([YouTubeDownloadItem].self, from: data) else {
+            return []
+        }
+
+        // 앱 재시작 시 이전에 진행 중이던 항목은 안전하게 중단 상태로 정규화
+        for idx in decoded.indices where decoded[idx].status.isActive {
+            decoded[idx].status = .cancelled
+            decoded[idx].speedText = ""
+            decoded[idx].etaText = ""
+            if decoded[idx].errorMessage == nil {
+                decoded[idx].errorMessage = "앱 종료로 다운로드가 중단되었습니다. 재시도할 수 있습니다."
+            }
+        }
+        return decoded
+    }
+
+    public static func save(_ items: [YouTubeDownloadItem], to fileURL: URL, fileManager: FileManager = .default) throws {
+        let dir = fileURL.deletingLastPathComponent()
+        try fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(items)
+        try data.write(to: fileURL, options: .atomic)
+    }
+
+    /// 지정 폴더에서 기존 다운로드된 미디어 파일을 스캔해 기록에 없는 항목을 새로 생성해 반환합니다.
+    public static func discoverUntrackedFiles(
+        in directoryURL: URL,
+        existingItems: [YouTubeDownloadItem],
+        fileManager: FileManager = .default
+    ) -> [YouTubeDownloadItem] {
+        guard let entries = try? fileManager.contentsOfDirectory(
+            at: directoryURL,
+            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey, .creationDateKey, .contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return [] }
+
+        let trackedPaths = Set(existingItems.compactMap { $0.outputFilePath.map { URL(fileURLWithPath: $0).standardizedFileURL.path } })
+        var discovered: [YouTubeDownloadItem] = []
+
+        for fileURL in entries {
+            let ext = fileURL.pathExtension.lowercased()
+            guard supportedMediaExtensions.contains(ext) else { continue }
+            let stdPath = fileURL.standardizedFileURL.path
+            guard !trackedPaths.contains(stdPath) else { continue }
+
+            let resource = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .creationDateKey, .contentModificationDateKey])
+            guard resource?.isRegularFile != false else { continue }
+
+            let rawBaseName = fileURL.deletingPathExtension().lastPathComponent
+            let videoID = YouTubeURLValidator.extractVideoID(rawBaseName)
+            let cleanedTitle: String
+            if let vid = videoID {
+                cleanedTitle = rawBaseName
+                    .replacingOccurrences(of: " [\(vid)]", with: "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            } else {
+                cleanedTitle = rawBaseName
+            }
+            let title = cleanedTitle.isEmpty ? rawBaseName : cleanedTitle
+            let sourceURL = videoID.map { "https://www.youtube.com/watch?v=\($0)" } ?? fileURL.absoluteString
+            let sizeBytes = resource?.fileSize.map(Int64.init)
+            let date = resource?.contentModificationDate ?? resource?.creationDate ?? .now
+            let subtitles = findCompanionSubtitles(for: fileURL, fileManager: fileManager)
+            let quality: YouTubeDownloadQuality = (ext == "m4a") ? .audioOnly : .best
+
+            let item = YouTubeDownloadItem(
+                sourceURL: sourceURL,
+                videoID: videoID,
+                title: title,
+                quality: quality,
+                downloadSubtitles: !subtitles.isEmpty,
+                outputDirectory: directoryURL.path,
+                outputFilePath: stdPath,
+                subtitleFilePaths: subtitles,
+                status: .completed,
+                progress: 1.0,
+                sizeText: sizeBytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "",
+                fileSizeBytes: sizeBytes,
+                createdAt: date,
+                completedAt: date
+            )
+            discovered.append(item)
+        }
+
+        return discovered.sorted { $0.createdAt > $1.createdAt }
+    }
+
+    /// 미디어 파일과 같은 폴더·접두사를 공유하는 동반 자막 파일(`.srt`, `.vtt`, `.ass`)을 탐색합니다.
+    public static func findCompanionSubtitles(for mediaURL: URL, fileManager: FileManager = .default) -> [String] {
+        let dir = mediaURL.deletingLastPathComponent()
+        let baseName = mediaURL.deletingPathExtension().lastPathComponent
+        guard let entries = try? fileManager.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) else {
+            return []
+        }
+        return entries
+            .filter { url in
+                let ext = url.pathExtension.lowercased()
+                guard supportedSubtitleExtensions.contains(ext) else { return false }
+                let stem = url.deletingPathExtension().lastPathComponent
+                return stem == baseName || stem.hasPrefix(baseName + ".")
+            }
+            .map { $0.standardizedFileURL.path }
+            .sorted()
+    }
+
+    /// 안전한 파일명(확장자 제외)으로 정리합니다.
+    public static func sanitizedFilenameStem(_ raw: String) -> String {
+        let forbidden = CharacterSet(charactersIn: "/:\\*?\"<>|\n\r\t")
+        let cleaned = raw
+            .components(separatedBy: forbidden)
+            .joined(separator: " ")
+            .replacingOccurrences(of: "  ", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return String(cleaned.prefix(120)).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// 필터, 검색어, 정렬 기준에 맞춰 다운로드 목록을 반환합니다. (즐겨찾기 항목은 항상 상단 우선)
+    public static func filteredAndSorted(
+        items: [YouTubeDownloadItem],
+        filter: YouTubeDownloadFilter,
+        sort: YouTubeDownloadSortOrder,
+        searchText: String,
+        fileExists: (YouTubeDownloadItem) -> Bool
+    ) -> [YouTubeDownloadItem] {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        let filtered = items.filter { item in
+            let matchesFilter: Bool
+            switch filter {
+            case .all:
+                matchesFilter = true
+            case .active:
+                matchesFilter = item.status.isActive
+            case .completed:
+                matchesFilter = item.status == .completed
+            case .pinned:
+                matchesFilter = item.isPinned
+            case .failed:
+                matchesFilter = item.status == .failed || item.status == .cancelled
+            case .missing:
+                matchesFilter = item.status == .completed && !fileExists(item)
+            }
+            guard matchesFilter else { return false }
+
+            if query.isEmpty { return true }
+            return item.title.lowercased().contains(query)
+                || item.sourceURL.lowercased().contains(query)
+                || item.note.lowercased().contains(query)
+                || (item.videoID?.lowercased().contains(query) ?? false)
+        }
+
+        return filtered.sorted { lhs, rhs in
+            // 진행 중 항목 최상단, 그 다음 즐겨찾기 우선
+            if lhs.status.isActive != rhs.status.isActive {
+                return lhs.status.isActive && !rhs.status.isActive
+            }
+            if lhs.isPinned != rhs.isPinned {
+                return lhs.isPinned && !rhs.isPinned
+            }
+            switch sort {
+            case .newest:
+                return (lhs.completedAt ?? lhs.createdAt) > (rhs.completedAt ?? rhs.createdAt)
+            case .oldest:
+                return (lhs.completedAt ?? lhs.createdAt) < (rhs.completedAt ?? rhs.createdAt)
+            case .titleAsc:
+                return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+            case .sizeDesc:
+                let ls = lhs.fileSizeBytes ?? 0
+                let rs = rhs.fileSizeBytes ?? 0
+                if ls != rs { return ls > rs }
+                return lhs.createdAt > rhs.createdAt
+            }
+        }
     }
 }
 

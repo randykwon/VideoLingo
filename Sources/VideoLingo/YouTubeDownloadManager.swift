@@ -25,17 +25,72 @@ final class YouTubeDownloadManager {
     }
 
     private(set) var items: [YouTubeDownloadItem] = []
+    private(set) var fileExistsByID: [UUID: Bool] = [:]
     private(set) var ytdlpPath: URL?
     private(set) var ffmpegPath: URL?
     var inputError: String?
+    var statusBannerMessage: String?
+
+    var selectedFilter: YouTubeDownloadFilter = .all
+    var sortOrder: YouTubeDownloadSortOrder = .newest
+    var searchText: String = ""
 
     @ObservationIgnored private var runningProcesses: [UUID: Process] = [:]
     @ObservationIgnored private var runningTasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private let historyFileURL: URL?
 
     var isYtdlpAvailable: Bool { ytdlpPath != nil }
     var activeCount: Int { items.filter(\.status.isActive).count }
+    var completedCount: Int { items.filter { $0.status == .completed }.count }
+    var missingCount: Int { items.filter { $0.status == .completed && !fileExists(for: $0) }.count }
+    var pinnedCount: Int { items.filter(\.isPinned).count }
+    var failedCount: Int { items.filter { $0.status == .failed || $0.status == .cancelled }.count }
+
+    var totalDiskBytes: Int64 {
+        items.reduce(Int64(0)) { partial, item in
+            guard item.status == .completed, fileExists(for: item) else { return partial }
+            return partial + (item.fileSizeBytes ?? 0)
+        }
+    }
+
+    var formattedTotalDiskUsage: String {
+        ByteCountFormatter.string(fromByteCount: totalDiskBytes, countStyle: .file)
+    }
+
+    var filteredItems: [YouTubeDownloadItem] {
+        YouTubeDownloadHistoryStore.filteredAndSorted(
+            items: items,
+            filter: selectedFilter,
+            sort: sortOrder,
+            searchText: searchText,
+            fileExists: { [weak self] item in
+                self?.fileExists(for: item) ?? false
+            }
+        )
+    }
+
+    func fileExists(for item: YouTubeDownloadItem) -> Bool {
+        if let cached = fileExistsByID[item.id] {
+            return cached
+        }
+        guard let path = item.outputFilePath, !path.isEmpty else { return false }
+        return FileManager.default.fileExists(atPath: path)
+    }
+
+    func count(for filter: YouTubeDownloadFilter) -> Int {
+        switch filter {
+        case .all: items.count
+        case .active: activeCount
+        case .completed: completedCount
+        case .pinned: pinnedCount
+        case .failed: failedCount
+        case .missing: missingCount
+        }
+    }
 
     private init() {
+        self.historyFileURL = YouTubeDownloadHistoryStore.defaultHistoryFileURL()
+
         let savedQuality = UserDefaults.standard.string(forKey: Self.qualityKey)
             .flatMap(YouTubeDownloadQuality.init(rawValue:)) ?? .p1080
         self.selectedQuality = savedQuality
@@ -49,7 +104,12 @@ final class YouTubeDownloadManager {
                 ?? FileManager.default.homeDirectoryForCurrentUser.appending(path: "Downloads", directoryHint: .isDirectory)
             self.outputDirectory = downloads.appending(path: "VAutoLang YouTube", directoryHint: .isDirectory)
         }
+
+        if let historyFileURL {
+            self.items = YouTubeDownloadHistoryStore.load(from: historyFileURL)
+        }
         refreshTools()
+        syncLibraryWithDisk(scanOutputFolder: true)
     }
 
     func refreshTools() {
@@ -68,7 +128,71 @@ final class YouTubeDownloadManager {
         panel.directoryURL = outputDirectory
         if panel.runModal() == .OK, let picked = panel.url {
             outputDirectory = picked
+            syncLibraryWithDisk(scanOutputFolder: true)
         }
+    }
+
+    func openOutputFolderInFinder() {
+        try? FileManager.default.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(outputDirectory)
+    }
+
+    /// 기록된 항목들의 실제 파일 존재 여부·크기·자막 파일을 갱신하고, 저장 폴더에 새로 있는 파일도 자동으로 기억합니다.
+    @discardableResult
+    func syncLibraryWithDisk(scanOutputFolder: Bool = true) -> Int {
+        let fm = FileManager.default
+        var changed = false
+        var addedCount = 0
+
+        if scanOutputFolder {
+            let discovered = YouTubeDownloadHistoryStore.discoverUntrackedFiles(
+                in: outputDirectory,
+                existingItems: items,
+                fileManager: fm
+            )
+            if !discovered.isEmpty {
+                items.insert(contentsOf: discovered, at: 0)
+                addedCount = discovered.count
+                changed = true
+            }
+        }
+
+        var nextExists: [UUID: Bool] = [:]
+        for idx in items.indices {
+            let item = items[idx]
+            guard let path = item.outputFilePath, !path.isEmpty else {
+                nextExists[item.id] = false
+                continue
+            }
+            let exists = fm.fileExists(atPath: path)
+            nextExists[item.id] = exists
+            if exists {
+                let url = URL(fileURLWithPath: path)
+                if let attrs = try? fm.attributesOfItem(atPath: path),
+                   let size = (attrs[.size] as? NSNumber)?.int64Value,
+                   items[idx].fileSizeBytes != size {
+                    items[idx].fileSizeBytes = size
+                    items[idx].sizeText = ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
+                    changed = true
+                }
+                let subs = YouTubeDownloadHistoryStore.findCompanionSubtitles(for: url, fileManager: fm)
+                if items[idx].subtitleFilePaths != subs {
+                    items[idx].subtitleFilePaths = subs
+                    changed = true
+                }
+            }
+        }
+        fileExistsByID = nextExists
+
+        if changed {
+            persistHistory()
+        }
+        return addedCount
+    }
+
+    func persistHistory() {
+        guard let historyFileURL else { return }
+        try? YouTubeDownloadHistoryStore.save(items, to: historyFileURL)
     }
 
     func pasteFromClipboard() {
@@ -81,6 +205,7 @@ final class YouTubeDownloadManager {
 
     func startDownloadFromInput() {
         inputError = nil
+        statusBannerMessage = nil
         refreshTools()
 
         guard isYtdlpAvailable else {
@@ -94,6 +219,7 @@ final class YouTubeDownloadManager {
 
         let item = YouTubeDownloadItem(
             sourceURL: normalized.absoluteString,
+            videoID: YouTubeURLValidator.extractVideoID(normalized.absoluteString),
             title: normalized.absoluteString,
             quality: selectedQuality,
             downloadSubtitles: downloadSubtitles,
@@ -101,7 +227,9 @@ final class YouTubeDownloadManager {
             status: .fetchingInfo
         )
         items.insert(item, at: 0)
+        fileExistsByID[item.id] = false
         urlInput = ""
+        persistHistory()
         launchDownload(for: item)
     }
 
@@ -112,12 +240,19 @@ final class YouTubeDownloadManager {
             items[idx].errorMessage = "yt-dlp를 찾을 수 없습니다."
             return
         }
+        guard YouTubeURLValidator.normalize(items[idx].sourceURL) != nil else {
+            items[idx].errorMessage = "원본 YouTube URL 정보가 없어 다시 다운로드할 수 없습니다."
+            return
+        }
         items[idx].status = .fetchingInfo
         items[idx].progress = 0
         items[idx].speedText = ""
         items[idx].etaText = ""
         items[idx].errorMessage = nil
         items[idx].outputFilePath = nil
+        items[idx].completedAt = nil
+        fileExistsByID[id] = false
+        persistHistory()
         launchDownload(for: items[idx])
     }
 
@@ -131,16 +266,162 @@ final class YouTubeDownloadManager {
             items[idx].status = .cancelled
             items[idx].speedText = ""
             items[idx].etaText = ""
+            persistHistory()
         }
     }
 
     func remove(id: UUID) {
         cancel(id: id)
         items.removeAll { $0.id == id }
+        fileExistsByID.removeValue(forKey: id)
+        persistHistory()
     }
 
-    func clearFinished() {
-        items.removeAll { !$0.status.isActive }
+    /// 실패·취소된 기록만 비웁니다. 완료된 다운로드 기록은 유지합니다.
+    func clearFailedAndCancelled() {
+        let removedIDs = items.filter { $0.status == .failed || $0.status == .cancelled }.map(\.id)
+        items.removeAll { $0.status == .failed || $0.status == .cancelled }
+        for id in removedIDs { fileExistsByID.removeValue(forKey: id) }
+        persistHistory()
+        if !removedIDs.isEmpty {
+            statusBannerMessage = "실패·취소 기록 \(removedIDs.count)개를 정리했습니다."
+        }
+    }
+
+    /// 디스크에서 사라진 완료 항목의 기록을 일괄 정리합니다.
+    func removeMissingItems() {
+        syncLibraryWithDisk(scanOutputFolder: false)
+        let missingIDs = items.filter { $0.status == .completed && !fileExists(for: $0) }.map(\.id)
+        items.removeAll { missingIDs.contains($0.id) }
+        for id in missingIDs { fileExistsByID.removeValue(forKey: id) }
+        persistHistory()
+        if !missingIDs.isEmpty {
+            statusBannerMessage = "파일이 없는 기록 \(missingIDs.count)개를 정리했습니다."
+        }
+    }
+
+    func togglePin(id: UUID) {
+        guard let idx = items.firstIndex(where: { $0.id == id }) else { return }
+        items[idx].isPinned.toggle()
+        persistHistory()
+    }
+
+    /// 표시 제목·메모를 업데이트하고, 요청 시 디스크의 실제 미디어 및 동반 자막 파일명도 안전하게 변경합니다.
+    @discardableResult
+    func updateMetadata(id: UUID, newTitle: String, newNote: String, renameDiskFile: Bool) -> String? {
+        guard let idx = items.firstIndex(where: { $0.id == id }) else { return "항목을 찾을 수 없습니다." }
+        let trimmedTitle = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedNote = newNote.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if !trimmedTitle.isEmpty {
+            items[idx].title = trimmedTitle
+        }
+        items[idx].note = trimmedNote
+
+        if renameDiskFile,
+           !trimmedTitle.isEmpty,
+           let oldPath = items[idx].outputFilePath,
+           FileManager.default.fileExists(atPath: oldPath) {
+            let fm = FileManager.default
+            let oldURL = URL(fileURLWithPath: oldPath)
+            let dir = oldURL.deletingLastPathComponent()
+            let ext = oldURL.pathExtension
+            let sanitized = YouTubeDownloadHistoryStore.sanitizedFilenameStem(trimmedTitle)
+            if sanitized.isEmpty {
+                persistHistory()
+                return "유효한 파일명이 아니어서 표시 제목만 변경했습니다."
+            }
+
+            let targetStem: String
+            if let vid = items[idx].videoID, !sanitized.contains("[\(vid)]") {
+                targetStem = "\(sanitized) [\(vid)]"
+            } else {
+                targetStem = sanitized
+            }
+
+            var targetURL = dir.appending(path: "\(targetStem).\(ext)")
+            if targetURL.standardizedFileURL.path != oldURL.standardizedFileURL.path {
+                var counter = 2
+                while fm.fileExists(atPath: targetURL.path) {
+                    targetURL = dir.appending(path: "\(targetStem) (\(counter)).\(ext)")
+                    counter += 1
+                }
+                do {
+                    try fm.moveItem(at: oldURL, to: targetURL)
+                    let oldBase = oldURL.deletingPathExtension().lastPathComponent
+                    let newBase = targetURL.deletingPathExtension().lastPathComponent
+
+                    // 동반 자막 파일도 같은 접두사로 이동
+                    var movedSubs: [String] = []
+                    for subPath in items[idx].subtitleFilePaths where fm.fileExists(atPath: subPath) {
+                        let subURL = URL(fileURLWithPath: subPath)
+                        let subFileName = subURL.lastPathComponent
+                        if subFileName.hasPrefix(oldBase) {
+                            let suffix = String(subFileName.dropFirst(oldBase.count))
+                            let newSubURL = dir.appending(path: newBase + suffix)
+                            if !fm.fileExists(atPath: newSubURL.path) {
+                                try? fm.moveItem(at: subURL, to: newSubURL)
+                                movedSubs.append(newSubURL.standardizedFileURL.path)
+                                continue
+                            }
+                        }
+                        movedSubs.append(subPath)
+                    }
+
+                    items[idx].outputFilePath = targetURL.standardizedFileURL.path
+                    items[idx].subtitleFilePaths = movedSubs
+                    fileExistsByID[id] = true
+                } catch {
+                    persistHistory()
+                    return "파일 이름 변경 실패: \(error.localizedDescription)"
+                }
+            }
+        }
+
+        persistHistory()
+        return nil
+    }
+
+    /// 실제 다운로드된 미디어 파일(및 동반 자막 파일)을 휴지통으로 이동합니다.
+    @discardableResult
+    func trashDownloadedFile(id: UUID, alsoRemoveFromHistory: Bool = true) -> String? {
+        guard let item = items.first(where: { $0.id == id }) else { return nil }
+        let fm = FileManager.default
+
+        if let path = item.outputFilePath, fm.fileExists(atPath: path) {
+            do {
+                try fm.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: nil)
+            } catch {
+                return "파일을 휴지통으로 옮기지 못했습니다: \(error.localizedDescription)"
+            }
+        }
+        for subPath in item.subtitleFilePaths where fm.fileExists(atPath: subPath) {
+            try? fm.trashItem(at: URL(fileURLWithPath: subPath), resultingItemURL: nil)
+        }
+
+        if alsoRemoveFromHistory {
+            items.removeAll { $0.id == id }
+            fileExistsByID.removeValue(forKey: id)
+        } else {
+            fileExistsByID[id] = false
+        }
+        persistHistory()
+        statusBannerMessage = "'\(item.title)' 파일을 휴지통으로 이동했습니다."
+        return nil
+    }
+
+    func copySourceURL(id: UUID) {
+        guard let item = items.first(where: { $0.id == id }) else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(item.sourceURL, forType: .string)
+        statusBannerMessage = "YouTube URL을 클립보드에 복사했습니다."
+    }
+
+    func copyFilePath(id: UUID) {
+        guard let path = items.first(where: { $0.id == id })?.outputFilePath else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(path, forType: .string)
+        statusBannerMessage = "파일 경로를 클립보드에 복사했습니다."
     }
 
     func revealInFinder(id: UUID) {
