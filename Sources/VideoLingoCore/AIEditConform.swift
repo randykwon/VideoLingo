@@ -44,10 +44,6 @@ public struct AIEditConform: Sendable {
             duration = total
             return
         }
-        guard keeps.isEmpty || cuts.isEmpty else {
-            issue = "유지와 삭제가 섞여 있습니다. 한 종류만 선택하세요."
-            return
-        }
         let minimum = EditTimelineEngine.minimumClipDuration
         guard (keeps + cuts + speeds.map(\.range)).allSatisfy({
             $0.start >= 0 && $0.end <= total + 0.000001 && $0.duration >= minimum - 0.000001
@@ -64,29 +60,52 @@ public struct AIEditConform: Sendable {
             issue = "추가 영상과 겹치는 배속 지시가 있습니다. 해당 배속을 해제하거나 범위를 조정하세요."
             return
         }
-        var ranges = keeps
-        if keeps.isEmpty {
-            let merged = AIEditPlanExecutor.mergeOverlappingRanges(cuts, gapTolerance: 0)
-            if merged.count < cuts.count { warnings.append("겹치는 삭제 구간은 합쳐서 적용합니다.") }
-            var cursor = 0.0
-            for cut in merged {
-                if cut.start > cursor { ranges.append(AITimeRange(start: cursor, end: cut.start)) }
-                cursor = cut.end
-            }
-            if cursor < total { ranges.append(AITimeRange(start: cursor, end: total)) }
-            changes = merged.count
-        } else {
-            changes = keeps.count
+        // 모든 시간은 편집 전 기준입니다. 유지 순서(후킹 반복 포함)를 보존하고
+        // 각 유지 구간에서만 삭제 범위를 뺀 뒤, 남은 조각에 배속을 적용합니다.
+        let merged = AIEditPlanExecutor.mergeOverlappingRanges(cuts, gapTolerance: 0)
+        if merged.count < cuts.count { warnings.append("겹치는 삭제 구간은 합쳐서 적용합니다.") }
+        let selections = keeps.isEmpty ? [AITimeRange(start: 0, end: total)] : keeps
+        if !keeps.isEmpty {
             let ordered = keeps.sorted { $0.start < $1.start }
             if zip(ordered, ordered.dropFirst()).contains(where: { $0.end > $1.start }) {
                 warnings.append("겹치는 유지 구간이 있어 일부 장면이 반복됩니다.")
             }
+            if !merged.isEmpty {
+                guard merged.contains(where: { cut in
+                    keeps.contains { $0.start < cut.end && cut.start < $0.end }
+                }) else {
+                    issue = "삭제 구간이 모두 유지 범위 밖입니다. ‘구간 삭제’를 해제하거나 유지 범위를 바꾸세요."
+                    return
+                }
+                warnings.append("핵심 유지 구간에서 선택한 삭제 부분을 제외합니다.")
+            }
         }
+        var ranges = [AITimeRange]()
+        var keepStarts = Set<Int>()
+        for selection in selections {
+            let firstPiece = ranges.count
+            var cursor = selection.start
+            for cut in merged {
+                if cut.start >= selection.end { break }
+                if cut.end <= cursor { continue }
+                if cut.start > cursor { ranges.append(AITimeRange(start: cursor, end: cut.start)) }
+                cursor = cut.end
+            }
+            if cursor < selection.end { ranges.append(AITimeRange(start: cursor, end: selection.end)) }
+            if !keeps.isEmpty {
+                guard ranges.count > firstPiece else {
+                    issue = "삭제 범위에 ‘핵심 유지’ 구간 전체가 포함됩니다. 겹치는 작업을 해제하거나 범위를 조정하세요."
+                    return
+                }
+                keepStarts.insert(firstPiece)
+            }
+        }
+        changes = keeps.count + merged.count
         let placements = EditTimelineEngine.clipPlacements(in: project.clips)
         var usedRates = Set<Int>()
         var skipped = 0.0
-        for range in ranges {
-            if !keeps.isEmpty { keepOffsets.append(duration) }
+        for (index, range) in ranges.enumerated() {
+            if keepStarts.contains(index) { keepOffsets.append(duration) }
             for placement in placements where placement.timelineStart < range.end && placement.timelineEnd > range.start {
                 let a = max(range.start, placement.timelineStart), b = min(range.end, placement.timelineEnd)
                 let points = [a] + speeds.flatMap { [$0.range.start, $0.range.end] }.filter { $0 > a && $0 < b } + [b]

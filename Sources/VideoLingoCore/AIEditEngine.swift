@@ -711,7 +711,6 @@ public enum AIEditPromptBuilder {
           "summary": "Korean 1-2 sentence summary of the edit plan",
           "operations": [
             { "type": "cutRange", "start": 12.5, "end": 18.0, "reason": "Korean reason" },
-            { "type": "keepRanges", "ranges": [{"start": 10.0, "end": 55.0}], "reason": "Korean reason" },
             { "type": "setSpeed", "start": 60.0, "end": 90.0, "rate": 1.5, "reason": "Korean reason" },
             { "type": "refineSubtitle", "cueIndex": 1, "newText": "Improved Korean text", "reason": "Korean reason" },
             { "type": "highlightKeywords", "cueIndex": 1, "keywords": ["핵심어"], "reason": "Korean reason" },
@@ -733,7 +732,8 @@ public enum AIEditPromptBuilder {
         }
         STRICT RULES:
         - All timestamps MUST be in seconds within [0, \(String(format: "%.2f", totalDur))].
-        - NEVER use both cutRange and keepRanges in the same plan; choose keepRanges for summaries/highlights and cutRange for deleting specific bad/silent/filler parts.
+        - For summaries/highlights replace cutRange with {"type":"keepRanges","ranges":[{"start":10.0,"end":55.0}],"reason":"Korean reason"}.
+        - Use only one of cutRange or keepRanges. When deleting specific parts, omit keepRanges entirely. Never add a keepRanges operation for the whole timeline.
         - Respect speech boundaries from the transcript timestamps so sentences are never cut mid-word.
         - Allowed aspect presets: "original", "landscape16x9", "shortForm9x16", "square1x1".
         - Allowed color presets: "original", "vivid", "warm", "cinema", "monochrome".
