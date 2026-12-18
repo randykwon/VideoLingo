@@ -509,14 +509,22 @@ extension VideoEditorModel {
             return
         }
 
-        let recipe = PersonStoryEngine.pickRandomStoryRecipe(
+        let rawRecipe = PersonStoryEngine.pickRandomStoryRecipe(
             from: recognizedPeople,
             excludingConceptID: lastRandomStoryConceptID
+        )
+        // 사용자가 목표 길이를 지정해 둔 경우 그대로 유지합니다.
+        let effectiveDuration = personStoryTargetDuration > 0 ? personStoryTargetDuration : rawRecipe.targetDuration
+        let recipe = PersonStoryEngine.RandomStoryRecipe(
+            concept: rawRecipe.concept,
+            selectedPersonIDs: rawRecipe.selectedPersonIDs,
+            targetDuration: effectiveDuration,
+            transition: rawRecipe.transition,
+            prompt: rawRecipe.prompt
         )
         lastRandomStoryConceptID = recipe.concept.id
         selectedPersonIDs = recipe.selectedPersonIDs
         personStoryTemplate = .aiNarrative
-        personStoryTargetDuration = recipe.targetDuration
         personStoryTransition = recipe.transition
         personStoryPrompt = recipe.prompt
 

@@ -586,20 +586,83 @@ struct PersonStorySidebarView: View {
                 }
             }
 
-            HStack(spacing: 8) {
-                Picker("목표 길이", selection: $editor.personStoryTargetDuration) {
-                    Text("30초").tag(TimeInterval(30))
-                    Text("60초").tag(TimeInterval(60))
-                    Text("2분").tag(TimeInterval(120))
-                    Text("전체").tag(TimeInterval(0))
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Text("목표 길이")
+                        .font(.caption.weight(.medium))
+                    Spacer()
+                    Toggle("전체", isOn: Binding(
+                        get: { editor.personStoryTargetDuration <= 0 },
+                        set: { full in
+                            editor.personStoryTargetDuration = full ? 0 : 60
+                        }
+                    ))
+                    .toggleStyle(.checkbox)
+                    .font(.caption2)
                 }
-                .controlSize(.small)
 
+                if editor.personStoryTargetDuration > 0 {
+                    let maxSliderSec = max(300.0, min(3600.0, ceil(max(60.0, editor.duration))))
+                    HStack(spacing: 6) {
+                        Slider(
+                            value: Binding(
+                                get: { min(maxSliderSec, max(5, editor.personStoryTargetDuration)) },
+                                set: { editor.personStoryTargetDuration = ($0 / 5).rounded() * 5 }
+                            ),
+                            in: 5...maxSliderSec
+                        )
+                        .controlSize(.mini)
+
+                        TextField(
+                            "초",
+                            value: Binding(
+                                get: { Int(editor.personStoryTargetDuration.rounded()) },
+                                set: { editor.personStoryTargetDuration = TimeInterval(max(5, min(7200, $0))) }
+                            ),
+                            format: .number
+                        )
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.small)
+                        .multilineTextAlignment(.trailing)
+                        .frame(width: 52)
+                        .font(.caption.monospacedDigit())
+
+                        Text("초")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    HStack(spacing: 4) {
+                        ForEach([15, 30, 60, 120, 180], id: \.self) { sec in
+                            let selected = Int(editor.personStoryTargetDuration.rounded()) == sec
+                            Button(sec >= 60 ? "\(sec / 60)분" : "\(sec)초") {
+                                editor.personStoryTargetDuration = TimeInterval(sec)
+                            }
+                            .buttonStyle(.plain)
+                            .font(.caption2.monospacedDigit())
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .fill(selected ? Color.accentColor : Color.secondary.opacity(0.14))
+                            )
+                            .foregroundStyle(selected ? Color.white : Color.primary)
+                        }
+                        Spacer()
+                        Text(formatSeconds(editor.personStoryTargetDuration))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            HStack(spacing: 8) {
                 Picker("전환", selection: $editor.personStoryTransition) {
                     Text("컷").tag(VideoTransitionType.none)
                     Text("디졸브").tag(VideoTransitionType.crossDissolve)
                     Text("암전").tag(VideoTransitionType.fadeToBlack)
                     Text("밀기").tag(VideoTransitionType.slideLeft)
+                    Text("줌인").tag(VideoTransitionType.zoomIn)
                 }
                 .controlSize(.small)
             }
