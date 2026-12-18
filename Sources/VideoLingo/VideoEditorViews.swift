@@ -1865,7 +1865,8 @@ private struct EditorInspectorPane: View {
                         HStack(spacing: 6) {
                             Image(systemName: "music.note")
                                 .foregroundStyle(.purple)
-                            Text(bgm.displayName)
+                            if bgm.linkedVideoID != nil { Image(systemName: "link").font(.caption2) }
+            Text(bgm.displayName)
                                 .font(.caption.weight(.medium))
                                 .lineLimit(1)
                                 .truncationMode(.middle)
@@ -5597,11 +5598,31 @@ struct ClipAudioAction: View {
 
     var body: some View {
         if let detachedID, let track = editor.project.audioTracks.first(where: { $0.segment?.detachedID == detachedID }) {
-            Button("원본 음성 복원", systemImage: "link") {
+            let groupAudio = editor.project.audioTracks.filter { $0.segment?.detachedID == detachedID }
+            let groupVideo = editor.project.clips.filter { $0.detachedAudioID == detachedID }
+            let audio = groupAudio.first { $0.id == clipID || $0.linkedVideoID == clipID }
+                ?? groupAudio.first { item in
+                    groupVideo.contains { $0.id == clipID && abs($0.sourceStart - item.sourceStart) < 0.001 }
+                } ?? track
+            if let video = groupVideo.first(where: { $0.id == clipID || $0.id == audio.linkedVideoID })
+                ?? groupVideo.first(where: { abs($0.sourceStart - audio.sourceStart) < 0.001 })
+                ?? groupVideo.first {
+                let linked = audio.linkedVideoID == video.id
+                Button(linked ? "영상·음성 연결 해제" : "영상·음성 연결", systemImage: linked ? "link.badge.plus" : "link") {
+                    editor.setAudioLink(videoID: video.id, audioID: audio.id, linked: !linked)
+                }
+                .help("연결 시 음성을 영상 위치에 맞추고 분할·이동·삭제를 함께 적용합니다.")
+            }
+            Button("원본 음성 복원", systemImage: "arrow.uturn.backward") {
                 editor.removeAudio(track.id, restoreOriginal: true)
             }
             .help("이 클립에서 분리·분할한 음성을 모두 제거하고 원본 음성을 복원합니다. ⌘Z로 되돌릴 수 있습니다.")
         } else {
+            if editor.project.clips.contains(where: { $0.id == clipID }) {
+                Button("음성 분리 후 영상과 연결", systemImage: "link") { editor.detachAudio(from: clipID, linked: true) }
+                    .disabled(editor.detachingClipID != nil)
+                    .help("별도 음성 트랙을 만들고 영상과 함께 분할·이동·삭제합니다.")
+            }
             Button("음성 분리", systemImage: "waveform") { editor.detachAudio(from: clipID) }
                 .disabled(editor.detachingClipID != nil)
                 .help("영상은 음소거하고 같은 위치에 별도 음성 트랙을 만듭니다.")
@@ -5615,12 +5636,12 @@ struct AudioTrackActions: View {
 
     var body: some View {
         Section(track.isLooping ? "반복을 끄면 자를 수 있습니다" : "재생 헤드에서") {
-            Button("음성 분할", systemImage: "scissors") { editor.cutAudio(track.id, action: .split) }
+            Button(track.linkedVideoID == nil ? "음성 분할" : "영상·음성 함께 분할", systemImage: "scissors") { editor.cutAudio(track.id, action: .split) }
             Button("앞부분 자르기") { editor.cutAudio(track.id, action: .trimStart) }
             Button("뒷부분 자르기") { editor.cutAudio(track.id, action: .trimEnd) }
         }
         .disabled(!track.canCut(at: editor.currentTime))
-        if track.segment != nil {
+        if track.segment != nil && track.linkedVideoID == nil {
             Picker("음성 배속", selection: Binding(
                 get: { track.playbackRate },
                 set: { rate in editor.editAudio(track.id) { $0.segment?.rate = rate } }
@@ -5646,7 +5667,7 @@ struct AudioTrackActions: View {
         }
         Button(track.isLooping ? "반복 끄기" : "끝까지 반복") {
             editor.editAudio(track.id) { $0.isLooping.toggle() }
-        }
+        }.disabled(track.linkedVideoID != nil)
         Divider()
         Button("음성만 저장…", systemImage: "square.and.arrow.up") { editor.saveAudio(track) }
             .disabled(editor.isExporting || track.volume <= 0)
@@ -5656,6 +5677,6 @@ struct AudioTrackActions: View {
            editor.project.overlayClips.contains(where: { $0.detachedAudioID == group }) {
             ClipAudioAction(editor: editor, clipID: track.id, detachedID: group)
         }
-        Button("클립 삭제", role: .destructive) { editor.removeAudio(track.id) }
+        Button(track.linkedVideoID == nil ? "클립 삭제" : "연결된 영상·음성 함께 삭제", role: .destructive) { editor.removeAudio(track.id) }
     }
 }
