@@ -363,9 +363,8 @@ struct EditChatSection: View {
             }
 
             HStack(spacing: 5) {
-                TextField("편집 지시나 질문", text: $editor.chatInput, axis: .vertical)
+                TextField("편집 지시나 질문", text: $editor.chatInput)
                     .textFieldStyle(.roundedBorder)
-                    .lineLimit(1...4)
                     .focused($focused)
                     .onSubmit { editor.sendChat(appModel: appModel) }
                 Button {

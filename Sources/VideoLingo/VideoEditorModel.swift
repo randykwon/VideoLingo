@@ -2984,6 +2984,7 @@ final class VideoEditorModel {
                 )
                 self.installEndObserver(for: item)
                 self.player.replaceCurrentItem(with: item)
+                self.applyPreviewVolume()
                 let total = built.composition.duration.seconds
                 if total.isFinite, total > 0 {
                     self.duration = total

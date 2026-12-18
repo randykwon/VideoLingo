@@ -1240,6 +1240,7 @@ actor VideoEditExporter {
 
         // 1) 클립별 정확한 트리밍 · 배속 · 음량 처리 후 임시 MP4(VideoToolbox 고화질) 생성
         var partURLs: [URL] = []
+        var actualPartDurations: [TimeInterval] = []
         let totalClips = max(1, project.clips.count)
         for (idx, clip) in project.clips.enumerated() {
             try checkNotCancelled()
@@ -1248,24 +1249,56 @@ actor VideoEditExporter {
 
             let partURL = workDir.appending(path: String(format: "clip_%03d.mp4", idx))
             let info = await VideoCompatibilityInspector.shared.inspect(url: clip.sourceURL)?.info
-            let silence = clip.detachedAudioID != nil || clip.isMuted || info?.hasAudio == false
-            var args = ["-y", "-v", "error", "-ss", String(format: "%.6f", clip.sourceStart),
-                        "-to", String(format: "%.6f", clip.sourceEnd), "-i", clip.sourcePath]
+            let hasRealAudio: Bool
+            if let info {
+                hasRealAudio = info.hasAudio
+            } else {
+                let asset = AVURLAsset(url: clip.sourceURL)
+                hasRealAudio = ((try? await asset.loadTracks(withMediaType: .audio))?.isEmpty == false)
+            }
+            let silence = clip.detachedAudioID != nil || clip.isMuted || !hasRealAudio
+            let rawTrimDuration = max(0.1, clip.sourceEnd - clip.sourceStart)
+
+            var args = [
+                "-y", "-v", "error",
+                "-ss", String(format: "%.6f", clip.sourceStart),
+                "-t", String(format: "%.6f", rawTrimDuration),
+                "-i", clip.sourcePath
+            ]
             if silence {
                 args += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
             }
-            args += ["-map", "0:v:0", "-map", silence ? "1:a:0" : "0:a:0?"]
-            var audioFilters = ["volume=\(clip.volume)"]
+            args += ["-map", "0:v:0", "-map", silence ? "1:a:0" : "0:a:0"]
+            // 오디오 PTS를 0부터 깔끔하게 정규화해 -ss 시크 후 무음·싱크 밀림을 방지합니다.
+            var audioFilters = ["aresample=async=1:first_pts=0", "volume=\(silence ? 0.0 : clip.volume)"]
             if abs(clip.playbackRate - 1.0) > 0.005 {
                 args += ["-vf", "setpts=PTS/\(clip.playbackRate)"]
-                if !silence { audioFilters.append("atempo=\(clip.playbackRate)") }
+                if !silence {
+                    // FFmpeg atempo는 0.5~2.0 범위이므로 0.1~3.0 배속을 안전하게 체이닝합니다.
+                    var remainingRate = clip.playbackRate
+                    while remainingRate < 0.5 {
+                        audioFilters.append("atempo=0.5")
+                        remainingRate /= 0.5
+                    }
+                    while remainingRate > 2.0 {
+                        audioFilters.append("atempo=2.0")
+                        remainingRate /= 2.0
+                    }
+                    audioFilters.append(String(format: "atempo=%.4f", remainingRate))
+                }
             }
-            if clip.fadeInDuration > 0 { audioFilters.append("afade=t=in:d=\(clip.fadeInDuration)") }
-            if clip.fadeOutDuration > 0 {
+            if !silence && clip.fadeInDuration > 0 {
+                audioFilters.append("afade=t=in:d=\(clip.fadeInDuration)")
+            }
+            if !silence && clip.fadeOutDuration > 0 {
                 audioFilters.append("afade=t=out:st=\(max(0, clip.effectiveDuration - clip.fadeOutDuration)):d=\(clip.fadeOutDuration)")
             }
-            args += ["-af", audioFilters.joined(separator: ","), "-ar", "48000", "-ac", "2",
-                     "-c:a", "aac_at", "-b:a", "256k", "-t", String(clip.effectiveDuration)]
+            args += [
+                "-af", audioFilters.joined(separator: ","),
+                "-ar", "48000", "-ac", "2",
+                "-c:a", "aac", "-b:a", "256k",
+                "-t", String(format: "%.6f", clip.effectiveDuration)
+            ]
             args += ["-c:v", videoCodec, "-q:v", "80"]
             if useHEVC {
                 args += ["-tag:v", "hvc1"]
@@ -1273,6 +1306,8 @@ actor VideoEditExporter {
             args += ["-movflags", "+faststart", partURL.path]
             try await runFFmpeg(executable: ffmpeg, arguments: args)
             partURLs.append(partURL)
+            let probedDur = (try? await AVURLAsset(url: partURL).load(.duration).seconds) ?? clip.effectiveDuration
+            actualPartDurations.append(probedDur.isFinite && probedDur > 0.1 ? probedDur : clip.effectiveDuration)
         }
 
         try checkNotCancelled()
@@ -1283,7 +1318,7 @@ actor VideoEditExporter {
                 onProgress(0.70 * progressScale, "영상 진입 전환 효과 적용 중…")
                 let fadedURL = workDir.appending(path: "merged_fade.mp4")
                 let colorArg = firstTr.type == .fadeToWhite ? ":color=white" : ""
-                let fadeFilter = String(format: "fade=t=in:st=0:d=%.3f%@", min(firstTr.duration, max(0.2, (project.clips.first?.effectiveDuration ?? 1) * 0.5)), colorArg)
+                let fadeFilter = String(format: "fade=t=in:st=0:d=%.3f%@", min(firstTr.duration, max(0.2, (actualPartDurations.first ?? 1) * 0.5)), colorArg)
                 var fArgs: [String] = ["-y", "-v", "error", "-i", partURLs[0].path, "-vf", fadeFilter, "-c:v", videoCodec, "-q:v", "80"]
                 if useHEVC { fArgs += ["-tag:v", "hvc1"] }
                 fArgs += ["-c:a", "copy", "-movflags", "+faststart", fadedURL.path]
@@ -1293,7 +1328,7 @@ actor VideoEditExporter {
                 mergedURL = partURLs[0]
             }
         } else if let xfadeGraph = VideoTransitionEngine.buildFFmpegXfadeGraph(
-            clipDurations: project.clips.map(\.effectiveDuration),
+            clipDurations: actualPartDurations,
             transitions: project.clips.map(\.transitionIn),
             hasAudio: true
         ) {
@@ -1306,7 +1341,7 @@ actor VideoEditExporter {
             xArgs += ["-filter_complex", xfadeGraph.filterComplex]
             xArgs += ["-map", "[\(xfadeGraph.videoLabel)]"]
             if let audioLbl = xfadeGraph.audioLabel {
-                xArgs += ["-map", "[\(audioLbl)]", "-c:a", "aac_at", "-b:a", "256k"]
+                xArgs += ["-map", "[\(audioLbl)]", "-ar", "48000", "-ac", "2", "-c:a", "aac", "-b:a", "256k"]
             } else {
                 xArgs += ["-an"]
             }
@@ -1485,7 +1520,7 @@ actor VideoEditExporter {
         }
         finalArgs += ["-map", mixURL == nil ? "0:a?" : "\(activeOverlays.count + 1):a:0"]
         if needsLoudnorm {
-            finalArgs += ["-af", "loudnorm=I=-16:TP=-1.5:LRA=11", "-c:a", "aac_at", "-b:a", "256k"]
+            finalArgs += ["-af", "loudnorm=I=-16:TP=-1.5:LRA=11", "-ar", "48000", "-ac", "2", "-c:a", "aac", "-b:a", "256k"]
         } else {
             finalArgs += ["-c:a", "copy"]
         }
@@ -1507,17 +1542,22 @@ actor VideoEditExporter {
 
         if project.clips.count == 1 {
             let clip = project.clips[0]
+            let rawDur = max(0.1, clip.sourceEnd - clip.sourceStart)
             onProgress(0.25, "무손실 빠른 컷 처리 중…")
             try await runFFmpeg(
                 executable: ffmpeg,
                 arguments: [
                     "-y", "-v", "error",
                     "-ss", String(format: "%.6f", clip.sourceStart),
-                    "-to", String(format: "%.6f", clip.sourceEnd),
+                    "-t", String(format: "%.6f", rawDur),
                     "-i", clip.sourcePath,
                     "-map", "0:v:0",
                     "-map", "0:a:0?",
-                    "-c", "copy",
+                    "-c:v", "copy",
+                    "-af", "aresample=async=1:first_pts=0",
+                    "-ar", "48000", "-ac", "2",
+                    "-c:a", "aac", "-b:a", "256k",
+                    "-avoid_negative_ts", "make_zero",
                     "-movflags", "+faststart",
                     destinationURL.path
                 ]
@@ -1534,18 +1574,24 @@ actor VideoEditExporter {
         let total = Double(project.clips.count)
         for (idx, clip) in project.clips.enumerated() {
             try checkNotCancelled()
-            onProgress(0.1 + 0.7 * (Double(idx) / total), "클립 \(idx + 1)/\(project.clips.count) 무손실 추출 중…")
+            onProgress(0.1 + 0.7 * (Double(idx) / total), "클립 \(idx + 1)/\(project.clips.count) 빠른 추출 중…")
             let partURL = workDir.appending(path: String(format: "part_%03d.mp4", idx))
+            let rawDur = max(0.1, clip.sourceEnd - clip.sourceStart)
+            // 비디오는 무손실 복사(-c:v copy)로 초고속 유지하되, 오디오는 48kHz stereo AAC로 PTS 0 정규화해
+            // 다중 클립 concat 후 QuickTime/AVPlayer에서 소리가 끊기거나 안 나오는 현상을 방지합니다.
             try await runFFmpeg(
                 executable: ffmpeg,
                 arguments: [
                     "-y", "-v", "error",
                     "-ss", String(format: "%.6f", clip.sourceStart),
-                    "-to", String(format: "%.6f", clip.sourceEnd),
+                    "-t", String(format: "%.6f", rawDur),
                     "-i", clip.sourcePath,
                     "-map", "0:v:0",
                     "-map", "0:a:0?",
-                    "-c", "copy",
+                    "-c:v", "copy",
+                    "-af", "aresample=async=1:first_pts=0",
+                    "-ar", "48000", "-ac", "2",
+                    "-c:a", "aac", "-b:a", "256k",
                     "-avoid_negative_ts", "make_zero",
                     partURL.path
                 ]
