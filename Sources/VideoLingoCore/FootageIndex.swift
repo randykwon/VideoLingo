@@ -303,6 +303,13 @@ public enum StagedStoryEditor {
         public var score: Int
         public var role: String
         public var reason: String
+
+        public init(shot: Int, score: Int, role: String, reason: String) {
+            self.shot = shot
+            self.score = score
+            self.role = role
+            self.reason = reason
+        }
     }
 
     public struct Step: Sendable, Equatable {
@@ -312,6 +319,14 @@ public enum StagedStoryEditor {
         /// 샷 안에서 쓸 부분(원본 초). 없으면 샷 전체.
         public var keepFrom: TimeInterval?
         public var keepTo: TimeInterval?
+
+        public init(shot: Int, part: String, reason: String, keepFrom: TimeInterval? = nil, keepTo: TimeInterval? = nil) {
+            self.shot = shot
+            self.part = part
+            self.reason = reason
+            self.keepFrom = keepFrom
+            self.keepTo = keepTo
+        }
     }
 
     public struct Decision: Sendable, Equatable, Identifiable {

@@ -3543,6 +3543,8 @@ private struct AIEditAssistantSidebarView: View {
                 Divider()
                 privacyBlurSection
                 Divider()
+                FootageStorySection(editor: editor)
+                Divider()
                 visualSceneSearchSection
                 Divider()
                 savedVariantsSection

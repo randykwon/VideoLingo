@@ -145,6 +145,17 @@ extension VideoEditorModel {
                 let indexed = await MediaBinIndexerService.indexAssetWithVision(bin[i])
                 bin[i].visualTags = indexed.tags
             }
+            // 1-2) 비전 LLM이 있으면 자료 화면을 한국어로 설명해 둡니다(대사와 직접 맞춰 볼 수 있게).
+            if self.aiUseVisionLLM,
+               let vision = FootageIndexService.visionClient(
+                   for: try? await AIEditPlannerService.resolveLLM(preference: preference, appModel: appModel),
+                   modelOverride: self.aiVisionModel) {
+                for i in bin.indices where (bin[i].role == .bRoll || bin[i].role == .graphic) && bin[i].visualDescription == nil {
+                    self.broadcastStatus = "\(vision.label)가 B-Roll 화면 보는 중: \(bin[i].displayName)"
+                    guard let description = await FootageIndexService.describeAsset(bin[i], client: vision.client) else { break }
+                    bin[i].visualDescription = description
+                }
+            }
             let assets = bin.filter { $0.role == .bRoll || $0.role == .graphic }
             // 2) 편집용 LLM이 있으면 대사와 자료를 짝짓습니다. 없으면 장면 태그로만 고릅니다.
             let cues = self.project.subtitleTracks
