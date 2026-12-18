@@ -59,6 +59,10 @@ final class VideoEditorModel {
     private(set) var clipWaveforms: [UUID: [Float]] = [:]
     @ObservationIgnored private var waveformKeys: [UUID: String] = [:]
     @ObservationIgnored private var waveformTasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored var preferredSubtitleLanguage: String = "ko"
+    @ObservationIgnored var preferredTranslationModel: String = ""
+    @ObservationIgnored var showOriginalSubtitlesPreferred: Bool = false
+    @ObservationIgnored private var primarySourceSubtitleCache: (path: String, translated: [EditableSubtitleCue], original: [EditableSubtitleCue])?
 
     /// 기능 #1: AI 다국어 더빙 합성 상태.
     var isSynthesizingDubbing = false
@@ -403,6 +407,22 @@ final class VideoEditorModel {
 
     /// 현재 플레이어(AppModel)의 영상과 AI 번역 자막을 편집 프로젝트로 즉시 불러옵니다.
     func syncFromAppModel(_ appModel: AppModel, forceReload: Bool = false) {
+        preferredSubtitleLanguage = appModel.selectedLanguage.isEmpty ? "ko" : appModel.selectedLanguage
+        preferredTranslationModel = appModel.translationModel
+        showOriginalSubtitlesPreferred = appModel.showOriginalWithTranslation
+        if let currentPath = appModel.mediaURL?.standardizedFileURL.path(percentEncoded: false), !appModel.alignedSentences.isEmpty {
+            let translated = appModel.alignedSentences.compactMap { item -> EditableSubtitleCue? in
+                let text = (item.translatedText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else { return nil }
+                return EditableSubtitleCue(startTime: item.startTime, endTime: max(item.startTime + 0.2, item.endTime), text: text, speaker: item.speaker)
+            }
+            let original = appModel.alignedSentences.compactMap { item -> EditableSubtitleCue? in
+                let text = item.originalText.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else { return nil }
+                return EditableSubtitleCue(startTime: item.startTime, endTime: max(item.startTime + 0.2, item.endTime), text: text, speaker: item.speaker)
+            }
+            primarySourceSubtitleCache = (currentPath, translated, original)
+        }
         guard let mediaURL = appModel.mediaURL?.standardizedFileURL else { return }
         if !forceReload, primarySourceURL == mediaURL, !project.clips.isEmpty {
             return
@@ -1246,9 +1266,16 @@ final class VideoEditorModel {
                 self.primarySourceURL = newSegments[0].sourceURL
             }
             self.mutateProject(rebuildComposition: true) { proj in
-                proj.clips.insert(contentsOf: newSegments, at: self.insertionIndex(at: time ?? .infinity))
+                let oldPlacements = EditTimelineEngine.clipPlacements(in: proj.clips)
+                let insertIdx = self.insertionIndex(at: time ?? .infinity)
+                if insertIdx < oldPlacements.count {
+                    let insertAt = oldPlacements[insertIdx].timelineStart
+                    let shift = newSegments.reduce(0) { $0 + $1.effectiveDuration }
+                    Self.shiftSubtitleCues(in: &proj, from: insertAt, by: shift)
+                }
+                proj.clips.insert(contentsOf: newSegments, at: insertIdx)
                 if proj.subtitleTracks.isEmpty {
-                    proj.subtitleTracks.append(EditableSubtitleTrack(name: "자막 1", language: "ko"))
+                    proj.subtitleTracks.append(EditableSubtitleTrack(name: "자막 1", language: self.preferredSubtitleLanguage))
                 }
             }
             self.selectedClipID = newSegments.last?.id
@@ -1256,7 +1283,240 @@ final class VideoEditorModel {
                 self.selectedTrackID = self.project.subtitleTracks.first?.id
             }
             self.statusMessage = "클립 \(newSegments.count)개를 타임라인에 추가했습니다."
+            self.importSubtitlesForClips(newSegments)
         }
+    }
+
+    /// 타임라인 중간에 클립을 삽입할 때 이후 구간의 자막 큐를 삽입 길이만큼 뒤로 밀어 싱크를 유지합니다.
+    static func shiftSubtitleCues(in project: inout VideoEditProject, from insertTime: Double, by delta: Double) {
+        guard delta > 0.01 else { return }
+        for tIdx in project.subtitleTracks.indices {
+            for cIdx in project.subtitleTracks[tIdx].cues.indices {
+                if project.subtitleTracks[tIdx].cues[cIdx].startTime >= insertTime - 0.05 {
+                    project.subtitleTracks[tIdx].cues[cIdx].startTime += delta
+                    project.subtitleTracks[tIdx].cues[cIdx].endTime += delta
+                } else if project.subtitleTracks[tIdx].cues[cIdx].endTime > insertTime {
+                    project.subtitleTracks[tIdx].cues[cIdx].endTime = max(
+                        project.subtitleTracks[tIdx].cues[cIdx].startTime + 0.2,
+                        insertTime
+                    )
+                }
+            }
+        }
+    }
+
+    /// 새로 추가된 클립들의 원본 자막(.videolingo 사이드카 · 같은 이름 .srt/.vtt · 현재 세션 자막)을 찾아
+    /// 클립의 [sourceStart...sourceEnd] 구간만 타임라인 시각에 맞춰 자동으로 자막 트랙에 추가합니다.
+    func importSubtitlesForClips(_ clips: [VideoClipSegment]) {
+        guard !clips.isEmpty else { return }
+        let projectID = project.id
+        let preferredLang = preferredSubtitleLanguage.isEmpty ? "ko" : preferredSubtitleLanguage
+        let preferredModel = preferredTranslationModel
+        let showOriginal = showOriginalSubtitlesPreferred
+        let cachedPrimary = primarySourceSubtitleCache
+        let clipSnapshots = clips
+
+        Task.detached(priority: .utility) { [weak self] in
+            var discoveredByPath: [String: (translated: [EditableSubtitleCue], original: [EditableSubtitleCue])] = [:]
+            let uniquePaths = Array(Set(clipSnapshots.map(\.sourcePath)))
+
+            for path in uniquePaths {
+                let url = URL(fileURLWithPath: path)
+                let loaded = Self.discoverSourceSubtitleCues(
+                    for: url,
+                    preferredLanguage: preferredLang,
+                    preferredTranslationModel: preferredModel
+                )
+                if !loaded.translated.isEmpty || !loaded.original.isEmpty {
+                    discoveredByPath[path] = loaded
+                } else if let cached = cachedPrimary, cached.path == path {
+                    discoveredByPath[path] = (cached.translated, cached.original)
+                }
+            }
+
+            guard !discoveredByPath.isEmpty else { return }
+
+            await MainActor.run { [weak self] in
+                guard let self, self.project.id == projectID else { return }
+                let placements = EditTimelineEngine.clipPlacements(in: self.project.clips)
+                let placementByID = Dictionary(uniqueKeysWithValues: placements.map { ($0.clip.id, $0) })
+
+                var mappedTranslated: [EditableSubtitleCue] = []
+                var mappedOriginal: [EditableSubtitleCue] = []
+
+                for clip in clipSnapshots {
+                    guard let placement = placementByID[clip.id],
+                          let sourceCues = discoveredByPath[clip.sourcePath] else { continue }
+                    let rate = max(0.1, clip.playbackRate)
+
+                    func remap(_ cues: [EditableSubtitleCue]) -> [EditableSubtitleCue] {
+                        cues.compactMap { cue in
+                            let clampedStart = max(clip.sourceStart, cue.startTime)
+                            let clampedEnd = min(clip.sourceEnd, cue.endTime)
+                            guard clampedEnd - clampedStart >= 0.15 else { return nil }
+                            let tlStart = placement.timelineStart + (clampedStart - clip.sourceStart) / rate
+                            let tlEnd = max(tlStart + 0.2, placement.timelineStart + (clampedEnd - clip.sourceStart) / rate)
+                            return EditableSubtitleCue(
+                                startTime: tlStart,
+                                endTime: tlEnd,
+                                text: cue.text,
+                                speaker: cue.speaker
+                            )
+                        }
+                    }
+
+                    mappedTranslated.append(contentsOf: remap(sourceCues.translated))
+                    mappedOriginal.append(contentsOf: remap(sourceCues.original))
+                }
+
+                guard !mappedTranslated.isEmpty || !mappedOriginal.isEmpty else { return }
+
+                var addedCount = 0
+                func appendUnique(_ incoming: [EditableSubtitleCue], to trackIndex: Int) {
+                    var existing = self.project.subtitleTracks[trackIndex].cues
+                    for cue in incoming {
+                        let dup = existing.contains {
+                            abs($0.startTime - cue.startTime) < 0.15 &&
+                            abs($0.endTime - cue.endTime) < 0.15 &&
+                            $0.text == cue.text
+                        }
+                        if !dup {
+                            existing.append(cue)
+                            addedCount += 1
+                        }
+                    }
+                    existing.sort { lhs, rhs in
+                        if abs(lhs.startTime - rhs.startTime) > 0.001 { return lhs.startTime < rhs.startTime }
+                        return lhs.endTime < rhs.endTime
+                    }
+                    self.project.subtitleTracks[trackIndex].cues = existing
+                }
+
+                if !mappedTranslated.isEmpty {
+                    let primaryIdx: Int
+                    if let idx = self.project.subtitleTracks.firstIndex(where: { $0.language.lowercased() == preferredLang.lowercased() }) {
+                        primaryIdx = idx
+                    } else if !self.project.subtitleTracks.isEmpty {
+                        primaryIdx = 0
+                    } else {
+                        self.project.subtitleTracks.append(EditableSubtitleTrack(
+                            name: "\(preferredLang.uppercased()) 번역 자막",
+                            language: preferredLang,
+                            isVisible: true,
+                            style: SubtitleRenderStyle()
+                        ))
+                        primaryIdx = 0
+                    }
+                    appendUnique(mappedTranslated, to: primaryIdx)
+
+                    if !mappedOriginal.isEmpty {
+                        let originalIdx: Int
+                        if let idx = self.project.subtitleTracks.indices.first(where: { $0 != primaryIdx }) {
+                            originalIdx = idx
+                        } else {
+                            self.project.subtitleTracks.append(EditableSubtitleTrack(
+                                name: "원문 STT 자막",
+                                language: "auto",
+                                isVisible: showOriginal,
+                                style: .secondaryOriginal
+                            ))
+                            originalIdx = self.project.subtitleTracks.count - 1
+                        }
+                        appendUnique(mappedOriginal, to: originalIdx)
+                    }
+                } else if !mappedOriginal.isEmpty {
+                    let targetIdx: Int
+                    if !self.project.subtitleTracks.isEmpty {
+                        targetIdx = 0
+                    } else {
+                        self.project.subtitleTracks.append(EditableSubtitleTrack(
+                            name: "자막 1",
+                            language: preferredLang,
+                            isVisible: true,
+                            style: SubtitleRenderStyle()
+                        ))
+                        targetIdx = 0
+                    }
+                    appendUnique(mappedOriginal, to: targetIdx)
+                }
+
+                guard addedCount > 0 else { return }
+                if self.selectedTrackID == nil {
+                    self.selectedTrackID = self.project.subtitleTracks.first?.id
+                }
+                self.scheduleAutoSave()
+                self.statusMessage = "\(self.statusMessage) (자막 \(addedCount)줄 자동 추가)"
+            }
+        }
+    }
+
+    nonisolated private static func discoverSourceSubtitleCues(
+        for mediaURL: URL,
+        preferredLanguage: String,
+        preferredTranslationModel: String
+    ) -> (translated: [EditableSubtitleCue], original: [EditableSubtitleCue]) {
+        let lang = preferredLanguage.trimmingCharacters(in: .whitespacesAndNewlines)
+        // 1) .videolingo 사이드카(번역 + 원문 STT) 우선 탐색
+        if let sidecar = try? MediaSidecarStore.discoverResults(
+            for: mediaURL,
+            preferredLanguage: lang.isEmpty ? "ko" : lang,
+            preferredTranslationModel: preferredTranslationModel
+        ), !sidecar.transcripts.isEmpty {
+            let translationMap = Dictionary(uniqueKeysWithValues: sidecar.translations.map { ($0.transcriptID, $0) })
+            let aligned = SentenceAlignmentGrouper.group(
+                transcript: sidecar.transcripts,
+                translations: translationMap
+            )
+            let translated = aligned.compactMap { item -> EditableSubtitleCue? in
+                let text = (item.translatedText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else { return nil }
+                return EditableSubtitleCue(
+                    startTime: item.startTime,
+                    endTime: max(item.startTime + 0.2, item.endTime),
+                    text: text,
+                    speaker: item.speaker
+                )
+            }
+            let original = aligned.compactMap { item -> EditableSubtitleCue? in
+                let text = item.originalText.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else { return nil }
+                return EditableSubtitleCue(
+                    startTime: item.startTime,
+                    endTime: max(item.startTime + 0.2, item.endTime),
+                    text: text,
+                    speaker: item.speaker
+                )
+            }
+            return (translated, original)
+        }
+
+        // 2) 영상 옆 같은 이름의 .srt / .vtt 파일 자동 감지
+        let base = mediaURL.deletingPathExtension()
+        let fm = FileManager.default
+        var candidates: [URL] = []
+        if !lang.isEmpty {
+            candidates.append(URL(fileURLWithPath: "\(base.path).\(lang).srt"))
+            candidates.append(URL(fileURLWithPath: "\(base.path).\(lang).vtt"))
+        }
+        candidates.append(base.appendingPathExtension("srt"))
+        candidates.append(base.appendingPathExtension("vtt"))
+
+        for fileURL in candidates where fm.fileExists(atPath: fileURL.path) {
+            if let text = try? String(contentsOf: fileURL, encoding: .utf8) {
+                let parsed = SubtitleParser.parse(text)
+                if !parsed.isEmpty {
+                    let cues = parsed.map { cue in
+                        EditableSubtitleCue(
+                            startTime: cue.startTime,
+                            endTime: max(cue.startTime + 0.2, cue.endTime),
+                            text: cue.text
+                        )
+                    }
+                    return ([], cues)
+                }
+            }
+        }
+        return ([], [])
     }
 
     func splitAtPlayhead() {

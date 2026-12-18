@@ -172,6 +172,7 @@ extension VideoEditorModel {
         }
         selectedClipID = clip.id
         statusMessage = "'\(asset.displayName)' (\(String(format: "%.1fs", clip.effectiveDuration)))를 V1 타임라인에 추가했습니다."
+        importSubtitlesForClips([clip])
     }
 
     /// 미디어 빈 에셋의 인/아웃 구간을 현재 플레이헤드 위치에 V1 클립으로 끼워 넣습니다(Insert).
@@ -194,14 +195,19 @@ extension VideoEditorModel {
                 let splitRes = EditTimelineEngine.splitClip(in: proj, at: currentTime)
                 proj = splitRes.project
                 let insertIdx = min(proj.clips.count, hit.clipIndex + 1)
+                Self.shiftSubtitleCues(in: &proj, from: currentTime, by: newClip.effectiveDuration)
                 proj.clips.insert(newClip, at: insertIdx)
             } else {
                 let insertIdx = placements.firstIndex(where: { $0.timelineStart >= currentTime }) ?? proj.clips.count
+                if insertIdx < placements.count {
+                    Self.shiftSubtitleCues(in: &proj, from: placements[insertIdx].timelineStart, by: newClip.effectiveDuration)
+                }
                 proj.clips.insert(newClip, at: insertIdx)
             }
         }
         selectedClipID = newClip.id
         statusMessage = "'\(asset.displayName)'를 현재 위치(\(VideoEditorModel.formatTimestamp(currentTime)))에 삽입했습니다."
+        importSubtitlesForClips([newClip])
     }
 
     /// 4K / 비표준 코덱 미디어 빈 에셋에 대해 백그라운드 720p H.264 경량 프록시를 생성합니다.
@@ -533,6 +539,7 @@ extension VideoEditorModel {
         }
         selectedClipID = clip.id
         statusMessage = "⚡ '\(slot.displayName)' \(VideoEditorModel.formatTimestamp(start))–\(VideoEditorModel.formatTimestamp(end)) (\(String(format: "%.1fs", clip.effectiveDuration))) 퀵 컷 추가 (⌘Z 되돌리기)"
+        importSubtitlesForClips([clip])
     }
 
     /// 멀티 보기 전체 슬롯(또는 동기 재생 시 메인 타임라인)을 지정한 초만큼 앞/뒤로 이동합니다.
@@ -610,6 +617,7 @@ extension VideoEditorModel {
         selectedClipID = baseClip.id
         seek(to: baseStart)
         statusMessage = "\(picked.count)개 영상을 '\(layout.title)' (\(String(format: "%.1fs", commonDuration)))으로 타임라인에 일괄 배치했습니다."
+        importSubtitlesForClips([baseClip])
     }
 
     // MARK: - Phase C: 멀티캠 자동 동기화 · 라이브 스위칭(1~4) · AI SmartSwitch
@@ -833,6 +841,7 @@ extension VideoEditorModel {
         fitTimelineToView()
         statusMessage = "멀티캠 컷 \(clips.count)개를 V1 타임라인에 반영했습니다 (⌘Z로 복구 가능)."
         multicamStatusMessage = "V1 타임라인 반영 완료 (\(clips.count)클립)"
+        importSubtitlesForClips(clips)
     }
 
     // MARK: - Phase D: 미디어 빈 Apple Vision 일괄 인덱싱 & LLM 멀티클립 자동 조립
@@ -972,6 +981,7 @@ extension VideoEditorModel {
             }
             selectedClipID = introClip.id
             statusMessage = "영상뱅크 '\(item.displayName)'을(를) 타임라인 맨 앞(인트로)에 추가했습니다."
+            importSubtitlesForClips([introClip])
 
         case .appendV1:
             appendBinAssetToV1(binAsset)
