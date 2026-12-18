@@ -1100,21 +1100,25 @@ extension VideoEditorModel {
         if added { statusMessage = "다음 클립과 겹쳐 새 트랙으로 옮겼습니다." }
     }
 
+    func moveMainVideo(_ video: UUID, to start: Double) {
+        guard let index = project.clips.firstIndex(where: { $0.id == video }) else { return }
+        // 이동 중인 쌍을 제외해야 실제 드롭 위치와 리플 재배치 후 경계가 일치합니다.
+        var cursor = 0.0, destination = 0
+        for clip in project.clips where clip.id != video {
+            if start < cursor + clip.effectiveDuration / 2 { break }
+            cursor += clip.effectiveDuration
+            destination += 1
+        }
+        moveClip(id: video, by: destination - index)
+    }
+
     func moveAudio(_ id: UUID, to start: Double, by delta: Int) {
         if let track = project.audioTracks.first(where: { $0.id == id }), let video = track.linkedVideoID {
             if project.overlayClips.contains(where: { $0.id == video }) {
                 moveLayer(video, to: start, by: 0)
                 return
             }
-            guard let index = project.clips.firstIndex(where: { $0.id == video }) else { return }
-            // 이동 중인 쌍을 제외해야 실제 드롭 위치와 리플 재배치 후 경계가 일치합니다.
-            var cursor = 0.0, destination = 0
-            for clip in project.clips where clip.id != video {
-                if start < cursor + clip.effectiveDuration / 2 { break }
-                cursor += clip.effectiveDuration
-                destination += 1
-            }
-            moveClip(id: video, by: destination - index)
+            moveMainVideo(video, to: start)
             return
         }
         let next = EditTimelineEngine.moveAudio(in: project, id: id, to: start, by: delta)

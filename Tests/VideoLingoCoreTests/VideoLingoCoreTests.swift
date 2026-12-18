@@ -4517,3 +4517,26 @@ private func storySourceProject() -> VideoEditProject {
     let data = try JSONEncoder().encode(options)
     #expect(try JSONDecoder().decode(VideoEditExportOptions.self, from:data) == options)
 }
+
+@Test func overlayLinkFollowsOnlyItsOwnVideo() throws {
+    let base = VideoClipSegment(sourcePath:"main.mov", sourceDuration:30)
+    let layer = VideoOverlayClip(sourcePath:"camera.mov", sourceDuration:12, sourceStart:2, sourceEnd:8, timelineStart:1)
+    var project = VideoEditProject(clips:[base])
+    project.overlayClips = [layer]
+    project.audioTracks = [AudioBGMTrack(sourcePath:"music.wav", sourceDuration:30)]
+    let detached = EditTimelineEngine.detachAudio(in:project, clipID:layer.id)
+    let audio = try #require(detached.audioTracks.last)
+    let linked = try #require(EditTimelineEngine.settingLink(in:detached, videoID:layer.id, audioID:audio.id, linked:true))
+    let shifted = EditTimelineEngine.moveOverlay(in:linked, id:layer.id, to:8, by:0)
+    let synced = try #require(EditTimelineEngine.syncingLinkedAudio(from:linked, to:shifted))
+    #expect(synced.audioTracks[1].timelineStart == 8)
+    #expect(synced.audioTracks[0] == project.audioTracks[0])
+    let cut = EditTimelineEngine.cutOverlay(in:synced, id:layer.id, at:10, action:.split)
+    let pair = try #require(EditTimelineEngine.syncingLinkedAudio(from:synced, to:cut))
+    #expect(pair.audioTracks.count == 3)
+    #expect(pair.audioTracks[1].sourceEnd == 4 && pair.audioTracks[2].sourceStart == 4)
+    #expect(pair.audioTracks[2].timelineStart == 10)
+    let free = try #require(EditTimelineEngine.settingLink(in:synced, videoID:layer.id, audioID:audio.id, linked:false))
+    let shiftedAgain = EditTimelineEngine.moveOverlay(in:free, id:layer.id, to:2, by:0)
+    #expect(EditTimelineEngine.syncingLinkedAudio(from:free, to:shiftedAgain)?.audioTracks == free.audioTracks)
+}

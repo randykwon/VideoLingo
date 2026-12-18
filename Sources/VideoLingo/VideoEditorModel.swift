@@ -38,6 +38,7 @@ final class VideoEditorModel {
             }
         }
     }
+    var linkedDrag: (owner: UUID, videos: Set<UUID>, dx: CGFloat)?
     private(set) var detachingClipID: UUID?
     @ObservationIgnored private var detachTask: Task<Void, Never>?
     private(set) var selectedClipIDs: Set<UUID> = []

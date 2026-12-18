@@ -3423,6 +3423,35 @@ private struct CutJoinActions: View {
     }
 }
 
+/// 드래그 중에는 표시 위치만 공유하고 드롭할 때 한 번만 프로젝트를 변경합니다.
+struct LinkedClipDragPreview: ViewModifier {
+    let editor: VideoEditorModel
+    let owner: UUID
+    let video: UUID?
+    let dx: CGFloat
+    var group = false
+
+    func body(content: Content) -> some View {
+        let shared = video.flatMap { id in editor.linkedDrag.flatMap { $0.videos.contains(id) ? $0.dx : nil } }
+        let offset = dx == 0 ? (shared ?? 0) : dx
+        content.offset(x: offset)
+            .zIndex(offset == 0 ? 0 : 1)
+            .onChange(of: dx) { _, value in
+                guard let video else { return }
+                if value == 0 {
+                    clear()
+                } else {
+                    editor.linkedDrag = (owner, group ? editor.selectedClipIDs : [video], value)
+                }
+            }
+            .onDisappear { clear() }
+    }
+
+    private func clear() {
+        if editor.linkedDrag?.owner == owner { editor.linkedDrag = nil }
+    }
+}
+
 private struct VideoClipBlockView: View {
     let editor: VideoEditorModel
     let placement: TimelineClipPlacement
@@ -3571,19 +3600,20 @@ private struct VideoClipBlockView: View {
                     lineWidth: isTransitionDropTargeted ? 2.5 : (isSelected ? 2 : 0.75)
                 )
         }
-        .offset(x: x + dragOffsetX)
-        .zIndex(dragOffsetX != 0 ? 1 : 0)
+        .offset(x: x)
+        .modifier(LinkedClipDragPreview(editor: editor, owner: clip.id, video: clip.id,
+            dx: dragOffsetX, group: isSelected && editor.selectedClipIDs.count > 1))
         .gesture(
             DragGesture(minimumDistance: 4)
                 .updating($dragOffsetX) { value, state, _ in state = value.translation.width }
                 .onEnded { value in
-                    guard let index = editor.project.clips.firstIndex(where: { $0.id == clip.id }) else { return }
-                    let target = editor.insertionIndex(at: placement.timelineStart + clip.effectiveDuration / 2 + value.translation.width / pps)
+                    let start = placement.timelineStart + value.translation.width / pps
                     if isSelected && editor.selectedClipIDs.count > 1 {
+                        let target = editor.insertionIndex(at: start + clip.effectiveDuration / 2)
                         let indices = editor.project.clips.indices.filter { editor.selectedClipIDs.contains(editor.project.clips[$0].id) }
                         editor.moveClips(fromOffsets: IndexSet(indices), toOffset: target)
                     } else {
-                        editor.moveClip(id: clip.id, by: target - index - (target > index ? 1 : 0))
+                        editor.moveMainVideo(clip.id, to: start)
                     }
                 }
         )
@@ -5591,8 +5621,9 @@ private struct AudioTrackDrag: ViewModifier {
 
     func body(content: Content) -> some View {
         content.contentShape(Rectangle())
-            .offset(x: max(0, track.timelineStart * pps + offset.width), y: additional ? offset.height : 0)
-            .zIndex(offset == .zero ? 0 : 1)
+            .offset(x: track.timelineStart * pps, y: additional && track.linkedVideoID == nil ? offset.height : 0)
+            .modifier(LinkedClipDragPreview(editor: editor, owner: track.id, video: track.linkedVideoID,
+                dx: max(-track.timelineStart * pps, offset.width)))
             .gesture(DragGesture(minimumDistance: 3)
                 .updating($offset) { drag, state, _ in state = drag.translation }
                 .onEnded { drag in

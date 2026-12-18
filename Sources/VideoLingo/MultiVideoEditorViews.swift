@@ -555,13 +555,20 @@ struct EditorOverlayTimelineLane: View {
                                             let newTimelineStart = max(0, origin.timelineStart + clampedShift)
                                             let newSourceStart = ov.isImage ? 0 : min(origin.sourceEnd - 0.3, max(0, origin.sourceStart + clampedShift))
                                             if let idx = editor.project.overlayClips.firstIndex(where: { $0.id == ov.id }) {
-                                                editor.project.overlayClips[idx].timelineStart = newTimelineStart
-                                                editor.project.overlayClips[idx].sourceStart = newSourceStart
+                                                var draft = editor.project
+                                                draft.overlayClips[idx].timelineStart = newTimelineStart
+                                                draft.overlayClips[idx].sourceStart = newSourceStart
+                                                if let synced = EditTimelineEngine.syncingLinkedAudio(from: editor.project, to: draft) {
+                                                    editor.project = synced
+                                                }
                                             }
                                         }
                                         .onEnded { _ in
                                             trimOrigin = nil
                                             editor.scheduleAutoSave()
+                                            if editor.project.audioTracks.contains(where: { $0.linkedVideoID == ov.id }) {
+                                                editor.rebuildPreviewComposition(resumeAt: editor.currentTime, autoPlay: editor.isPlaying)
+                                            }
                                         }
                                 )
                             Spacer(minLength: 4)
@@ -580,15 +587,20 @@ struct EditorOverlayTimelineLane: View {
                                             let maxEnd = ov.isImage ? max(600, origin.sourceEnd + 60) : ov.sourceDuration
                                             let newEnd = min(maxEnd, max(origin.sourceStart + 0.3, origin.sourceEnd + dt))
                                             if let idx = editor.project.overlayClips.firstIndex(where: { $0.id == ov.id }) {
-                                                editor.project.overlayClips[idx].sourceEnd = newEnd
-                                                if ov.isImage {
-                                                    editor.project.overlayClips[idx].sourceDuration = max(ov.sourceDuration, newEnd)
+                                                var draft = editor.project
+                                                draft.overlayClips[idx].sourceEnd = newEnd
+                                                if ov.isImage { draft.overlayClips[idx].sourceDuration = max(ov.sourceDuration, newEnd) }
+                                                if let synced = EditTimelineEngine.syncingLinkedAudio(from: editor.project, to: draft) {
+                                                    editor.project = synced
                                                 }
                                             }
                                         }
                                         .onEnded { _ in
                                             trimOrigin = nil
                                             editor.scheduleAutoSave()
+                                            if editor.project.audioTracks.contains(where: { $0.linkedVideoID == ov.id }) {
+                                                editor.rebuildPreviewComposition(resumeAt: editor.currentTime, autoPlay: editor.isPlaying)
+                                            }
                                         }
                                 )
                         }
@@ -608,8 +620,9 @@ struct EditorOverlayTimelineLane: View {
                 .foregroundStyle(.primary)
                 .opacity(ov.videoHidden == true ? 0.45 : 1)
                 .contentShape(Rectangle())
-                .offset(x: max(0, x + translation.width), y: translation.height)
-                .zIndex(dragging?.id == ov.id ? 1 : 0)
+                .offset(x: x, y: translation.height)
+                .modifier(LinkedClipDragPreview(editor: editor, owner: ov.id,
+                    video: ov.detachedAudioID == nil ? nil : ov.id, dx: max(-x, translation.width)))
                 .onTapGesture {
                     editor.selectedOverlayID = ov.id
                     onSelectOverlay(ov.id)
