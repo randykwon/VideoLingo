@@ -476,3 +476,93 @@ extension VideoClipSegment {
         return gain
     }
 }
+
+/// LLM에는 컷 번호만 노출하며 실제 클립 순서, 소스와 길이는 변경할 수 없습니다.
+public enum AITransitionPlanner {
+    public struct Options: Sendable {
+        public var video = true
+        public var audio = true
+        public var preserve = true
+        public init() {}
+    }
+
+    public struct Choice: Decodable, Sendable {
+        public let cut: Int
+        public let video: VideoTransitionType
+        public let videoMS: Int
+        public let audio: Sound
+        public let audioMS: Int
+    }
+
+    public enum Sound: String, Decodable, Sendable, CaseIterable {
+        case off, fade, dip, cross, lead, tail, fadeOut, fadeIn
+        var effect: ClipAudioTransition {
+            switch self {
+            case .off: .off
+            case .fade: .fade
+            case .dip: .dip
+            case .cross: .cross
+            case .lead: .lead
+            case .tail: .tail
+            case .fadeOut: .fadeOut
+            case .fadeIn: .fadeIn
+            }
+        }
+    }
+
+    public struct Result: Sendable {
+        public let clips: [VideoClipSegment]
+        public let videoCount: Int
+        public let audioCount: Int
+        public let fallbackCount: Int
+    }
+
+    public static func available(_ left: VideoClipSegment, _ right: VideoClipSegment,
+                                 options: Options) -> (video: Bool, audio: Bool) {
+        let video = options.video && (!options.preserve || !right.transitionIn.isActive)
+            && min(left.effectiveDuration, right.effectiveDuration) >= 0.45
+        let audio = options.audio && left.detachedAudioID == nil && right.detachedAudioID == nil
+            && !left.isMuted && !right.isMuted && left.volume > 0 && right.volume > 0
+            && (!options.preserve || ClipAudioTransition.current(left, right).type == .off)
+        return (video, audio)
+    }
+
+    public static func decode(_ raw: String, expecting cuts: [Int]) throws -> [Choice] {
+        struct Response: Decodable { let joins: [Choice] }
+        let json = AIEditPlanParser.extractJSONObject(from: raw)
+        guard let result = try? JSONDecoder().decode(Response.self, from: Data(json.utf8)),
+              result.joins.map(\.cut).sorted() == cuts.sorted(),
+              result.joins.allSatisfy({ $0.videoMS >= 0 && $0.audioMS >= 0 }) else {
+            throw VideoLingoError.modelUnavailable("전환 응답에서 누락되거나 잘못된 컷이 있습니다.")
+        }
+        return result.joins
+    }
+
+    public static func apply(_ choices: [Choice], to clips: [VideoClipSegment], options: Options) -> Result {
+        var output = clips
+        var video = 0, audio = 0, fallback = 0
+        for choice in choices {
+            let i = choice.cut
+            guard i > 0, clips.indices.contains(i) else { continue }
+            let left = clips[i-1], right = clips[i]
+            let allowed = available(left, right, options: options)
+            if allowed.video {
+                let seconds = min(1.5, Double(choice.videoMS) / 1000, min(left.effectiveDuration, right.effectiveDuration) * 0.45)
+                let fx = choice.video == .none ? VideoClipTransition() : VideoClipTransition(type: choice.video, duration: seconds)
+                if fx != right.transitionIn {
+                    output[i].transitionIn = fx
+                    output[i].autoCutTransition = nil
+                    video += 1
+                }
+            }
+            if allowed.audio {
+                let seconds = min(2, Double(choice.audioMS) / 1000)
+                if choice.audio.effect.apply(to: &output, at: i, duration: seconds) { fallback += 1 }
+                if ClipAudioTransition.current(output[i-1], output[i]) != ClipAudioTransition.current(left, right) {
+                    audio += 1
+                }
+            }
+        }
+        return Result(clips: output, videoCount: video, audioCount: audio, fallbackCount: fallback)
+    }
+}
