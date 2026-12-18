@@ -874,23 +874,23 @@ private struct MultiViewMontageSheet: View {
                 }
                 ScrollView {
                     LazyVStack {
-                    ForEach(EditTimelineEngine.clipPlacements(in: clips), id: \.clip.id) { item in
-                        let i = item.clipIndex
-                        HStack {
-                            Button {
-                                player.seek(to: CMTime(seconds: item.timelineStart, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
-                            } label: {
-                                VStack(alignment: .leading) {
-                                    Text("\(i+1). \(item.clip.displayName)").lineLimit(1).truncationMode(.middle)
-                                    Text(String(format: "%.2f – %.2f초", item.clip.sourceStart, item.clip.sourceEnd)).monospacedDigit().foregroundStyle(.secondary)
-                                }
-                            }.buttonStyle(.plain)
-                            Spacer()
-                            Button("위로", systemImage: "chevron.up") { clips.swapAt(i, i-1) }.disabled(soundtrack != nil).disabled(i == 0)
-                            Button("아래로", systemImage: "chevron.down") { clips.swapAt(i, i+1) }.disabled(soundtrack != nil).disabled(i+1 == clips.count)
-                            Button("제외", systemImage: "minus.circle") { clips.remove(at: i) }.disabled(clips.count == 1 || soundtrack != nil)
-                        }.labelStyle(.iconOnly).controlSize(.small).padding(.vertical, 3)
-                    }
+                        ForEach(EditTimelineEngine.clipPlacements(in: clips), id: \.clip.id) { item in
+                            let i = item.clipIndex
+                            HStack {
+                                Button {
+                                    player.seek(to: CMTime(seconds: item.timelineStart, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+                                } label: {
+                                    VStack(alignment: .leading) {
+                                        Text("\(i+1). \(item.clip.displayName)").lineLimit(1).truncationMode(.middle)
+                                        Text(String(format: "%.2f – %.2f초", item.clip.sourceStart, item.clip.sourceEnd)).monospacedDigit().foregroundStyle(.secondary)
+                                    }
+                                }.buttonStyle(.plain)
+                                Spacer()
+                                Button("위로", systemImage: "chevron.up") { clips.swapAt(i, i-1) }.disabled(soundtrack != nil || i == 0)
+                                Button("아래로", systemImage: "chevron.down") { clips.swapAt(i, i+1) }.disabled(soundtrack != nil || i+1 == clips.count)
+                                Button("제외", systemImage: "minus.circle") { clips.remove(at: i) }.disabled(clips.count == 1 || soundtrack != nil)
+                            }.labelStyle(.iconOnly).controlSize(.small).padding(.vertical, 3)
+                        }
                     }
                 }
             }
@@ -943,8 +943,12 @@ private struct MultiViewMontageSheet: View {
                 var sequence = ranked
                 if isFull {
                     let ends = style == .dialogue ? try await analyzer.montageDialogue(inputs, language: language, model: model) : [:]
-                    sequence = try MultiViewMontage.fullLength(inputs, synchronized: length == .synced, style: style, interval: interval,
-                                                             ranked: ranked, dialogueEnds: ends)
+                    let synchronized = length == .synced
+                    let ordering = ranked
+                    sequence = try await Task.detached(priority: .userInitiated) { [style, interval] in
+                        try MultiViewMontage.fullLength(inputs, synchronized: synchronized, style: style, interval: interval,
+                                                       ranked: ordering, dialogueEnds: ends)
+                    }.value
                     label += " · " + style.rawValue
                     if style == .dialogue && ends.values.allSatisfy(\.isEmpty) { label += " · 자막이 없어 균등 교차 적용" }
                 }

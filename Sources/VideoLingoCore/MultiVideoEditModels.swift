@@ -1236,11 +1236,13 @@ extension MultiViewMontage {
                 throw VideoLingoError.modelUnavailable("겹치는 시간이 짧아 모든 카메라를 사용할 수 없습니다. 원본 전체를 선택해주세요.")
             }
             let limit = min(asset.selectedDuration, deadline(excluding: asset))
+            // 마지막 카메라만 남았다면 남은 구간을 한 번에 사용합니다.
+            let solo = pending.isEmpty && available.count == 1
             let width = max(minimum, min(pace, longest / Double(assets.count * 2)) * weight(result.count))
             let proposed = snap(asset, asset.inPoint + time + width, width: width) - asset.inPoint
-            var end = min(limit, max(time + minimum, proposed))
+            var end = solo && limit >= longest ? longest : min(limit, max(time + minimum, proposed))
             if longest - end < minimum && limit >= longest { end = longest }
-            if end < longest && longest - end < minimum { end = longest - minimum }
+            if end < longest && longest - end < minimum - 0.000001 { end = longest - minimum }
             guard end > time + 0.099999 else { throw VideoLingoError.modelUnavailable("전환 구간이 너무 짧습니다. 원본 전체를 선택해주세요.") }
             pending.removeAll { $0.id == asset.id }
             lastUsed[asset.sourcePath] = result.count

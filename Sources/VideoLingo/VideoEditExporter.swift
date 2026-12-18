@@ -194,9 +194,8 @@ enum VideoEditCompositionBuilder {
         let audioParamsB = compAudioTrackB.map { AVMutableAudioMixInputParameters(track: $0) }
         var usedB = false
 
-        var sourceTracks = [URL: (AVAssetTrack, AVAssetTrack?)]()
-        var assets = [AVURLAsset]()
-        defer { withExtendedLifetime(assets) {} }
+        // 교차 편집에서 같은 원본을 반복해서 열지 않도록 에셋과 트랙을 함께 보관합니다.
+        var sourceTracks = [URL: (AVURLAsset, AVAssetTrack, AVAssetTrack?)]()
         for (clipIndex, clip) in clips.enumerated() {
             try Task.checkCancellation()
             let effectiveURL = proxyMap[clip.sourcePath].map { URL(fileURLWithPath: $0) } ?? clip.sourceURL
@@ -205,13 +204,13 @@ enum VideoEditCompositionBuilder {
                 guard let video = try await asset.loadTracks(withMediaType: .video).first else {
                     throw VideoLingoError.modelUnavailable("영상 트랙을 읽을 수 없습니다. " + clip.displayName)
                 }
-                assets.append(asset)
-                sourceTracks[effectiveURL] = (video, try? await asset.loadTracks(withMediaType: .audio).first)
+                sourceTracks[effectiveURL] = (asset, video, try? await asset.loadTracks(withMediaType: .audio).first)
             }
-            guard let (srcVideo, srcAudio) = sourceTracks[effectiveURL] else { throw VideoLingoError.invalidPayload }
+            guard let (_, srcVideo, srcAudio) = sourceTracks[effectiveURL] else { throw VideoLingoError.invalidPayload }
 
             let start = CMTime(seconds: clip.sourceStart, preferredTimescale: 600)
-            let rawLength = CMTime(seconds: clip.trimmedSourceDuration, preferredTimescale: 600)
+            // 각 구간의 길이를 별도로 반올림하면 긴 합본에서 누적 오차가 생깁니다.
+            let rawLength = CMTimeSubtract(CMTime(seconds: clip.sourceEnd, preferredTimescale: 600), start)
             let timeRange = CMTimeRange(start: start, duration: rawLength)
 
             try compVideoTrack.insertTimeRange(timeRange, of: srcVideo, at: cursor)
@@ -249,7 +248,8 @@ enum VideoEditCompositionBuilder {
                 if onB { usedB = true }
             }
 
-            let targetDuration = CMTime(seconds: clip.effectiveDuration, preferredTimescale: 600)
+            let targetDuration = abs(clip.playbackRate - 1.0) > 0.005
+                ? CMTime(seconds: clip.effectiveDuration, preferredTimescale: 600) : rawLength
             let insertedRange = CMTimeRange(start: cursor, duration: rawLength)
             if abs(clip.playbackRate - 1.0) > 0.005 {
                 compVideoTrack.scaleTimeRange(insertedRange, toDuration: targetDuration)
