@@ -4294,3 +4294,55 @@ private func storySourceProject() -> VideoEditProject {
     #expect(chat.user.contains("user: 앞부분 잘라") && chat.user.hasSuffix("USER MESSAGE: 이 자막 짧게"))
     #expect(chat.system.contains("refineSubtitle"))
 }
+
+@Test func aiMixedFullKeepCutAndSpeedMatchesPreview() throws {
+    let project = VideoEditProject(clips: [
+        VideoClipSegment(sourcePath: "/first.mp4", sourceDuration: 60),
+        VideoClipSegment(sourcePath: "/last.mp4", sourceDuration: 43.1)
+    ], subtitleTracks: [.init(name: "자막", language: "ko", cues: [
+        .init(startTime: 92, endTime: 92.6, text: "삭제"),
+        .init(startTime: 94, endTime: 97, text: "유지")
+    ])])
+    let raw = """
+    {"summary":"뮤직비디오","operations":[
+        {"type":"cutRange","start":91.7,"end":93},
+        {"type":"keepRanges","ranges":[{"start":0,"end":103.1}]},
+        {"type":"setSpeed","start":0,"end":103.1,"rate":1.5},
+        {"type":"setAspectAndCrop","preset":"original"},
+        {"type":"setColorEffect","preset":"cinema"},
+        {"type":"configureAudio","normalizeLoudness":true}
+    ]}
+    """
+    var plan = try AIEditPlanParser.parse(rawOutput: raw, project: project, detectedFaceFocusX: nil, engineLabel: "test").reviewable
+    let preview = AIEditConform(plan, project: project)
+    #expect(preview.issue == nil)
+    #expect(preview.keepOffsets == [0])
+    let result = AIEditPlanExecutor.apply(plan, to: project)
+    #expect(result.appliedCount == 6)
+    #expect(abs(result.project.totalDuration - (103.1 - 1.3) / 1.5) < 0.000001)
+    #expect(preview.duration == result.project.totalDuration)
+    #expect(result.project.clips.count == 3)
+    #expect(result.project.clips.allSatisfy { $0.playbackRate == 1.5 })
+    #expect(result.project.colorEffect == .cinema && result.project.exportOptions.normalizeLoudness)
+    #expect(result.project.subtitleTracks.first?.cues.map(\.text) == ["유지"])
+    plan.operations[0].isEnabled = false
+    #expect(abs(AIEditConform(plan, project: project).duration - 103.1 / 1.5) < 0.000001)
+}
+
+@Test func aiMixedKeepOffsetsRespectOrderRepeatsAndMergedCuts() {
+    let project = VideoEditProject(clips: [.init(sourcePath: "/video.mp4", sourceDuration: 20)])
+    var plan = AIEditPlan(summary: "", operations: [
+        .init(kind: .keepRanges([.init(start: 10, end: 16), .init(start: 0, end: 5), .init(start: 10, end: 16)]), reason: ""),
+        .init(kind: .cutRange(start: 11, end: 13), reason: ""),
+        .init(kind: .cutRange(start: 12, end: 14), reason: ""),
+        .init(kind: .cutRange(start: 4, end: 6), reason: "")
+    ]).reviewable
+    let mapping = AIEditConform(plan, project: project)
+    #expect(mapping.issue == nil)
+    #expect(mapping.keepOffsets == [0, 3, 7])
+    #expect(mapping.clips.map(\.sourceStart) == [10,14,0,10,14])
+    #expect(mapping.clips.map(\.sourceEnd) == [11,16,4,11,16])
+    plan.operations.append(.init(kind: .cutRange(start: 0, end: 5), reason: ""))
+    #expect(AIEditConform(plan, project: project).issue != nil)
+    #expect(AIEditPlanExecutor.apply(plan, to: project).appliedCount == 0)
+}
