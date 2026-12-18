@@ -171,6 +171,11 @@ final class VideoEditorModel {
     var personStoryDraft: PersonStoryDraft?
     var isGeneratingPersonStory = false
     var personStoryError: String?
+    /// 인물 스캔 결과 버전 이력(최신순) 및 현재 활성 버전 ID.
+    var personScanVersions: [PersonScanVersion] = []
+    var activePersonScanVersionID: UUID?
+    @ObservationIgnored var personScanNextVersionNumber: Int = 1
+    @ObservationIgnored var personScanVersionSaveTask: Task<Void, Never>?
     @ObservationIgnored var lastFaceSamples: [FaceSample] = []
     @ObservationIgnored var lastVoiceSamples: [VoiceSample] = []
     @ObservationIgnored var lastRandomStoryConceptID: String?
@@ -465,6 +470,7 @@ final class VideoEditorModel {
         aiBrief = ""
         lastSignalProfile = nil
         savedVariants = loadSavedVariants(for: mediaURL)
+        loadSavedPersonScanVersions(for: mediaURL, autoRestoreLatest: true)
         visualSceneSearchQuery = ""
         undoStack.removeAll()
         redoStack.removeAll()

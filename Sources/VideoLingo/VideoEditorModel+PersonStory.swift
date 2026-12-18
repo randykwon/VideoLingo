@@ -117,6 +117,7 @@ extension VideoEditorModel {
                     self.personScanStatus = mode == .voice ? "감지된 발화(목소리) 구간이 없습니다." : "감지된 인물이 없습니다."
                 } else {
                     self.personScanStatus = "\(clustered.count)명의 인물을 구분했습니다 (\(mode.title))."
+                    self.savePersonScanVersion(isAutoSaved: true)
                     self.buildLocalPersonStoryDraft()
                 }
             } catch is CancellationError {
@@ -684,5 +685,170 @@ extension VideoEditorModel {
         fitTimelineToView()
         seek(to: 0)
         statusMessage = "인물 스토리 적용 완료: \(draft.beats.count)개 장면 · \(Int(draft.totalDuration.rounded()))초 (⌘Z 되돌리기)"
+    }
+
+    // MARK: - 인물 스캔 결과 버전닝 저장 · 불러오기 · 복원
+
+    var activePersonScanVersion: PersonScanVersion? {
+        if let id = activePersonScanVersionID,
+           let match = personScanVersions.first(where: { $0.id == id }) {
+            return match
+        }
+        return personScanVersions.first
+    }
+
+    private func personScanVersionsFileURL(for mediaURL: URL) -> URL {
+        let dir = MediaSidecarStore.existingResultsDirectoryURL(for: mediaURL)
+            ?? MediaSidecarStore.directoryURL(for: mediaURL)
+        return dir.appending(path: "person-scan-versions.json")
+    }
+
+    /// 영상 사이드카 폴더에서 저장된 인물 스캔 버전 이력을 불러오고, 원하면 마지막 활성 버전을 즉시 복원합니다.
+    func loadSavedPersonScanVersions(for mediaURL: URL, autoRestoreLatest: Bool = true) {
+        let fileURL = personScanVersionsFileURL(for: mediaURL)
+        guard let data = try? Data(contentsOf: fileURL),
+              let archive = try? PersonScanVersionArchive.decode(data) else {
+            personScanVersions = []
+            activePersonScanVersionID = nil
+            personScanNextVersionNumber = 1
+            return
+        }
+        personScanVersions = archive.versions
+        activePersonScanVersionID = archive.activeVersion?.id
+        personScanNextVersionNumber = archive.nextVersionNumber
+
+        if autoRestoreLatest, let active = archive.activeVersion {
+            applyPersonScanVersionSnapshot(active, updateStatus: true)
+        }
+    }
+
+    /// 현재 인물 스캔 결과(병합·분리·이름·매핑·설정 포함)를 새 버전(`v1`, `v2`, `v3`…)으로 디스크에 저장합니다.
+    @discardableResult
+    func savePersonScanVersion(
+        label: String? = nil,
+        note: String = "",
+        isAutoSaved: Bool = false
+    ) -> PersonScanVersion? {
+        guard !recognizedPeople.isEmpty else {
+            if !isAutoSaved {
+                personScanError = "저장할 스캔 결과가 없습니다. 먼저 인물 스캔을 실행하세요."
+            }
+            return nil
+        }
+
+        var archive = PersonScanVersionArchive(
+            nextVersionNumber: personScanNextVersionNumber,
+            activeVersionID: activePersonScanVersionID,
+            versions: personScanVersions
+        )
+        let sourcePaths = Array(Set(project.clips.map(\.sourcePath))).sorted()
+        let saved = archive.appendVersion(
+            label: label,
+            note: note,
+            sourcePaths: sourcePaths,
+            recognitionMode: personRecognitionMode,
+            sensitivity: faceClusterSensitivity,
+            capturePadSeconds: faceCapturePadSeconds,
+            captureMinDuration: faceCaptureMinDuration,
+            captureBoundaryMode: faceCaptureBoundaryMode,
+            people: recognizedPeople,
+            facePeople: lastFacePeople,
+            voicePeople: lastVoicePeople,
+            faceVoiceMappings: faceVoiceMappings,
+            selectedPersonIDs: Array(selectedPersonIDs),
+            isAutoSaved: isAutoSaved
+        )
+
+        personScanVersions = archive.versions
+        activePersonScanVersionID = saved.id
+        personScanNextVersionNumber = archive.nextVersionNumber
+        persistPersonScanVersions(archive)
+
+        if !isAutoSaved {
+            personScanStatus = "\(saved.versionTag) '\(saved.label)' 저장 완료 (\(saved.personCount)명)"
+            statusMessage = "인물 스캔 결과 \(saved.versionTag) 저장 완료"
+        }
+        return saved
+    }
+
+    /// 선택한 과거 버전 스냅샷으로 인물 목록·썸네일·매핑·스캔 설정을 즉시 복원합니다.
+    func restorePersonScanVersion(id: UUID) {
+        guard let version = personScanVersions.first(where: { $0.id == id }) else { return }
+        activePersonScanVersionID = version.id
+        applyPersonScanVersionSnapshot(version, updateStatus: true)
+
+        let archive = PersonScanVersionArchive(
+            nextVersionNumber: personScanNextVersionNumber,
+            activeVersionID: activePersonScanVersionID,
+            versions: personScanVersions
+        )
+        persistPersonScanVersions(archive)
+        statusMessage = "인물 스캔 \(version.versionTag) '\(version.label)' 복원 완료"
+    }
+
+    func renamePersonScanVersion(id: UUID, label: String, note: String) {
+        var archive = PersonScanVersionArchive(
+            nextVersionNumber: personScanNextVersionNumber,
+            activeVersionID: activePersonScanVersionID,
+            versions: personScanVersions
+        )
+        archive.renameVersion(id: id, label: label, note: note)
+        personScanVersions = archive.versions
+        persistPersonScanVersions(archive)
+    }
+
+    func deletePersonScanVersion(id: UUID) {
+        var archive = PersonScanVersionArchive(
+            nextVersionNumber: personScanNextVersionNumber,
+            activeVersionID: activePersonScanVersionID,
+            versions: personScanVersions
+        )
+        archive.deleteVersion(id: id)
+        personScanVersions = archive.versions
+        activePersonScanVersionID = archive.activeVersionID
+        persistPersonScanVersions(archive)
+    }
+
+    private func applyPersonScanVersionSnapshot(_ version: PersonScanVersion, updateStatus: Bool) {
+        personRecognitionMode = version.recognitionMode
+        faceClusterSensitivity = version.sensitivity
+        faceCapturePadSeconds = version.capturePadSeconds
+        faceCaptureMinDuration = version.captureMinDuration
+        faceCaptureBoundaryMode = version.captureBoundaryMode
+        lastFacePeople = version.facePeople
+        lastVoicePeople = version.voicePeople
+        faceVoiceMappings = version.faceVoiceMappings
+        applyRecognizedPeople(version.people, preserveSelection: false)
+        if !version.selectedPersonIDs.isEmpty {
+            let valid = Set(version.people.map(\.id))
+            let restoredSelection = Set(version.selectedPersonIDs).intersection(valid)
+            if !restoredSelection.isEmpty {
+                selectedPersonIDs = restoredSelection
+            }
+        }
+        if updateStatus {
+            personScanStatus = "\(version.versionTag) '\(version.label)' 불러옴 (\(version.personCount)명)"
+        }
+        buildLocalPersonStoryDraft()
+    }
+
+    private func persistPersonScanVersions(_ archive: PersonScanVersionArchive) {
+        guard let mediaURL = primarySourceURL ?? project.clips.first?.sourceURL else { return }
+        let fileURL = personScanVersionsFileURL(for: mediaURL)
+        let previous = personScanVersionSaveTask
+        personScanVersionSaveTask = Task { [weak self] in
+            await previous?.value
+            do {
+                let data = try PersonScanVersionArchive.encode(archive)
+                try await Task.detached(priority: .utility) {
+                    let dir = fileURL.deletingLastPathComponent()
+                    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                    try data.write(to: fileURL, options: .atomic)
+                }.value
+            } catch {
+                guard let self else { return }
+                self.personScanError = "스캔 버전 저장 실패: \(error.localizedDescription)"
+            }
+        }
     }
 }
