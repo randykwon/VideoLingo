@@ -711,6 +711,238 @@ public enum PersonStoryEngine {
         return result
     }
 
+    // MARK: - 얼굴 ↔ 목소리 동일인 정밀 추정 & 매핑
+
+    /// 특정 목소리 화자가 어느 얼굴 인물과 동일인인지 추정한 매핑 후보입니다.
+    public struct FaceVoiceMappingCandidate: Codable, Sendable, Equatable, Identifiable {
+        public var id: String
+        public var voicePersonID: UUID
+        public var voicePersonName: String
+        public var facePersonID: UUID?
+        public var facePersonName: String?
+        /// 이 얼굴만 단독 등장한 상태에서 해당 목소리가 겹친 시간(초) — 가장 강력한 동일인 근거.
+        public var soloOverlapDuration: TimeInterval
+        /// 여러 얼굴이 함께 등장한 상태에서 해당 목소리가 겹친 시간(초).
+        public var sharedOverlapDuration: TimeInterval
+        /// 0.0 ~ 1.0 추정 신뢰도.
+        public var confidence: Double
+        public var evidenceSummary: String
+        public var isApproved: Bool
+
+        public init(
+            voicePersonID: UUID,
+            voicePersonName: String,
+            facePersonID: UUID?,
+            facePersonName: String?,
+            soloOverlapDuration: TimeInterval,
+            sharedOverlapDuration: TimeInterval,
+            confidence: Double,
+            evidenceSummary: String,
+            isApproved: Bool
+        ) {
+            self.id = voicePersonID.uuidString
+            self.voicePersonID = voicePersonID
+            self.voicePersonName = voicePersonName
+            self.facePersonID = facePersonID
+            self.facePersonName = facePersonName
+            self.soloOverlapDuration = max(0, soloOverlapDuration)
+            self.sharedOverlapDuration = max(0, sharedOverlapDuration)
+            self.confidence = min(1, max(0, confidence.isFinite ? confidence : 0))
+            self.evidenceSummary = evidenceSummary
+            self.isApproved = isApproved
+        }
+    }
+
+    /// 단독 등장 발화(2.5× 가중) + 동시 등장 발화(0.5× 가중) + 배타성(1:1 매칭)을 결합해
+    /// 각 목소리 화자가 어느 얼굴 인물과 동일인인지 신뢰도와 함께 추정합니다.
+    public static func estimateFaceVoiceMappings(
+        facePeople: [RecognizedPerson],
+        voicePeople: [RecognizedPerson]
+    ) -> [FaceVoiceMappingCandidate] {
+        guard !voicePeople.isEmpty else { return [] }
+        guard !facePeople.isEmpty else {
+            return voicePeople.map { v in
+                FaceVoiceMappingCandidate(
+                    voicePersonID: v.id,
+                    voicePersonName: v.name,
+                    facePersonID: nil,
+                    facePersonName: nil,
+                    soloOverlapDuration: 0,
+                    sharedOverlapDuration: 0,
+                    confidence: 0,
+                    evidenceSummary: "매칭할 얼굴 인물이 없습니다.",
+                    isApproved: false
+                )
+            }
+        }
+
+        // 모든 얼굴 출연 구간에 대해 "단독 등장" 구간과 "공동 등장" 구간을 분리 계산합니다.
+        struct PairStats {
+            let voice: RecognizedPerson
+            let face: RecognizedPerson
+            let soloOverlap: TimeInterval
+            let sharedOverlap: TimeInterval
+            let score: Double
+        }
+
+        var allStats: [PairStats] = []
+        var scoresByVoice: [UUID: [PairStats]] = [:]
+
+        for voice in voicePeople {
+            var perVoice: [PairStats] = []
+            for face in facePeople {
+                var soloOv: TimeInterval = 0
+                var sharedOv: TimeInterval = 0
+
+                for vSeg in voice.appearances {
+                    for fSeg in face.appearances where vSeg.sourcePath == fSeg.sourcePath {
+                        let ovStart = max(vSeg.startTime, fSeg.startTime)
+                        let ovEnd = min(vSeg.endTime, fSeg.endTime)
+                        guard ovEnd > ovStart + 0.05 else { continue }
+
+                        // 다른 얼굴과 겹치는 길이를 빼서 순수 단독 등장 발화 시간을 산출합니다.
+                        var otherOverlap: TimeInterval = 0
+                        for other in facePeople where other.id != face.id {
+                            for oSeg in other.appearances where oSeg.sourcePath == vSeg.sourcePath {
+                                let oStart = max(ovStart, oSeg.startTime)
+                                let oEnd = min(ovEnd, oSeg.endTime)
+                                if oEnd > oStart {
+                                    otherOverlap += (oEnd - oStart)
+                                }
+                            }
+                        }
+                        let totalOv = ovEnd - ovStart
+                        let clampedOther = min(totalOv, otherOverlap)
+                        soloOv += max(0, totalOv - clampedOther)
+                        sharedOv += clampedOther
+                    }
+                }
+
+                let score = soloOv * 2.5 + sharedOv * 0.5
+                let stat = PairStats(voice: voice, face: face, soloOverlap: soloOv, sharedOverlap: sharedOv, score: score)
+                perVoice.append(stat)
+                if score > 0.05 {
+                    allStats.append(stat)
+                }
+            }
+            scoresByVoice[voice.id] = perVoice.sorted { $0.score > $1.score }
+        }
+
+        // 1:1 최적 탐욕 매칭 (점수가 가장 높은 (얼굴, 목소리) 쌍부터 우선 배정)
+        var assignedFaceByVoice: [UUID: PairStats] = [:]
+        var usedFaces = Set<UUID>()
+
+        for stat in allStats.sorted(by: { $0.score > $1.score }) {
+            guard assignedFaceByVoice[stat.voice.id] == nil, !usedFaces.contains(stat.face.id) else { continue }
+            assignedFaceByVoice[stat.voice.id] = stat
+            usedFaces.insert(stat.face.id)
+        }
+
+        return voicePeople.map { voice in
+            let ranked = scoresByVoice[voice.id] ?? []
+            if let chosen = assignedFaceByVoice[voice.id] {
+                let voiceDur = max(0.1, voice.totalScreenTime)
+                let coverage = min(1.0, (chosen.soloOverlap + chosen.sharedOverlap) / voiceDur)
+                let secondScore = ranked.first(where: { $0.face.id != chosen.face.id })?.score ?? 0
+                let exclusivity = chosen.score / max(0.01, chosen.score + secondScore)
+                let soloBonus = chosen.soloOverlap > 0.5 ? 0.15 : 0.0
+                let confidence = min(0.99, max(0.05, coverage * 0.45 + exclusivity * 0.45 + soloBonus))
+                let pct = Int((confidence * 100).rounded())
+                let summary: String
+                if chosen.soloOverlap > 0.2 {
+                    summary = String(format: "단독 발화 %.1f초 · 동시 %.1f초 · 신뢰도 %d%%", chosen.soloOverlap, chosen.sharedOverlap, pct)
+                } else {
+                    summary = String(format: "동시 발화 %.1f초 · 신뢰도 %d%%", chosen.sharedOverlap, pct)
+                }
+                return FaceVoiceMappingCandidate(
+                    voicePersonID: voice.id,
+                    voicePersonName: voice.name,
+                    facePersonID: chosen.face.id,
+                    facePersonName: chosen.face.name,
+                    soloOverlapDuration: chosen.soloOverlap,
+                    sharedOverlapDuration: chosen.sharedOverlap,
+                    confidence: confidence,
+                    evidenceSummary: summary,
+                    isApproved: confidence >= 0.45
+                )
+            } else {
+                return FaceVoiceMappingCandidate(
+                    voicePersonID: voice.id,
+                    voicePersonName: voice.name,
+                    facePersonID: nil,
+                    facePersonName: nil,
+                    soloOverlapDuration: 0,
+                    sharedOverlapDuration: 0,
+                    confidence: 0,
+                    evidenceSummary: "화면 밖 화자 / 내레이터 추정",
+                    isApproved: false
+                )
+            }
+        }
+    }
+
+    /// 검토·승인된 얼굴↔목소리 매핑을 적용해 통합 인물 목록을 생성합니다.
+    public static func applyFaceVoiceMappings(
+        _ mappings: [FaceVoiceMappingCandidate],
+        facePeople: [RecognizedPerson],
+        voicePeople: [RecognizedPerson],
+        mergeGapSeconds: TimeInterval = 2.5
+    ) -> [RecognizedPerson] {
+        guard !facePeople.isEmpty else { return voicePeople }
+        guard !voicePeople.isEmpty else { return facePeople }
+
+        var result = facePeople
+        let mappingByVoice = Dictionary(uniqueKeysWithValues: mappings.map { ($0.voicePersonID, $0) })
+        var unmatchedVoices: [RecognizedPerson] = []
+
+        for voice in voicePeople {
+            if let m = mappingByVoice[voice.id],
+               m.isApproved,
+               let faceID = m.facePersonID,
+               let idx = result.firstIndex(where: { $0.id == faceID }) {
+                var face = result[idx]
+                let combined = (face.appearances + voice.appearances).sorted {
+                    if $0.sourcePath != $1.sourcePath { return $0.sourcePath < $1.sourcePath }
+                    return $0.startTime < $1.startTime
+                }
+                var mergedSegs: [PersonAppearanceSegment] = []
+                for seg in combined {
+                    if let last = mergedSegs.last,
+                       last.sourcePath == seg.sourcePath,
+                       seg.startTime - last.endTime <= mergeGapSeconds {
+                        let snippet = last.transcriptSnippet.isEmpty ? seg.transcriptSnippet : last.transcriptSnippet
+                        mergedSegs[mergedSegs.count - 1] = PersonAppearanceSegment(
+                            id: last.id,
+                            sourcePath: last.sourcePath,
+                            sourceDuration: max(last.sourceDuration, seg.sourceDuration),
+                            startTime: min(last.startTime, seg.startTime),
+                            endTime: max(last.endTime, seg.endTime),
+                            averageFaceFocusX: last.averageFaceFocusX,
+                            peakQuality: max(last.peakQuality, seg.peakQuality),
+                            sampleCount: last.sampleCount + seg.sampleCount,
+                            transcriptSnippet: snippet
+                        )
+                    } else {
+                        mergedSegs.append(seg)
+                    }
+                }
+                face.appearances = mergedSegs
+                face.recognitionKind = .combined
+                result[idx] = face
+            } else {
+                var offscreen = voice
+                offscreen.recognitionKind = .voice
+                unmatchedVoices.append(offscreen)
+            }
+        }
+
+        for (i, var v) in unmatchedVoices.enumerated() {
+            v.colorHex = personPaletteHexes[(result.count + i) % personPaletteHexes.count]
+            result.append(v)
+        }
+        return result
+    }
+
     private static func buildAppearanceSegments(
         from samples: [FaceSample],
         mergeGapSeconds: TimeInterval,

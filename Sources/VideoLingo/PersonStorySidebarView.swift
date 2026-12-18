@@ -9,6 +9,7 @@ struct PersonStorySidebarView: View {
     @State private var expandedPersonID: UUID?
     @State private var zoomedPersonID: UUID?
     @State private var isShowingRelationshipSheet = false
+    @State private var isShowingFaceVoiceMappingSheet = false
     @State private var editingPersonID: UUID?
     @State private var editingNameDraft = ""
 
@@ -44,6 +45,9 @@ struct PersonStorySidebarView: View {
         }
         .sheet(isPresented: $isShowingRelationshipSheet) {
             PersonRelationshipSheetView(editor: editor)
+        }
+        .sheet(isPresented: $isShowingFaceVoiceMappingSheet) {
+            FaceVoiceMappingSheetView(editor: editor, includeMediaBin: includeMediaBin)
         }
     }
 
@@ -197,15 +201,28 @@ struct PersonStorySidebarView: View {
                     .help("얼굴 특징이 비슷한 동일인물 후보를 자동으로 하나로 합칩니다.")
                 }
 
-                Button {
-                    isShowingRelationshipSheet = true
-                } label: {
-                    Label("인물 관계도 보기 (\(editor.personRelationshipGraph.edges.count)개 연결)", systemImage: "point.3.connected.trianglepath.dotted")
-                        .frame(maxWidth: .infinity)
+                HStack(spacing: 6) {
+                    Button {
+                        isShowingRelationshipSheet = true
+                    } label: {
+                        Label("관계도 (\(editor.personRelationshipGraph.edges.count))", systemImage: "point.3.connected.trianglepath.dotted")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("공동 출연과 교차 대화 빈도를 바탕으로 인물 간 관계도를 시각화합니다.")
+
+                    Button {
+                        editor.refreshFaceVoiceMappings(includeMediaBin: includeMediaBin)
+                        isShowingFaceVoiceMappingSheet = true
+                    } label: {
+                        Label("얼굴↔목소리", systemImage: "person.wave.2")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("단독 등장 발화 시간을 분석해 어느 목소리가 어느 얼굴과 동일인인지 추정하고 수동/자동 매핑합니다.")
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help("공동 출연과 교차 대화 빈도를 바탕으로 인물 간 관계도를 시각화하고 바로 합치기/분리/스토리 구성을 할 수 있습니다.")
             }
 
             ForEach(editor.recognizedPeople) { person in
@@ -1163,5 +1180,171 @@ private struct PersonCaptureSettingsFloatingView: View {
         }
         .padding(16)
         .frame(width: 320)
+    }
+}
+
+// MARK: - 얼굴 ↔ 목소리 동일인 추정 & 매핑 시트
+
+struct FaceVoiceMappingSheetView: View {
+    @Environment(\.dismiss) private var dismiss
+    let editor: VideoEditorModel
+    let includeMediaBin: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("얼굴 ↔ 목소리 동일인 추정 매핑", systemImage: "person.wave.2")
+                    .font(.headline)
+                Spacer()
+                Button("다시 추정", systemImage: "arrow.clockwise") {
+                    editor.refreshFaceVoiceMappings(includeMediaBin: includeMediaBin)
+                }
+                .controlSize(.small)
+                .disabled(editor.isScanningPeople)
+            }
+
+            Text("단독 등장 시 발화 겹침(2.5×)과 배타적 일치도를 계산해 각 목소리 화자가 어느 얼굴 인물과 동일인인지 추정합니다. 아래에서 매핑을 확인하거나 직접 변경한 뒤 적용할 수 있습니다.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            if editor.isScanningPeople {
+                VStack(alignment: .leading, spacing: 6) {
+                    ProgressView(value: editor.personScanProgress)
+                    Text(editor.personScanStatus)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(12)
+                .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+            } else if editor.faceVoiceMappings.isEmpty {
+                ContentUnavailableView(
+                    "추정할 얼굴·목소리 데이터가 없습니다",
+                    systemImage: "waveform.and.person.filled",
+                    description: Text("상단의 '다시 추정'을 누르면 얼굴과 목소리를 함께 분석해 동일인을 자동 매핑합니다.")
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List {
+                    ForEach(editor.faceVoiceMappings) { item in
+                        mappingRow(item)
+                    }
+                }
+                .listStyle(.bordered)
+            }
+
+            HStack {
+                Text("얼굴 \(editor.lastFacePeople.count)명 · 목소리 \(editor.lastVoicePeople.count)명")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("취소", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("매핑 적용") {
+                    editor.applyCurrentFaceVoiceMappings()
+                    dismiss()
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(editor.isScanningPeople || editor.faceVoiceMappings.isEmpty)
+            }
+        }
+        .padding(18)
+        .frame(width: 600, height: 460)
+    }
+
+    @ViewBuilder
+    private func mappingRow(_ item: PersonStoryEngine.FaceVoiceMappingCandidate) -> some View {
+        let matchedFace = editor.lastFacePeople.first { $0.id == item.facePersonID }
+        let matchedVoice = editor.lastVoicePeople.first { $0.id == item.voicePersonID }
+        let pct = Int((item.confidence * 100).rounded())
+
+        HStack(spacing: 10) {
+            Button {
+                editor.toggleFaceVoiceMappingApproval(voiceID: item.voicePersonID)
+            } label: {
+                Image(systemName: item.isApproved && item.facePersonID != nil ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(item.isApproved && item.facePersonID != nil ? Color.accentColor : .secondary)
+            }
+            .buttonStyle(.plain)
+            .disabled(item.facePersonID == nil)
+
+            // 목소리 화자 정보
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 5) {
+                    Image(systemName: "waveform")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text(item.voicePersonName)
+                        .font(.callout.weight(.semibold))
+                    if let firstSeg = matchedVoice?.appearances.first {
+                        Button {
+                            editor.previewSourceTime(sourcePath: firstSeg.sourcePath, startTime: firstSeg.startTime)
+                        } label: {
+                            Image(systemName: "play.circle")
+                                .font(.caption)
+                        }
+                        .buttonStyle(.borderless)
+                        .help("이 목소리 화자의 대표 발화 구간 미리듣기")
+                    }
+                }
+                Text(item.evidenceSummary)
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            .frame(minWidth: 185, alignment: .leading)
+
+            Image(systemName: "arrow.left.arrow.right")
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+
+            // 매핑된 얼굴 썸네일 + 수동 선택 피커
+            HStack(spacing: 8) {
+                if let face = matchedFace, let img = face.thumbnailJPEGData.flatMap(NSImage.init(data:)) {
+                    Image(nsImage: img)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 32, height: 32)
+                        .clipShape(Circle())
+                } else {
+                    Circle()
+                        .fill(Color.secondary.opacity(0.18))
+                        .frame(width: 32, height: 32)
+                        .overlay {
+                            Image(systemName: "person.fill.questionmark")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                }
+
+                Picker("", selection: Binding<UUID?>(
+                    get: { item.facePersonID },
+                    set: { newFaceID in
+                        editor.updateFaceVoiceMapping(voiceID: item.voicePersonID, assignedFaceID: newFaceID)
+                    }
+                )) {
+                    Text("매핑 안 함 (화면 밖 화자)").tag(nil as UUID?)
+                    ForEach(editor.lastFacePeople) { face in
+                        Text(face.name).tag(Optional(face.id))
+                    }
+                }
+                .labelsHidden()
+                .controlSize(.small)
+            }
+
+            Spacer(minLength: 4)
+
+            if item.facePersonID != nil {
+                Text("\(pct)%")
+                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(
+                        (pct >= 70 ? Color.green : pct >= 45 ? Color.orange : Color.secondary).opacity(0.18),
+                        in: Capsule()
+                    )
+                    .foregroundStyle(pct >= 70 ? .green : pct >= 45 ? .orange : .secondary)
+            }
+        }
+        .padding(.vertical, 4)
     }
 }

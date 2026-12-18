@@ -140,21 +140,25 @@ extension VideoEditorModel {
     ) -> [RecognizedPerson] {
         switch mode {
         case .face:
-            return PersonStoryEngine.clusterFaces(
+            let faces = PersonStoryEngine.clusterFaces(
                 lastFaceSamples,
                 distanceThreshold: sensitivity,
                 minAppearanceDuration: minDuration,
                 padSeconds: padSeconds,
                 transcriptsBySource: transcripts
             )
+            lastFacePeople = faces
+            return faces
         case .voice:
-            return PersonStoryEngine.clusterVoices(
+            let voices = PersonStoryEngine.clusterVoices(
                 lastVoiceSamples,
                 distanceThreshold: sensitivity,
                 minAppearanceDuration: minDuration,
                 padSeconds: padSeconds,
                 transcriptsBySource: transcripts
             )
+            lastVoicePeople = voices
+            return voices
         case .faceAndVoice:
             let faces = PersonStoryEngine.clusterFaces(
                 lastFaceSamples,
@@ -170,7 +174,11 @@ extension VideoEditorModel {
                 padSeconds: padSeconds,
                 transcriptsBySource: transcripts
             )
-            return PersonStoryEngine.fuseFaceAndVoicePeople(facePeople: faces, voicePeople: voices)
+            lastFacePeople = faces
+            lastVoicePeople = voices
+            let mappings = PersonStoryEngine.estimateFaceVoiceMappings(facePeople: faces, voicePeople: voices)
+            faceVoiceMappings = mappings
+            return PersonStoryEngine.applyFaceVoiceMappings(mappings, facePeople: faces, voicePeople: voices)
         }
     }
 
@@ -348,6 +356,66 @@ extension VideoEditorModel {
         personStoryTemplate = .dialogue
         buildLocalPersonStoryDraft()
         personScanStatus = "\(edge.personAName) ↔ \(edge.personBName) 교차 대화 스토리를 구성했습니다."
+    }
+
+    // MARK: - 얼굴 ↔ 목소리 동일인 매핑 검토 · 수동 지정 · 적용
+
+    /// 현재 캐시된 얼굴·목소리(부족하면 자동 통합 스캔)를 바탕으로 얼굴↔목소리 동일인 매핑을 추정합니다.
+    func refreshFaceVoiceMappings(includeMediaBin: Bool = false) {
+        if lastFaceSamples.isEmpty || lastVoiceSamples.isEmpty {
+            personRecognitionMode = .faceAndVoice
+            scanPeopleInProject(includeMediaBin: includeMediaBin)
+            return
+        }
+        let transcripts = buildSourceTranscriptMap()
+        let faces = lastFacePeople.isEmpty
+            ? PersonStoryEngine.clusterFaces(
+                lastFaceSamples,
+                distanceThreshold: Float(faceClusterSensitivity),
+                minAppearanceDuration: faceCaptureMinDuration,
+                padSeconds: faceCapturePadSeconds,
+                transcriptsBySource: transcripts
+            )
+            : lastFacePeople
+        let voices = lastVoicePeople.isEmpty
+            ? PersonStoryEngine.clusterVoices(
+                lastVoiceSamples,
+                distanceThreshold: Float(faceClusterSensitivity),
+                minAppearanceDuration: faceCaptureMinDuration,
+                padSeconds: faceCapturePadSeconds,
+                transcriptsBySource: transcripts
+            )
+            : lastVoicePeople
+        lastFacePeople = faces
+        lastVoicePeople = voices
+        faceVoiceMappings = PersonStoryEngine.estimateFaceVoiceMappings(facePeople: faces, voicePeople: voices)
+    }
+
+    func updateFaceVoiceMapping(voiceID: UUID, assignedFaceID: UUID?) {
+        guard let idx = faceVoiceMappings.firstIndex(where: { $0.voicePersonID == voiceID }) else { return }
+        faceVoiceMappings[idx].facePersonID = assignedFaceID
+        faceVoiceMappings[idx].facePersonName = lastFacePeople.first(where: { $0.id == assignedFaceID })?.name
+        faceVoiceMappings[idx].isApproved = (assignedFaceID != nil)
+    }
+
+    func toggleFaceVoiceMappingApproval(voiceID: UUID) {
+        guard let idx = faceVoiceMappings.firstIndex(where: { $0.voicePersonID == voiceID }) else { return }
+        faceVoiceMappings[idx].isApproved.toggle()
+    }
+
+    func applyCurrentFaceVoiceMappings() {
+        guard !lastFacePeople.isEmpty || !lastVoicePeople.isEmpty else { return }
+        let applied = PersonStoryEngine.applyFaceVoiceMappings(
+            faceVoiceMappings,
+            facePeople: lastFacePeople,
+            voicePeople: lastVoicePeople
+        )
+        let matchedCount = faceVoiceMappings.filter { $0.isApproved && $0.facePersonID != nil }.count
+        applyRecognizedPeople(applied, preserveSelection: false)
+        personScanStatus = "얼굴↔목소리 매핑 \(matchedCount)건 적용 완료 (총 \(applied.count)명)."
+        if personStoryDraft != nil {
+            buildLocalPersonStoryDraft()
+        }
     }
 
     func deletePerson(_ personID: UUID) {

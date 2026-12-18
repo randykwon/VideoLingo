@@ -120,6 +120,9 @@ final class VideoEditorModel {
     /// 인물 얼굴·목소리 인식 & 스토리 편집 상태.
     var personRecognitionMode: PersonRecognitionMode = .face
     var recognizedPeople: [RecognizedPerson] = []
+    var lastFacePeople: [RecognizedPerson] = []
+    var lastVoicePeople: [RecognizedPerson] = []
+    var faceVoiceMappings: [PersonStoryEngine.FaceVoiceMappingCandidate] = []
     var selectedPersonIDs: Set<UUID> = []
     var personThumbnails: [UUID: NSImage] = [:]
     var isScanningPeople = false
