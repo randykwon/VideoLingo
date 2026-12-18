@@ -37,6 +37,8 @@ extension VideoEditorModel {
         personScanError = nil
 
         let sensitivity = Float(faceClusterSensitivity)
+        let padSeconds = faceCapturePadSeconds
+        let minDuration = faceCaptureMinDuration
         let transcripts = buildSourceTranscriptMap()
 
         personScanTask = Task { [weak self] in
@@ -56,6 +58,8 @@ extension VideoEditorModel {
                 let clustered = PersonStoryEngine.clusterFaces(
                     samples,
                     distanceThreshold: sensitivity,
+                    minAppearanceDuration: minDuration,
+                    padSeconds: padSeconds,
                     transcriptsBySource: transcripts
                 )
                 self.applyRecognizedPeople(clustered, preserveSelection: false)
@@ -86,17 +90,19 @@ extension VideoEditorModel {
         personScanStatus = "인물 스캔이 취소되었습니다."
     }
 
-    /// 캐시된 얼굴 샘플을 현재 민감도(`faceClusterSensitivity`)로 재클러스터링합니다 (영상 재스캔 불필요).
+    /// 캐시된 얼굴 샘플을 현재 민감도·캡쳐 길이 설정으로 재분류합니다 (영상 재스캔 불필요).
     func reclusterDetectedFaces() {
         guard !lastFaceSamples.isEmpty else { return }
         let transcripts = buildSourceTranscriptMap()
         let clustered = PersonStoryEngine.clusterFaces(
             lastFaceSamples,
             distanceThreshold: Float(faceClusterSensitivity),
+            minAppearanceDuration: faceCaptureMinDuration,
+            padSeconds: faceCapturePadSeconds,
             transcriptsBySource: transcripts
         )
         applyRecognizedPeople(clustered, preserveSelection: false)
-        personScanStatus = "\(clustered.count)명의 인물로 재분류했습니다."
+        personScanStatus = "\(clustered.count)명 · 앞뒤 여유 ±\(String(format: "%.1f", faceCapturePadSeconds))초 / 최소 \(String(format: "%.1f", faceCaptureMinDuration))초"
         if personStoryDraft != nil {
             buildLocalPersonStoryDraft()
         }
@@ -333,6 +339,24 @@ extension VideoEditorModel {
         if !draft.beats.isEmpty {
             draft.beats[0].transition = .none
         }
+        draft.summary = "\(draft.beats.count)개 장면 · 약 \(Int(draft.totalDuration.rounded()))초"
+        personStoryDraft = draft
+    }
+
+    /// 개별 스토리보드 장면의 길이를 중심 기준으로 앞뒤 대칭 조절(`deltaSeconds`: 예 +1.0 / -1.0)합니다.
+    func adjustPersonStoryBeatDuration(id: UUID, deltaSeconds: TimeInterval) {
+        guard var draft = personStoryDraft,
+              let idx = draft.beats.firstIndex(where: { $0.id == id })
+        else { return }
+        var beat = draft.beats[idx]
+        let center = (beat.startTime + beat.endTime) * 0.5
+        let targetDuration = min(beat.sourceDuration, max(0.5, beat.duration + deltaSeconds))
+        var newStart = max(0, center - targetDuration * 0.5)
+        var newEnd = min(beat.sourceDuration, newStart + targetDuration)
+        newStart = max(0, newEnd - targetDuration)
+        beat.startTime = newStart
+        beat.endTime = newEnd
+        draft.beats[idx] = beat
         draft.summary = "\(draft.beats.count)개 장면 · 약 \(Int(draft.totalDuration.rounded()))초"
         personStoryDraft = draft
     }

@@ -199,6 +199,43 @@ struct PersonStorySidebarView: View {
                     Text("값이 작을수록 엄격하게 분리, 클수록 유사 얼굴을 같은 인물로 묶습니다.")
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
+
+                    HStack {
+                        Text("캡쳐 앞뒤 여유")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text(String(format: "±%.1f초", editor.faceCapturePadSeconds))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.top, 4)
+                    Slider(value: $editor.faceCapturePadSeconds, in: 0.0...5.0, step: 0.2) { editing in
+                        if !editing {
+                            editor.reclusterDetectedFaces()
+                        }
+                    }
+                    .controlSize(.mini)
+
+                    HStack {
+                        Text("최소 캡쳐 길이")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text(String(format: "%.1f초", editor.faceCaptureMinDuration))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.top, 2)
+                    Slider(value: $editor.faceCaptureMinDuration, in: 0.5...10.0, step: 0.5) { editing in
+                        if !editing {
+                            editor.reclusterDetectedFaces()
+                        }
+                    }
+                    .controlSize(.mini)
+                    Text("얼굴이 잡힌 순간 앞뒤 여유와 최소 클립 길이를 재스캔 없이 즉시 조절합니다.")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
                 }
                 .padding(.top, 4)
             }
@@ -585,7 +622,7 @@ struct PersonStorySidebarView: View {
                                     .font(.caption.weight(.medium))
                                     .lineLimit(1)
                                 HStack(spacing: 4) {
-                                    Text("\(formatSeconds(beat.startTime))–\(formatSeconds(beat.endTime))")
+                                    Text("\(formatSeconds(beat.startTime))–\(formatSeconds(beat.endTime)) (\(String(format: "%.1f", beat.duration))초)")
                                         .font(.caption2.monospacedDigit())
                                         .foregroundStyle(.secondary)
                                     if beat.transition != .none {
@@ -606,6 +643,26 @@ struct PersonStorySidebarView: View {
                         .buttonStyle(.plain)
 
                         HStack(spacing: 2) {
+                            Button {
+                                editor.adjustPersonStoryBeatDuration(id: beat.id, deltaSeconds: -1.0)
+                            } label: {
+                                Image(systemName: "minus.circle")
+                                    .font(.caption2)
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(beat.duration <= 0.55)
+                            .help("이 장면 길이 1초 줄이기")
+
+                            Button {
+                                editor.adjustPersonStoryBeatDuration(id: beat.id, deltaSeconds: 1.0)
+                            } label: {
+                                Image(systemName: "plus.circle")
+                                    .font(.caption2)
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(beat.duration >= beat.sourceDuration - 0.05)
+                            .help("이 장면 길이 1초 늘리기")
+
                             Button {
                                 editor.movePersonStoryBeat(id: beat.id, direction: -1)
                             } label: {

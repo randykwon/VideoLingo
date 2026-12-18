@@ -126,6 +126,10 @@ final class VideoEditorModel {
     var personScanStatus = ""
     var personScanError: String?
     var faceClusterSensitivity: Double = 0.24
+    /// 인물 얼굴 감지 순간 앞뒤로 확장할 여유 시간(초).
+    var faceCapturePadSeconds: Double = 0.4
+    /// 인물 캡쳐 1개 구간의 최소 보장 길이(초).
+    var faceCaptureMinDuration: Double = 0.8
     var personStoryTemplate: PersonStoryTemplate = .spotlight
     var personStoryTargetDuration: TimeInterval = 60
     var personStoryPrompt = ""
