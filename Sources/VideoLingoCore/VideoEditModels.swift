@@ -128,14 +128,14 @@ public struct VideoEditProject: Codable, Sendable, Equatable, Identifiable {
         subtitleTracks.reduce(0) { $0 + $1.cues.count }
     }
 
-    /// 프레임 재인코딩이 필요한 영상 효과(크롭·해상도·색감·프라이버시 블러·V2 오버레이·클립 전환효과)가 활성화되어 있는지 여부입니다.
+    /// 프레임 재인코딩이 필요한 영상 효과(크롭·해상도·색감·프라이버시 블러·V2 오버레이·클립 전환효과·1단계 전문 효과)가 활성화되어 있는지 여부입니다.
     public var hasActiveVideoFilters: Bool {
         aspectPreset != .original
             || resolutionPreset != .original
             || (colorEffect.isEnabled && !colorEffect.isIdentity)
             || (privacyBlur.isEnabled && !privacyBlur.boxes.isEmpty)
             || !overlayClips.isEmpty
-            || clips.contains { $0.transitionIn.isActive }
+            || clips.contains { $0.transitionIn.isActive || $0.hasActiveProEffects }
     }
 }
 
@@ -532,6 +532,31 @@ public struct VideoClipSegment: Codable, Sendable, Equatable, Identifiable, Hash
     public var audioTailOut: TimeInterval = 0
     /// 점프컷을 가리는 확대(펀치인) 배율. nil이면 원래 크기입니다.
     public var punchInScale: Double?
+    /// 1단계 전문 편집: 키프레임 애니메이션(확대·이동·회전·투명도) 목록입니다.
+    public var keyframes: [ClipTransformKeyframe] = []
+    /// 1단계 전문 편집: 속도 곡선(Speed Ramp) 설정입니다.
+    public var speedCurve: SpeedCurveConfig?
+    /// 1단계 전문 편집: 클립 마스크 설정입니다.
+    public var mask: ClipMaskConfig?
+    /// 1단계 전문 편집: 클립 블렌딩 모드입니다.
+    public var blendMode: ClipBlendMode = .normal
+    /// 1단계 전문 편집: 역재생 여부입니다.
+    public var isReversed: Bool = false
+    /// 1단계 전문 편집: 정지 화면(프리즈 프레임) 클립 설정입니다.
+    public var freezeFrame: FreezeFrameConfig?
+    /// 1단계 전문 편집: 흔들림 보정(안정화) 설정입니다.
+    public var stabilization: VideoStabilizationConfig?
+
+    /// 1단계 전문 수동 편집 효과 중 하나라도 활성화되어 있는지 여부입니다.
+    public var hasActiveProEffects: Bool {
+        !keyframes.isEmpty
+            || (speedCurve?.isActive == true)
+            || (mask?.isActive == true)
+            || blendMode != .normal
+            || isReversed
+            || freezeFrame != nil
+            || (stabilization?.isActive == true)
+    }
 
     /// 방송 마감에서 J/L컷·크로스페이드를 쓸 수 있는 원본 여유(초)입니다.
     public var headHandle: TimeInterval { max(0, sourceStart) }
@@ -572,6 +597,7 @@ public struct VideoClipSegment: Codable, Sendable, Equatable, Identifiable, Hash
     private enum CodingKeys: String, CodingKey {
         case id, detachedAudioID, sourcePath, displayName, sourceDuration, sourceStart, sourceEnd, playbackRate, volume, isMuted, fadeInDuration, fadeOutDuration, transitionIn
         case audioLeadIn, audioTailOut, punchInScale, fadeInFloor, fadeOutFloor, autoCutTransition
+        case keyframes, speedCurve, mask, blendMode, isReversed, freezeFrame, stabilization
     }
 
     public init(from decoder: Decoder) throws {
@@ -609,6 +635,13 @@ public struct VideoClipSegment: Codable, Sendable, Equatable, Identifiable, Hash
         audioLeadIn = try c.decodeIfPresent(TimeInterval.self, forKey: .audioLeadIn) ?? 0
         audioTailOut = try c.decodeIfPresent(TimeInterval.self, forKey: .audioTailOut) ?? 0
         punchInScale = try c.decodeIfPresent(Double.self, forKey: .punchInScale)
+        keyframes = try c.decodeIfPresent([ClipTransformKeyframe].self, forKey: .keyframes) ?? []
+        speedCurve = try c.decodeIfPresent(SpeedCurveConfig.self, forKey: .speedCurve)
+        mask = try c.decodeIfPresent(ClipMaskConfig.self, forKey: .mask)
+        blendMode = try c.decodeIfPresent(ClipBlendMode.self, forKey: .blendMode) ?? .normal
+        isReversed = try c.decodeIfPresent(Bool.self, forKey: .isReversed) ?? false
+        freezeFrame = try c.decodeIfPresent(FreezeFrameConfig.self, forKey: .freezeFrame)
+        stabilization = try c.decodeIfPresent(VideoStabilizationConfig.self, forKey: .stabilization)
     }
 
     public var sourceURL: URL {
@@ -620,9 +653,15 @@ public struct VideoClipSegment: Codable, Sendable, Equatable, Identifiable, Hash
         max(0.05, sourceEnd - sourceStart)
     }
 
-    /// 배속이 반영된 타임라인 상의 실제 재생 길이(초).
+    /// 배속·속도 곡선·프리즈 프레임이 반영된 타임라인 상의 실제 재생 길이(초).
     public var effectiveDuration: TimeInterval {
-        trimmedSourceDuration / max(0.25, playbackRate)
+        if let freeze = freezeFrame {
+            return freeze.duration
+        }
+        if let curve = speedCurve, curve.isActive {
+            return curve.effectiveDuration(for: trimmedSourceDuration)
+        }
+        return trimmedSourceDuration / max(0.25, playbackRate)
     }
 }
 

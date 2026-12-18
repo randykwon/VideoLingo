@@ -1114,7 +1114,8 @@ actor VideoEditExporter {
         }
         let hasActiveOverlays = !usedLayers.isEmpty
         let hasActiveTransitions = project.clips.contains { $0.transitionIn.isActive }
-        let needsFFmpeg = (hasActiveOverlays || hasActiveTransitions || project.exportOptions.codec.requiresFFmpeg) ? true : (await clipsRequireFFmpegExport(project.clips))
+        let hasActiveProEffects = project.clips.contains { $0.hasActiveProEffects }
+        let needsFFmpeg = (hasActiveOverlays || hasActiveTransitions || hasActiveProEffects || project.exportOptions.codec.requiresFFmpeg) ? true : (await clipsRequireFFmpegExport(project.clips))
         if needsFFmpeg {
             try await exportWithFFmpegRealCodec(
                 project: project,
@@ -1283,6 +1284,41 @@ actor VideoEditExporter {
             onProgress(baseProgress * progressScale, "리얼 코덱 클립 \(idx + 1)/\(totalClips) 처리 중…")
 
             let partURL = workDir.appending(path: String(format: "clip_%03d.mp4", idx))
+
+            // 1단계 전문 편집 A: 프리즈 프레임(정지 화면) 클립 전용 생성
+            if let freeze = clip.freezeFrame {
+                let frameImgURL = workDir.appending(path: String(format: "freeze_%03d.png", idx))
+                try await runFFmpeg(
+                    executable: ffmpeg,
+                    arguments: [
+                        "-y", "-v", "error",
+                        "-ss", String(format: "%.6f", freeze.sourceTime),
+                        "-i", clip.sourcePath,
+                        "-frames:v", "1",
+                        frameImgURL.path
+                    ]
+                )
+                var vfList = ["scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p"]
+                vfList.append(contentsOf: ProEditingFFmpegBuilder.keyframeVideoFilters(keyframes: clip.keyframes, clipDuration: freeze.duration))
+                if let maskVF = ProEditingFFmpegBuilder.maskVideoFilter(for: clip.mask) { vfList.append(maskVF) }
+                var freezeArgs = [
+                    "-y", "-v", "error",
+                    "-loop", "1", "-framerate", "30", "-i", frameImgURL.path,
+                    "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+                    "-map", "0:v:0", "-map", "1:a:0",
+                    "-vf", vfList.joined(separator: ","),
+                    "-t", String(format: "%.6f", freeze.duration),
+                    "-ar", "48000", "-ac", "2", "-c:a", "aac", "-b:a", "256k",
+                    "-c:v", videoCodec, "-q:v", "80"
+                ]
+                if useHEVC { freezeArgs += ["-tag:v", "hvc1"] }
+                freezeArgs += ["-movflags", "+faststart", partURL.path]
+                try await runFFmpeg(executable: ffmpeg, arguments: freezeArgs)
+                partURLs.append(partURL)
+                actualPartDurations.append(freeze.duration)
+                continue
+            }
+
             let info = await VideoCompatibilityInspector.shared.inspect(url: clip.sourceURL)?.info
             let hasRealAudio: Bool
             if let info {
@@ -1293,6 +1329,66 @@ actor VideoEditExporter {
             }
             let silence = clip.detachedAudioID != nil || clip.isMuted || !hasRealAudio
             let rawTrimDuration = max(0.1, clip.sourceEnd - clip.sourceStart)
+
+            // 1단계 전문 편집 B: 속도 곡선(Speed Ramp) 활성화 시 구간별 가변 배속 합성
+            if let curve = clip.speedCurve, curve.isActive {
+                let segments = curve.segments(for: rawTrimDuration, count: 6)
+                var complexParts: [String] = []
+                var concatInputs = ""
+                for (sIdx, seg) in segments.enumerated() {
+                    let sStr = String(format: "%.4f", seg.start)
+                    let eStr = String(format: "%.4f", seg.end)
+                    let rStr = String(format: "%.4f", seg.rate)
+                    complexParts.append("[0:v]trim=start=\(sStr):end=\(eStr),setpts=(PTS-STARTPTS)/\(rStr)[sv\(sIdx)]")
+                    if silence {
+                        let outLen = String(format: "%.4f", max(0.05, (seg.end - seg.start) / seg.rate))
+                        complexParts.append("[1:a]atrim=0:\(outLen),asetpts=PTS-STARTPTS[sa\(sIdx)]")
+                    } else {
+                        let atempo = ProEditingFFmpegBuilder.atempoChain(for: seg.rate).joined(separator: ",")
+                        complexParts.append("[0:a]atrim=start=\(sStr):end=\(eStr),asetpts=PTS-STARTPTS,\(atempo)[sa\(sIdx)]")
+                    }
+                    concatInputs += "[sv\(sIdx)][sa\(sIdx)]"
+                }
+                complexParts.append("\(concatInputs)concat=n=\(segments.count):v=1:a=1[cv0][ca0]")
+                var postV: [String] = []
+                var postA: [String] = ["aresample=async=1:first_pts=0", "volume=\(silence ? 0.0 : clip.volume)"]
+                if clip.isReversed {
+                    postV.append("reverse")
+                    if !silence { postA.append("areverse") }
+                }
+                if let stab = ProEditingFFmpegBuilder.stabilizationFilter(for: clip.stabilization) { postV.append(stab) }
+                postV.append(contentsOf: ProEditingFFmpegBuilder.keyframeVideoFilters(keyframes: clip.keyframes, clipDuration: clip.effectiveDuration))
+                if let maskVF = ProEditingFFmpegBuilder.maskVideoFilter(for: clip.mask) { postV.append(maskVF) }
+                let vOutLabel: String
+                if !postV.isEmpty {
+                    complexParts.append("[cv0]\(postV.joined(separator: ","))[cvout]")
+                    vOutLabel = "cvout"
+                } else {
+                    vOutLabel = "cv0"
+                }
+                complexParts.append("[ca0]\(postA.joined(separator: ","))[caout]")
+
+                var curveArgs = [
+                    "-y", "-v", "error",
+                    "-ss", String(format: "%.6f", clip.sourceStart),
+                    "-t", String(format: "%.6f", rawTrimDuration),
+                    "-i", clip.sourcePath
+                ]
+                if silence { curveArgs += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"] }
+                curveArgs += [
+                    "-filter_complex", complexParts.joined(separator: ";"),
+                    "-map", "[\(vOutLabel)]", "-map", "[caout]",
+                    "-ar", "48000", "-ac", "2", "-c:a", "aac", "-b:a", "256k",
+                    "-c:v", videoCodec, "-q:v", "80"
+                ]
+                if useHEVC { curveArgs += ["-tag:v", "hvc1"] }
+                curveArgs += ["-movflags", "+faststart", partURL.path]
+                try await runFFmpeg(executable: ffmpeg, arguments: curveArgs)
+                partURLs.append(partURL)
+                let probedDur = (try? await AVURLAsset(url: partURL).load(.duration).seconds) ?? clip.effectiveDuration
+                actualPartDurations.append(probedDur.isFinite && probedDur > 0.1 ? probedDur : clip.effectiveDuration)
+                continue
+            }
 
             var args = [
                 "-y", "-v", "error",
@@ -1310,22 +1406,27 @@ actor VideoEditExporter {
             }
             args += ["-map", "0:v:0", "-map", (silence || extra > 0) ? "1:a:0" : "0:a:0"]
             // 오디오 PTS를 0부터 깔끔하게 정규화해 -ss 시크 후 무음·싱크 밀림을 방지합니다.
+            var videoFilters: [String] = []
             var audioFilters = ["aresample=async=1:first_pts=0", "volume=\(silence ? 0.0 : clip.volume)"]
             if abs(clip.playbackRate - 1.0) > 0.005 {
-                args += ["-vf", "setpts=PTS/\(clip.playbackRate)"]
+                videoFilters.append("setpts=PTS/\(clip.playbackRate)")
                 if !silence {
-                    // FFmpeg atempo는 0.5~2.0 범위이므로 0.1~3.0 배속을 안전하게 체이닝합니다.
-                    var remainingRate = clip.playbackRate
-                    while remainingRate < 0.5 {
-                        audioFilters.append("atempo=0.5")
-                        remainingRate /= 0.5
-                    }
-                    while remainingRate > 2.0 {
-                        audioFilters.append("atempo=2.0")
-                        remainingRate /= 2.0
-                    }
-                    audioFilters.append(String(format: "atempo=%.4f", remainingRate))
+                    audioFilters.append(contentsOf: ProEditingFFmpegBuilder.atempoChain(for: clip.playbackRate))
                 }
+            }
+            if clip.isReversed {
+                videoFilters.append("reverse")
+                if !silence { audioFilters.append("areverse") }
+            }
+            if let stab = ProEditingFFmpegBuilder.stabilizationFilter(for: clip.stabilization) {
+                videoFilters.append(stab)
+            }
+            videoFilters.append(contentsOf: ProEditingFFmpegBuilder.keyframeVideoFilters(keyframes: clip.keyframes, clipDuration: clip.effectiveDuration))
+            if let maskVF = ProEditingFFmpegBuilder.maskVideoFilter(for: clip.mask) {
+                videoFilters.append(maskVF)
+            }
+            if !videoFilters.isEmpty {
+                args += ["-vf", videoFilters.joined(separator: ",")]
             }
             let audioDuration = clip.effectiveDuration + extra
             let overlapIn = split.lead + (idx > 0 ? splits[idx-1].tail : 0)

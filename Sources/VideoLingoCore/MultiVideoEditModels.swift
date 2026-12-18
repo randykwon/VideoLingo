@@ -214,6 +214,10 @@ public struct VideoOverlayClip: Codable, Sendable, Equatable, Identifiable, Hash
     public var isMuted: Bool
     /// 겹치는 V2 클립이 있을 때 위쪽에 표시될 레이어 우선순위.
     public var layerOrder: Int
+    /// 1단계 전문 편집: V2 오버레이 마스크 설정.
+    public var mask: ClipMaskConfig?
+    /// 1단계 전문 편집: V2 오버레이 블렌딩 모드.
+    public var blendMode: ClipBlendMode?
 
     public init(
         id: UUID = UUID(),
