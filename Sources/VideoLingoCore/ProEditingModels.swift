@@ -316,30 +316,26 @@ public struct SpeedCurveConfig: Codable, Sendable, Equatable, Hashable {
         return 1.0
     }
 
-    /// 원본 길이(`rawDuration`)에 속도 곡선을 적용했을 때의 실효 출력 길이를 수치 적분으로 계산합니다.
-    public func effectiveDuration(for rawDuration: TimeInterval, steps: Int = 40) -> TimeInterval {
+    /// 미리보기·내보내기·타임라인 길이가 같은 구간 분할을 씁니다.
+    public static let segmentCount = 12
+
+    /// 원본 길이(`rawDuration`)에 속도 곡선을 적용했을 때의 출력 길이. 구간별 배속의 합과 정확히 같습니다.
+    public func effectiveDuration(for rawDuration: TimeInterval, steps: Int = SpeedCurveConfig.segmentCount) -> TimeInterval {
         guard isActive, rawDuration > 0.05 else { return max(0.1, rawDuration) }
-        let n = max(8, steps)
-        let dt = rawDuration / Double(n)
-        var total: TimeInterval = 0
-        for i in 0..<n {
-            let mid = (Double(i) + 0.5) / Double(n)
-            let r = max(0.25, rate(at: mid))
-            total += dt / r
-        }
+        let total = segments(for: rawDuration, count: steps).reduce(0.0) { $0 + ($1.end - $1.start) / max(0.25, $1.rate) }
         return max(0.1, total)
     }
 
-    /// FFmpeg 구간 분할(4~6개 세그먼트) 속도 램프 정보를 반환합니다.
-    public func segments(for rawDuration: TimeInterval, count: Int = 6) -> [(start: TimeInterval, end: TimeInterval, rate: Double)] {
-        let n = max(2, min(8, count))
+    /// 구간별 가변 배속(미리보기 scaleTimeRange · FFmpeg trim/setpts 공용).
+    public func segments(for rawDuration: TimeInterval, count: Int = SpeedCurveConfig.segmentCount) -> [(start: TimeInterval, end: TimeInterval, rate: Double)] {
+        let n = max(2, min(24, count))
         let slice = rawDuration / Double(n)
         var out: [(TimeInterval, TimeInterval, Double)] = []
         for i in 0..<n {
             let s = Double(i) * slice
             let e = (i == n - 1) ? rawDuration : Double(i + 1) * slice
             let mid = (Double(i) + 0.5) / Double(n)
-            out.append((s, e, rate(at: mid)))
+            out.append((s, e, max(0.25, rate(at: mid))))
         }
         return out
     }
@@ -397,6 +393,73 @@ public struct ClipMaskConfig: Codable, Sendable, Equatable, Hashable {
     }
 
     public var isActive: Bool { shape != .none }
+
+    /// 정규화 좌표(좌상단 원점)에서 보이는 정도 0~1. 미리보기·내보내기·오버레이가 같은 식을 씁니다.
+    public func visibility(x: Double, y: Double) -> Double {
+        let v: Double
+        switch shape {
+        case .none:
+            return 1
+        case .ellipse, .rectangle, .vignette:
+            let g = ellipseGeometry
+            let dx = abs(x - centerX) / g.rx, dy = abs(y - centerY) / g.ry
+            let d = shape == .rectangle ? max(dx, dy) : (dx * dx + dy * dy).squareRoot()
+            v = Self.ramp((1 - d) * min(g.rx, g.ry), feather: g.feather)
+        case .splitHorizontal:
+            v = Self.ramp(centerY - y, feather: feather)
+        case .splitVertical:
+            v = Self.ramp(centerX - x, feather: feather)
+        }
+        return inverted ? 1 - v : v
+    }
+
+    var ellipseGeometry: (rx: Double, ry: Double, feather: Double) {
+        if shape == .vignette {
+            return (max(0.05, width * 0.62), max(0.05, height * 0.62), max(feather, 0.22))
+        }
+        return (max(0.025, width * 0.5), max(0.025, height * 0.5), feather)
+    }
+
+    static func ramp(_ edge: Double, feather: Double) -> Double {
+        guard feather > 0.001 else { return edge >= 0 ? 1 : 0 }
+        return min(1, max(0, edge / feather + 0.5))
+    }
+
+    /// 마스크 래스터(행 우선, 좌상단 원점, 0~255).
+    public func alphaRaster(width: Int, height: Int) -> [UInt8] {
+        let w = max(1, width), h = max(1, height)
+        var out = [UInt8](repeating: 0, count: w * h)
+        for row in 0..<h {
+            let y = (Double(row) + 0.5) / Double(h)
+            for col in 0..<w {
+                out[row * w + col] = UInt8((visibility(x: (Double(col) + 0.5) / Double(w), y: y) * 255).rounded())
+            }
+        }
+        return out
+    }
+
+    /// FFmpeg `geq` 알파 식(같은 수학). X/W, Y/H 정규화 좌표.
+    public var ffmpegAlphaExpression: String {
+        func f(_ v: Double) -> String { String(format: "%.5f", v) }
+        func ramp(_ edge: String, _ feather: Double) -> String {
+            feather > 0.001 ? "clip((\(edge))/\(f(feather))+0.5,0,1)" : "gte(\(edge),0)"
+        }
+        let v: String
+        switch shape {
+        case .none:
+            return "255"
+        case .ellipse, .rectangle, .vignette:
+            let g = ellipseGeometry
+            let dx = "abs(X/W-\(f(centerX)))/\(f(g.rx))", dy = "abs(Y/H-\(f(centerY)))/\(f(g.ry))"
+            let d = shape == .rectangle ? "max(\(dx),\(dy))" : "hypot(\(dx),\(dy))"
+            v = ramp("(1-\(d))*\(f(min(g.rx, g.ry)))", g.feather)
+        case .splitHorizontal:
+            v = ramp("\(f(centerY))-Y/H", feather)
+        case .splitVertical:
+            v = ramp("\(f(centerX))-X/W", feather)
+        }
+        return inverted ? "255*(1-\(v))" : "255*\(v)"
+    }
 }
 
 public enum ClipBlendMode: String, Codable, Sendable, CaseIterable, Identifiable, Hashable {
@@ -421,6 +484,15 @@ public enum ClipBlendMode: String, Codable, Sendable, CaseIterable, Identifiable
         case .darken: "어둡기 비교"
         case .difference: "차이 (네거티브)"
         case .softLight: "소프트 라이트"
+        }
+    }
+
+    /// 합성해도 아래 화면이 그대로인 색(오버레이 밖을 채움).
+    public var neutralColor: String {
+        switch self {
+        case .multiply, .darken: "white"
+        case .overlay, .softLight: "0x808080"
+        default: "black"
         }
     }
 
@@ -508,95 +580,125 @@ public enum ProEditingFFmpegBuilder {
         return "deshake=rx=\(r):ry=\(r):edge=mirror,crop=iw/\(z):ih/\(z),scale=iw*\(z):ih*\(z)"
     }
 
-    /// 키프레임(시작→끝 줌/패닝/회전/투명도)을 FFmpeg 필터 체인으로 생성합니다.
+    /// 키프레임 사이를 같은 완급(easing)으로 잇는 FFmpeg 식. `time`은 필터의 시간 변수(it·t·T).
+    public static func curveExpression(
+        _ keyframes: [ClipTransformKeyframe],
+        duration: TimeInterval,
+        time: String,
+        value: (ClipTransformKeyframe) -> Double
+    ) -> String {
+        let k = keyframes.sorted { $0.normalizedTime < $1.normalizedTime }
+        func f(_ v: Double) -> String { String(format: "%.5f", v) }
+        guard let first = k.first, let last = k.last else { return "0" }
+        let dur = max(0.05, duration)
+        var expr = f(value(last))
+        for i in stride(from: k.count - 2, through: 0, by: -1) {
+            let a = k[i], b = k[i + 1]
+            let ta = a.normalizedTime * dur, tb = b.normalizedTime * dur
+            let va = value(a), vb = value(b)
+            let segment: String
+            if abs(vb - va) < 1e-6 || tb - ta < 1e-4 {
+                segment = f(vb)
+            } else {
+                let u = "((\(time)-\(f(ta)))/\(f(tb - ta)))"
+                let eased: String
+                switch b.easing {
+                case .linear: eased = u
+                case .easeIn: eased = "\(u)*\(u)"
+                case .easeOut: eased = "(1-(1-\(u))*(1-\(u)))"
+                case .easeInOut: eased = "if(lt(\(u),0.5),2*\(u)*\(u),1-pow(2-2*\(u),2)/2)"
+                }
+                segment = "\(f(va))+(\(f(vb - va)))*\(eased)"
+            }
+            expr = "if(lt(\(time),\(f(tb))),\(segment),\(expr))"
+        }
+        return "if(lt(\(time),\(f(first.normalizedTime * dur))),\(f(value(first))),\(expr))"
+    }
+
+    /// 축소(배율 < 1)를 위해 먼저 넣는 여백 배율.
+    public static func padFactor(for keyframes: [ClipTransformKeyframe]) -> Double {
+        let minScale = keyframes.map(\.scale).min() ?? 1
+        return minScale < 0.999 ? 1 / max(0.2, minScale) : 1
+    }
+
+    /// 키프레임(배율·이동·회전·불투명도)을 모든 키프레임과 완급 그대로 FFmpeg 필터로 만듭니다.
+    /// 출력 크기·프레임레이트는 입력과 같습니다. 미리보기(`ProEditingMath.frameTransform`)와 같은 기준입니다.
     public static func keyframeVideoFilters(
         keyframes: [ClipTransformKeyframe],
-        clipDuration: TimeInterval
+        clipDuration: TimeInterval,
+        width: Int,
+        height: Int,
+        fps: Double
     ) -> [String] {
         guard !keyframes.isEmpty else { return [] }
-        let start = ClipKeyframeEvaluator.evaluate(keyframes: keyframes, at: 0.0)
-        let end = ClipKeyframeEvaluator.evaluate(keyframes: keyframes, at: 1.0)
-        guard !start.isIdentity || !end.isIdentity || keyframes.count >= 2 else { return [] }
-
-        let dur = max(0.1, clipDuration)
+        let samples = keyframes.map { ClipKeyframeEvaluator.evaluate(keyframes: keyframes, at: $0.normalizedTime) }
+        let hasMotion = samples.contains { abs($0.scale - 1) > 0.002 || abs($0.offsetX) > 0.002 || abs($0.offsetY) > 0.002 }
+        let hasRotation = samples.contains { abs($0.rotationDegrees) > 0.1 }
+        let hasOpacity = samples.contains { $0.opacity < 0.998 }
+        let w = max(2, width & ~1), h = max(2, height & ~1)
+        let rate = String(format: "%.4f", fps.isFinite && fps >= 5 ? fps : 30)
         var filters: [String] = []
 
-        // 1) 동적 확대/이동 (시간 t에 따른 선형/부드러운 스케일 + 오프셋)
-        let hasMotion = abs(start.scale - 1.0) > 0.005 || abs(end.scale - 1.0) > 0.005
-            || abs(start.offsetX) > 0.005 || abs(end.offsetX) > 0.005
-            || abs(start.offsetY) > 0.005 || abs(end.offsetY) > 0.005
         if hasMotion {
-            let avgScale = max(1.0, (start.scale + end.scale) * 0.5)
-            let s0 = String(format: "%.4f", max(1.0, start.scale))
-            let ds = String(format: "%.4f", max(1.0, end.scale) - max(1.0, start.scale))
-            let ox0 = String(format: "%.4f", start.offsetX)
-            let dox = String(format: "%.4f", end.offsetX - start.offsetX)
-            let oy0 = String(format: "%.4f", start.offsetY)
-            let doy = String(format: "%.4f", end.offsetY - start.offsetY)
-            let durStr = String(format: "%.3f", dur)
-            if abs(start.scale - end.scale) < 0.005 && abs(start.offsetX - end.offsetX) < 0.005 && abs(start.offsetY - end.offsetY) < 0.005 {
-                let z = String(format: "%.4f", avgScale)
-                filters.append("scale=iw*\(z):ih*\(z),crop=iw/\(z):ih/\(z):(iw-ow)/2+\(ox0)*iw:(ih-oh)/2+\(oy0)*ih")
-            } else {
-                // zoompan 기반 동적 줌·패닝 (30fps, 원본 해상도 유지)
-                filters.append("zoompan=z='min(3.0,max(1.0,\(s0)+(\(ds))*min(1,it/\(durStr))))':x='max(0,min(iw-iw/zoom,(iw-iw/zoom)/2+(\(ox0)+(\(dox))*min(1,it/\(durStr)))*iw))':y='max(0,min(ih-ih/zoom,(ih-ih/zoom)/2+(\(oy0)+(\(doy))*min(1,it/\(durStr)))*ih))':d=1:fps=30:s=hd1080")
+            let pad = padFactor(for: keyframes)
+            if pad > 1.0001 {
+                filters.append(String(format: "pad=ceil(iw*%.5f/2)*2:ceil(ih*%.5f/2)*2:(ow-iw)/2:(oh-ih)/2:black", pad, pad))
             }
+            let p = String(format: "%.5f", pad)
+            let z = curveExpression(keyframes, duration: clipDuration, time: "it") { $0.scale * pad }
+            let ox = curveExpression(keyframes, duration: clipDuration, time: "it") { $0.offsetX }
+            let oy = curveExpression(keyframes, duration: clipDuration, time: "it") { $0.offsetY }
+            filters.append("zoompan=z='min(10,max(1,\(z)))'"
+                + ":x='max(0,min(iw-iw/zoom,(iw-iw/zoom)/2+(\(ox))*iw/\(p)))'"
+                + ":y='max(0,min(ih-ih/zoom,(ih-ih/zoom)/2+(\(oy))*ih/\(p)))'"
+                + ":d=1:fps=\(rate):s=\(w)x\(h)")
         }
-
-        // 2) 회전
-        if abs(start.rotationDegrees) > 0.2 || abs(end.rotationDegrees) > 0.2 {
-            let r0 = start.rotationDegrees * .pi / 180.0
-            let dr = (end.rotationDegrees - start.rotationDegrees) * .pi / 180.0
-            let durStr = String(format: "%.3f", dur)
-            filters.append(String(format: "rotate='%.5f+(%.5f)*min(1,t/%@)':fillcolor=black", r0, dr, durStr))
+        if hasRotation {
+            let r = curveExpression(keyframes, duration: clipDuration, time: "t") { $0.rotationDegrees * .pi / 180 }
+            filters.append("rotate=a='\(r)':fillcolor=black")
         }
-
-        // 3) 투명도 페이드 (시작/끝 불투명도 변화 반영)
-        if start.opacity < 0.95 {
-            let fadeInDur = min(dur * 0.35, max(0.2, dur * 0.18))
-            filters.append(String(format: "fade=t=in:st=0:d=%.3f", fadeInDur))
+        if hasOpacity {
+            filters.append(contentsOf: opacityFilters(keyframes: keyframes, clipDuration: clipDuration))
         }
-        if end.opacity < 0.95 {
-            let fadeOutDur = min(dur * 0.35, max(0.2, dur * 0.18))
-            filters.append(String(format: "fade=t=out:st=%.3f:d=%.3f", max(0, dur - fadeOutDur), fadeOutDur))
-        }
-
         return filters
     }
 
-    /// 마스크 필터(비네트 / 사각·분할 크롭 마스킹) 문자열을 반환합니다.
-    public static func maskVideoFilter(for mask: ClipMaskConfig?) -> String? {
-        guard let mask, mask.isActive else { return nil }
-        switch mask.shape {
-        case .none:
-            return nil
-        case .vignette:
-            let angle = String(format: "%.3f", 0.35 + (1.0 - mask.width) * 0.9)
-            return "vignette=angle=\(angle)"
-        case .rectangle:
-            let w = String(format: "%.4f", mask.width)
-            let h = String(format: "%.4f", mask.height)
-            let x = String(format: "%.4f", max(0, mask.centerX - mask.width * 0.5))
-            let y = String(format: "%.4f", max(0, mask.centerY - mask.height * 0.5))
-            return "crop=iw*\(w):ih*\(h):iw*\(x):ih*\(y),pad=iw/\(w):ih/\(h):(ow-iw)/2:(oh-ih)/2:black"
-        case .splitHorizontal:
-            let cutY = String(format: "%.4f", mask.centerY)
-            return mask.inverted
-                ? "drawbox=x=0:y=0:w=iw:h=ih*\(cutY):color=black:t=fill"
-                : "drawbox=x=0:y=ih*\(cutY):w=iw:h=ih*(1-\(cutY)):color=black:t=fill"
-        case .splitVertical:
-            let cutX = String(format: "%.4f", mask.centerX)
-            return mask.inverted
-                ? "drawbox=x=0:y=0:w=iw*\(cutX):h=ih:color=black:t=fill"
-                : "drawbox=x=iw*\(cutX):y=0:w=iw*(1-\(cutX)):h=ih:color=black:t=fill"
-        case .ellipse:
-            let cx = String(format: "%.4f", mask.centerX)
-            let cy = String(format: "%.4f", mask.centerY)
-            let rx = String(format: "%.4f", max(0.05, mask.width * 0.5))
-            let ry = String(format: "%.4f", max(0.05, mask.height * 0.5))
-            let cond = mask.inverted ? "gt" : "lte"
-            return "format=rgba,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='if(\(cond)(pow((X/W-\(cx))/\(rx),2)+pow((Y/H-\(cy))/\(ry),2),1),255,0)'"
+    /// 불투명도: 처음 페이드 인·끝 페이드 아웃만 있으면 가벼운 `fade`, 그 밖의 변화는 프레임별 `geq`.
+    static func opacityFilters(keyframes: [ClipTransformKeyframe], clipDuration: TimeInterval) -> [String] {
+        let k = keyframes.sorted { $0.normalizedTime < $1.normalizedTime }
+        let dur = max(0.05, clipDuration)
+        func f(_ v: Double) -> String { String(format: "%.4f", v) }
+        // 0에서 1로 오르는 첫 구간, 1에서 0으로 내리는 마지막 구간만 있고 나머지는 1인지 봅니다.
+        var fades: [String] = []
+        var i = 0
+        if k.count >= 2, k[0].opacity < 0.002, k[1].opacity > 0.998 {
+            fades.append("fade=t=in:st=\(f(k[0].normalizedTime * dur)):d=\(f(max(0.01, (k[1].normalizedTime - k[0].normalizedTime) * dur)))")
+            i = 1
         }
+        var j = k.count - 1
+        if k.count >= 2, k[j].opacity < 0.002, k[j - 1].opacity > 0.998, j - 1 >= i {
+            fades.append("fade=t=out:st=\(f(k[j - 1].normalizedTime * dur)):d=\(f(max(0.01, (k[j].normalizedTime - k[j - 1].normalizedTime) * dur)))")
+            j -= 1
+        }
+        if k[i...j].allSatisfy({ $0.opacity > 0.998 }) {
+            return fades
+        }
+        let o = curveExpression(keyframes, duration: clipDuration, time: "T") { $0.opacity }
+        return ["format=yuv420p", "geq=lum='lum(X,Y)*(\(o))':cb='128+(cb(X,Y)-128)*(\(o))':cr='128+(cr(X,Y)-128)*(\(o))'"]
+    }
+
+    /// 마스크 PNG(같은 크기·회색조)를 알파로 붙여 검은 배경 위에 합성하는 필터 그래프 조각.
+    /// `chain`은 앞 필터들을 쉼표로 이은 문자열(빈 문자열 가능)입니다.
+    public static func maskedGraph(chain: String, input: String, output: String, maskPath: String, width: Int, height: Int, fps: Double) -> String {
+        let w = max(2, width & ~1), h = max(2, height & ~1)
+        let path = maskPath.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "\\'").replacingOccurrences(of: ":", with: "\\:")
+        let rate = String(format: "%.4f", fps.isFinite && fps >= 5 ? fps : 30)
+        let head = chain.isEmpty ? "\(input)format=rgba" : "\(input)\(chain),format=rgba"
+        return "\(head),scale=\(w):\(h)[mfg0];"
+            + "movie='\(path)',loop=loop=-1:size=1:start=0,format=gray,scale=\(w):\(h)[mm];"
+            + "[mfg0][mm]alphamerge[mfg];"
+            + "color=c=black:s=\(w)x\(h):r=\(rate)[mbg];"
+            + "[mbg][mfg]overlay=shortest=1,format=yuv420p\(output)"
     }
 
     /// FFmpeg `atempo` 필터 체인을 0.25x ~ 4.0x 전 범위에서 안전하게 생성합니다.
@@ -613,5 +715,34 @@ public enum ProEditingFFmpegBuilder {
         }
         filters.append(String(format: "atempo=%.4f", remaining))
         return filters
+    }
+}
+
+// MARK: - 미리보기 변환 수학 (내보내기 zoompan·rotate와 같은 기준)
+
+public enum ProEditingMath {
+    public struct FrameTransform: Sendable, Equatable {
+        /// 화면 배율.
+        public var scale: Double
+        /// 화면 픽셀 이동(오른쪽·아래가 +).
+        public var translateX: Double
+        public var translateY: Double
+        /// 시계 방향 라디안.
+        public var rotation: Double
+        public var opacity: Double
+    }
+
+    /// 내보내기와 같은 의미: 이동값은 "보는 창"의 이동(창이 오른쪽으로 가면 그림은 왼쪽으로)이고,
+    /// 창이 (여백 포함) 화면 밖으로 나가지 않게 막습니다.
+    public static func frameTransform(_ e: EvaluatedClipTransform, width: Double, height: Double, padFactor: Double = 1) -> FrameTransform {
+        let pad = max(1, padFactor)
+        let s = min(10 / pad, max(1 / pad, e.scale))
+        func shift(_ offset: Double, _ size: Double) -> Double {
+            let window = size / s
+            let limit = max(0, (size * pad - window) / 2)
+            return -min(limit, max(-limit, offset * size)) * s
+        }
+        return FrameTransform(scale: s, translateX: shift(e.offsetX, width), translateY: shift(e.offsetY, height),
+                              rotation: e.rotationDegrees * .pi / 180, opacity: e.opacity)
     }
 }

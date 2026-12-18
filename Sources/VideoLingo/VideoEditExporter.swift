@@ -207,7 +207,20 @@ enum VideoEditCompositionBuilder {
             let rawLength = CMTimeSubtract(CMTime(seconds: clip.sourceEnd, preferredTimescale: 600), start)
             let timeRange = CMTimeRange(start: start, duration: rawLength)
 
-            try compVideoTrack.insertTimeRange(timeRange, of: srcVideo, at: cursor)
+            // 프리즈 프레임: 한 프레임을 길게 늘립니다(소리 없음). 속도 곡선: 구간별로 늘이고 줄입니다.
+            let freeze = clip.freezeFrame
+            let curveSegments = freeze == nil && clip.speedCurve?.isActive == true
+                ? clip.speedCurve!.segments(for: clip.trimmedSourceDuration) : []
+            if let freeze {
+                let frame = CMTime(value: 1, timescale: CMTimeScale(max(10, Int(nominalFPS.rounded()))))
+                let at = min(max(0, freeze.sourceTime), max(0, clip.sourceDuration - 0.1))
+                try compVideoTrack.insertTimeRange(CMTimeRange(start: CMTime(seconds: at, preferredTimescale: 600), duration: frame),
+                                                   of: srcVideo, at: cursor)
+                compVideoTrack.scaleTimeRange(CMTimeRange(start: cursor, duration: frame),
+                                              toDuration: CMTime(seconds: freeze.duration, preferredTimescale: 600))
+            } else {
+                try compVideoTrack.insertTimeRange(timeRange, of: srcVideo, at: cursor)
+            }
             if !capturedVideoProps {
                 let natSize = (try? await srcVideo.load(.naturalSize)) ?? CGSize(width: 1920, height: 1080)
                 let transform = (try? await srcVideo.load(.preferredTransform)) ?? .identity
@@ -227,8 +240,8 @@ enum VideoEditCompositionBuilder {
             let onB = usesABAudio && clipIndex % 2 == 1 && compAudioTrackB != nil
             let clipAudioTrack = onB ? compAudioTrackB : compAudioTrack
             let clipParams = onB ? audioParamsB : audioParams
-            if let clipAudioTrack, let srcAudio, clip.detachedAudioID == nil {
-                if split.lead > 0 || split.tail > 0 {
+            if let clipAudioTrack, let srcAudio, clip.detachedAudioID == nil, freeze == nil {
+                if split.lead > 0 || split.tail > 0, curveSegments.isEmpty {
                     let lead = CMTime(seconds: split.lead, preferredTimescale: 600)
                     let extended = CMTimeRange(
                         start: CMTimeSubtract(start, lead),
@@ -242,10 +255,24 @@ enum VideoEditCompositionBuilder {
                 if onB { usedB = true }
             }
 
-            let targetDuration = abs(clip.playbackRate - 1.0) > 0.005
+            let usesRetime = freeze != nil || !curveSegments.isEmpty
+            let targetDuration = abs(clip.playbackRate - 1.0) > 0.005 || usesRetime
                 ? CMTime(seconds: clip.effectiveDuration, preferredTimescale: 600) : rawLength
             let insertedRange = CMTimeRange(start: cursor, duration: rawLength)
-            if abs(clip.playbackRate - 1.0) > 0.005 {
+            if !curveSegments.isEmpty {
+                // 앞 구간을 늘이면 뒤 구간 위치가 밀리므로 바뀐 위치를 따라가며 늘입니다.
+                var position = cursor
+                for segment in curveSegments {
+                    let raw = CMTime(seconds: segment.end - segment.start, preferredTimescale: 600)
+                    let scaled = CMTime(seconds: (segment.end - segment.start) / segment.rate, preferredTimescale: 600)
+                    let range = CMTimeRange(start: position, duration: raw)
+                    compVideoTrack.scaleTimeRange(range, toDuration: scaled)
+                    if srcAudio != nil, clip.detachedAudioID == nil, let clipAudioTrack {
+                        clipAudioTrack.scaleTimeRange(range, toDuration: scaled)
+                    }
+                    position = CMTimeAdd(position, scaled)
+                }
+            } else if freeze == nil, abs(clip.playbackRate - 1.0) > 0.005 {
                 compVideoTrack.scaleTimeRange(insertedRange, toDuration: targetDuration)
                 if srcAudio != nil, clip.detachedAudioID == nil, let clipAudioTrack {
                     clipAudioTrack.scaleTimeRange(insertedRange, toDuration: targetDuration)
@@ -438,7 +465,9 @@ enum VideoEditCompositionBuilder {
             clipCursor += clip.effectiveDuration
         }
         let needsPunchIn = !punchIns.isEmpty
-        guard hasVisibleCues || needsColor || needsCropOrScale || needsPrivacyBlur || needsPunchIn else { return nil }
+        // 1단계 전문 편집(키프레임·마스크·흔들림 보정 확대)을 미리보기에도 그립니다.
+        let proRenderer = ProEditingRenderer(project: project)
+        guard hasVisibleCues || needsColor || needsCropOrScale || needsPrivacyBlur || needsPunchIn || proRenderer != nil else { return nil }
 
         let sourceSize = built.sourceSize
         let crop = built.cropGeometry
@@ -452,6 +481,10 @@ enum VideoEditCompositionBuilder {
 
         let videoComp = AVMutableVideoComposition(asset: built.composition, applyingCIFiltersWithHandler: { request in
             var image = request.sourceImage
+
+            if let proRenderer {
+                image = proRenderer.apply(to: image, at: request.compositionTime.seconds)
+            }
 
             if needsPunchIn {
                 let t = request.compositionTime.seconds
@@ -1115,6 +1148,10 @@ actor VideoEditExporter {
         let hasActiveOverlays = !usedLayers.isEmpty
         let hasActiveTransitions = project.clips.contains { $0.transitionIn.isActive }
         let hasActiveProEffects = project.clips.contains { $0.hasActiveProEffects }
+            || project.exportOptions.frameRate != .original
+            || (project.colorEffect.isEnabled && (project.colorEffect.advanced?.isIdentity == false))
+            || (project.dynamicReframe?.isActive == true)
+            || project.exportOptions.voiceEnhancement.isActive
         let needsFFmpeg = (hasActiveOverlays || hasActiveTransitions || hasActiveProEffects || project.exportOptions.codec.requiresFFmpeg) ? true : (await clipsRequireFFmpegExport(project.clips))
         if needsFFmpeg {
             try await exportWithFFmpegRealCodec(
@@ -1298,15 +1335,18 @@ actor VideoEditExporter {
                         frameImgURL.path
                     ]
                 )
-                var vfList = ["scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p"]
-                vfList.append(contentsOf: ProEditingFFmpegBuilder.keyframeVideoFilters(keyframes: clip.keyframes, clipDuration: freeze.duration))
-                if let maskVF = ProEditingFFmpegBuilder.maskVideoFilter(for: clip.mask) { vfList.append(maskVF) }
+                let frameInfo = await ProEditingRenderer.frameInfo(url: clip.sourceURL)
+                var vfList = ["scale=\(frameInfo.width):\(frameInfo.height),format=yuv420p"]
+                vfList.append(contentsOf: ProEditingFFmpegBuilder.keyframeVideoFilters(
+                    keyframes: clip.keyframes, clipDuration: freeze.duration, width: frameInfo.width, height: frameInfo.height, fps: 30))
+                let freezeGraph = try Self.proMaskedGraph(clip: clip, chain: vfList, input: "", output: "", index: idx,
+                                                          workDir: workDir, width: frameInfo.width, height: frameInfo.height, fps: 30)
                 var freezeArgs = [
                     "-y", "-v", "error",
                     "-loop", "1", "-framerate", "30", "-i", frameImgURL.path,
                     "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
                     "-map", "0:v:0", "-map", "1:a:0",
-                    "-vf", vfList.joined(separator: ","),
+                    "-vf", freezeGraph,
                     "-t", String(format: "%.6f", freeze.duration),
                     "-ar", "48000", "-ac", "2", "-c:a", "aac", "-b:a", "256k",
                     "-c:v", videoCodec, "-q:v", "80"
@@ -1332,7 +1372,7 @@ actor VideoEditExporter {
 
             // 1단계 전문 편집 B: 속도 곡선(Speed Ramp) 활성화 시 구간별 가변 배속 합성
             if let curve = clip.speedCurve, curve.isActive {
-                let segments = curve.segments(for: rawTrimDuration, count: 6)
+                let segments = curve.segments(for: rawTrimDuration)
                 var complexParts: [String] = []
                 var concatInputs = ""
                 for (sIdx, seg) in segments.enumerated() {
@@ -1357,10 +1397,16 @@ actor VideoEditExporter {
                     if !silence { postA.append("areverse") }
                 }
                 if let stab = ProEditingFFmpegBuilder.stabilizationFilter(for: clip.stabilization) { postV.append(stab) }
-                postV.append(contentsOf: ProEditingFFmpegBuilder.keyframeVideoFilters(keyframes: clip.keyframes, clipDuration: clip.effectiveDuration))
-                if let maskVF = ProEditingFFmpegBuilder.maskVideoFilter(for: clip.mask) { postV.append(maskVF) }
+                let curveInfo = await ProEditingRenderer.frameInfo(url: clip.sourceURL)
+                postV.append(contentsOf: ProEditingFFmpegBuilder.keyframeVideoFilters(
+                    keyframes: clip.keyframes, clipDuration: clip.effectiveDuration,
+                    width: curveInfo.width, height: curveInfo.height, fps: curveInfo.fps))
                 let vOutLabel: String
-                if !postV.isEmpty {
+                if clip.mask?.isActive == true {
+                    complexParts.append(try Self.proMaskedGraph(clip: clip, chain: postV, input: "[cv0]", output: "[cvout]", index: idx,
+                                                                workDir: workDir, width: curveInfo.width, height: curveInfo.height, fps: curveInfo.fps))
+                    vOutLabel = "cvout"
+                } else if !postV.isEmpty {
                     complexParts.append("[cv0]\(postV.joined(separator: ","))[cvout]")
                     vOutLabel = "cvout"
                 } else {
@@ -1421,9 +1467,16 @@ actor VideoEditExporter {
             if let stab = ProEditingFFmpegBuilder.stabilizationFilter(for: clip.stabilization) {
                 videoFilters.append(stab)
             }
-            videoFilters.append(contentsOf: ProEditingFFmpegBuilder.keyframeVideoFilters(keyframes: clip.keyframes, clipDuration: clip.effectiveDuration))
-            if let maskVF = ProEditingFFmpegBuilder.maskVideoFilter(for: clip.mask) {
-                videoFilters.append(maskVF)
+            if !clip.keyframes.isEmpty || clip.mask?.isActive == true {
+                let plainInfo = await ProEditingRenderer.frameInfo(url: clip.sourceURL)
+                videoFilters.append(contentsOf: ProEditingFFmpegBuilder.keyframeVideoFilters(
+                    keyframes: clip.keyframes, clipDuration: clip.effectiveDuration,
+                    width: plainInfo.width, height: plainInfo.height, fps: plainInfo.fps))
+                if clip.mask?.isActive == true {
+                    args += ["-vf", try Self.proMaskedGraph(clip: clip, chain: videoFilters, input: "", output: "", index: idx,
+                                                            workDir: workDir, width: plainInfo.width, height: plainInfo.height, fps: plainInfo.fps)]
+                    videoFilters = []
+                }
             }
             if !videoFilters.isEmpty {
                 args += ["-vf", videoFilters.joined(separator: ",")]
@@ -1508,15 +1561,22 @@ actor VideoEditExporter {
             )
         }
 
-        // 2) 화면 비율 크롭 · 해상도 · 색감 · 하드섭 ASS 번인 필터 구성
+        // 2) 화면 비율 크롭(동적 리프레임 추적 우선) · 해상도(4K 포함) · 색감(LUT·HSL·컬러휠·곡선) · 프레임레이트 · 하드섭 ASS 번인 필터 구성
         var vfFilters: [String] = []
         if let targetRatio = project.aspectPreset.targetAspectRatio {
-            let ratioStr = String(format: "%.6f", targetRatio)
-            let focus = min(1, max(0, project.cropFocusX))
-            vfFilters.append(String(format: "crop='if(gt(iw/ih,%@),ih*%@,iw)':'if(gt(iw/ih,%@),ih,iw/%@)':'(iw-out_w)*%.4f':'(ih-out_h)/2'", ratioStr, ratioStr, ratioStr, ratioStr, focus))
+            if let dynamicCrop = project.dynamicReframe?.ffmpegDynamicCropFilter(targetAspectRatio: targetRatio) {
+                vfFilters.append(dynamicCrop)
+            } else {
+                let ratioStr = String(format: "%.6f", targetRatio)
+                let focus = min(1, max(0, project.cropFocusX))
+                vfFilters.append(String(format: "crop='if(gt(iw/ih,%@),ih*%@,iw)':'if(gt(iw/ih,%@),ih,iw/%@)':'(iw-out_w)*%.4f':'(ih-out_h)/2'", ratioStr, ratioStr, ratioStr, ratioStr, focus))
+            }
         }
         if let maxLong = project.resolutionPreset.maxLongEdge {
             vfFilters.append("scale='if(gte(iw,ih),min(iw,\(maxLong)),-2)':'if(gte(iw,ih),-2,min(ih,\(maxLong)))'")
+        }
+        if let fps = project.exportOptions.frameRate.numericValue {
+            vfFilters.append("fps=\(fps)")
         }
         if project.colorEffect.isEnabled && !project.colorEffect.isIdentity {
             vfFilters.append(String(
@@ -1525,6 +1585,9 @@ actor VideoEditExporter {
                 project.colorEffect.contrast,
                 project.colorEffect.saturation
             ))
+            if let adv = project.colorEffect.advanced {
+                vfFilters.append(contentsOf: adv.ffmpegFilters())
+            }
         }
         if hasVisibleCues {
             let assURL = workDir.appending(path: "subtitles.ass")
@@ -1617,11 +1680,18 @@ actor VideoEditExporter {
             // 1) 베이스 영상 크롭·해상도·색감(자막 번인은 오버레이 합성 후 최상단에 적용)
             var basePreFilters: [String] = []
             if let targetRatio = project.aspectPreset.targetAspectRatio {
-                let ratioStr = String(format: "%.6f", targetRatio)
-                let focus = min(1, max(0, project.cropFocusX))
-                basePreFilters.append(String(format: "crop='if(gt(iw/ih,%@),ih*%@,iw)':'if(gt(iw/ih,%@),ih,iw/%@)':'(iw-out_w)*%.4f':'(ih-out_h)/2'", ratioStr, ratioStr, ratioStr, ratioStr, focus))
+                if let dynamicCrop = project.dynamicReframe?.ffmpegDynamicCropFilter(targetAspectRatio: targetRatio) {
+                    basePreFilters.append(dynamicCrop)
+                } else {
+                    let ratioStr = String(format: "%.6f", targetRatio)
+                    let focus = min(1, max(0, project.cropFocusX))
+                    basePreFilters.append(String(format: "crop='if(gt(iw/ih,%@),ih*%@,iw)':'if(gt(iw/ih,%@),ih,iw/%@)':'(iw-out_w)*%.4f':'(ih-out_h)/2'", ratioStr, ratioStr, ratioStr, ratioStr, focus))
+                }
             }
             basePreFilters.append("scale=\(outW):\(outH):force_original_aspect_ratio=decrease,pad=\(outW):\(outH):(ow-iw)/2:(oh-ih)/2")
+            if let fps = project.exportOptions.frameRate.numericValue {
+                basePreFilters.append("fps=\(fps)")
+            }
             if project.colorEffect.isEnabled && !project.colorEffect.isIdentity {
                 basePreFilters.append(String(
                     format: "eq=brightness=%.3f:contrast=%.3f:saturation=%.3f",
@@ -1629,6 +1699,9 @@ actor VideoEditExporter {
                     project.colorEffect.contrast,
                     project.colorEffect.saturation
                 ))
+                if let adv = project.colorEffect.advanced {
+                    basePreFilters.append(contentsOf: adv.ffmpegFilters())
+                }
             }
             complexParts.append("[0:v]\(basePreFilters.joined(separator: ","))[vbase]")
 
@@ -1774,6 +1847,18 @@ actor VideoEditExporter {
         guard !srt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let srtURL = videoURL.deletingPathExtension().appendingPathExtension("srt")
         try? srt.write(to: srtURL, atomically: true, encoding: .utf8)
+    }
+
+    /// 마스크 PNG를 쓰고 키프레임 체인 뒤에 마스크를 합성하는 필터 그래프를 만듭니다. 마스크가 없으면 체인만 잇습니다.
+    static func proMaskedGraph(clip: VideoClipSegment, chain: [String], input: String, output: String, index: Int,
+                               workDir: URL, width: Int, height: Int, fps: Double) throws -> String {
+        guard let mask = clip.mask, mask.isActive else {
+            return input + (chain.isEmpty ? "null" : chain.joined(separator: ",")) + output
+        }
+        let maskURL = workDir.appending(path: String(format: "mask_%03d.png", index))
+        try ProEditingRenderer.writeMaskPNG(mask, width: width & ~1, height: height & ~1, to: maskURL)
+        return ProEditingFFmpegBuilder.maskedGraph(chain: chain.joined(separator: ","), input: input, output: output,
+                                                   maskPath: maskURL.path, width: width, height: height, fps: fps)
     }
 
     private func checkNotCancelled() throws {

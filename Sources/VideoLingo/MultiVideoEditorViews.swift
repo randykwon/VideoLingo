@@ -486,7 +486,9 @@ struct EditorOverlayPreviewLayer: View {
                                     lineWidth: isSelected ? 2 : 1
                                 )
                         )
+                        .mask { OverlayMaskShape(mask: ov.mask) }
                         .opacity(ov.opacity)
+                        .blendMode(ov.blendMode?.swiftUIBlendMode ?? .normal)
                         .modifier(PictureInPictureDrag(layer: ov, origin: CGPoint(x: x, y: y),
                                                        canvas: geo.size, size: CGSize(width: w, height: h)) { layout in
                             editor.updateOverlay(id: ov.id) { $0.layout = layout }
@@ -804,6 +806,43 @@ struct EditorOverlayInspectorSection: View {
                             ),
                             in: 0.15...1.0
                         )
+                        .controlSize(.mini)
+                    }
+
+                    // 마스크·합성 모드(미리보기와 내보내기에 같이 반영)
+                    HStack(spacing: 6) {
+                        Picker("마스크", selection: Binding(
+                            get: { ov.mask?.shape ?? .none },
+                            set: { shape in
+                                var mask = ov.mask ?? ClipMaskConfig()
+                                mask.shape = shape
+                                editor.updateOverlayMaskAndBlend(overlayID: ov.id, mask: shape == .none ? nil : mask, blendMode: ov.blendMode ?? .normal)
+                            }
+                        )) {
+                            ForEach(ClipMaskShape.allCases) { Text($0.title).tag($0) }
+                        }
+                        Picker("합성", selection: Binding(
+                            get: { ov.blendMode ?? .normal },
+                            set: { editor.updateOverlayMaskAndBlend(overlayID: ov.id, mask: ov.mask, blendMode: $0) }
+                        )) {
+                            ForEach(ClipBlendMode.allCases) { Text($0.title).tag($0) }
+                        }
+                    }
+                    .controlSize(.mini)
+                    .font(.caption2)
+                    if let mask = ov.mask, mask.isActive {
+                        HStack(spacing: 6) {
+                            Text("크기").font(.caption2).foregroundStyle(.secondary)
+                            Slider(value: Binding(get: { mask.width }, set: { v in
+                                var m = mask; m.width = v; m.height = v
+                                editor.updateOverlayMaskAndBlend(overlayID: ov.id, mask: m, blendMode: ov.blendMode ?? .normal)
+                            }), in: 0.2...1.0)
+                            Text("부드럽게").font(.caption2).foregroundStyle(.secondary)
+                            Slider(value: Binding(get: { mask.feather }, set: { v in
+                                var m = mask; m.feather = v
+                                editor.updateOverlayMaskAndBlend(overlayID: ov.id, mask: m, blendMode: ov.blendMode ?? .normal)
+                            }), in: 0...0.3)
+                        }
                         .controlSize(.mini)
                     }
 
@@ -1217,5 +1256,52 @@ private struct EditGrammarDirectorPanel: View {
         }
         .padding(16)
         .frame(width: 420)
+    }
+}
+
+/// 오버레이 마스크 미리보기(내보내기 geq 알파와 같은 식).
+private struct OverlayMaskShape: View {
+    let mask: ClipMaskConfig?
+
+    var body: some View {
+        if let mask, mask.isActive {
+            Canvas { context, size in
+                let w = 96, h = max(2, Int((96 * size.height / max(1, size.width)).rounded()))
+                let bytes = mask.alphaRaster(width: w, height: h)
+                guard let provider = CGDataProvider(data: Data(bytes) as CFData),
+                      let gray = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: w,
+                                         space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGBitmapInfo(rawValue: 0),
+                                         provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+                else { return }
+                context.withCGContext { cg in
+                    let rect = CGRect(origin: .zero, size: size)
+                    cg.saveGState()
+                    // 회색조 이미지를 마스크로 쓰면 흰색이 보이는 곳입니다. Canvas는 위가 원점이라 뒤집어 맞춥니다.
+                    cg.translateBy(x: 0, y: size.height)
+                    cg.scaleBy(x: 1, y: -1)
+                    cg.clip(to: rect, mask: gray)
+                    cg.setFillColor(.black)
+                    cg.fill(rect)
+                    cg.restoreGState()
+                }
+            }
+        } else {
+            Rectangle()
+        }
+    }
+}
+
+extension ClipBlendMode {
+    var swiftUIBlendMode: BlendMode {
+        switch self {
+        case .normal: .normal
+        case .screen: .screen
+        case .multiply: .multiply
+        case .overlay: .overlay
+        case .lighten: .lighten
+        case .darken: .darken
+        case .difference: .difference
+        case .softLight: .softLight
+        }
     }
 }

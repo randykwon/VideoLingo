@@ -384,7 +384,7 @@ struct ProEditingInspectorSheetView: View {
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
                 Spacer()
-                Text("내보내기 시 6구간 가변 배속 + 오디오 피치 보정 자동 적용")
+                Text("미리보기·내보내기 모두 \(SpeedCurveConfig.segmentCount)구간 가변 배속(오디오 함께)")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
             }
@@ -445,6 +445,10 @@ struct ProEditingInspectorSheetView: View {
                 }
             }
 
+            Section {
+                Text("V1 클립은 아래에 깔린 화면이 없어 합성 모드가 보이지 않습니다. 겹친 화면은 V2 오버레이 설정의 '합성'을 쓰세요.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section("블렌딩 모드") {
                 Picker("블렌딩 모드", selection: Binding(
                     get: { clip.blendMode },
@@ -469,7 +473,7 @@ struct ProEditingInspectorSheetView: View {
                     get: { clip.isReversed },
                     set: { _ in editor.toggleClipReverse(clipID: clip.id) }
                 ))
-                Text("내보내기 시 FFmpeg `reverse` + `areverse` 필터가 자동 적용됩니다.")
+                Text(editor.reversePreviewStatus(for: clip))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

@@ -473,6 +473,17 @@ final class VideoEditorModel {
     @ObservationIgnored var vlmVerificationTask: Task<Void, Never>?
     @ObservationIgnored var vlmSearchTask: Task<Void, Never>?
 
+    // 보강 A/B/C: 동적 리프레임 · 모션 트래킹 · 스톡/효과음 라이브러리 상태
+    var isRunningDynamicTracking = false
+    var dynamicTrackingProgress: Double = 0
+    var dynamicTrackingStatus: String = ""
+    var dynamicTrackingError: String?
+    var pexelsAPIKey: String = UserDefaults.standard.string(forKey: "VideoLingo.pexelsAPIKey") ?? ""
+    var stockSearchResults: [StockMediaItem] = []
+    var isSearchingStock = false
+    var stockError: String?
+    @ObservationIgnored var dynamicTrackingTask: Task<Void, Never>?
+
     // 인라인 AI 자막 번역 상태
     var isTranslatingCue = false
     var pendingAppleCueTranslation: PendingAppleCueTranslation?

@@ -169,9 +169,33 @@ extension VideoEditorModel {
         }
         if let clip = project.clips.first(where: { $0.id == clipID }) {
             statusMessage = clip.isReversed
-                ? "'\(clip.displayName)' 역재생 설정 (내보내기 시 영상·오디오 역재생 적용)"
+                ? "'\(clip.displayName)' 역재생 설정 — 미리보기용 역방향 영상을 만드는 중…"
                 : "'\(clip.displayName)' 역재생 해제"
+            if clip.isReversed { prepareReversedPreview(for: clip) }
         }
+    }
+
+    /// 역재생 클립의 미리보기용 역방향 영상(원본 구간만)을 만들어 둡니다. 다 되면 미리보기를 다시 짭니다.
+    func prepareReversedPreview(for clip: VideoClipSegment) {
+        let url = ReversedPreviewCache.url(for: clip)
+        guard !FileManager.default.fileExists(atPath: url.path) else { return }
+        Task { [weak self] in
+            do {
+                try await ReversedPreviewCache.render(clip: clip, to: url)
+                guard let self else { return }
+                self.rebuildCompositionForProEffects()
+                self.statusMessage = "'\(clip.displayName)' 역재생 미리보기 준비 완료"
+            } catch {
+                self?.statusMessage = "역재생 미리보기를 만들지 못했습니다(내보내기에는 적용됩니다): \(error.localizedDescription)"
+            }
+        }
+    }
+
+    func reversePreviewStatus(for clip: VideoClipSegment) -> String {
+        guard clip.isReversed else { return "켜면 미리보기용 역방향 영상을 만들고, 내보내기에는 FFmpeg reverse·areverse를 씁니다." }
+        return FileManager.default.fileExists(atPath: ReversedPreviewCache.url(for: clip).path)
+            ? "미리보기도 거꾸로 재생됩니다."
+            : "미리보기용 역방향 영상을 만드는 중입니다…"
     }
 
     /// 현재 플레이헤드 위치의 프레임을 추출해 지정 길이(기본 3초)의 프리즈 프레임 클립을 타임라인에 삽입합니다.

@@ -44,6 +44,10 @@ public struct VideoEditProject: Codable, Sendable, Equatable, Identifiable {
     public var cropFocusX: Double
     public var resolutionPreset: VideoEditResolutionPreset
     public var exportOptions: VideoEditExportOptions
+    /// 보강 B: 움직이는 인물을 실시간 추적하는 동적 리프레임 트랙.
+    public var dynamicReframe: DynamicReframeTrack?
+    /// 보강 B: 움직이는 물체에 부착된 추적 자막·스티커·이미지 목록.
+    public var trackedAttachments: [MotionTrackedAttachment] = []
     /// 원본을 샷 카드로 나눈 색인(단계별 AI 편집·화면 설명). 없으면 nil.
     public var footageIndex: FootageIndex?
     public var updatedAt: Date
@@ -91,7 +95,7 @@ public struct VideoEditProject: Codable, Sendable, Equatable, Identifiable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, clips, sourceMarks, mediaBin, overlayClips, multicamSession, useProxiesForPreview, subtitleTracks, audioTracks, bgmTrack, dubbingTrack, privacyBlur, colorEffect, aspectPreset, cropFocusX, resolutionPreset, exportOptions, footageIndex, updatedAt
+        case id, title, clips, sourceMarks, mediaBin, overlayClips, multicamSession, useProxiesForPreview, subtitleTracks, audioTracks, bgmTrack, dubbingTrack, privacyBlur, colorEffect, aspectPreset, cropFocusX, resolutionPreset, exportOptions, dynamicReframe, trackedAttachments, footageIndex, updatedAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -115,6 +119,8 @@ public struct VideoEditProject: Codable, Sendable, Equatable, Identifiable {
         cropFocusX = min(1, max(0, rawFocus.isFinite ? rawFocus : 0.5))
         resolutionPreset = try c.decodeIfPresent(VideoEditResolutionPreset.self, forKey: .resolutionPreset) ?? .original
         exportOptions = try c.decodeIfPresent(VideoEditExportOptions.self, forKey: .exportOptions) ?? VideoEditExportOptions()
+        dynamicReframe = try c.decodeIfPresent(DynamicReframeTrack.self, forKey: .dynamicReframe)
+        trackedAttachments = try c.decodeIfPresent([MotionTrackedAttachment].self, forKey: .trackedAttachments) ?? []
         footageIndex = try? c.decodeIfPresent(FootageIndex.self, forKey: .footageIndex)
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? .now
     }
@@ -132,8 +138,11 @@ public struct VideoEditProject: Codable, Sendable, Equatable, Identifiable {
     public var hasActiveVideoFilters: Bool {
         aspectPreset != .original
             || resolutionPreset != .original
+            || exportOptions.frameRate != .original
             || (colorEffect.isEnabled && !colorEffect.isIdentity)
             || (privacyBlur.isEnabled && !privacyBlur.boxes.isEmpty)
+            || (dynamicReframe?.isActive == true)
+            || !trackedAttachments.isEmpty
             || !overlayClips.isEmpty
             || clips.contains { $0.transitionIn.isActive || $0.hasActiveProEffects }
     }
@@ -353,6 +362,8 @@ public struct AudioBGMTrack: Codable, Sendable, Equatable, Identifiable {
     public var duckDuringSubtitles: Bool
     /// 덕킹 시 BGM 음량 배율 (0.15 ~ 0.85, 기본 0.35).
     public var duckingFactor: Double
+    /// 보강 A: 채널별 3밴드 EQ + 하이패스 설정.
+    public var channelEQ: AudioChannelEQConfig?
 
     public init(
         id: UUID = UUID(),
@@ -395,6 +406,8 @@ public struct VideoEditColorEffect: Codable, Sendable, Equatable {
     public var saturation: Double
     public var warmth: Double
     public var sharpness: Double
+    /// 보강 A: LUT · HSL · 3-Way 컬러 휠 · 5포인트 톤 커브 고급 색상 보정.
+    public var advanced: AdvancedColorGradingConfig?
 
     public init(
         isEnabled: Bool = true,
@@ -402,7 +415,8 @@ public struct VideoEditColorEffect: Codable, Sendable, Equatable {
         contrast: Double = 1,
         saturation: Double = 1,
         warmth: Double = 0,
-        sharpness: Double = 0
+        sharpness: Double = 0,
+        advanced: AdvancedColorGradingConfig? = nil
     ) {
         self.isEnabled = isEnabled
         self.brightness = min(0.3, max(-0.3, brightness.isFinite ? brightness : 0))
@@ -410,6 +424,7 @@ public struct VideoEditColorEffect: Codable, Sendable, Equatable {
         self.saturation = min(2.0, max(0.0, saturation.isFinite ? saturation : 1))
         self.warmth = min(1.0, max(-1.0, warmth.isFinite ? warmth : 0))
         self.sharpness = min(1.5, max(0.0, sharpness.isFinite ? sharpness : 0))
+        self.advanced = advanced
     }
 
     public var isIdentity: Bool {
@@ -418,6 +433,7 @@ public struct VideoEditColorEffect: Codable, Sendable, Equatable {
             && abs(saturation - 1.0) < 0.001
             && abs(warmth) < 0.001
             && abs(sharpness) < 0.001
+            && (advanced?.isIdentity ?? true)
     }
 
     public static let vivid = VideoEditColorEffect(contrast: 1.08, saturation: 1.18, sharpness: 0.25)
@@ -457,6 +473,7 @@ public enum VideoEditAspectPreset: String, Codable, Sendable, CaseIterable, Iden
 /// 출력 해상도 상한 프리셋입니다.
 public enum VideoEditResolutionPreset: String, Codable, Sendable, CaseIterable, Identifiable {
     case original
+    case p2160
     case p1080
     case p720
 
@@ -465,15 +482,17 @@ public enum VideoEditResolutionPreset: String, Codable, Sendable, CaseIterable, 
     public var title: String {
         switch self {
         case .original: "원본 해상도"
-        case .p1080: "1080p (웹 공유)"
+        case .p2160: "4K UHD · 2160p"
+        case .p1080: "1080p (Full HD)"
         case .p720: "720p (경량)"
         }
     }
 
-    /// 긴 변 기준 최대 픽셀 수(16:9 → 1920/1280, 9:16 → 1920/1280).
+    /// 긴 변 기준 최대 픽셀 수(4K → 3840, 1080p → 1920, 720p → 1280).
     public var maxLongEdge: Int? {
         switch self {
         case .original: nil
+        case .p2160: 3840
         case .p1080: 1920
         case .p720: 1280
         }
@@ -1005,8 +1024,14 @@ public struct VideoEditExportOptions: Codable, Sendable, Equatable {
     public var subtitleFileFormat: VideoEditSubtitleFileFormat
     public var alsoSaveSRTSidecar: Bool
     public var masterAudio = MasterAudioEffects()
+    /// 보강 A: AI 대사 복원 · 노이즈 제거 · 잔향 제거 설정.
+    public var voiceEnhancement = VoiceEnhancementConfig()
+    /// 보강 A: 명시적 출력 프레임레이트 설정 (원본/24/30/60fps).
+    public var frameRate: VideoEditFrameRatePreset = .original
     public var masterFilters: [String] {
-        masterAudio.filters + (normalizeLoudness ? ["loudnorm=I=-16:TP=-1.5:LRA=11"] : [])
+        voiceEnhancement.ffmpegAudioFilters()
+            + masterAudio.filters
+            + (normalizeLoudness ? ["loudnorm=I=-16:TP=-1.5:LRA=11"] : [])
     }
     /// EQ와 음향 효과 뒤에 -16 LUFS 라우드니스 정규화를 적용합니다.
     public var normalizeLoudness: Bool
@@ -1018,17 +1043,21 @@ public struct VideoEditExportOptions: Codable, Sendable, Equatable {
         codec: VideoEditCodec = .h264,
         subtitleFileFormat: VideoEditSubtitleFileFormat = .srt,
         alsoSaveSRTSidecar: Bool = true,
-        normalizeLoudness: Bool = false
+        normalizeLoudness: Bool = false,
+        frameRate: VideoEditFrameRatePreset = .original,
+        voiceEnhancement: VoiceEnhancementConfig = VoiceEnhancementConfig()
     ) {
         self.mode = mode
         self.codec = codec
         self.subtitleFileFormat = subtitleFileFormat
         self.alsoSaveSRTSidecar = alsoSaveSRTSidecar
         self.normalizeLoudness = normalizeLoudness
+        self.frameRate = frameRate
+        self.voiceEnhancement = voiceEnhancement
     }
 
     private enum CodingKeys: String, CodingKey {
-        case mode, codec, subtitleFileFormat, alsoSaveSRTSidecar, normalizeLoudness, broadcast, masterAudio
+        case mode, codec, subtitleFileFormat, alsoSaveSRTSidecar, normalizeLoudness, broadcast, masterAudio, voiceEnhancement, frameRate
     }
 
     public init(from decoder: Decoder) throws {
@@ -1039,6 +1068,8 @@ public struct VideoEditExportOptions: Codable, Sendable, Equatable {
         alsoSaveSRTSidecar = try c.decodeIfPresent(Bool.self, forKey: .alsoSaveSRTSidecar) ?? true
         masterAudio = try c.decodeIfPresent(MasterAudioEffects.self, forKey: .masterAudio) ?? MasterAudioEffects()
         if masterAudio.bands.count != MasterAudioEffects.frequencies.count { masterAudio.bands = MasterAudioEffects().bands }
+        voiceEnhancement = try c.decodeIfPresent(VoiceEnhancementConfig.self, forKey: .voiceEnhancement) ?? VoiceEnhancementConfig()
+        frameRate = try c.decodeIfPresent(VideoEditFrameRatePreset.self, forKey: .frameRate) ?? .original
         normalizeLoudness = try c.decodeIfPresent(Bool.self, forKey: .normalizeLoudness) ?? false
         broadcast = try c.decodeIfPresent(BroadcastDeliveryOptions.self, forKey: .broadcast) ?? BroadcastDeliveryOptions()
     }

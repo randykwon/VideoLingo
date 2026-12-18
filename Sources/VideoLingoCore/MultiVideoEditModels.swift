@@ -560,7 +560,8 @@ public enum MultiVideoEngine {
         overlays: [VideoOverlayClip],
         inputIndexStart: Int,
         outputWidth: Int,
-        outputHeight: Int
+        outputHeight: Int,
+        fps: Double = 30
     ) -> (filters: [String], outputLabel: String) {
         guard !overlays.isEmpty else {
             return ([], baseLabel)
@@ -608,13 +609,26 @@ public enum MultiVideoEngine {
             } else {
                 ovSteps.append("format=rgba")
             }
+            // 마스크: 레이어 상자 기준 좌표로 알파를 깎습니다(미리보기와 같은 식).
+            if let mask = ov.mask, mask.isActive {
+                ovSteps.append("geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*(\(mask.ffmpegAlphaExpression))/255'")
+            }
 
             let ovLabel = "ov\(offset)"
             let nextLabel = "vcomp\(offset)"
             filters.append("[\(idx):v]\(ovSteps.joined(separator: ","))[\(ovLabel)]")
-            filters.append(
-                "[\(currentLabel)][\(ovLabel)]overlay=x=\(posX):y=\(posY):enable='between(t,\(tStart),\(tEnd))':eof_action=pass[\(nextLabel)]"
-            )
+            if let blend = ov.blendMode, let mode = blend.ffmpegBlendMode {
+                // 합성 모드: 레이어를 "영향 없는 색" 화면에 올려 전체 크기로 만든 뒤 아래 화면과 섞습니다.
+                let rate = String(format: "%.4f", fps.isFinite && fps >= 5 ? fps : 30)
+                filters.append("color=c=\(blend.neutralColor):s=\(outW)x\(outH):r=\(rate)[nb\(offset)]")
+                filters.append("[nb\(offset)][\(ovLabel)]overlay=x=\(posX):y=\(posY):eof_action=pass,format=gbrp[ob\(offset)]")
+                filters.append("[\(currentLabel)]format=gbrp[bb\(offset)]")
+                filters.append("[bb\(offset)][ob\(offset)]blend=all_mode=\(mode):shortest=1:enable='between(t,\(tStart),\(tEnd))',format=yuv420p[\(nextLabel)]")
+            } else {
+                filters.append(
+                    "[\(currentLabel)][\(ovLabel)]overlay=x=\(posX):y=\(posY):enable='between(t,\(tStart),\(tEnd))':eof_action=pass[\(nextLabel)]"
+                )
+            }
             currentLabel = nextLabel
         }
 

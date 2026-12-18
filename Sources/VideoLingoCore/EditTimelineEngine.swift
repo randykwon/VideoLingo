@@ -100,7 +100,8 @@ public enum EditTimelineEngine {
         left.isMuted == right.isMuted && left.detachedAudioID == right.detachedAudioID &&
         left.punchInScale == right.punchInScale &&
         left.fadeOutDuration == 0 && right.fadeInDuration == 0 &&
-        left.audioTailOut == 0 && right.audioLeadIn == 0
+        left.audioTailOut == 0 && right.audioLeadIn == 0 &&
+        !left.hasActiveProEffects && !right.hasActiveProEffects
     }
 
     public enum JoinScope: Sendable {
