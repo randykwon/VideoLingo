@@ -1801,6 +1801,8 @@ private struct EditorInspectorPane: View {
                 .padding(.vertical, 4)
             }
 
+            MasterAudioButton(editor: editor)
+
             GroupBox("화면 색감 · 효과") {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
@@ -2404,6 +2406,131 @@ private struct EditorInspectorPane: View {
 
 // MARK: - 비주얼 멀티트랙 타임라인
 
+private struct MasterAudioButton: View {
+    let editor: VideoEditorModel
+    @State private var presented = false
+
+    var body: some View {
+        Button("EQ · 음향 효과", systemImage: "slider.vertical.3") {
+            editor.pause()
+            presented = true
+        }
+        .help("마스터 믹스 이퀄라이저와 음향 효과 · 원음 비교")
+        .sheet(isPresented: $presented) { MasterAudioPanel(editor: editor, effects: editor.project.exportOptions.masterAudio) }
+    }
+}
+
+private struct MasterAudioPanel: View {
+    let editor: VideoEditorModel
+    @State var effects: MasterAudioEffects
+    @Environment(\.dismiss) private var dismiss
+    @State private var sample: AVAudioPlayer?
+    @State private var task: Task<Void, Never>?
+    @State private var message = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Label("마스터 EQ · 음향 효과", systemImage: "waveform").font(.title2.bold())
+                Spacer()
+                Menu("프리셋") {
+                    ForEach(MasterAudioEffects.Preset.allCases, id: \.rawValue) { preset in
+                        Button(preset.rawValue) { effects = MasterAudioEffects(preset) }
+                    }
+                }.fixedSize()
+                Button("초기화") { effects = MasterAudioEffects() }
+            }
+            Text("전체 믹스에 적용됩니다. 재생 헤드부터 최대 8초를 비교해 듣고, 영상 내보내기에 반영하세요.")
+                .foregroundStyle(.secondary)
+            HStack(alignment: .top, spacing: 20) {
+                GroupBox("10밴드 이퀄라이저") {
+                    VStack(spacing: 6) {
+                        ForEach(MasterAudioEffects.frequencies.indices, id: \.self) { i in
+                            let hz = MasterAudioEffects.frequencies[i]
+                            level(hz < 1000 ? "\(hz) Hz" : "\(hz/1000) kHz", $effects.bands[i])
+                        }
+                    }.padding(8)
+                }
+                VStack(alignment: .leading, spacing: 12) {
+                    GroupBox("효과") {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Toggle("저역 차단 (80 Hz)", isOn: $effects.highPass)
+                            Toggle("배경 잡음 감소", isOn: $effects.noiseReduction)
+                            Toggle("컴프레서", isOn: $effects.compressor)
+                            Toggle("에코", isOn: $effects.echo)
+                            Toggle("피크 리미터 (−1 dB)", isOn: $effects.limiter)
+                        }.padding(8).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    level("출력", $effects.gain)
+                    Text("일반 타임라인 재생은 원음입니다. 효과를 바꾸면 다시 미리 듣기를 눌러 주세요.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }.frame(width: 260)
+            }
+            Divider()
+            HStack {
+                Button("원음 듣기") { listen(bypass: true) }
+                Button("효과 미리 듣기") { listen(bypass: false) }
+                Button("정지") { stop() }.disabled(task == nil && sample == nil)
+                Spacer()
+                Button("취소") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("적용") {
+                    if effects != editor.project.exportOptions.masterAudio {
+                        editor.mutateProject { $0.exportOptions.masterAudio = effects }
+                        editor.statusMessage = "마스터 음향 설정 저장 · 내보내기에 반영됩니다."
+                    }
+                    dismiss()
+                }.keyboardShortcut(.defaultAction)
+            }
+            if !message.isEmpty { Text(message).foregroundStyle(.secondary).font(.caption) }
+        }
+        .padding(20).frame(width: 680)
+        .onChange(of: effects) { _, _ in stop() }
+        .onDisappear { stop() }
+    }
+
+    private func level(_ title: String, _ value: Binding<Double>) -> some View {
+        HStack {
+            Text(title).frame(width: 48, alignment: .trailing)
+            Slider(value: value, in: -12...12, step: 0.5).accessibilityLabel(title)
+            Text(String(format: "%+.1f dB", value.wrappedValue)).monospacedDigit().frame(width: 66, alignment: .trailing)
+        }.font(.caption)
+    }
+
+    private func stop() {
+        task?.cancel()
+        task = nil
+        sample?.stop()
+        sample = nil
+        message = ""
+    }
+
+    private func listen(bypass: Bool) {
+        stop()
+        message = "믹스 준비 중…"
+        var draft = editor.project
+        draft.exportOptions.masterAudio = effects
+        let time = editor.currentTime
+        task = Task {
+            let exporter = VideoEditExporter()
+            do {
+                let data = try await withTaskCancellationHandler {
+                    try await exporter.previewMasterAudio(project: draft, at: time, bypass: bypass)
+                } onCancel: { Task { await exporter.cancel() } }
+                try Task.checkCancellation()
+                let player = try AVAudioPlayer(data: data)
+                guard player.play() else { throw VideoLingoError.mediaHasNoAudio }
+                sample = player
+                message = bypass ? "원음 재생 중" : "효과 적용 재생 중"
+                try await Task.sleep(for: .seconds(player.duration))
+                try Task.checkCancellation()
+                stop()
+            } catch {
+                if !Task.isCancelled { message = error.localizedDescription; task = nil }
+            }
+        }
+    }
+}
+
 private struct AITransitionControls: View {
     @Environment(AppModel.self) private var model
     @Bindable var editor: VideoEditorModel
@@ -2479,6 +2606,7 @@ private struct TimelineClipTools: View {
             .disabled(editor.project.clips.isEmpty)
             .help("영상 화면의 장면 전환을 자동 분석해 컷 지점 일괄 분할")
 
+            MasterAudioButton(editor: editor)
             Button("AI 전환", systemImage: "wand.and.stars") { showAITransitions.toggle() }
                 .help("편집용 LLM으로 영상 FX와 음향 전환 자동 적용")
                 .popover(isPresented: $showAITransitions) {

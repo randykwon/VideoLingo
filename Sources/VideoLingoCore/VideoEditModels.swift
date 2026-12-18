@@ -901,12 +901,73 @@ public enum VideoEditSubtitleFileFormat: String, Codable, Sendable, CaseIterable
     public var title: String { rawValue.uppercased() }
 }
 
+/// 최종 믹스용 EQ. 적용하지 않은 프로젝트는 필터 없이 기존 내보내기 경로를 사용합니다.
+public struct MasterAudioEffects: Codable, Sendable, Equatable {
+    public static let frequencies = [31, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]
+    public var bands = [Double](repeating: 0, count: frequencies.count)
+    public var gain = 0.0
+    public var highPass = false
+    public var noiseReduction = false
+    public var compressor = false
+    public var echo = false
+    public var limiter = false
+
+    public init() {}
+
+    public enum Preset: String, CaseIterable, Sendable {
+        case flat = "초기화"
+        case voice = "대사 선명하게"
+        case podcast = "팟캐스트"
+        case bass = "저음 강조"
+        case music = "음악"
+        case warm = "따뜻한 음색"
+    }
+
+    public init(_ preset: Preset) {
+        self.init()
+        switch preset {
+        case .flat: return
+        case .voice:
+            bands = [-5,-4,-2,-2,-1,1,3,3,1,0]
+            highPass = true
+        case .podcast:
+            bands = [-6,-4,1,-2,-1,1,2,2,-1,-2]
+            highPass = true
+            noiseReduction = true
+            compressor = true
+        case .bass: bands = [4,5,4,2,0,0,0,0,0,0]
+        case .music: bands = [2,3,2,0,-1,-1,0,2,3,2]
+        case .warm: bands = [0,1,3,2,1,0,-1,-1,-2,-2]
+        }
+        limiter = true
+    }
+
+    public var filters: [String] {
+        func db(_ value: Double) -> Double { value.isFinite ? min(12, max(-12, value)) : 0 }
+        var result: [String] = []
+        if highPass { result.append("highpass=f=80") }
+        if noiseReduction { result.append("afftdn=nr=10:nf=-40") }
+        for (hz, level) in zip(Self.frequencies, bands) where db(level) != 0 {
+            result.append("equalizer=f=\(hz):t=o:w=1:g=\(db(level))")
+        }
+        if compressor { result.append("acompressor=threshold=0.125:ratio=3:attack=10:release=160:makeup=1.5") }
+        if echo { result.append("aecho=0.85:0.9:95|190:0.22|0.12") }
+        if db(gain) != 0 { result.append("volume=\(db(gain))dB") }
+        if limiter { result.append("alimiter=limit=0.891:level=false:latency=true") }
+        return result.isEmpty ? [] : ["aresample=48000"] + result
+    }
+}
+
 public struct VideoEditExportOptions: Codable, Sendable, Equatable {
     public var mode: VideoEditExportMode
     public var codec: VideoEditCodec
     public var subtitleFileFormat: VideoEditSubtitleFileFormat
     public var alsoSaveSRTSidecar: Bool
     /// 방송·유튜브 표준(-16 LUFS, True Peak -1.5 dBTP) 대사 라우드니스 자동 정규화 여부입니다.
+    public var masterAudio = MasterAudioEffects()
+    public var masterFilters: [String] {
+        masterAudio.filters + (normalizeLoudness ? ["loudnorm=I=-16:TP=-1.5:LRA=11"] : [])
+    }
     public var normalizeLoudness: Bool
     /// 방송 납품 마스터(음량 규격·합법 색 범위·프레임레이트·QC·편집 목록)입니다.
     public var broadcast: BroadcastDeliveryOptions = BroadcastDeliveryOptions()
@@ -926,7 +987,7 @@ public struct VideoEditExportOptions: Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case mode, codec, subtitleFileFormat, alsoSaveSRTSidecar, normalizeLoudness, broadcast
+        case mode, codec, subtitleFileFormat, alsoSaveSRTSidecar, normalizeLoudness, broadcast, masterAudio
     }
 
     public init(from decoder: Decoder) throws {
@@ -935,6 +996,8 @@ public struct VideoEditExportOptions: Codable, Sendable, Equatable {
         codec = try c.decodeIfPresent(VideoEditCodec.self, forKey: .codec) ?? .h264
         subtitleFileFormat = try c.decodeIfPresent(VideoEditSubtitleFileFormat.self, forKey: .subtitleFileFormat) ?? .srt
         alsoSaveSRTSidecar = try c.decodeIfPresent(Bool.self, forKey: .alsoSaveSRTSidecar) ?? true
+        masterAudio = try c.decodeIfPresent(MasterAudioEffects.self, forKey: .masterAudio) ?? MasterAudioEffects()
+        if masterAudio.bands.count != MasterAudioEffects.frequencies.count { masterAudio.bands = MasterAudioEffects().bands }
         normalizeLoudness = try c.decodeIfPresent(Bool.self, forKey: .normalizeLoudness) ?? false
         broadcast = try c.decodeIfPresent(BroadcastDeliveryOptions.self, forKey: .broadcast) ?? BroadcastDeliveryOptions()
     }

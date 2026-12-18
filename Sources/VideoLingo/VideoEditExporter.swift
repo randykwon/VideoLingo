@@ -919,6 +919,38 @@ actor VideoEditExporter {
         return destination
     }
 
+    func previewMasterAudio(project: VideoEditProject, at time: Double, bypass: Bool) async throws -> Data {
+        let start = min(max(0, time), max(0, project.totalDuration - 0.25))
+        let length = min(8, project.totalDuration - start)
+        guard length > 0 else { throw VideoLingoError.mediaHasNoAudio }
+        let built = try await VideoEditCompositionBuilder.build(project: project)
+        try checkNotCancelled()
+        guard let session = AVAssetExportSession(asset: built.composition, presetName: AVAssetExportPresetAppleM4A)
+            else { throw VideoLingoError.mediaHasNoAudio }
+        let file = FileManager.default.temporaryDirectory.appending(path: "mix-\(UUID().uuidString).m4a")
+        let wet = file.deletingPathExtension().appendingPathExtension("wav")
+        activeExportSession = session
+        defer {
+            activeExportSession = nil
+            try? FileManager.default.removeItem(at: file)
+            try? FileManager.default.removeItem(at: wet)
+        }
+        session.audioMix = built.audioMix
+        session.timeRange = CMTimeRange(start: CMTime(seconds: start, preferredTimescale: 48000),
+                                        duration: CMTime(seconds: length, preferredTimescale: 48000))
+        try await session.export(to: file, as: .m4a, isolation: self)
+        try checkNotCancelled()
+        let chain = project.exportOptions.masterFilters
+        if bypass || chain.isEmpty { return try Data(contentsOf: file) }
+        guard let ffmpeg = FFmpegToolLocator.executable(named: "ffmpeg") else {
+            throw VideoLingoError.modelUnavailable("음향 효과를 들으려면 FFmpeg가 필요합니다.")
+        }
+        try await runFFmpeg(executable: ffmpeg, arguments: ["-v", "error", "-i", file.path,
+            "-af", chain.joined(separator: ","), "-t", String(length), "-ar", "48000", "-ac", "2", wet.path])
+        try checkNotCancelled()
+        return try Data(contentsOf: wet)
+    }
+
     func export(
         project: VideoEditProject,
         to destinationURL: URL,
@@ -929,6 +961,10 @@ actor VideoEditExporter {
         project.clips = EditTimelineEngine.joining(project.clips, scope: .continuous)
         let options = project.exportOptions
         lastBroadcastOutput = nil
+        if options.mode != .subtitleOnly, !options.masterAudio.filters.isEmpty,
+           FFmpegToolLocator.executable(named: "ffmpeg") == nil {
+            throw VideoLingoError.modelUnavailable("EQ와 음향 효과를 적용하려면 FFmpeg가 필요합니다.")
+        }
 
         // 방송 납품: 편집본을 임시 MP4로 만든 뒤 규격 마스터(음량·색 범위·프레임레이트)로 다시 인코딩하고 QC합니다.
         if options.broadcast.isEnabled, options.mode != .subtitleOnly {
@@ -965,6 +1001,7 @@ actor VideoEditExporter {
         case .losslessCopyMP4:
             guard !project.clips.isEmpty else { throw VideoLingoError.invalidPayload }
             let canStreamCopy = FFmpegToolLocator.executable(named: "ffmpeg") != nil
+                && options.masterFilters.isEmpty
                 && project.mixTracks.isEmpty
                 && project.dubbingTrack == nil
                 && !project.hasActiveVideoFilters
@@ -1161,10 +1198,10 @@ actor VideoEditExporter {
         }
 
         // Phase 3: AI 오디오 어시스턴트 -16 LUFS 라우드니스 정규화 후처리 (비디오는 무손실 copy)
-        if project.exportOptions.normalizeLoudness,
+        if !project.exportOptions.masterFilters.isEmpty,
            let ffmpeg = FFmpegToolLocator.executable(named: "ffmpeg") {
             try checkNotCancelled()
-            onProgress(0.95 * progressScale, "대사 음량 -16 LUFS 정규화 적용 중…")
+            onProgress(0.95 * progressScale, "마스터 음향 처리 중…")
             let rawTemp = FileManager.default.temporaryDirectory
                 .appending(path: "vl-loudnorm-\(UUID().uuidString).mp4")
             try? FileManager.default.removeItem(at: rawTemp)
@@ -1178,8 +1215,8 @@ actor VideoEditExporter {
                     "-map", "0:v:0",
                     "-map", "0:a:0?",
                     "-c:v", "copy",
-                    "-af", "loudnorm=I=-16:TP=-1.5:LRA=11",
-                    "-c:a", "aac_at",
+                    "-af", project.exportOptions.masterFilters.joined(separator: ","), "-t", String(project.totalDuration),
+                    "-ar", "48000", "-c:a", "aac",
                     "-b:a", "256k",
                     "-movflags", "+faststart",
                     destinationURL.path
@@ -1401,7 +1438,7 @@ actor VideoEditExporter {
 
         try checkNotCancelled()
         let activeOverlays = project.videoLayers.filter { $0.videoHidden != true }
-        let needsLoudnorm = project.exportOptions.normalizeLoudness
+        let needsMasterAudio = !project.exportOptions.masterFilters.isEmpty
         let needsMix = !project.mixTracks.isEmpty || project.dubbingTrack != nil ||
             project.overlayClips.contains { !$0.isImage && !$0.isMuted && $0.volume > 0 }
         var mixURL: URL?
@@ -1429,7 +1466,7 @@ actor VideoEditExporter {
                 mixURL = url
             }
         }
-        if vfFilters.isEmpty && activeOverlays.isEmpty && !needsLoudnorm && mixURL == nil && !project.exportOptions.codec.requiresFFmpeg {
+        if vfFilters.isEmpty && activeOverlays.isEmpty && !needsMasterAudio && mixURL == nil && !project.exportOptions.codec.requiresFFmpeg {
             onProgress(0.92 * progressScale, "최종 파일 저장 중…")
             try FileManager.default.moveItem(at: mergedURL, to: destinationURL)
             return
@@ -1437,9 +1474,9 @@ actor VideoEditExporter {
 
         let statusDesc: String = {
             if !activeOverlays.isEmpty { return "멀티 비디오 V2 합성(B-Roll·PiP·분할) 및 인코딩 중…" }
-            if hasVisibleCues && needsLoudnorm { return "리얼 코덱 자막 번인 · -16 LUFS 정규화 중…" }
+            if hasVisibleCues && needsMasterAudio { return "자막 번인 · 마스터 음향 처리 중…" }
             if hasVisibleCues { return "리얼 코덱 자막 번인 · VideoToolbox 인코딩 중…" }
-            if needsLoudnorm && vfFilters.isEmpty { return "대사 음량 -16 LUFS 정규화 적용 중…" }
+            if needsMasterAudio && vfFilters.isEmpty { return "마스터 음향 처리 중…" }
             return "화면 효과 · VideoToolbox 인코딩 중…"
         }()
         onProgress(0.78 * progressScale, statusDesc)
@@ -1528,8 +1565,8 @@ actor VideoEditExporter {
             finalArgs += vfFilters.isEmpty && !project.exportOptions.codec.requiresFFmpeg ? ["-c:v", "copy"] : outputCodec
         }
         finalArgs += ["-map", mixURL == nil ? "0:a?" : "\(activeOverlays.count + 1):a:0"]
-        if needsLoudnorm {
-            finalArgs += ["-af", "loudnorm=I=-16:TP=-1.5:LRA=11", "-ar", "48000", "-ac", "2", "-c:a", "aac", "-b:a", "256k"]
+        if needsMasterAudio {
+            finalArgs += ["-af", project.exportOptions.masterFilters.joined(separator: ","), "-t", String(project.totalDuration), "-ar", "48000", "-ac", "2", "-c:a", "aac", "-b:a", "256k"]
         } else {
             finalArgs += ["-c:a", "copy"]
         }
