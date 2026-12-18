@@ -1804,6 +1804,20 @@ public enum PersonStoryEngine {
         public let targetDuration: TimeInterval
         public let transition: VideoTransitionType
         public let prompt: String
+
+        public init(
+            concept: RandomStoryConcept,
+            selectedPersonIDs: Set<UUID>,
+            targetDuration: TimeInterval,
+            transition: VideoTransitionType,
+            prompt: String
+        ) {
+            self.concept = concept
+            self.selectedPersonIDs = selectedPersonIDs
+            self.targetDuration = targetDuration
+            self.transition = transition
+            self.prompt = prompt
+        }
     }
 
     public static let randomStoryConcepts: [RandomStoryConcept] = [
