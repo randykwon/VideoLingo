@@ -1196,12 +1196,14 @@ private struct PersonCaptureSettingsFloatingView: View {
     @Bindable var editor: VideoEditorModel
     let onClose: () -> Void
 
+    @State private var presetNameDraft = ""
+
     private var hasCachedSamples: Bool {
         !editor.lastFaceSamples.isEmpty || !editor.lastVoiceSamples.isEmpty
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 13) {
             HStack {
                 Label("인물 구분 · 캡쳐 조절", systemImage: "slider.horizontal.3")
                     .font(.subheadline.weight(.semibold))
@@ -1209,6 +1211,57 @@ private struct PersonCaptureSettingsFloatingView: View {
                 Text(editor.recognizedPeople.isEmpty ? "대기 중" : "\(editor.recognizedPeople.count)명 구분됨")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
+            }
+
+            // 저장된 프리셋 & 기본 프리셋 빠른 적용
+            VStack(alignment: .leading, spacing: 6) {
+                Text("설정 · 민감도 프리셋")
+                    .font(.caption.weight(.medium))
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5) {
+                        ForEach(editor.savedPersonSettingsPresets) { preset in
+                            HStack(spacing: 3) {
+                                Button(preset.name) {
+                                    editor.applyPersonSettingsPreset(preset)
+                                }
+                                .buttonStyle(.bordered)
+                                .tint(.accentColor)
+                                .controlSize(.mini)
+                                .help(String(
+                                    format: "민감도 %.2f · 앞뒤 ±%.1f초 · 최소 %.1f초 · %@",
+                                    preset.preferences.sensitivity,
+                                    preset.preferences.capturePadSeconds,
+                                    preset.preferences.captureMinDuration,
+                                    preset.preferences.captureBoundaryMode.shortTitle
+                                ))
+                                Button {
+                                    editor.deletePersonSettingsPreset(id: preset.id)
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 8, weight: .bold))
+                                }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(.secondary)
+                                .help("'\(preset.name)' 프리셋 삭제")
+                            }
+                            .padding(.trailing, 4)
+                        }
+                        ForEach(PersonCaptureSettingsPreset.builtInPresets) { preset in
+                            Button(preset.name) {
+                                editor.applyPersonSettingsPreset(preset)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                            .help(String(
+                                format: "민감도 %.2f · 앞뒤 ±%.1f초 · 최소 %.1f초 · %@",
+                                preset.preferences.sensitivity,
+                                preset.preferences.capturePadSeconds,
+                                preset.preferences.captureMinDuration,
+                                preset.preferences.captureBoundaryMode.shortTitle
+                            ))
+                        }
+                    }
+                }
             }
 
             VStack(alignment: .leading, spacing: 4) {
@@ -1221,8 +1274,11 @@ private struct PersonCaptureSettingsFloatingView: View {
                         .foregroundStyle(.secondary)
                 }
                 Slider(value: $editor.faceClusterSensitivity, in: 0.12...0.45, step: 0.02) { editing in
-                    if !editing && hasCachedSamples {
-                        editor.reclusterDetectedFaces()
+                    if !editing {
+                        editor.saveCurrentPersonSettingsAsDefault(silent: true)
+                        if hasCachedSamples {
+                            editor.reclusterDetectedFaces()
+                        }
                     }
                 }
                 .controlSize(.small)
@@ -1243,6 +1299,7 @@ private struct PersonCaptureSettingsFloatingView: View {
                 .labelsHidden()
                 .controlSize(.small)
                 .onChange(of: editor.faceCaptureBoundaryMode) { _, _ in
+                    editor.saveCurrentPersonSettingsAsDefault(silent: true)
                     if hasCachedSamples {
                         editor.reclusterDetectedFaces()
                     }
@@ -1264,8 +1321,11 @@ private struct PersonCaptureSettingsFloatingView: View {
                         .foregroundStyle(.secondary)
                 }
                 Slider(value: $editor.faceCapturePadSeconds, in: 0.0...5.0, step: 0.2) { editing in
-                    if !editing && hasCachedSamples {
-                        editor.reclusterDetectedFaces()
+                    if !editing {
+                        editor.saveCurrentPersonSettingsAsDefault(silent: true)
+                        if hasCachedSamples {
+                            editor.reclusterDetectedFaces()
+                        }
                     }
                 }
                 .controlSize(.small)
@@ -1281,21 +1341,59 @@ private struct PersonCaptureSettingsFloatingView: View {
                         .foregroundStyle(.secondary)
                 }
                 Slider(value: $editor.faceCaptureMinDuration, in: 0.5...10.0, step: 0.5) { editing in
-                    if !editing && hasCachedSamples {
-                        editor.reclusterDetectedFaces()
+                    if !editing {
+                        editor.saveCurrentPersonSettingsAsDefault(silent: true)
+                        if hasCachedSamples {
+                            editor.reclusterDetectedFaces()
+                        }
                     }
                 }
                 .controlSize(.small)
             }
 
+            // 현재 설정을 이름 붙여 프리셋으로 저장
+            HStack(spacing: 6) {
+                TextField("프리셋 이름 (예: 브이로그 2인)", text: $presetNameDraft)
+                    .textFieldStyle(.roundedBorder)
+                    .controlSize(.mini)
+                Button("프리셋 저장", systemImage: "square.and.arrow.down") {
+                    editor.savePersonSettingsPreset(name: presetNameDraft)
+                    presetNameDraft = ""
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .help("현재 민감도·캡쳐 설정을 프리셋으로 저장해 언제든 원클릭 적용")
+            }
+
+            if !editor.personSettingsSavedNotice.isEmpty {
+                HStack(spacing: 5) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                        .font(.caption2)
+                    Text(editor.personSettingsSavedNotice)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+
             Divider()
 
-            HStack(spacing: 8) {
-                Button("기본값") {
+            HStack(spacing: 6) {
+                Button("기본값 저장") {
+                    editor.saveCurrentPersonSettingsAsDefault(silent: false)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("현재 민감도·캡쳐 설정을 앱 기본값으로 저장 (재시작 후에도 유지)")
+
+                Button("초기화") {
                     editor.faceClusterSensitivity = 0.24
                     editor.faceCaptureBoundaryMode = .fixedTime
                     editor.faceCapturePadSeconds = 0.4
                     editor.faceCaptureMinDuration = 0.8
+                    editor.saveCurrentPersonSettingsAsDefault(silent: true)
+                    editor.personSettingsSavedNotice = "초기 기본값으로 복원됨"
                     if hasCachedSamples {
                         editor.reclusterDetectedFaces()
                     }
@@ -1306,7 +1404,7 @@ private struct PersonCaptureSettingsFloatingView: View {
                 Spacer()
 
                 if hasCachedSamples {
-                    Button("지금 재분류") {
+                    Button("재분류") {
                         editor.reclusterDetectedFaces()
                     }
                     .buttonStyle(.borderedProminent)
@@ -1319,7 +1417,7 @@ private struct PersonCaptureSettingsFloatingView: View {
             }
         }
         .padding(16)
-        .frame(width: 320)
+        .frame(width: 350)
     }
 }
 

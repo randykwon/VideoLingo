@@ -851,4 +851,100 @@ extension VideoEditorModel {
             }
         }
     }
+
+    // MARK: - 인물 설정 · 민감도 기본값 및 사용자 프리셋 저장
+
+    private static let personDefaultPrefsKey = "personStory.defaultPreferences.v1"
+    private static let personCustomPresetsKey = "personStory.customPresets.v1"
+
+    var currentPersonCapturePreferences: PersonCapturePreferences {
+        PersonCapturePreferences(
+            recognitionMode: personRecognitionMode,
+            sensitivity: faceClusterSensitivity,
+            capturePadSeconds: faceCapturePadSeconds,
+            captureMinDuration: faceCaptureMinDuration,
+            captureBoundaryMode: faceCaptureBoundaryMode,
+            storyTargetDuration: personStoryTargetDuration,
+            storyTransition: personStoryTransition,
+            storyAutoFrame: personStoryAutoFrame
+        )
+    }
+
+    func loadSavedPersonSettingsDefaults() {
+        let defaults = UserDefaults.standard
+        if let data = defaults.data(forKey: Self.personDefaultPrefsKey),
+           let prefs = try? JSONDecoder().decode(PersonCapturePreferences.self, from: data) {
+            applyPersonCapturePreferences(prefs, recluster: false)
+        }
+        if let presetData = defaults.data(forKey: Self.personCustomPresetsKey),
+           let decoded = try? JSONDecoder().decode([PersonCaptureSettingsPreset].self, from: presetData) {
+            savedPersonSettingsPresets = decoded
+        }
+    }
+
+    func saveCurrentPersonSettingsAsDefault(silent: Bool = false) {
+        let prefs = currentPersonCapturePreferences
+        if let data = try? JSONEncoder().encode(prefs) {
+            UserDefaults.standard.set(data, forKey: Self.personDefaultPrefsKey)
+        }
+        if !silent {
+            personSettingsSavedNotice = String(
+                format: "기본값 저장됨 (민감도 %.2f · %@)",
+                prefs.sensitivity,
+                prefs.captureBoundaryMode.shortTitle
+            )
+            statusMessage = "인물 설정 · 민감도(\(String(format: "%.2f", prefs.sensitivity)))를 기본값으로 저장했습니다."
+        }
+    }
+
+    @discardableResult
+    func savePersonSettingsPreset(name: String) -> PersonCaptureSettingsPreset {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedName = trimmed.isEmpty ? "내 설정 #\(savedPersonSettingsPresets.count + 1)" : trimmed
+        let prefs = currentPersonCapturePreferences
+        let preset = PersonCaptureSettingsPreset(name: resolvedName, preferences: prefs, isBuiltIn: false)
+
+        if let idx = savedPersonSettingsPresets.firstIndex(where: { $0.name == resolvedName }) {
+            savedPersonSettingsPresets[idx] = preset
+        } else {
+            savedPersonSettingsPresets.insert(preset, at: 0)
+        }
+        persistCustomPersonSettingsPresets()
+        saveCurrentPersonSettingsAsDefault(silent: true)
+        personSettingsSavedNotice = "프리셋 '\(resolvedName)' 저장 완료"
+        statusMessage = "인물 설정 프리셋 '\(resolvedName)' 저장 완료"
+        return preset
+    }
+
+    func applyPersonSettingsPreset(_ preset: PersonCaptureSettingsPreset) {
+        applyPersonCapturePreferences(preset.preferences, recluster: true)
+        saveCurrentPersonSettingsAsDefault(silent: true)
+        personSettingsSavedNotice = "프리셋 '\(preset.name)' 적용됨"
+        statusMessage = "인물 설정 프리셋 '\(preset.name)'을(를) 적용했습니다."
+    }
+
+    func deletePersonSettingsPreset(id: UUID) {
+        savedPersonSettingsPresets.removeAll { $0.id == id }
+        persistCustomPersonSettingsPresets()
+    }
+
+    private func applyPersonCapturePreferences(_ prefs: PersonCapturePreferences, recluster: Bool) {
+        personRecognitionMode = prefs.recognitionMode
+        faceClusterSensitivity = prefs.sensitivity
+        faceCapturePadSeconds = prefs.capturePadSeconds
+        faceCaptureMinDuration = prefs.captureMinDuration
+        faceCaptureBoundaryMode = prefs.captureBoundaryMode
+        personStoryTargetDuration = prefs.storyTargetDuration
+        personStoryTransition = prefs.storyTransition
+        personStoryAutoFrame = prefs.storyAutoFrame
+        if recluster && (!lastFaceSamples.isEmpty || !lastVoiceSamples.isEmpty) {
+            reclusterDetectedFaces()
+        }
+    }
+
+    private func persistCustomPersonSettingsPresets() {
+        if let data = try? JSONEncoder().encode(savedPersonSettingsPresets) {
+            UserDefaults.standard.set(data, forKey: Self.personCustomPresetsKey)
+        }
+    }
 }

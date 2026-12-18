@@ -174,6 +174,9 @@ final class VideoEditorModel {
     /// 인물 스캔 결과 버전 이력(최신순) 및 현재 활성 버전 ID.
     var personScanVersions: [PersonScanVersion] = []
     var activePersonScanVersionID: UUID?
+    /// 사용자 저장 인물 설정·민감도 프리셋 목록.
+    var savedPersonSettingsPresets: [PersonCaptureSettingsPreset] = []
+    var personSettingsSavedNotice: String = ""
     @ObservationIgnored var personScanNextVersionNumber: Int = 1
     @ObservationIgnored var personScanVersionSaveTask: Task<Void, Never>?
     @ObservationIgnored var lastFaceSamples: [FaceSample] = []
@@ -291,6 +294,7 @@ final class VideoEditorModel {
     var isPreviewMuted: Bool { previewVolume <= 0.001 }
 
     init() {
+        loadSavedPersonSettingsDefaults()
         applyPreviewVolume()
         setupTimeObserver()
     }
