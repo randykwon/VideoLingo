@@ -534,6 +534,7 @@ final class YouTubeDownloadManager {
                         if let title = YouTubeProgressParser.parseTaggedValue(line, prefix: YouTubeProgressParser.titlePrefix) {
                             await MainActor.run {
                                 self.updateItem(itemID) { $0.title = title }
+                                self.persistHistory()
                             }
                         } else if let path = YouTubeProgressParser.parseTaggedValue(line, prefix: YouTubeProgressParser.filePrefix) {
                             finalPath = path
@@ -572,16 +573,36 @@ final class YouTubeDownloadManager {
             }
 
             if result.exitCode == 0 {
+                let capturedPath = result.capturedFile
+                let fm = FileManager.default
+                let fileExists = capturedPath.map { fm.fileExists(atPath: $0) } ?? false
+                let sizeBytes: Int64? = capturedPath.flatMap {
+                    (try? fm.attributesOfItem(atPath: $0)[.size] as? NSNumber)?.int64Value
+                }
+                let companionSubs: [String] = capturedPath.map {
+                    YouTubeDownloadHistoryStore.findCompanionSubtitles(for: URL(fileURLWithPath: $0), fileManager: fm)
+                } ?? []
+
                 self.updateItem(itemID) {
                     $0.status = .completed
                     $0.progress = 1.0
                     $0.speedText = ""
                     $0.etaText = ""
-                    $0.outputFilePath = result.capturedFile
+                    $0.outputFilePath = capturedPath
+                    $0.subtitleFilePaths = companionSubs
+                    $0.fileSizeBytes = sizeBytes
+                    if let sizeBytes {
+                        $0.sizeText = ByteCountFormatter.string(fromByteCount: sizeBytes, countStyle: .file)
+                    }
+                    $0.completedAt = .now
                     if skipSubtitlesFallback {
                         $0.errorMessage = "YouTube 자막 요청 제한(429)으로 자막은 건너뛰고 MP4 영상만 저장했습니다."
+                    } else {
+                        $0.errorMessage = nil
                     }
                 }
+                self.fileExistsByID[itemID] = fileExists
+                self.persistHistory()
             } else if wantsSubtitles,
                       let err = result.lastErrorLine?.lowercased(),
                       err.contains("subtitle") || err.contains("429") {
@@ -601,6 +622,7 @@ final class YouTubeDownloadManager {
                     $0.etaText = ""
                     $0.errorMessage = result.lastErrorLine ?? "다운로드에 실패했습니다 (종료 코드 \(result.exitCode))."
                 }
+                self.persistHistory()
             }
         }
         runningTasks[itemID] = task
