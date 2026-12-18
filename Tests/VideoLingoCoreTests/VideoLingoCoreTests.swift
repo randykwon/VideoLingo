@@ -3883,3 +3883,66 @@ private func finishingProject() -> VideoEditProject {
         #expect(abs(VideoEditProject(clips: clips).totalDuration - 2.58) < 0.000001)
     }
 }
+
+@Test func bRollPlannerMatchesSpeechCoversJumpCutsAndRespectsRules() {
+    let rate = BroadcastFrameRate.fps2997
+    var project = BroadcastFinishing.apply(to: finishingProject(), rate: rate).project
+    #expect(project.clips[1].punchInScale == 1.12)
+    // 대사: 공장 이야기(10~13초) — factory 자료와 맞아야 합니다. 인사는 덮지 않습니다.
+    project.subtitleTracks[0].cues += [
+        EditableSubtitleCue(startTime: 0.5, endTime: 2.5, text: "안녕하세요"),
+        EditableSubtitleCue(startTime: 10, endTime: 13.5, text: "이 공장에서는 하루에 만 대를 생산합니다"),
+    ]
+    let factory = MediaBinAsset(sourcePath: "/m/plant.mp4", role: .bRoll, duration: 30, visualTags: ["factory", "machine"])
+    let city = MediaBinAsset(sourcePath: "/m/street.mp4", role: .bRoll, duration: 30, visualTags: ["city", "road"])
+    let interview = MediaBinAsset(sourcePath: "/m/cam1.mp4", role: .aRoll, duration: 60)
+    #expect(BRollPlanner.score(text: "이 공장에서는 생산합니다", asset: factory) >= 1)
+    #expect(BRollPlanner.score(text: "이 공장에서는 생산합니다", asset: city) == 0)
+
+    let result = BRollPlanner.plan(project: project, assets: [factory, city, interview], rate: rate)
+    let p = result.placements
+    #expect(!p.isEmpty)
+    // A-Roll(인터뷰 원본)은 B-Roll로 쓰지 않습니다.
+    #expect(!p.contains { $0.assetID == interview.id })
+    // 점프컷(약 8.01초)을 덮습니다.
+    #expect(result.coveredJumpCutClipIDs == [project.clips[1].id])
+    #expect(p.contains { $0.start <= 8.0 && $0.end >= 8.1 })
+    // 길이 규칙, 시작 3초 보호, 서로 겹치지 않고 2초 간격.
+    for x in p {
+        #expect(x.end - x.start >= 2 - 1e-6 && x.end - x.start <= 6 + 1e-6)
+        #expect(x.start >= 3)
+    }
+    for (a, b) in zip(p, p.dropFirst()) { #expect(b.start >= a.end + 2 - 1e-6) }
+    // 새 사람(cam2, 약 14초) 첫 2초는 덮지 않습니다.
+    #expect(!p.contains { $0.start < 16 && $0.end > 14.1 })
+    // 오버레이: 전체 덮기, 현장음 -18dB, 자동 레인.
+    #expect(result.overlays.allSatisfy { $0.layout == .fullCutaway && abs($0.volume - 0.125) < 1e-9 && !$0.isMuted && $0.laneID == BRollPlanner.laneID })
+
+    // 적용하면 B-Roll로 가린 점프컷은 확대를 풀고, 다시 적용해도 자동 B-Roll이 중복되지 않습니다.
+    let applied = BRollPlanner.apply(result, to: project)
+    #expect(applied.clips[1].punchInScale == nil)
+    let again = BRollPlanner.apply(BRollPlanner.plan(project: applied, assets: [factory, city], rate: rate), to: applied)
+    #expect(again.overlayClips.count == applied.overlayClips.count)
+    #expect(BroadcastQC.reviewProject(again, rate: rate).filter { $0.kind == .bRoll && $0.severity != .info }.isEmpty)
+}
+
+@Test func bRollLLMMatchesParseAndQCFlagsRepeats() {
+    let cues = [EditableSubtitleCue(startTime: 4, endTime: 8, text: "시장 상인들은"), EditableSubtitleCue(startTime: 9, endTime: 12, text: "가격이 올랐다고")]
+    let market = MediaBinAsset(sourcePath: "/m/market.mp4", role: .bRoll, duration: 20)
+    let raw = "```json\n{\"matches\":[{\"line\":1,\"asset\":\"\(market.id.uuidString)\",\"reason\":\"시장 풍경\"},{\"line\":9,\"asset\":\"\(market.id.uuidString)\"},{\"line\":2,\"asset\":\"bad\"}]}\n```"
+    let matches = BRollPlanner.parseLLM(raw, cues: cues, assets: [market])
+    #expect(matches == [BRollPlanner.Match(cueID: cues[0].id, assetID: market.id, reason: "시장 풍경")])
+    let prompt = BRollPlanner.llmPrompt(cues: cues, assets: [market])
+    #expect(prompt.user.contains(market.id.uuidString) && prompt.user.contains("1 [4.0-8.0s] 시장 상인들은"))
+
+    // 같은 장면 반복, 너무 짧은 B-Roll.
+    var project = VideoEditProject(clips: [VideoClipSegment(sourcePath: "/m/a.mp4", sourceDuration: 60)])
+    project.overlayClips = [
+        VideoOverlayClip(sourcePath: "/m/market.mp4", sourceDuration: 20, sourceStart: 0, sourceEnd: 3, timelineStart: 5),
+        VideoOverlayClip(sourcePath: "/m/market.mp4", sourceDuration: 20, sourceStart: 1, sourceEnd: 4, timelineStart: 12),
+        VideoOverlayClip(sourcePath: "/m/b.mp4", sourceDuration: 20, sourceStart: 0, sourceEnd: 0.8, timelineStart: 30),
+    ]
+    let issues = BroadcastQC.reviewProject(project, rate: .fps2997).filter { $0.kind == .bRoll }
+    #expect(issues.contains { $0.message.contains("다시 나옵니다") && abs(($0.start ?? -1) - 12) < 0.01 })
+    #expect(issues.contains { $0.message.contains("짧아") && abs(($0.start ?? -1) - 30) < 0.01 })
+}

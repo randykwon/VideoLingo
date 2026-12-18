@@ -19,7 +19,7 @@ public struct BroadcastQCIssue: Sendable, Equatable, Identifiable {
     }
 
     public enum Kind: String, Sendable {
-        case loudness, truePeak, black, freeze, silence, legalLevel, flash, flashFrame, caption, safeArea, format
+        case loudness, truePeak, black, freeze, silence, legalLevel, flash, flashFrame, caption, safeArea, format, bRoll
         public var title: String {
             switch self {
             case .loudness: "음량"
@@ -33,6 +33,7 @@ public struct BroadcastQCIssue: Sendable, Equatable, Identifiable {
             case .caption: "자막"
             case .safeArea: "안전 영역"
             case .format: "형식"
+            case .bRoll: "B-Roll"
             }
         }
     }
@@ -327,6 +328,22 @@ public enum BroadcastQC {
         for overlay in project.overlayClips where overlay.duration < frame * 3 - 1e-6 {
             issues.append(BroadcastQCIssue(.error, .flashFrame, start: overlay.timelineStart, end: overlay.timelineStart + overlay.duration,
                 "아주 짧은 오버레이 — 플래시 프레임으로 보입니다"))
+        }
+        // B-Roll(전체 덮기) 길이와 반복.
+        let cutaways = project.overlayClips.filter { $0.layout == .fullCutaway && $0.videoHidden != true }.sorted { $0.timelineStart < $1.timelineStart }
+        for c in cutaways where c.duration < 1.5 && c.duration >= frame * 3 {
+            issues.append(BroadcastQCIssue(.warning, .bRoll, start: c.timelineStart, end: c.timelineEnd,
+                String(format: "B-Roll이 %.1f초로 짧아 무엇인지 알아보기 어렵습니다 (2초 이상 권장)", c.duration)))
+        }
+        for c in cutaways where c.duration > 8 {
+            issues.append(BroadcastQCIssue(.info, .bRoll, start: c.timelineStart, end: c.timelineEnd,
+                String(format: "B-Roll이 %.0f초 이어져 말하는 사람이 오래 안 보입니다", c.duration)))
+        }
+        for (a, b) in zip(cutaways, cutaways.dropFirst())
+        where a.sourcePath == b.sourcePath && b.timelineStart - a.timelineEnd < 20
+            && a.sourceStart < b.sourceEnd && b.sourceStart < a.sourceEnd {
+            issues.append(BroadcastQCIssue(.warning, .bRoll, start: b.timelineStart, end: b.timelineEnd,
+                "같은 B-Roll 장면이 \(Int(b.timelineStart - a.timelineEnd))초 만에 다시 나옵니다"))
         }
         for track in project.subtitleTracks where track.isVisible && !track.cues.isEmpty {
             issues += BroadcastCaptionRules.review(track, rate: rate)

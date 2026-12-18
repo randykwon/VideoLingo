@@ -58,6 +58,7 @@ struct BroadcastDeliverySection: View {
 /// 방송 편집 도구(편집 마감·자막 규칙·인물 자막·QC·편집 목록·안전 영역)입니다.
 struct BroadcastToolsSection: View {
     let editor: VideoEditorModel
+    @Environment(AppModel.self) private var appModel
 
     var body: some View {
         @Bindable var editor = editor
@@ -80,6 +81,13 @@ struct BroadcastToolsSection: View {
                     toolButton("FCPXML·EDL", "film.stack", "Final Cut Pro·DaVinci Resolve·Premiere·Avid에서 원본으로 이어 작업할 편집 목록을 저장합니다.") {
                         editor.exportEditDecisionLists()
                     }
+                }
+                GridRow {
+                    toolButton(editor.isPlacingBRoll ? "배치 중…" : "B-Roll 자동 배치", "photo.on.rectangle.angled", "미디어 빈의 B-Roll을 대사 내용에 맞춰 V2에 덮고, 점프컷을 B-Roll로 가리고, 긴 인터뷰 화면에 변화를 줍니다. 원래 대사는 그대로 들리고 B-Roll 현장음은 -18dB로 깝니다.") {
+                        editor.placeBRollAutomatically(appModel: appModel)
+                    }
+                    .disabled(editor.isPlacingBRoll)
+                    .gridCellColumns(2)
                 }
                 GridRow {
                     toolButton(editor.isRunningBroadcastQC ? "검사 중…" : "QC 검사", "stethoscope", "편집(플래시 프레임)과 자막 규칙을 검사합니다. 마지막으로 내보낸 파일이 있으면 음량·블랙·정지·무음·색 범위·섬광도 검사합니다.") {

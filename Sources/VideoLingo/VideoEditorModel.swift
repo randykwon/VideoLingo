@@ -169,6 +169,7 @@ final class VideoEditorModel {
     var showsSafeAreaGuides = false
     var broadcastStatus = ""
     var previewNominalFPS: Double = 0
+    var isPlacingBRoll = false
     var isRunningDirector = false
     var directorShots: [EditGrammarShot] = []
     var directorSummary = ""

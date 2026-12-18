@@ -379,7 +379,19 @@ enum VideoEditCompositionBuilder {
                                         duration: CMTime(seconds: length, preferredTimescale: 600))
                 try target.insertTimeRange(range, of: source, at: CMTime(seconds: layer.timelineStart, preferredTimescale: 600))
                 let params = AVMutableAudioMixInputParameters(track: target)
-                params.setVolume(Float(layer.volume), at: .zero)
+                // B-Roll 현장음이 툭 튀지 않게 앞뒤로 0.25초 페이드합니다.
+                let vol = Float(layer.volume)
+                let fade = min(0.25, length * 0.3)
+                let begin = CMTime(seconds: layer.timelineStart, preferredTimescale: 600)
+                let finish = CMTime(seconds: layer.timelineStart + length, preferredTimescale: 600)
+                let fadeTime = CMTime(seconds: fade, preferredTimescale: 600)
+                if fade > 0.04 {
+                    params.setVolume(0, at: .zero)
+                    params.setVolumeRamp(fromStartVolume: 0, toEndVolume: vol, timeRange: CMTimeRange(start: begin, duration: fadeTime))
+                    params.setVolumeRamp(fromStartVolume: vol, toEndVolume: 0, timeRange: CMTimeRange(start: CMTimeSubtract(finish, fadeTime), duration: fadeTime))
+                } else {
+                    params.setVolume(vol, at: .zero)
+                }
                 allInputParameters.append(params)
             }
         }

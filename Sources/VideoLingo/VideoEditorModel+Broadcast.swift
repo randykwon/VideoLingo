@@ -118,6 +118,71 @@ extension VideoEditorModel {
         }
     }
 
+    /// 방송식 B-Roll 자동 배치: 미디어 빈의 B-Roll을 대사·점프컷·긴 화면에 맞춰 V2에 덮습니다.
+    func placeBRollAutomatically(appModel: AppModel) {
+        guard !isPlacingBRoll else { return }
+        let candidates = project.mediaBin.filter { $0.role == .bRoll || $0.role == .graphic }
+        guard !project.clips.isEmpty else {
+            broadcastStatus = "타임라인에 클립이 없습니다."
+            return
+        }
+        guard !candidates.isEmpty else {
+            broadcastStatus = project.mediaBin.isEmpty
+                ? "미디어 빈에 B-Roll 영상을 먼저 넣어 주세요 (빈 탭 → 추가)."
+                : "미디어 빈에 B-Roll로 분류된 자료가 없습니다. 빈 탭에서 'AI 분석'을 누르거나 역할을 B-Roll로 바꿔 주세요."
+            return
+        }
+        isPlacingBRoll = true
+        broadcastStatus = "B-Roll 자리 찾는 중…"
+        let rate = broadcastFrameRate
+        let preference = aiEditPreference
+        Task { [weak self] in
+            guard let self else { return }
+            // 1) 태그가 없는 자료는 Apple Vision으로 장면 태그를 붙입니다.
+            var bin = self.project.mediaBin
+            for i in bin.indices where (bin[i].role == .bRoll || bin[i].role == .graphic) && bin[i].visualTags.isEmpty {
+                self.broadcastStatus = "B-Roll 장면 분석 중: \(bin[i].displayName)"
+                let indexed = await MediaBinIndexerService.indexAssetWithVision(bin[i])
+                bin[i].visualTags = indexed.tags
+            }
+            let assets = bin.filter { $0.role == .bRoll || $0.role == .graphic }
+            // 2) 편집용 LLM이 있으면 대사와 자료를 짝짓습니다. 없으면 장면 태그로만 고릅니다.
+            let cues = self.project.subtitleTracks
+                .filter { $0.isVisible && $0.name != BroadcastLowerThirds.trackName }
+                .flatMap(\.cues).sorted { $0.startTime < $1.startTime }
+            var matches: [BRollPlanner.Match] = []
+            var usedLLM = false
+            if !cues.isEmpty, let llm = try? await AIEditPlannerService.resolveLLM(preference: preference, appModel: appModel) {
+                self.broadcastStatus = "\(llm.displayLabel)로 대사와 B-Roll 짝짓는 중…"
+                let prompt = BRollPlanner.llmPrompt(cues: Array(cues.prefix(160)), assets: assets)
+                let client = ExternalLLMClient(configuration: llm.configuration, timeout: 120, maxAttempts: 1)
+                if let user = try? await llm.fittedPrompt(system: prompt.system, user: prompt.user),
+                   let raw = try? await client.complete(instructions: prompt.system, prompt: user, maximumTokens: min(1500, llm.maxOutputTokens)) {
+                    matches = BRollPlanner.parseLLM(raw, cues: Array(cues.prefix(160)), assets: assets)
+                    usedLLM = true
+                }
+            }
+            var working = self.project
+            working.mediaBin = bin
+            let result = BRollPlanner.plan(project: working, assets: assets, rate: rate, matches: matches)
+            self.isPlacingBRoll = false
+            guard !result.placements.isEmpty else {
+                self.broadcastStatus = result.summary + ". 자막이 있어야 대사에 맞출 수 있고, B-Roll이 2초보다 길어야 합니다."
+                return
+            }
+            let applied = BRollPlanner.apply(result, to: working)
+            self.mutateProject(rebuildComposition: true) { proj in
+                proj.mediaBin = applied.mediaBin
+                proj.overlayClips = applied.overlayClips
+                proj.clips = applied.clips
+            }
+            var message = result.summary + (usedLLM ? " (LLM 매칭)" : " (장면 태그 매칭)")
+            if result.skippedJumpCuts > 0 { message += " · 맞는 자료가 없어 확대로 둔 점프컷 \(result.skippedJumpCuts)" }
+            self.broadcastStatus = message + " — ⌘Z로 되돌리기"
+            self.statusMessage = self.broadcastStatus
+        }
+    }
+
     func saveBroadcastQCReport() {
         guard let report = broadcastQCReport else { return }
         let panel = NSSavePanel()
