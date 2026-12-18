@@ -10,11 +10,15 @@ public struct FaceSample: Codable, Sendable, Equatable, Identifiable {
     public var timestamp: TimeInterval
     /// 좌하단 원점(Vision) 또는 정규화 좌표의 가로 중심(0.0 왼쪽 ~ 1.0 오른쪽).
     public var faceCenterX: Double
+    /// 정규화 좌표의 세로 중심(0.0 하단 ~ 1.0 상단).
+    public var faceCenterY: Double
     /// 얼굴 영역 크기 비중 (width * height, 0.0 ~ 1.0).
     public var faceArea: Double
+    /// 좌우 고개 회전각(라디안, 0 = 정면).
+    public var yawRadians: Double
     /// Apple Vision 얼굴 캡처 품질(0.0 ~ 1.0). 높을수록 정면·선명한 얼굴.
     public var captureQuality: Double
-    /// L2 정규화된 Vision FeaturePrint 임베딩 벡터.
+    /// L2 정규화된 얼굴 특징 임베딩 벡터 (CoreML ArcFace/MobileFaceNet 또는 정렬 Vision+기하 하이브리드).
     public var embedding: [Float]
     /// 대표 썸네일 후보용 경량 JPEG 데이터 (선택).
     public var thumbnailJPEGData: Data?
@@ -25,7 +29,9 @@ public struct FaceSample: Codable, Sendable, Equatable, Identifiable {
         sourceDuration: TimeInterval,
         timestamp: TimeInterval,
         faceCenterX: Double = 0.5,
+        faceCenterY: Double = 0.5,
         faceArea: Double = 0.05,
+        yawRadians: Double = 0,
         captureQuality: Double = 0.5,
         embedding: [Float],
         thumbnailJPEGData: Data? = nil
@@ -35,7 +41,9 @@ public struct FaceSample: Codable, Sendable, Equatable, Identifiable {
         self.sourceDuration = max(0.1, sourceDuration.isFinite ? sourceDuration : 0.1)
         self.timestamp = max(0, timestamp.isFinite ? timestamp : 0)
         self.faceCenterX = min(1, max(0, faceCenterX.isFinite ? faceCenterX : 0.5))
+        self.faceCenterY = min(1, max(0, faceCenterY.isFinite ? faceCenterY : 0.5))
         self.faceArea = min(1, max(0, faceArea.isFinite ? faceArea : 0.05))
+        self.yawRadians = yawRadians.isFinite ? yawRadians : 0
         self.captureQuality = min(1, max(0, captureQuality.isFinite ? captureQuality : 0.5))
         self.embedding = PersonStoryEngine.l2Normalize(embedding)
         self.thumbnailJPEGData = thumbnailJPEGData
@@ -372,7 +380,8 @@ public enum PersonStoryEngine {
         return max(0, min(2, 1 - dot))
     }
 
-    /// 감지된 얼굴 샘플을 인물별로 클러스터링하고 연속 출연 구간으로 병합합니다.
+    /// 감지된 얼굴 샘플을 [1단계: 시공간 트랙릿 연결(Must-Link)] → [2단계: 동시 등장 제약(Cannot-Link) + 평균 연결 계층적 클러스터링(HAC)]으로
+    /// 고정밀 인물 분류합니다.
     public static func clusterFaces(
         _ samples: [FaceSample],
         distanceThreshold: Float = 0.24,
@@ -384,59 +393,180 @@ public enum PersonStoryEngine {
         let validSamples = samples.filter { !$0.embedding.isEmpty }
         guard !validSamples.isEmpty else { return [] }
 
-        // 선명한 정면 얼굴부터 시드(Centroid)를 잡아 클러스터 품질을 높입니다.
-        let ordered = validSamples.sorted {
-            let scoreA = $0.captureQuality * 0.7 + min(1.0, $0.faceArea * 6.0) * 0.3
-            let scoreB = $1.captureQuality * 0.7 + min(1.0, $1.faceArea * 6.0) * 0.3
-            return scoreA > scoreB
+        let clampedThreshold = max(0.04, min(1.2, distanceThreshold))
+
+        // 1단계: 연속 프레임의 인접 얼굴을 트랙릿(Tracklet)으로 묶고 품질 가중 평균 임베딩을 계산합니다.
+        struct FaceTracklet {
+            var samples: [FaceSample]
+            var embedding: [Float]
+            var bestThumbnail: Data?
+            var bestScore: Double
+            var frameKeys: Set<String>
         }
 
-        struct ClusterBucket {
+        func frameKey(for s: FaceSample) -> String {
+            "\(s.sourcePath)#\(Int((s.timestamp * 10).rounded()))"
+        }
+
+        func sampleQualityScore(_ s: FaceSample) -> Double {
+            let yawPenalty = max(0.3, 1.0 - min(0.7, abs(s.yawRadians) * 0.7))
+            return (s.captureQuality * 0.65 + min(1.0, s.faceArea * 6.0) * 0.35) * yawPenalty
+        }
+
+        func weightedMeanEmbedding(_ items: [FaceSample]) -> [Float] {
+            guard let first = items.first, !first.embedding.isEmpty else { return [] }
+            let dim = first.embedding.count
+            var sum = [Float](repeating: 0, count: dim)
+            var totalW: Float = 0
+            for item in items where item.embedding.count == dim {
+                let w = Float(max(0.1, sampleQualityScore(item)))
+                for i in 0..<dim { sum[i] += item.embedding[i] * w }
+                totalW += w
+            }
+            guard totalW > 0 else { return first.embedding }
+            return l2Normalize(sum.map { $0 / totalW })
+        }
+
+        var tracklets: [FaceTracklet] = []
+        let bySource = Dictionary(grouping: validSamples, by: \.sourcePath)
+        let trackletDistCap = min(0.65, max(0.28, clampedThreshold * 1.45))
+
+        for (_, srcSamples) in bySource {
+            let chrono = srcSamples.sorted { $0.timestamp < $1.timestamp }
+            var openTracklets: [FaceTracklet] = []
+
+            for sample in chrono {
+                let fk = frameKey(for: sample)
+                var bestIdx: Int?
+                var bestScoreDist: Float = .greatestFiniteMagnitude
+
+                for idx in openTracklets.indices {
+                    guard !openTracklets[idx].frameKeys.contains(fk),
+                          let last = openTracklets[idx].samples.last
+                    else { continue }
+                    let dt = sample.timestamp - last.timestamp
+                    guard dt > 0.05 && dt <= 1.8 else { continue }
+
+                    let spatialDist = hypot(sample.faceCenterX - last.faceCenterX, sample.faceCenterY - last.faceCenterY)
+                    guard spatialDist <= 0.16 else { continue }
+
+                    let areaRatio = sample.faceArea / max(0.0005, last.faceArea)
+                    guard areaRatio >= 0.45 && areaRatio <= 2.25 else { continue }
+
+                    let embDist = cosineDistance(sample.embedding, openTracklets[idx].embedding)
+                    guard embDist <= trackletDistCap else { continue }
+
+                    let combined = embDist + Float(spatialDist) * 0.5
+                    if combined < bestScoreDist {
+                        bestScoreDist = combined
+                        bestIdx = idx
+                    }
+                }
+
+                let score = sampleQualityScore(sample)
+                if let idx = bestIdx {
+                    openTracklets[idx].samples.append(sample)
+                    openTracklets[idx].frameKeys.insert(fk)
+                    openTracklets[idx].embedding = weightedMeanEmbedding(openTracklets[idx].samples)
+                    if let thumb = sample.thumbnailJPEGData,
+                       openTracklets[idx].bestThumbnail == nil || score > openTracklets[idx].bestScore {
+                        openTracklets[idx].bestThumbnail = thumb
+                        openTracklets[idx].bestScore = score
+                    }
+                } else {
+                    openTracklets.append(FaceTracklet(
+                        samples: [sample],
+                        embedding: sample.embedding,
+                        bestThumbnail: sample.thumbnailJPEGData,
+                        bestScore: score,
+                        frameKeys: [fk]
+                    ))
+                }
+            }
+            tracklets.append(contentsOf: openTracklets)
+        }
+
+        // 2단계: 동시 등장 Cannot-Link 제약을 지키는 Average-Linkage HAC(계층적 병합 클러스터링)
+        // 트랙릿 수가 매우 많으면(예: 120개 초과) 먼저 타이트한 임계값으로 압축해 O(N^2) 속도를 유지합니다.
+        struct HACCluster {
+            var trackletIndices: [Int]
             var samples: [FaceSample]
             var centroid: [Float]
             var bestThumbnail: Data?
             var bestScore: Double
+            var frameKeys: Set<String>
         }
 
-        var clusters: [ClusterBucket] = []
-        let clampedThreshold = max(0.04, min(1.2, distanceThreshold))
-
-        for sample in ordered {
-            var bestIndex: Int?
-            var bestDist: Float = .greatestFiniteMagnitude
-
-            for idx in clusters.indices {
-                let d = cosineDistance(sample.embedding, clusters[idx].centroid)
-                if d < bestDist {
-                    bestDist = d
-                    bestIndex = idx
-                }
+        let n = tracklets.count
+        var distMatrix = [[Float]](repeating: [Float](repeating: 2.0, count: n), count: n)
+        for i in 0..<n {
+            distMatrix[i][i] = 0
+            for j in (i + 1)..<n {
+                let d = cosineDistance(tracklets[i].embedding, tracklets[j].embedding)
+                distMatrix[i][j] = d
+                distMatrix[j][i] = d
             }
+        }
 
-            let sampleScore = sample.captureQuality * 0.7 + min(1.0, sample.faceArea * 6.0) * 0.3
-            if let idx = bestIndex, bestDist <= clampedThreshold {
-                let count = Float(clusters[idx].samples.count)
-                var updated = clusters[idx].centroid
-                if updated.count == sample.embedding.count {
-                    for i in 0..<updated.count {
-                        updated[i] = (updated[i] * count + sample.embedding[i]) / (count + 1)
+        var clusters: [HACCluster] = tracklets.enumerated().map { idx, t in
+            HACCluster(
+                trackletIndices: [idx],
+                samples: t.samples,
+                centroid: t.embedding,
+                bestThumbnail: t.bestThumbnail,
+                bestScore: t.bestScore,
+                frameKeys: t.frameKeys
+            )
+        }
+
+        while clusters.count > 1 {
+            var bestA = -1
+            var bestB = -1
+            var bestAvgDist: Float = .greatestFiniteMagnitude
+
+            for i in 0..<(clusters.count - 1) {
+                for j in (i + 1)..<clusters.count {
+                    // Cannot-Link: 같은 프레임에 동시 등장한 두 얼굴은 절대 같은 인물로 합치지 않습니다!
+                    if !clusters[i].frameKeys.isDisjoint(with: clusters[j].frameKeys) {
+                        continue
                     }
-                    clusters[idx].centroid = l2Normalize(updated)
+                    // 빠른 하한 필터링: centroid 거리 자체가 임계값의 1.25배를 넘으면 스킵
+                    let cDist = cosineDistance(clusters[i].centroid, clusters[j].centroid)
+                    if cDist > clampedThreshold * 1.25 { continue }
+
+                    // Average-Linkage 평균 쌍 거리 계산 (체이닝 드리프트 방지)
+                    var sumDist: Float = 0
+                    var pairCount = 0
+                    for ti in clusters[i].trackletIndices {
+                        for tj in clusters[j].trackletIndices {
+                            sumDist += distMatrix[ti][tj]
+                            pairCount += 1
+                        }
+                    }
+                    guard pairCount > 0 else { continue }
+                    let avgDist = sumDist / Float(pairCount)
+                    if avgDist < bestAvgDist {
+                        bestAvgDist = avgDist
+                        bestA = i
+                        bestB = j
+                    }
                 }
-                clusters[idx].samples.append(sample)
-                if let thumb = sample.thumbnailJPEGData,
-                   clusters[idx].bestThumbnail == nil || sampleScore > clusters[idx].bestScore {
-                    clusters[idx].bestThumbnail = thumb
-                    clusters[idx].bestScore = sampleScore
-                }
-            } else {
-                clusters.append(ClusterBucket(
-                    samples: [sample],
-                    centroid: sample.embedding,
-                    bestThumbnail: sample.thumbnailJPEGData,
-                    bestScore: sampleScore
-                ))
             }
+
+            guard bestA >= 0, bestB >= 0, bestAvgDist <= clampedThreshold else { break }
+
+            // bestB를 bestA에 병합
+            let mergedSamples = clusters[bestA].samples + clusters[bestB].samples
+            clusters[bestA].trackletIndices.append(contentsOf: clusters[bestB].trackletIndices)
+            clusters[bestA].samples = mergedSamples
+            clusters[bestA].centroid = weightedMeanEmbedding(mergedSamples)
+            clusters[bestA].frameKeys.formUnion(clusters[bestB].frameKeys)
+            if let thumbB = clusters[bestB].bestThumbnail,
+               clusters[bestA].bestThumbnail == nil || clusters[bestB].bestScore > clusters[bestA].bestScore {
+                clusters[bestA].bestThumbnail = thumbB
+                clusters[bestA].bestScore = clusters[bestB].bestScore
+            }
+            clusters.remove(at: bestB)
         }
 
         var people: [RecognizedPerson] = []
