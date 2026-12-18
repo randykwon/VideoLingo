@@ -78,6 +78,17 @@ final class VideoEditorModel {
     var privacyStatusMessage = ""
     @ObservationIgnored private var privacyTask: Task<Void, Never>?
 
+    /// AI 클립 소개 자막 (테마별 화면 맞춤 생성) 상태.
+    var isGeneratingClipIntroSubtitles = false
+    var clipIntroSubtitleStatus = ""
+    var clipIntroSubtitleError: String?
+    var selectedClipIntroTheme: ClipIntroSubtitleTheme = .vlog
+    /// `0`이면 각 클립 전체 길이에 맞춰 표시합니다.
+    var clipIntroDisplayDuration: Double = 3.5
+    var clipIntroPositionZone: ClipIntroPositionZone = .top
+    var clipIntroCustomInstruction: String = ""
+    @ObservationIgnored private var clipIntroTask: Task<Void, Never>?
+
     // MARK: - 멀티 영상 편집 상태 (Phase A: 미디어 빈·프록시 / Phase B: V2 오버레이 / Phase C: 멀티캠 / Phase D: AI 스토리 조립)
     var selectedOverlayID: UUID?
     var selectedMediaBinAssetID: UUID?
@@ -1517,6 +1528,85 @@ final class VideoEditorModel {
             }
         }
         return ([], [])
+    }
+
+    // MARK: - AI 클립 소개 자막 (화면 분석 + 테마별 생성)
+
+    func cancelClipIntroSubtitleGeneration() {
+        clipIntroTask?.cancel()
+        clipIntroTask = nil
+        isGeneratingClipIntroSubtitles = false
+        clipIntroSubtitleStatus = "취소되었습니다."
+    }
+
+    func generateClipIntroSubtitles(
+        appModel: AppModel,
+        replaceExistingIntroTrack: Bool = true
+    ) {
+        guard !project.clips.isEmpty else {
+            clipIntroSubtitleError = "소개 자막을 생성할 타임라인 클립이 없습니다."
+            return
+        }
+        clipIntroTask?.cancel()
+        isGeneratingClipIntroSubtitles = true
+        clipIntroSubtitleError = nil
+        clipIntroSubtitleStatus = "클립 화면 분석 준비 중…"
+
+        let projectSnapshot = project
+        let theme = selectedClipIntroTheme
+        let displayDur = clipIntroDisplayDuration
+        let zone = clipIntroPositionZone
+        let customNote = clipIntroCustomInstruction
+        let lang = preferredSubtitleLanguage.isEmpty ? "ko" : preferredSubtitleLanguage
+
+        clipIntroTask = Task { [weak self] in
+            guard let self else { return }
+            let llm = try? await AIEditPlannerService.resolveLLM(
+                preference: EditingLLMSettings.shared.preference,
+                appModel: appModel
+            )
+            do {
+                let outcome = try await ClipIntroSubtitleService.shared.generate(
+                    project: projectSnapshot,
+                    theme: theme,
+                    displayDuration: displayDur,
+                    positionZone: zone,
+                    customInstruction: customNote,
+                    language: lang,
+                    llm: llm,
+                    onProgress: { [weak self] msg in
+                        Task { @MainActor [weak self] in
+                            self?.clipIntroSubtitleStatus = msg
+                        }
+                    }
+                )
+                guard !Task.isCancelled else { return }
+                guard self.project.id == projectSnapshot.id else { return }
+
+                self.mutateProject(rebuildComposition: false) { proj in
+                    if replaceExistingIntroTrack {
+                        proj.subtitleTracks.removeAll { $0.name.hasPrefix(ClipIntroSubtitleEngine.trackNamePrefix) }
+                    }
+                    proj.subtitleTracks.insert(outcome.track, at: 0)
+                }
+                self.selectedTrackID = outcome.track.id
+                self.selectedCueID = outcome.track.cues.first?.id
+                self.isGeneratingClipIntroSubtitles = false
+                self.clipIntroSubtitleStatus = "\(theme.title) 테마 소개 자막 \(outcome.track.cues.count)개 생성 완료 (\(outcome.engineLabel))"
+                if let reason = outcome.fallbackReason, !outcome.usedLLM {
+                    self.clipIntroSubtitleError = "LLM 대신 화면 분석 기본 문구로 생성됨: \(reason)"
+                } else {
+                    self.clipIntroSubtitleError = nil
+                }
+                self.statusMessage = "✨ '\(theme.title)' 테마 클립 소개 자막 \(outcome.track.cues.count)개를 생성했습니다 (⌘Z 되돌리기)."
+            } catch is CancellationError {
+                self.isGeneratingClipIntroSubtitles = false
+            } catch {
+                self.isGeneratingClipIntroSubtitles = false
+                self.clipIntroSubtitleError = error.localizedDescription
+                self.clipIntroSubtitleStatus = ""
+            }
+        }
     }
 
     func splitAtPlayhead() {

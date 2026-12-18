@@ -2879,3 +2879,49 @@ import Testing
     #expect(dialogue[0].appearances[0].startTime <= 4.0)
     #expect(dialogue[0].appearances[0].endTime >= 8.5)
 }
+
+@Test func clipIntroSubtitleEngineParsesFencedJSONAndClampsTrackToClipBounds() throws {
+    let c0 = ClipVisualContext(
+        clipIndex: 0, clipID: UUID(), displayName: "IMG_001",
+        timelineStart: 0, timelineEnd: 2.0,
+        visualTags: ["카페", "커피"], faceCount: 1, brightnessLabel: "밝고 화사한 화면"
+    )
+    let c1 = ClipVisualContext(
+        clipIndex: 1, clipID: UUID(), displayName: "IMG_002",
+        timelineStart: 2.0, timelineEnd: 10.0,
+        visualTags: ["바다", "노을"], faceCount: 2, brightnessLabel: "자연스러운 톤의 화면"
+    )
+
+    let prompt = ClipIntroSubtitleEngine.buildPrompt(contexts: [c0, c1], theme: .vlog, customInstruction: "잔잔하게")
+    #expect(prompt.user.contains("카페"))
+    #expect(prompt.user.contains("바다"))
+    #expect(prompt.user.contains("잔잔하게"))
+
+    let raw = """
+    ```json
+    {"intros":[
+      {"clipIndex":0,"text":"따뜻한 라떼로 여는 아침","keywords":["아침"]},
+      {"clipIndex":1,"text":"노을빛 바다를 걷는 둘","keywords":["바다","노을"]}
+    ]}
+    ```
+    """
+    let parsed = try ClipIntroSubtitleEngine.parse(rawOutput: raw, expectedCount: 2)
+    #expect(parsed.count == 2)
+    #expect(parsed[0].text == "따뜻한 라떼로 여는 아침")
+
+    let track = ClipIntroSubtitleEngine.buildSubtitleTrack(
+        contexts: [c0, c1],
+        results: parsed,
+        theme: .vlog,
+        displayDuration: 3.5,
+        positionZone: .top
+    )
+    #expect(track.cues.count == 2)
+    #expect(track.style.positionY == ClipIntroPositionZone.top.positionY)
+    // 첫 클립은 길이가 2초이므로 3.5초로 넘치지 않고 클립 끝(<= 2.0s) 안에 클램프되어야 함
+    #expect(track.cues[0].endTime <= 2.0)
+    // 두 번째 클립은 8초 길이이므로 3.5초 표시 (2.15 ~ 5.65)
+    #expect(track.cues[1].startTime >= 2.0)
+    #expect(track.cues[1].endTime <= 6.0)
+}
+

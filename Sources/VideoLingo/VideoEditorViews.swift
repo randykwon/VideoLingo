@@ -34,6 +34,7 @@ struct EditorSidebarView: View {
     @State private var cueSearchText = ""
     @State private var isSubtitleDropTargeted = false
     @State private var isClipListDropTargeted = false
+    @State private var showClipIntroSheet = false
 
     private enum SidebarTab: String, CaseIterable, Identifiable {
         case subtitles = "자막"
@@ -179,6 +180,31 @@ struct EditorSidebarView: View {
                         }
                     }
                     .controlSize(.small)
+                }
+
+                Button {
+                    showClipIntroSheet = true
+                } label: {
+                    HStack(spacing: 5) {
+                        if editor.isGeneratingClipIntroSubtitles {
+                            ProgressView()
+                                .controlSize(.mini)
+                        } else {
+                            Image(systemName: "sparkles.rectangle.stack")
+                        }
+                        Text(editor.isGeneratingClipIntroSubtitles ? "AI 소개 자막 생성 중…" : "AI 클립 소개 자막 (테마별)…")
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(editor.project.clips.isEmpty)
+                .help("각 클립 화면을 Apple Vision으로 분석하고 선택한 테마에 맞는 클립 소개 자막을 AI로 자동 생성")
+                .sheet(isPresented: $showClipIntroSheet) {
+                    ClipIntroSubtitleSheetView()
+                        .environment(model)
                 }
 
                 // 일괄 싱크 보정 + 겹침 경고
