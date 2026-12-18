@@ -1360,3 +1360,32 @@ public enum AIEditPlanExecutor {
         return [left, right]
     }
 }
+
+extension AIEditPlanBuilder {
+    /// 전체 길이는 한 번씩 모두 쓰고, 요약은 구간마다 서로 겹치지 않는 일부를 추출합니다.
+    public static func randomPlan(project: VideoEditProject, target: Double? = nil) throws -> AIEditPlan {
+        let total = project.totalDuration
+        let duration = min(total, target ?? total)
+        guard total.isFinite, duration.isFinite, duration >= 0.4 else {
+            throw VideoLingoError.modelUnavailable("랜덤 편집에는 0.4초 이상이 필요합니다.")
+        }
+        let count = max(2, Int(min(80, (duration / 5).rounded(.up))))
+        let weights = (0..<count).map { _ in Double.random(in: 0.65...1.35) }
+        let sum = weights.reduce(0,+)
+        let spare = duration - Double(count) * 0.2
+        let gap = (total - duration) / Double(count)
+        var cursor = 0.0
+        var ranges = [AITimeRange]()
+        for (i, weight) in weights.enumerated() {
+            let boundary = i == count - 1 ? total : cursor + 0.2 + spare * weight / sum + gap
+            let start = cursor + Double.random(in: 0...gap)
+            ranges.append(AITimeRange(start: start, end: boundary - (gap - (start - cursor))))
+            cursor = boundary
+        }
+        ranges.shuffle()
+        if ranges.first?.start == ranges.map(\.start).min() { ranges.swapAt(0, count - 1) }
+        return AIEditPlan(summary: "랜덤 \(count)컷 · " + (duration == total ? "전체 길이 유지" : String(format: "%.1f초 요약", duration)),
+                          operations: [AIEditOperation(kind: .keepRanges(ranges), reason: "랜덤 자동 생성")],
+                          engineLabel: "랜덤 편집")
+    }
+}

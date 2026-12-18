@@ -1169,12 +1169,16 @@ extension MultiViewMontage {
 
     /// 원본별 진행 순서를 보존하고 장면 순위로 각 구간의 카메라 순서를 정합니다.
     public static func fullLength(_ assets: [MediaBinAsset], synchronized: Bool, style: Style, interval: Double,
-                                  ranked: [VideoClipSegment] = [], dialogueEnds: [String: [Double]] = [:]) throws -> [VideoClipSegment] {
+                                  ranked: [VideoClipSegment] = [], dialogueEnds: [String: [Double]] = [:], randomized: Bool = false) throws -> [VideoClipSegment] {
         guard !chapters(assets).isEmpty, interval.isFinite, interval >= 1,
               let longest = assets.map(\.selectedDuration).max() else { throw VideoLingoError.invalidPayload }
         let pace = max(interval, longest / Double(synchronized ? 480 : 480 / assets.count))
         let rhythm = [0.55, 1.45, 0.8, 1.2]
-        func weight(_ i: Int) -> Double { style == .rhythm ? rhythm[i % rhythm.count] : 1 }
+        func weight(_ i: Int) -> Double {
+            let base = style == .rhythm ? rhythm[i % rhythm.count] : 1
+            guard randomized else { return base }
+            return base * Double.random(in: style == .even ? 0.75...1.25 : 0.92...1.08)
+        }
         func rank(_ asset: MediaBinAsset, _ offset: Double) -> Int {
             let t = asset.inPoint + offset
             return ranked.firstIndex { $0.sourcePath == asset.sourcePath && $0.sourceStart <= t && t < $0.sourceEnd } ?? ranked.count
@@ -1209,7 +1213,7 @@ extension MultiViewMontage {
                     let middle = (clip.sourceStart + clip.sourceEnd) / 2
                     return ranked.firstIndex { $0.sourcePath == clip.sourcePath && $0.sourceStart <= middle && middle < $0.sourceEnd } ?? ranked.count
                 }
-                row.sort { priority($0) < priority($1) }
+                if randomized { row.shuffle() } else { row.sort { priority($0) < priority($1) } }
                 if row.count > 1, row.first?.sourcePath == result.last?.sourcePath { row.swapAt(0, 1) }
                 result += row
             }
@@ -1225,10 +1229,17 @@ extension MultiViewMontage {
             let choices = pending.isEmpty ? assets : pending
             var available = choices.filter { $0.selectedDuration >= time + minimum - 0.000001 }
             guard !available.isEmpty else { throw VideoLingoError.modelUnavailable("모든 영상을 한 번씩 표시하기에 겹치는 시간이 짧습니다. 원본 전체를 선택해주세요.") }
-            available.sort {
-                let a = lastUsed[$0.sourcePath] ?? -1, b = lastUsed[$1.sourcePath] ?? -1
-                if a != b { return a < b }
-                return rank($0, time) < rank($1, time)
+            if randomized {
+                available.shuffle()
+                if available.count > 1, available.first?.sourcePath == result.last?.sourcePath {
+                    available.swapAt(0, 1)
+                }
+            } else {
+                available.sort {
+                    let a = lastUsed[$0.sourcePath] ?? -1, b = lastUsed[$1.sourcePath] ?? -1
+                    if a != b { return a < b }
+                    return rank($0, time) < rank($1, time)
+                }
             }
             func deadline(excluding chosen: MediaBinAsset) -> Double {
                 var others = pending.filter { $0.id != chosen.id }.map(\.selectedDuration).sorted()
@@ -1259,6 +1270,31 @@ extension MultiViewMontage {
             time = end
         }
         guard pending.isEmpty else { throw VideoLingoError.invalidPayload }
+        return result
+    }
+}
+
+extension MultiViewMontage {
+    /// 영상별 할당량을 겹치지 않는 구간으로 나눠 한 바퀴에 한 컷씩 사용합니다.
+    public static func randomHighlights(_ assets: [MediaBinAsset], target: Double) -> [VideoClipSegment] {
+        let options = candidates(assets, target: target)
+        var rounds = [[VideoClipSegment](), [VideoClipSegment]()]
+        for asset in assets {
+            guard let choice = options.first(where: { $0.clip.sourcePath == asset.sourcePath }) else { return [] }
+            let width = asset.selectedDuration / Double(choice.quota)
+            let length = min(width, choice.clip.effectiveDuration)
+            for i in 0..<choice.quota {
+                let offset = Double.random(in: 0...max(0, width - length))
+                let start = asset.inPoint + Double(i) * width + offset
+                rounds[i].append(segment(asset, start, min(asset.outPoint, start + length)))
+            }
+        }
+        var result: [VideoClipSegment] = []
+        for var row in rounds {
+            row.shuffle()
+            if row.count > 1, row.first?.sourcePath == result.last?.sourcePath { row.swapAt(0, 1) }
+            result += row
+        }
         return result
     }
 }
