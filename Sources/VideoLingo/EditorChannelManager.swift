@@ -24,6 +24,9 @@ struct VideoChannelCuts: View {
 
 struct EditorChannelManager: View {
     let editor: VideoEditorModel
+    @State private var picked: [UUID] = []
+    @State private var sound = false
+    @State private var switchError: String?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -33,12 +36,11 @@ struct EditorChannelManager: View {
             HStack {
                 Text("채널 관리").font(.title2.bold())
                 Spacer()
-                Button("영상 추가…", systemImage: "video.badge.plus") { editor.addOverlayClipWithPanel() }
+                Button("메인 영상 추가…", systemImage: "film.stack") { editor.addClipsWithPanel() }.buttonStyle(.borderedProminent)
+                Button("PiP 추가…", systemImage: "video.badge.plus") { editor.addOverlayClipWithPanel() }
                 Button("오디오 추가…", systemImage: "waveform.badge.plus") { editor.chooseAudioLayers() }
                 Button("완료") { dismiss() }.keyboardShortcut(.cancelAction)
             }
-            Text("여러 파일을 선택하거나 각 영역에 끌어 놓으면 재생 헤드 위치에 파일별 트랙이 생깁니다. 한 트랙에 이어 넣으려면 트랙의 클립 추가를 누르세요. V1 · A1은 기본 영상과 음성입니다.")
-                .font(.callout).foregroundStyle(.secondary)
             HStack {
                 Text("재생 헤드")
                 Text(VideoEditorModel.formatTimestamp(editor.currentTime)).monospacedDigit()
@@ -49,8 +51,10 @@ struct EditorChannelManager: View {
             .font(.caption)
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
+                    mainLane
                     GroupBox("추가 영상  ·  \(layers.count)") {
                         VStack(spacing: 10) {
+                            if !layers.isEmpty { selectionTools }
                             if layers.isEmpty { empty("영상 또는 이미지 파일을 여기에 놓으세요.") }
                             ForEach(Array(layers.enumerated().reversed()), id: \.element.id) { index, layer in
                                 laneHeader("V\(index + 2)", color: .teal, count: layer.items.count,
@@ -100,6 +104,71 @@ struct EditorChannelManager: View {
         .controlSize(.small).padding(20).frame(width: 770, height: 540)
     }
 
+    private var mainLane: some View {
+        GroupBox("V1 · 메인 영상  ·  \(editor.project.clips.count)") {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("영상 여러 개를 여기에 놓으면 전체 화면으로 이어 붙입니다.").foregroundStyle(.secondary)
+                ForEach(editor.clipPlacements, id: \.clip.id) { item in
+                    HStack {
+                        Button { editor.selectedClipID = item.clip.id; editor.seek(to: item.timelineStart) } label: {
+                            Text("\(item.clipIndex + 1)   \(item.clip.displayName)").lineLimit(1).truncationMode(.middle)
+                        }.buttonStyle(.link)
+                        Spacer()
+                        Text(VideoEditorModel.formatTimestamp(item.timelineStart)).monospacedDigit()
+                        Text(String(format: "%.2f초", item.clip.effectiveDuration)).frame(width: 78)
+                        orderButtons(index: item.clipIndex, count: editor.project.clips.count) { delta in
+                            editor.moveClips(fromOffsets: IndexSet(integer: item.clipIndex), toOffset: item.clipIndex + (delta < 0 ? -1 : 2))
+                        }
+                    }
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading).padding(6).contentShape(Rectangle())
+        }.dropDestination(for: URL.self) { urls, _ in
+            let files = urls.filter(\.isFileURL)
+            guard !files.isEmpty else { return false }
+            editor.addClips(files)
+            return true
+        }
+    }
+
+    private var selectionTools: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Button("전체 선택") { picked = editor.videoLanes.reversed().flatMap { $0.items }.filter { !$0.isImage }.map(\.id) }
+                Button("선택 해제") { picked = [] }.disabled(picked.isEmpty)
+                Toggle("원본 소리 켜기", isOn: $sound)
+                Spacer()
+                Button("선택한 \(picked.count)개를 V1 끝으로 이동") {
+                    editor.appendMainSequence(EditTimelineEngine.mainClips(from: editor.project, orderedIDs: picked, originalSound: sound), movingLayers: true)
+                    picked = []
+                }.disabled(picked.isEmpty)
+            }
+            Text("선택한 순서대로 이동합니다. 분리한 음성은 기존 위치에 남습니다.").foregroundStyle(.secondary)
+            HStack {
+                Text("여기부터 화면 전환")
+                Button("V1") { switchTo(nil) }
+                ForEach(Array(editor.videoLanes.enumerated()), id: \.element.id) { i, lane in
+                    if let layer = lane.items.first(where: { !$0.isImage && $0.timelineStart <= editor.currentTime && editor.currentTime < $0.timelineEnd }) {
+                        Button("V\(i + 2)") { switchTo(layer.id) }.help(layer.displayName)
+                    }
+                }
+            }.help("현재 겹친 영상만 분할해 선택한 화면을 크게 표시합니다. 소리는 유지합니다.")
+            if let switchError { Text(switchError).foregroundStyle(.orange) }
+            Divider()
+        }
+    }
+
+    private func switchTo(_ id: UUID?) {
+        guard let next = EditTimelineEngine.switchPicture(in: editor.project, at: editor.currentTime, to: id) else {
+            switchError = "분할하려면 양쪽에 0.2초 이상 남겨주세요."
+            return
+        }
+        switchError = nil
+        guard next != editor.project else { return }
+        editor.commitProject(next, rebuildComposition: true)
+        editor.refreshOverlayPlayerPool()
+        picked = []
+    }
+
     private func empty(_ title: String) -> some View {
         Text(title).foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 72)
     }
@@ -119,6 +188,13 @@ struct EditorChannelManager: View {
     private func videoRow(_ layer: VideoOverlayClip) -> some View {
         VStack(spacing: 6) {
             HStack {
+                if !layer.isImage {
+                    Toggle("선택", isOn: Binding(get: { picked.contains(layer.id) }, set: { value in
+                        picked.removeAll { $0 == layer.id }
+                        if value { picked.append(layer.id) }
+                    })).labelsHidden().toggleStyle(.checkbox).help("선택 순서대로 V1에 이동")
+                    if let n = picked.firstIndex(of: layer.id) { Text("\(n + 1)").foregroundStyle(Color.accentColor) }
+                }
                 Text(layer.displayName).lineLimit(1).truncationMode(.middle).help(layer.sourcePath)
                 Spacer()
                 Picker("배치", selection: Binding(get: { layer.layout }, set: { layout in

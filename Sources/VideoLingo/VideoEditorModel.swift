@@ -1786,7 +1786,7 @@ final class VideoEditorModel {
         }
     }
 
-    nonisolated private static func discoverSourceSubtitleCues(
+    nonisolated static func discoverSourceSubtitleCues(
         for mediaURL: URL,
         preferredLanguage: String,
         preferredTranslationModel: String
@@ -2768,9 +2768,9 @@ final class VideoEditorModel {
         startExport(to: url, audioOnly: track)
     }
 
-    func startExport(to destinationURL: URL, audioOnly: AudioBGMTrack? = nil) {
+    func startExport(to destinationURL: URL, audioOnly: AudioBGMTrack? = nil, draft: VideoEditProject? = nil) {
         guard !isExporting else { return }
-        let snapshotProject = project
+        let snapshotProject = draft ?? project
         let exporter = VideoEditExporter()
         activeExporter = exporter
         isExporting = true

@@ -1023,3 +1023,47 @@ extension EditTimelineEngine {
         return next
     }
 }
+
+extension EditTimelineEngine {
+    /// 선택 순서와 원본 트림을 유지합니다. 분리한 소리는 독립 트랙에 남깁니다.
+    public static func mainClips(from project: VideoEditProject, orderedIDs: [UUID], originalSound: Bool) -> [VideoClipSegment] {
+        var seen = Set<UUID>()
+        return orderedIDs.compactMap { id in
+            guard seen.insert(id).inserted,
+                  let item = project.overlayClips.first(where: { $0.id == id && !$0.isImage }) else { return nil }
+            var clip = VideoClipSegment(id: id, sourcePath: item.sourcePath, displayName: item.displayName,
+                sourceDuration: item.sourceDuration, sourceStart: item.sourceStart, sourceEnd: item.sourceEnd,
+                volume: originalSound && item.volume == 0 ? 1 : item.volume,
+                isMuted: item.detachedAudioID != nil || (!originalSound && item.isMuted))
+            clip.detachedAudioID = item.detachedAudioID
+            return clip
+        }
+    }
+
+    /// 현재 재생 중인 영상들의 뒷부분만 전환합니다. nil은 V1 복귀입니다.
+    public static func switchPicture(in project: VideoEditProject, at time: Double, to id: UUID?) -> VideoEditProject? {
+        let active = project.videoLayers.filter { !$0.isImage && $0.timelineStart <= time && time < $0.timelineEnd }
+        guard id == nil || active.contains(where: { $0.id == id }) else { return nil }
+        var next = project
+        for layer in active {
+            let show = layer.id == id
+            if show ? (layer.videoHidden != true && layer.layout == .fullCutaway && layer.opacity == 1 && layer.cornerRadius == 0) : layer.videoHidden == true { continue }
+            var target = layer.id
+            if time > layer.timelineStart {
+                let cut = cutOverlay(in: next, id: layer.id, at: time, action: .split)
+                guard let right = cut.overlayClips.first(where: { $0.lane == layer.lane && $0.timelineStart == time }) else { return nil }
+                next = cut
+                target = right.id
+            }
+            guard let i = next.overlayClips.firstIndex(where: { $0.id == target }) else { return nil }
+            next.overlayClips[i].videoHidden = !show
+            if show {
+                next.overlayClips[i].layout = .fullCutaway
+                next.overlayClips[i].opacity = 1
+                next.overlayClips[i].cornerRadius = 0
+            }
+        }
+        if next != project { next.updatedAt = .now }
+        return next
+    }
+}

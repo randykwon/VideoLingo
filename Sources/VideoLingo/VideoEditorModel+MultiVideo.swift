@@ -1201,3 +1201,32 @@ extension VideoEditorModel {
         }
     }
 }
+
+extension VideoEditorModel {
+    func appendMainSequence(_ clips: [VideoClipSegment], movingLayers: Bool = false) {
+        guard let first = clips.first else { return }
+        let start = project.totalDuration
+        var next = project
+        if movingLayers {
+            let ids = Set(clips.map(\.id))
+            next.overlayClips.removeAll { ids.contains($0.id) }
+        }
+        next.clips += clips
+        if next.subtitleTracks.isEmpty {
+            next.subtitleTracks.append(EditableSubtitleTrack(name: "자막 1", language: preferredSubtitleLanguage))
+        }
+        next.updatedAt = .now
+        if primarySourceURL == nil { primarySourceURL = first.sourceURL }
+        commitProject(next, rebuildComposition: true, targetTime: start)
+        focusedTrack = .mainVideo
+        selectedClipID = first.id
+        selectedOverlayID = nil
+        selectedCueID = nil
+        selectedAudioTrackID = nil
+        selectedTrackID = selectedTrackID ?? project.subtitleTracks.first?.id
+        refreshOverlayPlayerPool(at: start)
+        importSubtitlesForClips(clips)
+        fitTimelineToView()
+        statusMessage = "V1 끝에 영상 \(clips.count)개를 이어 붙였습니다. ⌘Z로 되돌릴 수 있습니다."
+    }
+}

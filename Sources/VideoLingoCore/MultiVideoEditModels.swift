@@ -990,3 +990,67 @@ public enum MultiVideoEngine {
         project.updatedAt = .now
     }
 }
+
+/// 멀티 보기의 실제 IN/OUT 안에서만 후보를 만듭니다. 모델에는 1부터 시작하는 번호만 허용합니다.
+public enum MultiViewMontage {
+    public static func candidates(_ assets: [MediaBinAsset], target: Double) -> [VideoClipSegment] {
+        guard target.isFinite, target > 0, (2...8).contains(assets.count),
+              Set(assets.map(\.sourcePath)).count == assets.count,
+              assets.allSatisfy({ !$0.isImage && $0.inPoint >= 0 && $0.outPoint <= $0.duration && $0.outPoint - $0.inPoint >= 0.2 }) else { return [] }
+        var remaining = target
+        var budgets = [String: Double]()
+        let sorted = assets.sorted { $0.selectedDuration < $1.selectedDuration }
+        for (i, asset) in sorted.enumerated() {
+            let budget = min(asset.selectedDuration, remaining / Double(sorted.count - i))
+            budgets[asset.sourcePath] = budget
+            remaining -= budget
+        }
+        return assets.flatMap { asset -> [VideoClipSegment] in
+            guard let budget = budgets[asset.sourcePath], budget >= 0.2 else { return [] }
+            let length = budget >= 6 ? budget / 2 : budget
+            let count = min(4, max(1, Int(min(4, asset.selectedDuration / length + 0.000001))))
+            let stride = (asset.selectedDuration - length) / Double(max(1, count - 1))
+            return (0..<count).map { n in
+                let start = asset.inPoint + Double(n) * stride
+                return VideoClipSegment(sourcePath: asset.sourcePath, displayName: asset.displayName,
+                    sourceDuration: asset.duration, sourceStart: start, sourceEnd: min(asset.outPoint, start + length))
+            }
+        }
+    }
+
+    public static func assemble(_ response: String, candidates: [VideoClipSegment], target: Double) throws -> (clips: [VideoClipSegment], supplemented: Int) {
+        struct Choice: Decodable { let order: [Int] }
+        let text = response.replacingOccurrences(of: #"<think>[\s\S]*?</think>"#, with: "", options: .regularExpression)
+        guard let start = text.firstIndex(of: "{"), let end = text.lastIndex(of: "}"), start < end else { throw VideoLingoError.invalidPayload }
+        let choice = try JSONDecoder().decode(Choice.self, from: Data(text[start...end].utf8))
+        var result: [VideoClipSegment] = []
+        var seen = Set<Int>()
+        var counts = [String: Int]()
+        let total = Dictionary(grouping: candidates, by: \.sourcePath).values.reduce(0.0) { $0 + ($1.first?.effectiveDuration ?? 0) }
+        // 짧은 원본에 남은 시간을 재분배했으므로 원본별 후보 길이와 실제 가용 구간을 함께 확인합니다.
+        let groups = Dictionary(grouping: candidates, by: \.sourcePath)
+        var remaining = target
+        var limits = [String: Int]()
+        for (i, pair) in groups.sorted(by: { span($0.value) < span($1.value) }).enumerated() {
+            let budget = min(span(pair.value), remaining / Double(groups.count - i))
+            limits[pair.key] = budget >= 6 - 0.000001 && pair.value.count >= 2 ? 2 : 1
+            remaining -= budget
+        }
+        func include(_ n: Int) {
+            guard n > 0, n <= candidates.count, seen.insert(n).inserted else { return }
+            let clip = candidates[n - 1]
+            guard counts[clip.sourcePath, default: 0] < limits[clip.sourcePath, default: 1] else { return }
+            counts[clip.sourcePath, default: 0] += 1
+            result.append(clip)
+        }
+        for n in choice.order { include(n) }
+        guard !result.isEmpty else { throw VideoLingoError.invalidPayload }
+        let selected = result.count
+        for i in candidates.indices { include(i + 1) }
+        return (result, result.count - selected)
+    }
+
+    private static func span(_ clips: [VideoClipSegment]) -> Double {
+        (clips.last?.sourceEnd ?? 0) - (clips.first?.sourceStart ?? 0)
+    }
+}
