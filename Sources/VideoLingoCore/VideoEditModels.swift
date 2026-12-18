@@ -633,6 +633,8 @@ public struct EditableSubtitleCue: Codable, Sendable, Equatable, Identifiable, H
     public var speaker: String?
     /// 숏폼 다이내믹 자막에서 강조(볼드·하이라이트 컬러)할 핵심 키워드 목록입니다.
     public var highlightedKeywords: [String]
+    /// 2분할 화면에서 자막을 놓을 쪽. nil이면 화면 가운데입니다.
+    public var zone: SubtitleZone?
 
     public init(
         id: UUID = UUID(),
@@ -653,7 +655,7 @@ public struct EditableSubtitleCue: Codable, Sendable, Equatable, Identifiable, H
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, startTime, endTime, text, speaker, highlightedKeywords
+        case id, startTime, endTime, text, speaker, highlightedKeywords, zone
     }
 
     public init(from decoder: Decoder) throws {
@@ -666,6 +668,7 @@ public struct EditableSubtitleCue: Codable, Sendable, Equatable, Identifiable, H
         text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
         speaker = try c.decodeIfPresent(String.self, forKey: .speaker)
         highlightedKeywords = try c.decodeIfPresent([String].self, forKey: .highlightedKeywords) ?? []
+        zone = try c.decodeIfPresent(SubtitleZone.self, forKey: .zone)
     }
 
     public var duration: TimeInterval {

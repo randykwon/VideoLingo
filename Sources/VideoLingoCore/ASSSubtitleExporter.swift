@@ -77,6 +77,7 @@ public enum ASSSubtitleExporter {
             let styleName: String
             let speaker: String
             let text: String
+            let zone: SubtitleZone?
         }
         var events: [EventRow] = []
         for (layerIndex, track) in visibleTracks.enumerated() {
@@ -98,7 +99,8 @@ public enum ASSSubtitleExporter {
                     end: cue.endTime,
                     styleName: styleName,
                     speaker: (cue.speaker ?? "").replacingOccurrences(of: ",", with: " "),
-                    text: styledText
+                    text: styledText,
+                    zone: cue.zone
                 ))
             }
         }
@@ -108,7 +110,14 @@ public enum ASSSubtitleExporter {
         }
 
         for ev in events {
-            lines.append("Dialogue: \(ev.layer),\(assTimestamp(ev.start)),\(assTimestamp(ev.end)),\(ev.styleName),\(ev.speaker),0,0,0,,\(ev.text)")
+            // 2분할 자막은 해당 쪽 절반 안에서 가운데 정렬합니다.
+            let half = safeW / 2 + 48
+            let (marginL, marginR) = switch ev.zone {
+            case .left: (48, half)
+            case .right: (half, 48)
+            case nil: (0, 0)
+            }
+            lines.append("Dialogue: \(ev.layer),\(assTimestamp(ev.start)),\(assTimestamp(ev.end)),\(ev.styleName),\(ev.speaker),\(marginL),\(marginR),0,,\(ev.text)")
         }
 
         return lines.joined(separator: "\n") + "\n"

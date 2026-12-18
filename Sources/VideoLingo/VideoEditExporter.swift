@@ -522,13 +522,22 @@ final class SubtitleBurnInCompositor: @unchecked Sendable {
 
         let scaleFactor = CGFloat(height) / 540.0
         let horizontalMargin = CGFloat(width) * 0.06
-        let maxTextWidth = max(120, CGFloat(width) - horizontalMargin * 2)
+        let fullTextWidth = max(120, CGFloat(width) - horizontalMargin * 2)
 
-        // 같은 Y 위치에 여러 트랙이 겹치지 않도록 아래쪽부터 쌓아 올립니다.
-        var occupiedBands: [ClosedRange<CGFloat>] = []
+        // 같은 Y 위치에 여러 트랙이 겹치지 않도록 아래쪽부터 쌓아 올립니다. 2분할 자막은 쪽마다 따로 쌓습니다.
+        var bandsByZone: [SubtitleZone?: [ClosedRange<CGFloat>]] = [:]
 
         for entry in active {
             let style = entry.track.style
+            let zone = entry.cue.zone
+            let maxTextWidth = zone == nil ? fullTextWidth : max(100, CGFloat(width) / 2 - horizontalMargin * 2)
+            let zoneCenterX: CGFloat = switch zone {
+            case .left: CGFloat(width) * 0.25
+            case .right: CGFloat(width) * 0.75
+            case nil: CGFloat(width) / 2
+            }
+            var occupiedBands = bandsByZone[zone] ?? []
+            defer { bandsByZone[zone] = occupiedBands }
             let frameState = SubtitleEffectEvaluator.evaluate(cue: entry.cue, style: style, at: time)
             let text = frameState.displayText
             guard !text.isEmpty, frameState.opacity > 0.01 else { continue }
@@ -633,7 +642,7 @@ final class SubtitleBurnInCompositor: @unchecked Sendable {
             let stripeW: CGFloat = style.visualEffect == .broadcastBar ? max(6, fontSize * 0.22) : 0
             let padX = max(12, fontSize * 0.6)
             let padY = max(6, fontSize * 0.3)
-            let boxW = min(CGFloat(width) - 24, measured.width + padX * 2 + stripeW)
+            let boxW = min(zone == nil ? CGFloat(width) - 24 : CGFloat(width) / 2 - 16, measured.width + padX * 2 + stripeW)
             let boxH = measured.height + padY * 2
 
             // positionY: 0.0=상단, 1.0=하단 -> CGContext(좌하단 원점)으로 변환 + 애니메이션 세로 오프셋
@@ -654,7 +663,7 @@ final class SubtitleBurnInCompositor: @unchecked Sendable {
             occupiedBands.append(boxMinY...boxMaxY)
 
             let boxRect = CGRect(
-                x: (CGFloat(width) - boxW) / 2,
+                x: zoneCenterX - boxW / 2,
                 y: boxMinY,
                 width: boxW,
                 height: boxH

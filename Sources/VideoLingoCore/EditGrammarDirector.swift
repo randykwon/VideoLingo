@@ -439,6 +439,7 @@ public enum EditGrammarDirector {
             case .single: cost += style.speakerFocus * 1.2
             case .split: cost += c.visible.contains(where: speaking) ? style.speakerFocus * 0.15 : style.speakerFocus * 1.2
             case .pip: cost += speaking(c.angle) ? 0.05 : (speaking(c.companion) ? style.speakerFocus * 0.6 : style.speakerFocus * 1.2)
+            case .grid: cost += c.visible.contains(where: speaking) ? style.speakerFocus * 0.3 : style.speakerFocus * 1.2
             }
             // 리액션: 듣는 사람이 크게 반응하면 그 사람을 함께 또는 따로 보여줍니다.
             for (listener, strength) in seg.reactions {
@@ -480,6 +481,7 @@ public enum EditGrammarDirector {
         case .single: break
         case .split: cost += 0.2 + 0.6 * (1 - style.split)
         case .pip: cost += 0.2 + 0.6 * (1 - style.pip)
+        case .grid: cost += 1
         }
 
         // 넓은 샷으로 시작합니다.
@@ -604,6 +606,8 @@ public enum EditGrammarDirector {
                 return "리액션 분할 · \(label(angle)) 발화 | \(other) 반응"
             }
             return seg.isExchange ? "빠른 대화 · \(label(angle))·\(other) 2분할" : "\(label(angle))·\(other) 2분할"
+        case .grid:
+            return "4분할"
         case .pip:
             let inset = companion.map(label) ?? ""
             if seg.speakerAngles.contains(angle) { return "\(label(angle)) 발화 · \(inset) 반응 PiP" }

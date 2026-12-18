@@ -1087,8 +1087,8 @@ struct EditorSubtitlePreviewOverlay: View {
                         )
                         .scaleEffect(CGFloat(frameState.scale))
                         .opacity(frameState.opacity)
-                        .frame(maxWidth: max(120, geo.size.width * 0.88))
-                        .position(x: geo.size.width / 2, y: yPos)
+                        .frame(maxWidth: max(120, geo.size.width * (entry.cue.zone == nil ? 0.88 : 0.44)))
+                        .position(x: geo.size.width * (entry.cue.zone == .left ? 0.25 : (entry.cue.zone == .right ? 0.75 : 0.5)), y: yPos)
                         .help("위아래로 드래그해 자막 세로 위치를 직접 조절할 수 있습니다")
                         .gesture(
                             DragGesture(minimumDistance: 2)

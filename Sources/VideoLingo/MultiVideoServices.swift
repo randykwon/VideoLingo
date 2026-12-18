@@ -483,7 +483,7 @@ enum MulticamSyncService {
         }
     }
 
-    private static func extractRMSEnvelope(
+    static func extractRMSEnvelope(
         ffmpeg: URL,
         url: URL,
         maxSeconds: TimeInterval,
