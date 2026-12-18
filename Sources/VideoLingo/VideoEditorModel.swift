@@ -1383,7 +1383,7 @@ final class VideoEditorModel {
                 guard !mappedTranslated.isEmpty || !mappedOriginal.isEmpty else { return }
 
                 var addedCount = 0
-                func appendUnique(_ incoming: [EditableSubtitleCue], to trackIndex: Int) {
+                @MainActor func appendUnique(_ incoming: [EditableSubtitleCue], to trackIndex: Int) {
                     var existing = self.project.subtitleTracks[trackIndex].cues
                     for cue in incoming {
                         let dup = existing.contains {
