@@ -35,6 +35,7 @@ struct EditorSidebarView: View {
     @State private var isSubtitleDropTargeted = false
     @State private var isClipListDropTargeted = false
     @State private var showClipIntroSheet = false
+    @State private var showClipSTTSheet = false
 
     private enum SidebarTab: String, CaseIterable, Identifiable {
         case subtitles = "자막"
@@ -126,6 +127,14 @@ struct EditorSidebarView: View {
         .onAppear {
             editor.syncFromAppModel(model)
         }
+        .sheet(isPresented: $showClipIntroSheet) {
+            ClipIntroSubtitleSheetView()
+                .environment(model)
+        }
+        .sheet(isPresented: $showClipSTTSheet) {
+            EditorClipSTTSheetView()
+                .environment(model)
+        }
     }
 
     private var subtitlesSidebarContent: some View {
@@ -202,10 +211,27 @@ struct EditorSidebarView: View {
                 .controlSize(.small)
                 .disabled(editor.project.clips.isEmpty)
                 .help("각 클립 화면을 Apple Vision으로 분석하고 선택한 테마에 맞는 클립 소개 자막을 AI로 자동 생성")
-                .sheet(isPresented: $showClipIntroSheet) {
-                    ClipIntroSubtitleSheetView()
-                        .environment(model)
+
+                Button {
+                    showClipSTTSheet = true
+                } label: {
+                    HStack(spacing: 5) {
+                        if editor.isGeneratingClipSTT {
+                            ProgressView()
+                                .controlSize(.mini)
+                        } else {
+                            Image(systemName: "waveform.badge.mic")
+                        }
+                        Text(editor.isGeneratingClipSTT ? "클립 STT 생성 중 (\(Int((editor.clipSTTProgress * 100).rounded()))%)…" : "클립 새 STT · 번역 자막 생성…")
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    .frame(maxWidth: .infinity)
                 }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(editor.project.clips.isEmpty)
+                .help("편집 타임라인 클립(전체 또는 선택 클립)의 음성을 새로 인식해 STT 원문 및 번역 자막 생성")
 
                 // 일괄 싱크 보정 + 겹침 경고
                 if activeTrack != nil {
@@ -356,6 +382,27 @@ struct EditorSidebarView: View {
                         .help("'\(mediaURL.lastPathComponent)'로 편집 프로젝트 초기화")
                     }
                 }
+                Button {
+                    showClipSTTSheet = true
+                } label: {
+                    HStack(spacing: 5) {
+                        if editor.isGeneratingClipSTT {
+                            ProgressView()
+                                .controlSize(.mini)
+                        } else {
+                            Image(systemName: "waveform.badge.mic")
+                        }
+                        Text(editor.isGeneratingClipSTT ? "클립 STT 생성 중…" : "편집 클립용 새 STT 자막 생성…")
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(placements.isEmpty)
+                .help("편집된 클립(전체 또는 선택 클립)에서 새 음성 인식(STT) 및 번역 자막을 생성")
+
                 Text("클립 \(placements.count)개 · 전체 \(VideoEditorModel.formatTimestamp(editor.duration))")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)

@@ -89,6 +89,18 @@ final class VideoEditorModel {
     var clipIntroCustomInstruction: String = ""
     @ObservationIgnored private var clipIntroTask: Task<Void, Never>?
 
+    /// 편집 클립용 새 STT · 번역 자막 생성 상태.
+    var isGeneratingClipSTT = false
+    var clipSTTProgress: Double = 0
+    var clipSTTStatus = ""
+    var clipSTTError: String?
+    var clipSTTScope: EditorClipSTTScope = .allClips
+    var clipSTTSourceLanguage: String = "auto"
+    var clipSTTIncludeTranslation: Bool = true
+    var clipSTTTargetLanguage: String = "ko"
+    var clipSTTReplaceExisting: Bool = true
+    @ObservationIgnored private var clipSTTTask: Task<Void, Never>?
+
     // MARK: - 멀티 영상 편집 상태 (Phase A: 미디어 빈·프록시 / Phase B: V2 오버레이 / Phase C: 멀티캠 / Phase D: AI 스토리 조립)
     var selectedOverlayID: UUID?
     var selectedMediaBinAssetID: UUID?
@@ -1605,6 +1617,217 @@ final class VideoEditorModel {
                 self.isGeneratingClipIntroSubtitles = false
                 self.clipIntroSubtitleError = error.localizedDescription
                 self.clipIntroSubtitleStatus = ""
+            }
+        }
+    }
+
+    // MARK: - 편집 클립용 새 STT 및 번역 자막 생성
+
+    func cancelClipSTTGeneration() {
+        clipSTTTask?.cancel()
+        clipSTTTask = nil
+        isGeneratingClipSTT = false
+        clipSTTStatus = "STT 생성이 취소되었습니다."
+    }
+
+    func generateSTTForEditedClips(appModel: AppModel) {
+        let allPlacements = EditTimelineEngine.clipPlacements(in: project.clips)
+        guard !allPlacements.isEmpty else {
+            clipSTTError = "음성 인식을 실행할 타임라인 클립이 없습니다."
+            return
+        }
+
+        let targetPlacements: [EditTimelineEngine.ClipPlacement]
+        if clipSTTScope == .selectedClip {
+            if let selID = selectedClipID, let match = allPlacements.first(where: { $0.clip.id == selID }) {
+                targetPlacements = [match]
+            } else {
+                targetPlacements = [allPlacements[0]]
+            }
+        } else {
+            targetPlacements = allPlacements
+        }
+
+        clipSTTTask?.cancel()
+        isGeneratingClipSTT = true
+        clipSTTProgress = 0.02
+        clipSTTError = nil
+        clipSTTStatus = "STT 엔진 준비 중…"
+
+        let projectID = project.id
+        let scope = clipSTTScope
+        let srcLang = clipSTTSourceLanguage
+        let includeTrans = clipSTTIncludeTranslation
+        let targetLang = clipSTTTargetLanguage.isEmpty ? (preferredSubtitleLanguage.isEmpty ? "ko" : preferredSubtitleLanguage) : clipSTTTargetLanguage
+        let replaceExisting = clipSTTReplaceExisting
+        let whisperModelID = appModel.sttModel
+        let modelsURL = (try? AppPaths.default().models) ?? FileManager.default.temporaryDirectory
+
+        clipSTTTask = Task { [weak self] in
+            guard let self else { return }
+
+            // 1) 자체 whisper.cpp 서버가 설치되어 있으면 우선 준비, 없으면 XPC WhisperKit 자동 폴백
+            var managedSTTKey: String? = nil
+            let runtime = ManagedRuntimeManager.shared
+            runtime.refreshInstalled()
+            if let sttModel = runtime.selected(.stt), runtime.installed.contains(sttModel.id) {
+                self.clipSTTStatus = "자체 whisper.cpp 서버(\(sttModel.name)) 준비 중…"
+                if (try? await runtime.ensureReady(.stt)) != nil {
+                    managedSTTKey = runtime.authorization(for: .stt)
+                }
+            }
+
+            // 2) 번역 자막 함께 생성 옵션이면 LLM 미리 확보
+            var translationLLM: ResolvedAIEditLLM? = nil
+            if includeTrans {
+                translationLLM = try? await AIEditPlannerService.resolveLLM(
+                    preference: EditingLLMSettings.shared.preference,
+                    appModel: appModel
+                )
+            }
+
+            do {
+                let outcome = try await EditorClipSTTService.shared.generate(
+                    placements: targetPlacements,
+                    sourceLanguage: srcLang,
+                    includeTranslation: includeTrans,
+                    targetLanguage: targetLang,
+                    whisperModelID: whisperModelID,
+                    modelsURL: modelsURL,
+                    managedSTTAPIKey: managedSTTKey,
+                    translationLLM: translationLLM,
+                    onProgress: { [weak self] prog, msg in
+                        Task { @MainActor [weak self] in
+                            self?.clipSTTProgress = prog
+                            self?.clipSTTStatus = msg
+                        }
+                    }
+                )
+                guard !Task.isCancelled else { return }
+                guard self.project.id == projectID else { return }
+
+                let hasTranslation = !outcome.translatedCues.isEmpty
+                var primaryTrackID: UUID?
+
+                self.mutateProject(rebuildComposition: false) { proj in
+                    func overlapsCovered(_ cue: EditableSubtitleCue) -> Bool {
+                        outcome.coveredRanges.contains { range in
+                            cue.endTime > range.lowerBound + 0.05 && cue.startTime < range.upperBound - 0.05
+                        }
+                    }
+
+                    let originalTrackName = "클립 STT 원문 자막"
+                    let translatedTrackName = "\(targetLang.uppercased()) 클립 번역 자막"
+
+                    if replaceExisting && scope == .selectedClip {
+                        // 선택 클립 구간만 기존 트랙에서 교체하고 나머지 클립 자막은 보존
+                        if hasTranslation {
+                            let tIdx: Int
+                            if let existing = proj.subtitleTracks.firstIndex(where: {
+                                !$0.name.hasPrefix(ClipIntroSubtitleEngine.trackNamePrefix) && $0.language.lowercased() == targetLang.lowercased()
+                            }) {
+                                tIdx = existing
+                            } else {
+                                proj.subtitleTracks.insert(EditableSubtitleTrack(
+                                    name: translatedTrackName,
+                                    language: targetLang,
+                                    isVisible: true,
+                                    style: SubtitleRenderStyle()
+                                ), at: 0)
+                                tIdx = 0
+                            }
+                            proj.subtitleTracks[tIdx].cues.removeAll(where: overlapsCovered)
+                            proj.subtitleTracks[tIdx].cues.append(contentsOf: outcome.translatedCues)
+                            proj.subtitleTracks[tIdx].cues.sort { $0.startTime < $1.startTime }
+                            primaryTrackID = proj.subtitleTracks[tIdx].id
+
+                            let oIdx: Int
+                            if let existing = proj.subtitleTracks.indices.first(where: {
+                                $0 != tIdx && !proj.subtitleTracks[$0].name.hasPrefix(ClipIntroSubtitleEngine.trackNamePrefix)
+                            }) {
+                                oIdx = existing
+                            } else {
+                                proj.subtitleTracks.append(EditableSubtitleTrack(
+                                    name: originalTrackName,
+                                    language: outcome.detectedLanguage,
+                                    isVisible: false,
+                                    style: .secondaryOriginal
+                                ))
+                                oIdx = proj.subtitleTracks.count - 1
+                            }
+                            proj.subtitleTracks[oIdx].cues.removeAll(where: overlapsCovered)
+                            proj.subtitleTracks[oIdx].cues.append(contentsOf: outcome.originalCues)
+                            proj.subtitleTracks[oIdx].cues.sort { $0.startTime < $1.startTime }
+                        } else {
+                            let oIdx: Int
+                            if let existing = proj.subtitleTracks.firstIndex(where: {
+                                !$0.name.hasPrefix(ClipIntroSubtitleEngine.trackNamePrefix)
+                            }) {
+                                oIdx = existing
+                            } else {
+                                proj.subtitleTracks.insert(EditableSubtitleTrack(
+                                    name: originalTrackName,
+                                    language: outcome.detectedLanguage,
+                                    isVisible: true,
+                                    style: SubtitleRenderStyle()
+                                ), at: 0)
+                                oIdx = 0
+                            }
+                            proj.subtitleTracks[oIdx].cues.removeAll(where: overlapsCovered)
+                            proj.subtitleTracks[oIdx].cues.append(contentsOf: outcome.originalCues)
+                            proj.subtitleTracks[oIdx].cues.sort { $0.startTime < $1.startTime }
+                            primaryTrackID = proj.subtitleTracks[oIdx].id
+                        }
+                    } else {
+                        // 전체 클립 교체 또는 새 트랙 추가
+                        if replaceExisting {
+                            proj.subtitleTracks.removeAll {
+                                $0.name == originalTrackName || $0.name == translatedTrackName
+                            }
+                        }
+                        let origTrack = EditableSubtitleTrack(
+                            name: originalTrackName,
+                            language: outcome.detectedLanguage,
+                            isVisible: !hasTranslation || self.showOriginalSubtitlesPreferred,
+                            style: hasTranslation ? .secondaryOriginal : SubtitleRenderStyle(),
+                            cues: outcome.originalCues
+                        )
+                        if hasTranslation {
+                            let transTrack = EditableSubtitleTrack(
+                                name: translatedTrackName,
+                                language: targetLang,
+                                isVisible: true,
+                                style: SubtitleRenderStyle(),
+                                cues: outcome.translatedCues
+                            )
+                            proj.subtitleTracks.insert(origTrack, at: 0)
+                            proj.subtitleTracks.insert(transTrack, at: 0)
+                            primaryTrackID = transTrack.id
+                        } else {
+                            proj.subtitleTracks.insert(origTrack, at: 0)
+                            primaryTrackID = origTrack.id
+                        }
+                    }
+                }
+
+                if let primaryTrackID {
+                    self.selectedTrackID = primaryTrackID
+                    self.selectedCueID = self.project.subtitleTracks.first(where: { $0.id == primaryTrackID })?.cues.first?.id
+                }
+                self.isGeneratingClipSTT = false
+                self.clipSTTProgress = 1.0
+                let summary = hasTranslation
+                    ? "원문 STT \(outcome.originalCues.count)줄 + \(targetLang.uppercased()) 번역 \(outcome.translatedCues.count)줄 생성 완료 (\(outcome.sttEngineLabel))"
+                    : "클립 STT 자막 \(outcome.originalCues.count)줄 생성 완료 (\(outcome.sttEngineLabel))"
+                self.clipSTTStatus = summary
+                self.clipSTTError = outcome.translationWarning
+                self.statusMessage = "🎙️ \(summary) (⌘Z 되돌리기)"
+            } catch is CancellationError {
+                self.isGeneratingClipSTT = false
+            } catch {
+                self.isGeneratingClipSTT = false
+                self.clipSTTError = error.localizedDescription
+                self.clipSTTStatus = ""
             }
         }
     }
