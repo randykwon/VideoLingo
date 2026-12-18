@@ -187,6 +187,18 @@ final class VideoEditorModel {
     /// 사용자 저장 인물 설정·민감도 프리셋 목록.
     var savedPersonSettingsPresets: [PersonCaptureSettingsPreset] = []
     var personSettingsSavedNotice: String = ""
+    /// 말하는 사람별 음성 분리 상태.
+    var isSeparatingSpeakerAudio = false
+    var speakerSeparationProgress: Double = 0
+    var speakerSeparationStatus = ""
+    var speakerSeparationError: String?
+    var separatedSpeakerStems: [SpeakerAudioStemResult] = []
+    var speakerSeparationBackgroundAttenuation: Double = 0.0
+    var speakerSeparationMuteOriginalV1: Bool = true
+    var speakerSeparationIncludeResidual: Bool = false
+    var previewingSpeakerStemID: UUID?
+    @ObservationIgnored var speakerSeparationTask: Task<Void, Never>?
+    @ObservationIgnored var speakerStemPreviewPlayer: AVPlayer?
     @ObservationIgnored var personScanNextVersionNumber: Int = 1
     @ObservationIgnored var personScanVersionSaveTask: Task<Void, Never>?
     @ObservationIgnored var lastFaceSamples: [FaceSample] = []

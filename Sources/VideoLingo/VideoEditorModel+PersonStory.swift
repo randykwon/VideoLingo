@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Foundation
 import VideoLingoCore
 
@@ -1069,5 +1070,205 @@ extension VideoEditorModel {
         if let data = try? JSONEncoder().encode(savedPersonSettingsPresets) {
             UserDefaults.standard.set(data, forKey: Self.personCustomPresetsKey)
         }
+    }
+
+    // MARK: - 말하는 사람별 음성 분리 (멀티 오디오 트랙 배치 & WAV 파일 내보내기)
+
+    func cancelSpeakerAudioSeparation() {
+        speakerSeparationTask?.cancel()
+        speakerSeparationTask = nil
+        isSeparatingSpeakerAudio = false
+        speakerSeparationStatus = "음성 분리가 취소되었습니다."
+    }
+
+    func togglePreviewSpeakerStem(_ stem: SpeakerAudioStemResult) {
+        if previewingSpeakerStemID == stem.id {
+            stopSpeakerStemPreview()
+            return
+        }
+        stopSpeakerStemPreview()
+        let p = AVPlayer(url: stem.fileURL)
+        p.volume = 1.0
+        p.isMuted = false
+        speakerStemPreviewPlayer = p
+        previewingSpeakerStemID = stem.id
+        p.play()
+    }
+
+    func stopSpeakerStemPreview() {
+        speakerStemPreviewPlayer?.pause()
+        speakerStemPreviewPlayer = nil
+        previewingSpeakerStemID = nil
+    }
+
+    /// 선택된 화자(또는 전체 인식 인물)의 음성을 개별 WAV 스템으로 분리하고, 옵션에 따라 타임라인의 독립 오디오 트랙(A2, A3…)에 자동 배치합니다.
+    func separateSpeakerVoices(
+        targetPersonIDs: Set<UUID>? = nil,
+        mode: SpeakerAudioStemMode = .timelineAligned,
+        applyToTimeline: Bool = true,
+        customOutputDirectory: URL? = nil
+    ) {
+        let placements = EditTimelineEngine.clipPlacements(in: project.clips)
+        guard !placements.isEmpty else {
+            speakerSeparationError = "음성을 분리할 타임라인 클립이 없습니다."
+            return
+        }
+
+        let chosenPeople: [RecognizedPerson]
+        if let ids = targetPersonIDs, !ids.isEmpty {
+            chosenPeople = recognizedPeople.filter { ids.contains($0.id) }
+        } else if !selectedPersonIDs.isEmpty {
+            chosenPeople = recognizedPeople.filter { selectedPersonIDs.contains($0.id) }
+        } else {
+            chosenPeople = recognizedPeople
+        }
+
+        stopSpeakerStemPreview()
+        speakerSeparationTask?.cancel()
+        isSeparatingSpeakerAudio = true
+        speakerSeparationProgress = 0.02
+        speakerSeparationError = nil
+
+        let projectID = project.id
+        let attenuation = Float(speakerSeparationBackgroundAttenuation)
+        let muteV1 = speakerSeparationMuteOriginalV1
+        let includeResidual = speakerSeparationIncludeResidual
+        let transcripts = buildSourceTranscriptMap()
+        let sensitivity = Float(faceClusterSensitivity)
+        let minDur = faceCaptureMinDuration
+        let padSec = faceCapturePadSeconds
+        let boundaryMode = faceCaptureBoundaryMode
+
+        let outputDir: URL
+        if let customOutputDirectory {
+            outputDir = customOutputDirectory
+        } else {
+            let baseDir = primarySourceURL.map {
+                MediaSidecarStore.existingResultsDirectoryURL(for: $0) ?? MediaSidecarStore.directoryURL(for: $0)
+            } ?? FileManager.default.temporaryDirectory
+            outputDir = baseDir.appendingPathComponent("SpeakerStems", isDirectory: true)
+        }
+
+        speakerSeparationTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                var speakersToSeparate = chosenPeople
+                // 아직 인물/목소리 스캔이 안 되어 있으면 자동으로 목소리 화자 분리 스캔을 먼저 실행
+                if speakersToSeparate.isEmpty {
+                    self.speakerSeparationStatus = "화자 목소리 구간을 먼저 분석하는 중…"
+                    var seenPaths: Set<String> = []
+                    let voiceSources = placements.compactMap { p -> VoiceRecognitionService.ScanSource? in
+                        guard seenPaths.insert(p.clip.sourcePath).inserted else { return nil }
+                        return VoiceRecognitionService.ScanSource(path: p.clip.sourcePath, duration: p.clip.sourceDuration)
+                    }
+                    let voiceSamples = try await VoiceRecognitionService.shared.scanVoices(
+                        sources: voiceSources,
+                        transcriptsBySource: transcripts,
+                        onProgress: { [weak self] prog, msg in
+                            Task { @MainActor [weak self] in
+                                self?.speakerSeparationProgress = prog * 0.35
+                                self?.speakerSeparationStatus = "[화자 분석] \(msg)"
+                            }
+                        }
+                    )
+                    guard !Task.isCancelled else { return }
+                    self.lastVoiceSamples = voiceSamples
+                    let clustered = PersonStoryEngine.clusterVoices(
+                        voiceSamples,
+                        distanceThreshold: sensitivity,
+                        minAppearanceDuration: minDur,
+                        padSeconds: padSec,
+                        boundaryMode: boundaryMode,
+                        transcriptsBySource: transcripts
+                    )
+                    guard !clustered.isEmpty else {
+                        throw VideoLingoError.modelUnavailable("영상에서 분리할 수 있는 발화(목소리) 구간을 찾지 못했습니다.")
+                    }
+                    self.lastVoicePeople = clustered
+                    self.applyRecognizedPeople(clustered, preserveSelection: false)
+                    speakersToSeparate = clustered
+                }
+
+                let stems = try await SpeakerAudioSeparationService.shared.separate(
+                    placements: placements,
+                    people: speakersToSeparate,
+                    mode: mode,
+                    backgroundAttenuation: attenuation,
+                    includeResidual: includeResidual,
+                    outputDirectory: outputDir,
+                    onProgress: { [weak self] prog, msg in
+                        Task { @MainActor [weak self] in
+                            self?.speakerSeparationProgress = prog
+                            self?.speakerSeparationStatus = msg
+                        }
+                    }
+                )
+                guard !Task.isCancelled, self.project.id == projectID else { return }
+
+                self.separatedSpeakerStems = stems
+
+                if applyToTimeline && mode == .timelineAligned {
+                    var next = self.project
+                    // 기존에 생성된 화자 분리 트랙이 있으면 깔끔하게 교체
+                    next.audioTracks.removeAll { $0.displayName.hasPrefix("🎙️ ") }
+                    for stem in stems {
+                        let track = AudioBGMTrack(
+                            sourcePath: stem.fileURL.path(percentEncoded: false),
+                            displayName: "🎙️ \(stem.speakerName)",
+                            sourceDuration: stem.duration,
+                            timelineStart: 0,
+                            volume: 1.0,
+                            isLooping: false,
+                            fadeInDuration: 0,
+                            fadeOutDuration: 0,
+                            duckDuringSubtitles: false
+                        )
+                        next = EditTimelineEngine.addAudio(track, to: nil, in: next)
+                    }
+                    if muteV1 {
+                        for idx in next.clips.indices {
+                            next.clips[idx].isMuted = true
+                        }
+                    }
+                    self.commitProject(next, rebuildComposition: true)
+                    self.statusMessage = "🎙️ 화자 \(stems.count)명 음성을 타임라인 개별 오디오 트랙으로 분리했습니다 (⌘Z 되돌리기)."
+                } else if let customOutputDirectory {
+                    NSWorkspace.shared.activateFileViewerSelecting(stems.map(\.fileURL))
+                    self.statusMessage = "🎙️ 화자 \(stems.count)명 오디오 파일을 '\(customOutputDirectory.lastPathComponent)'에 저장했습니다."
+                }
+
+                self.isSeparatingSpeakerAudio = false
+                self.speakerSeparationProgress = 1.0
+                self.speakerSeparationStatus = "화자 \(stems.count)개 음성 트랙 분리 완료!"
+            } catch is CancellationError {
+                self.isSeparatingSpeakerAudio = false
+            } catch {
+                self.isSeparatingSpeakerAudio = false
+                self.speakerSeparationError = error.localizedDescription
+                self.speakerSeparationStatus = ""
+            }
+        }
+    }
+
+    /// 화자별 분리 음성을 사용자가 선택한 폴더에 WAV 파일로 일괄 내보냅니다.
+    func exportSeparatedSpeakerStemsWithPanel(
+        targetPersonIDs: Set<UUID>? = nil,
+        mode: SpeakerAudioStemMode
+    ) {
+        let panel = NSOpenPanel()
+        panel.title = "화자별 분리 음성(.wav)을 저장할 폴더를 선택하세요"
+        panel.prompt = "여기에 저장"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let folder = panel.url else { return }
+
+        separateSpeakerVoices(
+            targetPersonIDs: targetPersonIDs,
+            mode: mode,
+            applyToTimeline: false,
+            customOutputDirectory: folder
+        )
     }
 }

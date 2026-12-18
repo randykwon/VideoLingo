@@ -2994,5 +2994,49 @@ import Testing
     #expect(decoded.activeVersion?.versionTag == "v3")
 }
 
+@Test func speakerAudioSeparationEngineGatesConcatenatesComplementsAndEncodesWAV() {
+    let sr = 1000 // 테스트용 1kHz
+    let totalSamples = 4000 // 4.0초
+    let constantWave = [Int16](repeating: 10000, count: totalSamples)
+
+    // 화자 A: [1.0...2.0]
+    let intervalsA = [SpeakerAudioSeparationEngine.TimeIntervalRange(start: 1.0, end: 2.0)]
+    let gated = SpeakerAudioSeparationEngine.renderGatedPCM16Mono(
+        samples: constantWave,
+        sampleRate: sr,
+        intervals: intervalsA,
+        fadeSeconds: 0.02,
+        backgroundAttenuation: 0.0
+    )
+    #expect(gated.count == totalSamples)
+    // 화자 A 구간 밖(0.2초, 3.0초)은 완전 무음(0), 구간 중앙(1.5초)은 원본(10000) 유지
+    #expect(gated[200] == 0)
+    #expect(gated[1500] == 10000)
+    #expect(gated[3000] == 0)
+
+    // 발화 구간만 이어붙이기: 1.0초 분량(1000 샘플)
+    let concat = SpeakerAudioSeparationEngine.renderConcatenatedPCM16Mono(
+        samples: constantWave,
+        sampleRate: sr,
+        intervals: intervalsA,
+        fadeSeconds: 0.01,
+        gapSeconds: 0.1
+    )
+    #expect(concat.count == 1000)
+    #expect(concat[500] == 10000)
+
+    // 여집합(배경/기타 구간): [0...1.0], [2.0...4.0]
+    let comp = SpeakerAudioSeparationEngine.complementIntervals(excluding: intervalsA, totalDuration: 4.0)
+    #expect(comp.count == 2)
+    #expect(abs(comp[0].end - 1.0) < 0.01)
+    #expect(abs(comp[1].start - 2.0) < 0.01)
+
+    // WAV 헤더 검증 (44 bytes + PCM)
+    let wav = SpeakerAudioSeparationEngine.encodeWAV(samples: concat, sampleRate: UInt32(sr))
+    #expect(wav.count == 44 + concat.count * 2)
+    #expect(String(data: wav.prefix(4), encoding: .ascii) == "RIFF")
+}
+
+
 
 

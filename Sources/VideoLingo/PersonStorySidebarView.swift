@@ -11,6 +11,7 @@ struct PersonStorySidebarView: View {
     @State private var isShowingRelationshipSheet = false
     @State private var isShowingFaceVoiceMappingSheet = false
     @State private var isShowingScanVersionSheet = false
+    @State private var isShowingSpeakerSeparationSheet = false
     @State private var editingPersonID: UUID?
     @State private var editingNameDraft = ""
 
@@ -52,6 +53,9 @@ struct PersonStorySidebarView: View {
         }
         .sheet(isPresented: $isShowingScanVersionSheet) {
             PersonScanVersionHistorySheetView(editor: editor)
+        }
+        .sheet(isPresented: $isShowingSpeakerSeparationSheet) {
+            SpeakerAudioSeparationSheetView(editor: editor)
         }
     }
 
@@ -263,6 +267,26 @@ struct PersonStorySidebarView: View {
                     .help("단독 등장 발화 시간을 분석해 어느 목소리가 어느 얼굴과 동일인인지 추정하고 수동/자동 매핑합니다.")
                 }
             }
+
+            Button {
+                isShowingSpeakerSeparationSheet = true
+            } label: {
+                HStack(spacing: 5) {
+                    if editor.isSeparatingSpeakerAudio {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Image(systemName: "waveform.and.person.filled")
+                    }
+                    Text(editor.isSeparatingSpeakerAudio ? "화자별 음성 분리 중…" : "말하는 사람별 음성 분리…")
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(editor.project.clips.isEmpty)
+            .help("말하는 사람별로 음성을 독립 오디오 트랙(A2, A3…) 또는 WAV 파일로 분리합니다.")
 
             if editor.canUndoPersonEdit || editor.canRedoPersonEdit {
                 HStack(spacing: 6) {
