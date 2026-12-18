@@ -3351,6 +3351,65 @@ import Testing
     #expect(balancedDraft.beats.contains { $0.startTime >= 200 })
 }
 
+@Test func vlmVideoSearchEngineFindsBorderlinePairsParsesVerificationAndMergesSearchMatches() {
+    let p1 = RecognizedPerson(
+        name: "인물 1",
+        colorHex: "#38BDF8",
+        appearances: [PersonAppearanceSegment(sourcePath: "/v.mp4", sourceDuration: 100, startTime: 0, endTime: 10)],
+        centroidEmbedding: [1.0, 0.0, 0.0, 0.0]
+    )
+    // p2는 p1과 경계선 거리(약 0.25), 동시 등장 없음 → 후보로 선정되어야 함
+    let p2 = RecognizedPerson(
+        name: "인물 2",
+        colorHex: "#EC4899",
+        appearances: [PersonAppearanceSegment(sourcePath: "/v.mp4", sourceDuration: 100, startTime: 30, endTime: 40)],
+        centroidEmbedding: [0.75, 0.6614, 0.0, 0.0]
+    )
+    // p3는 p1과 같은 시간대(2~8초) 동시 등장 → cannot-link로 제외되어야 함
+    let p3 = RecognizedPerson(
+        name: "인물 3",
+        colorHex: "#10B981",
+        appearances: [PersonAppearanceSegment(sourcePath: "/v.mp4", sourceDuration: 100, startTime: 2, endTime: 8)],
+        centroidEmbedding: [0.80, 0.60, 0.0, 0.0]
+    )
+
+    let pairs = VLMVideoSearchEngine.findBorderlinePersonPairs(people: [p1, p2, p3])
+    #expect(pairs.count == 1)
+    #expect(pairs[0].personAID == p1.id && pairs[0].personBID == p2.id)
+
+    let verifyJSON = """
+    ```json
+    {"same_person": true, "confidence": 0.91, "reason": "눈매와 안경이 동일함", "visual_cues": ["안경", "헤어"]}
+    ```
+    """
+    let parsedVerify = VLMVideoSearchEngine.parseFaceVerificationResponse(verifyJSON, candidate: pairs[0])
+    #expect(parsedVerify.isSamePerson == true)
+    #expect(parsedVerify.confidence > 0.9)
+    #expect(parsedVerify.visualCues.count == 2)
+
+    let searchJSON = """
+    {"matches": [
+      {"image_index": 1, "score": 0.85, "description": "빨간 재킷 인물 웃음", "reason": "의상 일치"},
+      {"image_index": 2, "score": 0.92, "description": "빨간 재킷 클로즈업", "reason": "정면 클로즈업"},
+      {"image_index": 3, "score": 0.20, "description": "무관한 배경", "reason": "낮음"}
+    ]}
+    """
+    let rawMatches = VLMVideoSearchEngine.parseVideoSearchBatchResponse(
+        searchJSON,
+        frameTimestamps: [10.0, 14.0, 50.0],
+        sourcePath: "/v.mp4",
+        sourceDuration: 100.0,
+        clipHalfPadding: 2.5
+    )
+    #expect(rawMatches.count == 2)
+    // 10s(7.5~12.5)와 14s(11.5~16.5)가 겹치므로 1개 구간(7.5~16.5)으로 병합되어야 함
+    let merged = VLMVideoSearchEngine.mergeAdjacentMatches(rawMatches, gapThreshold: 3.0)
+    #expect(merged.count == 1)
+    #expect(abs(merged[0].startTime - 7.5) < 0.01)
+    #expect(abs(merged[0].endTime - 16.5) < 0.01)
+    #expect(merged[0].score == 0.92)
+}
+
 
 
 

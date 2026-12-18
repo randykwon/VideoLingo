@@ -13,6 +13,7 @@ struct PersonStorySidebarView: View {
     @State private var isShowingScanVersionSheet = false
     @State private var isShowingSpeakerSeparationSheet = false
     @State private var isShowingSavedStorySheet = false
+    @State private var faceModelVLMSheetTab: FaceModelAndVLMSheetView.Tab?
     @State private var isAIStoryAdvancedExpanded = false
     @State private var customRangeStartText = "00:00"
     @State private var customRangeEndText = ""
@@ -63,6 +64,10 @@ struct PersonStorySidebarView: View {
         }
         .sheet(isPresented: $isShowingSavedStorySheet) {
             SavedClipStoryManagerSheetView(editor: editor)
+        }
+        .sheet(item: $faceModelVLMSheetTab) { tab in
+            FaceModelAndVLMSheetView(initialTab: tab)
+                .environment(model)
         }
     }
 
@@ -120,6 +125,25 @@ struct PersonStorySidebarView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .help("민감도 · 캡쳐 앞뒤 여유 · 최소 캡쳐 길이 플로팅 창 열기/닫기")
+
+                Button {
+                    faceModelVLMSheetTab = .faceModelAndVerify
+                } label: {
+                    Image(systemName: FaceModelManager.shared.hasInstalledCoreMLModel ? "brain.head.profile.fill" : "brain.head.profile")
+                        .foregroundStyle(FaceModelManager.shared.hasInstalledCoreMLModel ? .green : .primary)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("고정밀 CoreML 얼굴 모델 설치 · VLM 동일인 검증 (\(FaceModelManager.shared.activeBackendSummary))")
+
+                Button {
+                    faceModelVLMSheetTab = .videoSearch
+                } label: {
+                    Image(systemName: "sparkle.magnifyingglass")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("오픈웨이트 VLM 자연어 영상 장면·인물 검색")
 
                 if editor.isScanningPeople {
                     Button("취소", role: .cancel) {

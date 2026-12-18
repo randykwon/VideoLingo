@@ -1,4 +1,23 @@
 import Foundation
+import Synchronization
+
+/// LLM 응답 형식을 JSON 스키마로 강제합니다(OpenAI `response_format: json_schema`).
+/// llama.cpp server·Ollama·LM Studio·vLLM·OpenAI가 이 형식을 문법(grammar)으로 바꿔 지키게 합니다.
+/// 지원하지 않는 서버면 스키마 없이 한 번 더 보내고, 그 서버에는 다시 보내지 않습니다.
+public struct LLMResponseSchema: Sendable, Equatable {
+    public var name: String
+    /// JSON Schema 본문(JSON 문자열).
+    public var schemaJSON: String
+
+    public init(name: String, schemaJSON: String) {
+        self.name = name
+        self.schemaJSON = schemaJSON
+    }
+
+    var schemaObject: Any? {
+        schemaJSON.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) }
+    }
+}
 
 /// OpenAI 호환 채팅 API를 쓰는 외부 LLM 서버 클라이언트입니다.
 /// Ollama·LM Studio·llama.cpp server·vLLM·LocalAI처럼 API 키 없이 도는 로컬/사내 서버를 상정하며,
@@ -49,12 +68,12 @@ public struct ExternalLLMClient: Sendable {
 
     /// 시스템 지시와 사용자 프롬프트를 보내고 응답 본문만 돌려줍니다.
     /// 일시적 네트워크 오류나 429/5xx 응답은 지수 백오프로 재시도하며, 작업 취소는 즉시 전파합니다.
-    public func complete(instructions: String, prompt: String, maximumTokens: Int) async throws -> String {
+    public func complete(instructions: String, prompt: String, maximumTokens: Int, schema: LLMResponseSchema? = nil) async throws -> String {
         let messages: [[String: Any]] = [
             ["role": "system", "content": instructions],
             ["role": "user", "content": prompt]
         ]
-        return try await sendChatRequest(messages: messages, maximumTokens: maximumTokens)
+        return try await sendChatRequest(messages: messages, maximumTokens: maximumTokens, schema: schema)
     }
 
     /// 오픈웨이트 VLM(Qwen3-VL · Qwen2.5-VL · InternVL · Gemma3 등 OpenAI 호환 멀티모달 서버)에
@@ -63,7 +82,8 @@ public struct ExternalLLMClient: Sendable {
         instructions: String,
         prompt: String,
         jpegImages: [Data],
-        maximumTokens: Int = 1200
+        maximumTokens: Int = 1200,
+        schema: LLMResponseSchema? = nil
     ) async throws -> String {
         var userContent: [[String: Any]] = [
             ["type": "text", "text": prompt]
@@ -79,10 +99,40 @@ public struct ExternalLLMClient: Sendable {
             ["role": "system", "content": instructions],
             ["role": "user", "content": userContent]
         ]
-        return try await sendChatRequest(messages: messages, maximumTokens: maximumTokens)
+        return try await sendChatRequest(messages: messages, maximumTokens: maximumTokens, schema: schema)
     }
 
-    private func sendChatRequest(messages: [[String: Any]], maximumTokens: Int) async throws -> String {
+    /// 스키마 강제를 거부한 서버(주소|모델) 목록입니다.
+    private static let schemaUnsupported = Mutex<Set<String>>([])
+
+    /// 이 서버·모델에 JSON 스키마 강제를 쓸 수 있는지(아직 거부당하지 않았는지) 알려 줍니다.
+    public var acceptsResponseSchema: Bool {
+        !Self.schemaUnsupported.withLock { $0.contains(schemaKey) }
+    }
+
+    private var schemaKey: String { configuration.endpoint.absoluteString + "|" + configuration.model }
+
+    private func sendChatRequest(messages: [[String: Any]], maximumTokens: Int, schema: LLMResponseSchema?) async throws -> String {
+        guard let schema, let object = schema.schemaObject, acceptsResponseSchema else {
+            return try await sendChatRequest(messages: messages, maximumTokens: maximumTokens, responseFormat: nil)
+        }
+        let format: [String: Any] = [
+            "type": "json_schema",
+            "json_schema": ["name": schema.name, "strict": false, "schema": object]
+        ]
+        do {
+            return try await sendChatRequest(messages: messages, maximumTokens: maximumTokens, responseFormat: format)
+        } catch let error as SchemaRejected {
+            // 스키마를 모르는 서버: 기억해 두고 스키마 없이 다시 보냅니다(파서·복구 단계가 받아 줍니다).
+            _ = error
+            Self.schemaUnsupported.withLock { _ = $0.insert(schemaKey) }
+            return try await sendChatRequest(messages: messages, maximumTokens: maximumTokens, responseFormat: nil)
+        }
+    }
+
+    private struct SchemaRejected: Error {}
+
+    private func sendChatRequest(messages: [[String: Any]], maximumTokens: Int, responseFormat: [String: Any]?) async throws -> String {
         var request = URLRequest(url: configuration.endpoint)
         request.httpMethod = "POST"
         request.timeoutInterval = timeout
@@ -93,13 +143,14 @@ public struct ExternalLLMClient: Sendable {
         // 추론(thinking) 모델은 사고 과정에 토큰을 먼저 씁니다. 여유가 부족하면 응답이 빈 채로 돌아오므로
         // 실측 기준으로 넉넉한 하한을 둡니다. (think:false·chat_template_kwargs는 Ollama에서 효과가 없었습니다.)
         let tokenBudget = max(1024, min(4096, maximumTokens))
-        let body: [String: Any] = [
+        var body: [String: Any] = [
             "model": configuration.model,
             "temperature": 0,
             "stream": false,
             "max_tokens": tokenBudget,
             "messages": messages
         ]
+        if let responseFormat { body["response_format"] = responseFormat }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
         var lastError: Error?
@@ -129,6 +180,10 @@ public struct ExternalLLMClient: Sendable {
                 throw VideoLingoError.modelUnavailable("외부 LLM 서버 응답을 해석할 수 없습니다.")
             }
             guard (200..<300).contains(http.statusCode) else {
+                if responseFormat != nil, [400, 404, 415, 422, 500, 501].contains(http.statusCode),
+                   Self.looksLikeSchemaRejection(data) {
+                    throw SchemaRejected()
+                }
                 let detail = String(data: data, encoding: .utf8)?.prefix(200) ?? ""
                 let wrapped = VideoLingoError.modelUnavailable("외부 LLM 서버 오류 \(http.statusCode): \(detail)")
                 lastError = wrapped
@@ -169,6 +224,13 @@ public struct ExternalLLMClient: Sendable {
             return cleaned
         }
         throw lastError ?? VideoLingoError.modelUnavailable("외부 LLM 서버 요청에 실패했습니다.")
+    }
+
+    /// 서버 오류 본문이 `response_format`/스키마/문법을 거부한 내용인지 봅니다.
+    static func looksLikeSchemaRejection(_ data: Data) -> Bool {
+        let text = (String(data: data, encoding: .utf8) ?? "").lowercased()
+        return ["response_format", "json_schema", "schema", "grammar", "unsupported", "not supported", "unknown field", "extra inputs"]
+            .contains { text.contains($0) }
     }
 
     private static func isRetryableStatusCode(_ code: Int) -> Bool {

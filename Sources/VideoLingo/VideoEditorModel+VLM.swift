@@ -116,7 +116,7 @@ extension VideoEditorModel {
             vlmVerificationResults[idx].isApplied = true
             return
         }
-        mergePeople(sourceID: res.candidate.personBID, into: res.candidate.personAID)
+        mergePerson(sourceID: res.candidate.personBID, into: res.candidate.personAID)
         vlmVerificationResults[idx].isApplied = true
         vlmVerificationStatus = "'\(res.candidate.personAName)' ← '\(res.candidate.personBName)' 병합 완료 (이전으로 복원 가능)"
     }
@@ -130,7 +130,7 @@ extension VideoEditorModel {
             let hasA = recognizedPeople.contains(where: { $0.id == res.candidate.personAID })
             let hasB = recognizedPeople.contains(where: { $0.id == res.candidate.personBID })
             if hasA && hasB {
-                mergePeople(sourceID: res.candidate.personBID, into: res.candidate.personAID)
+                mergePerson(sourceID: res.candidate.personBID, into: res.candidate.personAID)
                 applied += 1
             }
             vlmVerificationResults[idx].isApplied = true
@@ -154,9 +154,6 @@ extension VideoEditorModel {
         var seen = Set<String>()
         for clip in project.clips where seen.insert(clip.sourcePath).inserted {
             sources.append(VLMVideoSearchService.SearchSource(path: clip.sourcePath, duration: clip.sourceDuration))
-        }
-        if sources.isEmpty, let primary = primaryMediaURL {
-            sources.append(VLMVideoSearchService.SearchSource(path: primary.path, duration: duration))
         }
         guard !sources.isEmpty else {
             vlmSearchError = "검색할 영상이 편집 타임라인에 없습니다."
@@ -245,19 +242,18 @@ extension VideoEditorModel {
 
     /// 검색된 장면을 타임라인 끝에 새 클립으로 바로 추가합니다.
     func appendVLMSearchMatchToTimeline(_ match: VLMVideoSearchMatch) {
-        recordUndoSnapshot("VLM 검색 장면 클립 추가")
+        pushUndoSnapshotBeforeDrag()
         let clip = VideoClipSegment(
             sourcePath: match.sourcePath,
             sourceDuration: match.sourceDuration,
             sourceStart: match.startTime,
             sourceEnd: match.endTime,
-            label: match.description,
             transitionIn: VideoClipTransition(type: project.clips.isEmpty ? .none : personStoryTransition, duration: 0.5)
         )
         project.clips.append(clip)
         selectedClipID = clip.id
-        importSubtitlesForClips([clip], shiftedTimelineStart: nil)
-        rebuildPreview()
+        importSubtitlesForClips([clip])
+        rebuildPreviewComposition(resumeAt: currentTime, autoPlay: false)
         statusMessage = "검색 장면(\(StorySourceTimeRangeSpec.formatTimecode(match.startTime))~\(StorySourceTimeRangeSpec.formatTimecode(match.endTime)))을 타임라인에 추가했습니다."
     }
 }
