@@ -264,6 +264,37 @@ struct PersonStorySidebarView: View {
                 }
             }
 
+            if editor.canUndoPersonEdit || editor.canRedoPersonEdit {
+                HStack(spacing: 6) {
+                    Button {
+                        editor.undoPersonEdit()
+                    } label: {
+                        let undoTitle = editor.lastPersonEditUndoLabel.map { "\($0) 이전으로 복원" } ?? "이전으로 복원"
+                        Label(
+                            editor.personEditUndoStack.count > 1 ? "\(undoTitle) (\(editor.personEditUndoStack.count))" : undoTitle,
+                            systemImage: "arrow.uturn.backward"
+                        )
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.orange)
+                    .controlSize(.small)
+                    .disabled(!editor.canUndoPersonEdit)
+                    .help("자동 합치기 · 선택 합치기 · 분리 실행 직전 상태로 한 단계씩 복원합니다.")
+
+                    if editor.canRedoPersonEdit {
+                        Button {
+                            editor.redoPersonEdit()
+                        } label: {
+                            Image(systemName: "arrow.uturn.forward")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .help("복원한 합치기 · 분리 작업을 다시 적용합니다.")
+                    }
+                }
+            }
+
             ForEach(editor.recognizedPeople) { person in
                 personRow(person)
             }
@@ -934,6 +965,13 @@ struct PersonRelationshipSheetView: View {
                     editor.autoMergeSimilarPeople()
                 }
                 .controlSize(.small)
+                if editor.canUndoPersonEdit {
+                    Button("이전으로 복원", systemImage: "arrow.uturn.backward") {
+                        editor.undoPersonEdit()
+                    }
+                    .tint(.orange)
+                    .controlSize(.small)
+                }
                 Button("닫기") { dismiss() }
                     .keyboardShortcut(.cancelAction)
                     .controlSize(.small)

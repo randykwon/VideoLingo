@@ -281,8 +281,60 @@ extension VideoEditorModel {
         }
     }
 
+    var canUndoPersonEdit: Bool { !personEditUndoStack.isEmpty }
+    var canRedoPersonEdit: Bool { !personEditRedoStack.isEmpty }
+    var lastPersonEditUndoLabel: String? { personEditUndoStack.last?.actionLabel }
+
+    func pushPersonEditUndoSnapshot(actionLabel: String) {
+        let snap = PersonEditUndoSnapshot(
+            people: recognizedPeople,
+            selectedIDs: selectedPersonIDs,
+            actionLabel: actionLabel
+        )
+        personEditUndoStack.append(snap)
+        if personEditUndoStack.count > 30 {
+            personEditUndoStack.removeFirst(personEditUndoStack.count - 30)
+        }
+        personEditRedoStack.removeAll()
+    }
+
+    /// 자동 합치기 · 선택 합치기 · 분리 직전의 인물 상태로 복원합니다.
+    func undoPersonEdit() {
+        guard let previous = personEditUndoStack.popLast() else { return }
+        let current = PersonEditUndoSnapshot(
+            people: recognizedPeople,
+            selectedIDs: selectedPersonIDs,
+            actionLabel: previous.actionLabel
+        )
+        personEditRedoStack.append(current)
+        applyRecognizedPeople(previous.people, preserveSelection: false)
+        let valid = Set(previous.people.map(\.id))
+        selectedPersonIDs = previous.selectedIDs.intersection(valid)
+        personScanStatus = "'\(previous.actionLabel)' 이전으로 복원했습니다 (총 \(previous.people.count)명)."
+        statusMessage = "인물 '\(previous.actionLabel)' 이전 상태로 복원"
+        if personStoryDraft != nil { buildLocalPersonStoryDraft() }
+    }
+
+    /// 복원한 인물 합치기 · 분리 작업을 다시 적용합니다.
+    func redoPersonEdit() {
+        guard let next = personEditRedoStack.popLast() else { return }
+        let current = PersonEditUndoSnapshot(
+            people: recognizedPeople,
+            selectedIDs: selectedPersonIDs,
+            actionLabel: next.actionLabel
+        )
+        personEditUndoStack.append(current)
+        applyRecognizedPeople(next.people, preserveSelection: false)
+        let valid = Set(next.people.map(\.id))
+        selectedPersonIDs = next.selectedIDs.intersection(valid)
+        personScanStatus = "'\(next.actionLabel)' 다시 적용했습니다 (총 \(next.people.count)명)."
+        if personStoryDraft != nil { buildLocalPersonStoryDraft() }
+    }
+
     func mergePerson(sourceID: UUID, into targetID: UUID) {
         let merged = PersonStoryEngine.mergePeople(sourceID: sourceID, into: targetID, in: recognizedPeople)
+        guard merged.count != recognizedPeople.count else { return }
+        pushPersonEditUndoSnapshot(actionLabel: "개별 합치기")
         applyRecognizedPeople(merged, preserveSelection: true)
         selectedPersonIDs.insert(targetID)
         personScanStatus = "두 인물을 하나로 병합했습니다 (\(merged.count)명)."
@@ -295,6 +347,8 @@ extension VideoEditorModel {
         guard ids.count >= 2 else { return }
         let before = recognizedPeople.count
         let result = PersonStoryEngine.mergeMultiplePeople(ids: ids, in: recognizedPeople)
+        guard result.people.count < before else { return }
+        pushPersonEditUndoSnapshot(actionLabel: "선택 합치기")
         applyRecognizedPeople(result.people, preserveSelection: false)
         if let targetID = result.targetID {
             selectedPersonIDs = [targetID]
@@ -313,6 +367,7 @@ extension VideoEditorModel {
             personScanStatus = "자동으로 합칠 유사 인물이 없습니다. 동일인물을 직접 체크해 '선택 합치기'를 사용하세요."
             return
         }
+        pushPersonEditUndoSnapshot(actionLabel: "자동 합치기")
         applyRecognizedPeople(result.people, preserveSelection: true)
         personScanStatus = "동일인물 \(result.mergedCount)건을 자동으로 합쳤습니다 (총 \(result.people.count)명)."
         if personStoryDraft != nil { buildLocalPersonStoryDraft() }
@@ -334,6 +389,7 @@ extension VideoEditorModel {
             personScanStatus = "분리할 수 있는 추가 얼굴 샘플이나 출연 구간이 부족합니다."
             return
         }
+        pushPersonEditUndoSnapshot(actionLabel: "2명 분리")
         applyRecognizedPeople(updated, preserveSelection: true)
         personScanStatus = "인물을 2명으로 자동 분리했습니다 (총 \(updated.count)명)."
         if personStoryDraft != nil { buildLocalPersonStoryDraft() }
@@ -348,6 +404,7 @@ extension VideoEditorModel {
             in: recognizedPeople
         )
         guard updated.count > before else { return }
+        pushPersonEditUndoSnapshot(actionLabel: "구간 분리")
         applyRecognizedPeople(updated, preserveSelection: true)
         personScanStatus = "선택한 출연 구간을 별도 인물로 분리했습니다 (총 \(updated.count)명)."
         if personStoryDraft != nil { buildLocalPersonStoryDraft() }

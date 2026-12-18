@@ -174,6 +174,14 @@ final class VideoEditorModel {
     /// 인물 스캔 결과 버전 이력(최신순) 및 현재 활성 버전 ID.
     var personScanVersions: [PersonScanVersion] = []
     var activePersonScanVersionID: UUID?
+    /// 인물 합치기·분리 작업의 다단계 실행 취소/다시 실행 스택.
+    struct PersonEditUndoSnapshot {
+        let people: [RecognizedPerson]
+        let selectedIDs: Set<UUID>
+        let actionLabel: String
+    }
+    var personEditUndoStack: [PersonEditUndoSnapshot] = []
+    var personEditRedoStack: [PersonEditUndoSnapshot] = []
     /// 사용자 저장 인물 설정·민감도 프리셋 목록.
     var savedPersonSettingsPresets: [PersonCaptureSettingsPreset] = []
     var personSettingsSavedNotice: String = ""
