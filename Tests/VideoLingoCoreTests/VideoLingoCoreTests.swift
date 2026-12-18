@@ -3596,3 +3596,232 @@ private func directorAngles(duration: Double, talks: [(Int, Double, Double)], fr
     let ass = ASSSubtitleExporter.ass(tracks: saved.subtitleTracks, playResX: 1920, playResY: 1080)
     #expect(ass.contains(",48,1008,0,,Hello") && ass.contains(",1008,48,0,,Hi"))
 }
+
+// MARK: - 방송 편집
+
+@Test func smpteDropFrameTimecode() {
+    let df = BroadcastFrameRate.fps2997
+    #expect(df.isDropFrame && !BroadcastFrameRate.fps25.isDropFrame)
+    #expect(SMPTETimecode.string(frame: 1799, rate: df) == "00:00:59;29")
+    #expect(SMPTETimecode.string(frame: 1800, rate: df) == "00:01:00;02")
+    #expect(SMPTETimecode.string(frame: 17982, rate: df) == "00:10:00;00")
+    #expect(SMPTETimecode.string(seconds: 0, rate: df, start: 3600) == "01:00:00;00")
+    #expect(SMPTETimecode.string(seconds: 3600, rate: .fps25) == "01:00:00:00")
+    #expect(abs(df.snap(1.0) - 30 * 1001 / 30000.0) < 1e-9)
+    #expect(BroadcastFrameRate.nearestStandard(to: 29.97) == .fps2997)
+    #expect(BroadcastFrameRate.nearestStandard(to: 59.94) == .fps5994)
+}
+
+@Test func broadcastMasterUsesTwoPassLoudnessAndLegalRange() {
+    let log = """
+    [Parsed_loudnorm_0 @ 0x1] 
+    {
+    \t"input_i" : "-4.75",
+    \t"input_tp" : "-0.62",
+    \t"input_lra" : "4.80",
+    \t"input_thresh" : "-14.78",
+    \t"output_i" : "-24.04",
+    \t"normalization_type" : "dynamic",
+    \t"target_offset" : "0.04"
+    }
+    [out#0/null @ 0x2] video:0KiB audio:5250KiB
+    """
+    let m = LoudnormMeasurement.parse(log)
+    #expect(m == LoudnormMeasurement(integrated: -4.75, truePeak: -0.62, range: 4.8, threshold: -14.78, targetOffset: 0.04))
+    let options = BroadcastDeliveryOptions(isEnabled: true, spec: .koreanHD, format: .proRes422HQ)
+    let args = BroadcastMasterCommand.arguments(input: "in.mp4", output: "out.mov", options: options, rate: .fps2997, measured: m, hasAudio: true)
+    let joined = args.joined(separator: " ")
+    #expect(joined.contains("loudnorm=I=-24.00:TP=-2.00:LRA=20:measured_I=-4.75"))
+    #expect(joined.contains("linear=true,aresample=48000"))
+    #expect(joined.contains("fps=30000/1001") && joined.contains("format=yuv422p10le"))
+    #expect(joined.contains("limiter=min=64:max=940:planes=1"))
+    #expect(joined.contains("prores_ks") && joined.contains("pcm_s24le"))
+    #expect(args[args.firstIndex(of: "-timecode")! + 1] == "01:00:00;00")
+    let mxf = BroadcastMasterCommand.arguments(input: "a", output: "b.mxf", options: BroadcastDeliveryOptions(format: .xdcamHD422), rate: .fps2997, measured: nil, hasAudio: false)
+    #expect(mxf.contains("mpeg2video") && mxf.contains("mxf") && !mxf.contains("-af"))
+    #expect(mxf.joined(separator: " ").contains("limiter=min=16:max=235:planes=1"))
+    // 측정이 없으면 1패스(동적) 정규화로 내려갑니다.
+    #expect(!BroadcastMasterCommand.normalizeFilter(spec: .ebuR128, measured: nil).contains("linear"))
+}
+
+@Test func broadcastQCParsesFFmpegAnalysis() {
+    var log = """
+    [blackdetect @ 0x1] black_start:0 black_end:1.001 black_duration:1.001
+    [blackdetect @ 0x1] black_start:20 black_end:21.5 black_duration:1.5
+    [freezedetect @ 0x2] lavfi.freezedetect.freeze_start: 30.03
+    [freezedetect @ 0x2] lavfi.freezedetect.freeze_duration: 3.0
+    [freezedetect @ 0x2] lavfi.freezedetect.freeze_end: 33.03
+    [silencedetect @ 0x3] silence_start: 40
+    [silencedetect @ 0x3] silence_end: 45.5 | silence_duration: 5.5
+
+    """
+    // 50~51초: 1초에 밝기가 8번 크게 오르내림(섬광). 55~56초: 밝기 초과(Y 255).
+    for k in 0..<1800 {
+        let t = Double(k) / 30
+        let flash = t >= 50 && t < 51 && (k / 2) % 2 == 0
+        let avg = flash ? 200.0 : 100.0
+        let ymax = t >= 55 && t < 56 ? 255 : 230
+        log += "[Parsed_metadata_3 @ 0x4] frame:\(k) pts:\(k) pts_time:\(t)\n"
+        log += "[Parsed_metadata_3 @ 0x4] lavfi.signalstats.YAVG=\(avg)\n"
+        log += "[Parsed_metadata_4 @ 0x5] frame:\(k) pts:\(k) pts_time:\(t)\n"
+        log += "[Parsed_metadata_4 @ 0x5] lavfi.signalstats.YMAX=\(ymax)\n"
+        log += "[Parsed_metadata_5 @ 0x6] frame:\(k) pts:\(k) pts_time:\(t)\n"
+        log += "[Parsed_metadata_5 @ 0x6] lavfi.signalstats.YMIN=16\n"
+    }
+    log += """
+    [Parsed_ebur128_8 @ 0x7] Summary:
+
+      Integrated loudness:
+        I:         -16.2 LUFS
+        Threshold: -26.2 LUFS
+
+      Loudness range:
+        LRA:         6.1 LU
+        LRA low:   -22.0 LUFS
+
+      True peak:
+        Peak:       -0.8 dBFS
+    """
+    let report = BroadcastQC.parse(log: log, duration: 60, spec: .koreanHD, hasAudio: true)
+    #expect(report.integratedLoudness == -16.2 && report.truePeak == -0.8 && report.loudnessRange == 6.1)
+    #expect(!report.passed)
+    let kinds = report.issues.map(\.kind)
+    #expect(kinds.contains(.loudness) && kinds.contains(.truePeak))
+    #expect(report.issues.first { $0.kind == .black && $0.start == 0 }?.severity == .info) // 시작 블랙은 참고
+    #expect(report.issues.first { $0.kind == .black && $0.start == 20 }?.severity == .warning)
+    #expect(report.issues.contains { $0.kind == .freeze && $0.start == 30.03 && $0.end == 33.03 })
+    #expect(report.issues.contains { $0.kind == .silence && $0.start == 40 })
+    #expect(report.issues.contains { $0.kind == .flash && ($0.start ?? 0) >= 49.9 && ($0.start ?? 0) < 51 })
+    #expect(report.issues.contains { $0.kind == .legalLevel && abs(($0.start ?? 0) - 55) < 0.1 })
+    let text = report.text(title: "master.mov", rate: .fps2997, startTimecode: 3600)
+    #expect(text.contains("불합격") && text.contains("01:00:20;00"))
+
+    let good = BroadcastQC.parse(log: "  Integrated loudness:\nSummary:\n    I:   -23.8 LUFS\n    Peak:  -3.0 dBFS\n", duration: 10, spec: .koreanHD, hasAudio: true)
+    #expect(good.passed && good.summary.hasPrefix("QC 합격"))
+}
+
+@Test func broadcastCaptionRulesConformKoreanSubtitles() throws {
+    let long = "오늘 저희 프로그램에서는 인공지능이 방송 편집을 어떻게 바꾸고 있는지 현장의 목소리를 직접 들어 보겠습니다"
+    var track = EditableSubtitleTrack(name: "번역", language: "ko", cues: [
+        EditableSubtitleCue(startTime: 1, endTime: 9, text: long),
+        EditableSubtitleCue(startTime: 9.01, endTime: 9.4, text: "네"),
+        EditableSubtitleCue(startTime: 11, endTime: 13, text: "감사합니다"),
+    ])
+    track.style.positionY = 0.95
+    let rate = BroadcastFrameRate.fps2997
+    let before = BroadcastCaptionRules.review(track, rate: rate)
+    #expect(before.contains { $0.kind == .safeArea })
+    #expect(before.contains { $0.message.contains("최대 16자") })
+
+    let (fixed, changed) = BroadcastCaptionRules.conform(track, rate: rate)
+    #expect(changed > 0)
+    #expect(fixed.style.positionY == 0.88)
+    #expect(fixed.cues.count > 3) // 긴 자막을 두 줄씩 나눔
+    for cue in fixed.cues {
+        let lines = cue.text.split(separator: "\n")
+        #expect(lines.count <= 2)
+        #expect(lines.allSatisfy { $0.count <= 16 })
+        #expect(cue.endTime - cue.startTime >= 5.0 / 6.0 - 1e-6)
+        #expect(abs(rate.snap(cue.startTime) - cue.startTime) < 1e-9)
+    }
+    for (a, b) in zip(fixed.cues, fixed.cues.dropFirst()) {
+        #expect(b.startTime - a.endTime >= rate.seconds(ofFrame: 2) - 1e-6)
+    }
+    #expect(fixed.cues.map(\.text).joined(separator: " ").replacingOccurrences(of: "\n", with: " ") == long + " 네 감사합니다")
+    let after = BroadcastCaptionRules.review(fixed, rate: rate)
+    #expect(!after.contains { $0.severity == .error })
+    #expect(!after.contains { $0.kind == .safeArea || $0.message.contains("최대 16자") || $0.message.contains("간격") || $0.message.contains("최소") })
+    // 두 줄은 길이를 고르게, 아래 줄이 같거나 깁니다.
+    #expect(BroadcastCaptionRules.wrap("방송 편집 자동화 기능을 소개합니다", maxChars: 16) == ["방송 편집 자동화", "기능을 소개합니다"])
+}
+
+@Test func lowerThirdsIntroduceEachSpeakerOnce() {
+    let rate = BroadcastFrameRate.fps2997
+    let track = EditableSubtitleTrack(name: "원문", language: "ko", cues: [
+        EditableSubtitleCue(startTime: 2, endTime: 5, text: "안녕하세요", speaker: "김하늘 | 앵커"),
+        EditableSubtitleCue(startTime: 6, endTime: 9, text: "반갑습니다", speaker: "이도윤, 교수"),
+        EditableSubtitleCue(startTime: 12, endTime: 14, text: "네", speaker: "김하늘 | 앵커"),
+        EditableSubtitleCue(startTime: 400, endTime: 403, text: "다시 돌아왔습니다", speaker: "김하늘 | 앵커"),
+    ])
+    let lower = BroadcastLowerThirds.generate(from: [track], rate: rate)
+    #expect(lower?.name == BroadcastLowerThirds.trackName)
+    #expect(lower?.cues.map(\.text) == ["김하늘\n앵커", "이도윤\n교수", "김하늘\n앵커"])
+    #expect(lower?.cues.allSatisfy { $0.zone == .left } == true)
+    #expect(BroadcastLowerThirds.generate(from: [EditableSubtitleTrack(cues: [EditableSubtitleCue(startTime: 0, endTime: 1, text: "a")])], rate: rate) == nil)
+}
+
+private func finishingProject() -> VideoEditProject {
+    let a = VideoClipSegment(sourcePath: "/m/cam1.mp4", sourceDuration: 60, sourceStart: 2, sourceEnd: 10.01)
+    let b = VideoClipSegment(sourcePath: "/m/cam1.mp4", sourceDuration: 60, sourceStart: 14, sourceEnd: 20)   // 점프컷
+    let c = VideoClipSegment(sourcePath: "/m/cam2.mp4", sourceDuration: 60, sourceStart: 5, sourceEnd: 11)    // 장면 전환 → J컷
+    let d = VideoClipSegment(sourcePath: "/m/cam1.mp4", sourceDuration: 60, sourceStart: 30, sourceEnd: 36)   // 대사가 컷을 넘음 → L컷
+    let e = VideoClipSegment(sourcePath: "/m/cam1.mp4", sourceDuration: 60, sourceStart: 36, sourceEnd: 40)   // 이어지는 분할 컷
+    // 타임라인: a 0~8.01, b ~14.01, c ~20.01, d ~26.01, e ~30.01. c→d 컷(약 20초)을 넘는 대사.
+    let speech = EditableSubtitleTrack(cues: [EditableSubtitleCue(startTime: 19, endTime: 20.4, text: "계속 이어지는 말")])
+    return VideoEditProject(clips: [a, b, c, d, e], subtitleTracks: [speech])
+}
+
+@Test func broadcastFinishingAddsSplitEditsAndCoversJumpCuts() {
+    let rate = BroadcastFrameRate.fps2997
+    let result = BroadcastFinishing.apply(to: finishingProject(), rate: rate)
+    let clips = result.project.clips
+    // 모든 클립 길이가 정수 프레임이라 컷이 프레임 경계에 옵니다.
+    for clip in clips {
+        let frames = clip.effectiveDuration / rate.seconds(ofFrame: 1)
+        #expect(abs(frames - frames.rounded()) < 1e-6)
+    }
+    #expect(result.snappedClips >= 1)
+    #expect(clips[1].punchInScale == 1.12)            // 점프컷 확대
+    #expect(clips[2].audioLeadIn > 0.3)               // J컷
+    #expect(clips[2].audioTailOut > 0.3)              // c→d 컷에서 L컷 (대사가 넘어감)
+    #expect(clips[3].punchInScale == nil)
+    #expect(clips[4].audioLeadIn == 0 && clips[3].audioTailOut == 0) // 이어지는 컷은 그대로
+    #expect(clips[0].audioTailOut > 0 && clips[1].audioLeadIn > 0)   // 점프컷에도 짧은 크로스페이드
+    #expect(result.jCuts == 1 && result.lCuts == 1 && result.punchIns == 1)
+    #expect(BroadcastFinishing.isJumpCut(clips[0], clips[1]) && !BroadcastFinishing.isJumpCut(clips[3], clips[4]))
+    // 저장 후에도 남습니다.
+    let saved = try? JSONDecoder().decode(VideoClipSegment.self, from: JSONEncoder().encode(clips[2]))
+    #expect(saved?.audioLeadIn == clips[2].audioLeadIn && saved?.audioTailOut == clips[2].audioTailOut)
+}
+
+@Test func editDecisionListsDescribeCutsSplitEditsAndOverlays() throws {
+    let rate = BroadcastFrameRate.fps2997
+    var project = BroadcastFinishing.apply(to: finishingProject(), rate: rate).project
+    project.title = "뉴스 & 인터뷰"
+    var overlay = VideoOverlayClip(sourcePath: "/m/cam2.mp4", sourceDuration: 60, sourceStart: 0, sourceEnd: 4, timelineStart: 2, layout: .pipBottomRight)
+    overlay.layerOrder = 3
+    project.overlayClips = [overlay]
+
+    let xml = EditDecisionListExporter.fcpxml(project: project, rate: rate)
+    let doc = try XMLDocument(xmlString: xml, options: [])
+    let clips = try doc.nodes(forXPath: "//spine/asset-clip")
+    #expect(clips.count == 5)
+    #expect(try doc.nodes(forXPath: "//resources/asset").count == 2)
+    #expect(xml.contains("frameDuration=\"1001/30000s\"") && xml.contains("tcFormat=\"DF\"") && xml.contains("tcStart=\"107999892/30000s\""))
+    #expect(xml.contains("audioStart=") && xml.contains("audioDuration="))
+    #expect(xml.contains("<adjust-transform scale=\"1.120 1.120\"/>"))
+    #expect(try doc.nodes(forXPath: "//spine/asset-clip[1]/asset-clip[@lane='1']").count == 1)
+    #expect(xml.contains("뉴스 &amp; 인터뷰"))
+
+    let edl = EditDecisionListExporter.cmx3600(project: project, rate: rate)
+    #expect(edl.hasPrefix("TITLE: 뉴스 & 인터뷰\r\nFCM: DROP FRAME"))
+    let events = edl.components(separatedBy: "\r\n").filter { $0.range(of: #"^\d{3}  "#, options: .regularExpression) != nil }
+    #expect(events.filter { $0.contains(" V ") }.count == 5)
+    #expect(events.filter { $0.contains(" AA ") }.count == 5)
+    #expect(events.first?.hasSuffix("01:00:00;00 01:00:08;00") == true)
+    #expect(edl.contains("* J-CUT:") && edl.contains("* L-CUT:") && edl.contains("* PUNCH-IN: 112%") && edl.contains("* OVERLAY PIPBOTTOMRIGHT"))
+}
+
+@Test func broadcastProjectReviewFlagsFlashFrames() {
+    let rate = BroadcastFrameRate.fps2997
+    let project = VideoEditProject(clips: [
+        VideoClipSegment(sourcePath: "/m/a.mp4", sourceDuration: 10, sourceStart: 0, sourceEnd: 4),
+        VideoClipSegment(sourcePath: "/m/b.mp4", sourceDuration: 10, sourceStart: 0, sourceEnd: 0.1),
+        VideoClipSegment(sourcePath: "/m/a.mp4", sourceDuration: 10, sourceStart: 5, sourceEnd: 9),
+    ])
+    let issues = BroadcastQC.reviewProject(project, rate: rate)
+    #expect(issues.filter { $0.kind == .flashFrame }.count == 1)
+    #expect(issues.first?.start == 4)
+    let options = try? JSONDecoder().decode(VideoEditExportOptions.self, from: Data(#"{"mode":"burnInMP4"}"#.utf8))
+    #expect(options?.broadcast == BroadcastDeliveryOptions())
+}

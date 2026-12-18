@@ -209,7 +209,12 @@ public enum BroadcastLowerThirds {
             defer { lastSeen[speaker] = line.endTime }
             if let seen = lastSeen[speaker], line.startTime - seen < reintroduceAfter { continue }
             let start = rate.snap(line.startTime + 0.3)
-            if let previous = cues.last, previous.endTime > start - 0.5 { continue } // 겹치면 앞 사람을 끝까지 보여줍니다.
+            if let previous = cues.last, previous.endTime > start - rate.seconds(ofFrame: 2) {
+                // 앞 사람 자막이 2초 넘게 떴으면 줄이고 새 사람을 띄웁니다. 아니면 앞 사람을 끝까지 보여줍니다.
+                let shortened = rate.snap(start - rate.seconds(ofFrame: 2))
+                guard shortened - previous.startTime >= 2 else { continue }
+                cues[cues.count - 1].endTime = shortened
+            }
             let parts = speaker.components(separatedBy: CharacterSet(charactersIn: "|,")).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
             cues.append(EditableSubtitleCue(startTime: start, endTime: rate.snap(start + holdSeconds), text: parts.prefix(2).joined(separator: "\n"), speaker: speaker))
         }
