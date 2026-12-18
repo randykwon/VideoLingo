@@ -3410,6 +3410,55 @@ import Testing
     #expect(merged[0].score == 0.92)
 }
 
+@Test func phase1ProEditingModelsEvaluateKeyframesSpeedCurvesMasksFreezeAndStabilization() throws {
+    // 1. 키프레임 이징 보간 검증
+    let kfs = [
+        ClipTransformKeyframe(normalizedTime: 0.0, scale: 1.0, offsetX: -0.1, rotationDegrees: 0, opacity: 0.0, easing: .linear),
+        ClipTransformKeyframe(normalizedTime: 1.0, scale: 2.0, offsetX: 0.1, rotationDegrees: 20, opacity: 1.0, easing: .linear)
+    ]
+    let mid = ClipKeyframeEvaluator.evaluate(keyframes: kfs, at: 0.5)
+    #expect(abs(mid.scale - 1.5) < 0.001)
+    #expect(abs(mid.offsetX - 0.0) < 0.001)
+    #expect(abs(mid.rotationDegrees - 10.0) < 0.01)
+    #expect(abs(mid.opacity - 0.5) < 0.001)
+
+    // 2. 속도 곡선 적분 길이 & atempo 체인 검증
+    let curve = SpeedCurveConfig(preset: .montage)
+    #expect(curve.isActive)
+    let curveDur = curve.effectiveDuration(for: 10.0)
+    #expect(curveDur > 1.0 && curveDur < 20.0)
+    #expect(ProEditingFFmpegBuilder.atempoChain(for: 0.25).count == 2)
+    #expect(ProEditingFFmpegBuilder.atempoChain(for: 4.0).count == 2)
+
+    // 3. 마스크 · 블렌딩 · 흔들림 보정 FFmpeg 필터 검증
+    #expect(ProEditingFFmpegBuilder.maskVideoFilter(for: ClipMaskConfig(shape: .vignette))?.contains("vignette=") == true)
+    #expect(ProEditingFFmpegBuilder.maskVideoFilter(for: ClipMaskConfig(shape: .ellipse))?.contains("geq=") == true)
+    #expect(ClipBlendMode.screen.ffmpegBlendMode == "screen")
+    #expect(ProEditingFFmpegBuilder.stabilizationFilter(for: VideoStabilizationConfig(isEnabled: true, strength: .strong))?.contains("deshake=") == true)
+
+    // 4. VideoClipSegment 프리즈 프레임 + Codable 라운드트립 검증
+    var clip = VideoClipSegment(sourcePath: "/clip.mp4", sourceDuration: 20, sourceStart: 2, sourceEnd: 12)
+    clip.keyframes = ClipKeyframePreset.slowZoomIn.keyframes
+    clip.speedCurve = curve
+    clip.mask = ClipMaskConfig(shape: .rectangle, width: 0.8, height: 0.8)
+    clip.blendMode = .overlay
+    clip.isReversed = true
+    clip.stabilization = VideoStabilizationConfig(isEnabled: true, strength: .medium)
+    #expect(clip.hasActiveProEffects)
+
+    let encoded = try JSONEncoder().encode(clip)
+    let decoded = try JSONDecoder().decode(VideoClipSegment.self, from: encoded)
+    #expect(decoded.keyframes.count == 2)
+    #expect(decoded.speedCurve?.preset == .montage)
+    #expect(decoded.mask?.shape == .rectangle)
+    #expect(decoded.blendMode == .overlay)
+    #expect(decoded.isReversed == true)
+    #expect(decoded.stabilization?.strength == .medium)
+
+    clip.freezeFrame = FreezeFrameConfig(sourceTime: 5.0, duration: 4.5)
+    #expect(abs(clip.effectiveDuration - 4.5) < 0.001)
+}
+
 
 
 

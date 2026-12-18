@@ -871,11 +871,24 @@ struct VideoEditorWorkspaceView: View {
             case .single:
                 ZStack {
                     Color.black
-                    if editor.isUsingMPVEngine, let mpv = editor.mpvEngine {
-                        MPVPlayerSurface(engine: mpv)
-                    } else {
-                        PlayerVideoSurface(player: editor.player)
+                    let kfTransform = editor.activePreviewKeyframeTransform
+                    GeometryReader { previewGeo in
+                        Group {
+                            if editor.isUsingMPVEngine, let mpv = editor.mpvEngine {
+                                MPVPlayerSurface(engine: mpv)
+                            } else {
+                                PlayerVideoSurface(player: editor.player)
+                            }
+                        }
+                        .scaleEffect(kfTransform.scale)
+                        .rotationEffect(.degrees(kfTransform.rotationDegrees))
+                        .offset(
+                            x: previewGeo.size.width * kfTransform.offsetX,
+                            y: previewGeo.size.height * kfTransform.offsetY
+                        )
+                        .opacity(kfTransform.opacity)
                     }
+                    .clipped()
                     EditorOverlayPreviewLayer(editor: editor) { overlayID in
                         editor.selectedOverlayID = overlayID
                         inspectorTab = .clip
@@ -1303,6 +1316,7 @@ private struct EditorInspectorPane: View {
     @Binding var selectedTab: VideoEditorWorkspaceView.InspectorTab
     @State private var showBGMBankPopover = false
     @State private var transitionCategoryFilter: VideoTransitionCategory? = nil
+    @State private var proEditingSheetTab: ProEditingInspectorSheetView.Tab? = nil
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1362,6 +1376,11 @@ private struct EditorInspectorPane: View {
             }
         }
         .background(Color(nsColor: .controlBackgroundColor))
+        .sheet(item: $proEditingSheetTab) { tab in
+            if let clipID = editor.selectedClip?.id ?? editor.project.clips.first?.id {
+                ProEditingInspectorSheetView(editor: editor, clipID: clipID, initialTab: tab)
+            }
+        }
     }
 
     @ViewBuilder
@@ -1736,6 +1755,83 @@ private struct EditorInspectorPane: View {
                             Text("클립과 클립 사이에 디졸브·암전·와이프·밀기·원형·줌 전환을 적용할 수 있습니다.")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+
+                GroupBox("전문 수동 편집 (키프레임 · 속도 · 마스크 · 안정화)") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
+                            Button {
+                                proEditingSheetTab = .keyframes
+                            } label: {
+                                Label(clip.keyframes.isEmpty ? "키프레임" : "키프레임 (\(clip.keyframes.count))", systemImage: "diamond.fill")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(clip.keyframes.isEmpty ? nil : Color.accentColor)
+                            .controlSize(.small)
+
+                            Button {
+                                proEditingSheetTab = .speedCurve
+                            } label: {
+                                Label(clip.speedCurve?.isActive == true ? "속도 곡선 ON" : "속도 곡선", systemImage: "waveform.path.ecg")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(clip.speedCurve?.isActive == true ? Color.accentColor : nil)
+                            .controlSize(.small)
+
+                            Button {
+                                proEditingSheetTab = .maskAndBlend
+                            } label: {
+                                Label((clip.mask?.isActive == true || clip.blendMode != .normal) ? "마스크·블렌드 ON" : "마스크·블렌드", systemImage: "circle.lefthalf.filled")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered)
+                            .tint((clip.mask?.isActive == true || clip.blendMode != .normal) ? Color.accentColor : nil)
+                            .controlSize(.small)
+
+                            Button {
+                                proEditingSheetTab = .timeAndStab
+                            } label: {
+                                Label("역재생·안정화", systemImage: "gyroscope")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered)
+                            .tint((clip.isReversed || clip.stabilization?.isActive == true) ? Color.accentColor : nil)
+                            .controlSize(.small)
+                        }
+
+                        HStack(spacing: 6) {
+                            Button {
+                                editor.insertFreezeFrameAtPlayhead(duration: 3.0)
+                            } label: {
+                                Label("프리즈 3초", systemImage: "snowflake")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                            .help("현재 플레이헤드 화면을 3초 정지 클립으로 삽입")
+
+                            Button {
+                                editor.toggleClipReverse(clipID: clip.id)
+                            } label: {
+                                Label(clip.isReversed ? "역재생 ON" : "역재생", systemImage: "arrow.uturn.backward")
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(clip.isReversed ? Color.orange : nil)
+                            .controlSize(.mini)
+
+                            Button {
+                                let nextEnabled = !(clip.stabilization?.isActive == true)
+                                editor.updateClipStabilization(clipID: clip.id, isEnabled: nextEnabled, strength: clip.stabilization?.strength ?? .medium)
+                            } label: {
+                                Label(clip.stabilization?.isActive == true ? "안정화 ON" : "흔들림 보정", systemImage: "video.badge.checkmark")
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(clip.stabilization?.isActive == true ? Color.green : nil)
+                            .controlSize(.mini)
                         }
                     }
                     .padding(.vertical, 4)
