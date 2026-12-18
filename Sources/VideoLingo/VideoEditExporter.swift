@@ -261,32 +261,36 @@ enum VideoEditCompositionBuilder {
                 let inXfade = clipIndex > 0 ? splits[clipIndex].lead + splits[clipIndex - 1].tail : 0
                 let outXfade = clipIndex + 1 < clips.count ? splits[clipIndex].tail + splits[clipIndex + 1].lead : 0
 
+                // AVFoundation은 지정 지점 사이의 음량을 보간합니다. 평탄한 구간도 명시해
+                // 다음 클립의 페이드 인이 앞 클립의 음량을 바꾸지 않도록 합니다.
+                func ticks(_ seconds: Double) -> CMTime { CMTime(seconds: seconds, preferredTimescale: 600) }
+                var steadyStart = segStart
+                var steadyEnd = segEnd
                 if inXfade > 0.001 {
-                    let xStart = CMTimeSubtract(segStart, CMTime(seconds: splits[clipIndex].lead, preferredTimescale: 600))
-                    params.setVolume(0, at: CMTimeSubtract(xStart, CMTime(value: 1, timescale: 600)))
+                    let start = CMTimeSubtract(segStart, ticks(split.lead))
+                    steadyStart = CMTimeAdd(segStart, ticks(splits[clipIndex-1].tail))
                     params.setVolumeRamp(fromStartVolume: 0, toEndVolume: effectiveVol,
-                                         timeRange: CMTimeRange(start: xStart, duration: CMTime(seconds: inXfade, preferredTimescale: 600)))
-                } else if fadeIn > 0.001 && effectiveVol > 0 {
-                    let fadeInRange = CMTimeRange(
-                        start: segStart,
-                        duration: CMTime(seconds: fadeIn, preferredTimescale: 600)
-                    )
-                    params.setVolumeRamp(fromStartVolume: effectiveVol * Float(clip.incomingGain), toEndVolume: effectiveVol, timeRange: fadeInRange)
-                } else {
-                    params.setVolume(effectiveVol, at: segStart)
+                                         timeRange: CMTimeRange(start: start, end: steadyStart))
+                } else if fadeIn > 0.001 {
+                    steadyStart = CMTimeAdd(segStart, ticks(fadeIn))
+                    params.setVolumeRamp(fromStartVolume: effectiveVol * Float(clip.incomingGain), toEndVolume: effectiveVol,
+                                         timeRange: CMTimeRange(start: segStart, end: steadyStart))
                 }
-
                 if outXfade > 0.001 {
-                    let xStart = CMTimeSubtract(segEnd, CMTime(seconds: splits[clipIndex + 1].lead, preferredTimescale: 600))
+                    steadyEnd = CMTimeSubtract(segEnd, ticks(splits[clipIndex+1].lead))
+                } else if fadeOut > 0.001 {
+                    steadyEnd = CMTimeSubtract(segEnd, ticks(fadeOut))
+                }
+                if steadyStart < steadyEnd {
+                    params.setVolumeRamp(fromStartVolume: effectiveVol, toEndVolume: effectiveVol,
+                                         timeRange: CMTimeRange(start: steadyStart, end: steadyEnd))
+                }
+                if outXfade > 0.001 {
                     params.setVolumeRamp(fromStartVolume: effectiveVol, toEndVolume: 0,
-                                         timeRange: CMTimeRange(start: xStart, duration: CMTime(seconds: outXfade, preferredTimescale: 600)))
-                } else if fadeOut > 0.001 && effectiveVol > 0 {
-                    let fadeOutStart = CMTimeSubtract(segEnd, CMTime(seconds: fadeOut, preferredTimescale: 600))
-                    let fadeOutRange = CMTimeRange(
-                        start: fadeOutStart,
-                        duration: CMTime(seconds: fadeOut, preferredTimescale: 600)
-                    )
-                    params.setVolumeRamp(fromStartVolume: effectiveVol, toEndVolume: effectiveVol * Float(clip.outgoingGain), timeRange: fadeOutRange)
+                                         timeRange: CMTimeRange(start: steadyEnd, end: CMTimeAdd(segEnd, ticks(split.tail))))
+                } else if fadeOut > 0.001 {
+                    params.setVolumeRamp(fromStartVolume: effectiveVol, toEndVolume: effectiveVol * Float(clip.outgoingGain),
+                                         timeRange: CMTimeRange(start: steadyEnd, end: segEnd))
                 }
             }
 
