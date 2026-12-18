@@ -25,7 +25,7 @@ actor EditorClipSTTService {
     }
 
     func generate(
-        placements: [EditTimelineEngine.ClipPlacement],
+        placements: [TimelineClipPlacement],
         sourceLanguage: String,
         includeTranslation: Bool,
         targetLanguage: String,
@@ -271,7 +271,8 @@ actor EditorClipSTTService {
     ) async throws -> (cues: [TranscriptCue], language: String?) {
         if let apiKey = managedAPIKey {
             let client = ManagedWhisperClient(apiKey: apiKey)
-            let out = try await client.transcribe(audioURL: url, language: language)
+            let wavData = try Data(contentsOf: url)
+            let out = try await client.transcribe(audioData: wavData, filename: url.lastPathComponent, language: language)
             return (out.cues, out.language)
         }
 
@@ -283,20 +284,18 @@ actor EditorClipSTTService {
             modelsURL: modelsURL
         )
         let payload = try WireCodec.encode(req)
+        let connection = NSXPCConnection(serviceName: "com.vvv.VideoLingo.AIService")
+        connection.remoteObjectInterface = NSXPCInterface(with: VideoLingoAIServiceProtocol.self)
+        connection.resume()
+        defer { connection.invalidate() }
         let resp: DirectSTTResponse = try await withCheckedThrowingContinuation { continuation in
-            let connection = NSXPCConnection(serviceName: "com.vvv.VideoLingo.AIService")
-            connection.remoteObjectInterface = NSXPCInterface(with: VideoLingoAIServiceProtocol.self)
-            connection.resume()
-            guard let proxy = connection.remoteObjectProxyWithErrorHandler({ error in
-                connection.invalidate()
+            guard let proxy = connection.remoteObjectProxyWithErrorHandler({ @Sendable error in
                 continuation.resume(throwing: error)
             }) as? VideoLingoAIServiceProtocol else {
-                connection.invalidate()
                 continuation.resume(throwing: VideoLingoError.modelUnavailable("내장 STT 서비스에 연결할 수 없습니다."))
                 return
             }
             proxy.transcribeDirect(payload) { data, errStr in
-                defer { connection.invalidate() }
                 if let errStr {
                     continuation.resume(throwing: VideoLingoError.modelUnavailable(errStr))
                     return

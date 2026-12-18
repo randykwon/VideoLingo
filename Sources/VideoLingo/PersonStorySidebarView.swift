@@ -1270,7 +1270,7 @@ private struct PersonCaptureSettingsFloatingView: View {
                                     preset.preferences.sensitivity,
                                     preset.preferences.capturePadSeconds,
                                     preset.preferences.captureMinDuration,
-                                    preset.preferences.captureBoundaryMode.shortTitle
+                                    preset.preferences.captureBoundaryMode.title
                                 ))
                                 Button {
                                     editor.deletePersonSettingsPreset(id: preset.id)

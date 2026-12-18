@@ -182,7 +182,7 @@ struct PersonScanVersionHistorySheetView: View {
                 HStack(spacing: 10) {
                     Label(ver.recognitionMode.title, systemImage: ver.recognitionMode.symbol)
                     Text("인물 \(ver.personCount)명 · 구간 \(ver.totalAppearanceCount)개")
-                    Text(String(format: "민감도 %.2f · %@", ver.sensitivity, ver.captureBoundaryMode.shortTitle))
+                    Text(String(format: "민감도 %.2f · %@", ver.sensitivity, ver.captureBoundaryMode.title))
                     Spacer()
                 }
                 .font(.caption2.monospacedDigit())

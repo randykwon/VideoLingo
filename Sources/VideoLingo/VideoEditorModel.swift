@@ -278,7 +278,7 @@ final class VideoEditorModel {
     @ObservationIgnored private let maxUndoCount = 50
 
     // 내부 리소스 관리
-    @ObservationIgnored private var primarySourceURL: URL?
+    @ObservationIgnored var primarySourceURL: URL?
     @ObservationIgnored private nonisolated(unsafe) var timeObserver: Any?
     @ObservationIgnored private nonisolated(unsafe) var endObserver: NSObjectProtocol?
     @ObservationIgnored private var compositionBuildTask: Task<Void, Never>?
@@ -1655,7 +1655,7 @@ final class VideoEditorModel {
             return
         }
 
-        let targetPlacements: [EditTimelineEngine.ClipPlacement]
+        let targetPlacements: [TimelineClipPlacement]
         if clipSTTScope == .selectedClip {
             if let selID = selectedClipID, let match = allPlacements.first(where: { $0.clip.id == selID }) {
                 targetPlacements = [match]
@@ -1679,7 +1679,7 @@ final class VideoEditorModel {
         let targetLang = clipSTTTargetLanguage.isEmpty ? (preferredSubtitleLanguage.isEmpty ? "ko" : preferredSubtitleLanguage) : clipSTTTargetLanguage
         let replaceExisting = clipSTTReplaceExisting
         let whisperModelID = appModel.sttModel
-        let modelsURL = (try? AppPaths.default().models) ?? FileManager.default.temporaryDirectory
+        let modelsURL = (try? AppPaths().models) ?? FileManager.default.temporaryDirectory
 
         clipSTTTask = Task { [weak self] in
             guard let self else { return }

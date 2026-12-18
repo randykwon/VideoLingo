@@ -948,7 +948,7 @@ extension VideoEditorModel {
             personSettingsSavedNotice = String(
                 format: "기본값 저장됨 (민감도 %.2f · %@)",
                 prefs.sensitivity,
-                prefs.captureBoundaryMode.shortTitle
+                prefs.captureBoundaryMode.title
             )
             statusMessage = "인물 설정 · 민감도(\(String(format: "%.2f", prefs.sensitivity)))를 기본값으로 저장했습니다."
         }
