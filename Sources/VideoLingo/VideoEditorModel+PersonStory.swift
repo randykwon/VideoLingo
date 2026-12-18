@@ -670,7 +670,7 @@ extension VideoEditorModel {
         personStoryTemplate = .aiNarrative
         personStoryTransition = recipe.transition
         personStoryPrompt = recipe.prompt
-        aiStoryDirectingOptions = recipe.directingOptions
+        aiStoryOptions = recipe.directingOptions
 
         let randomFallback = PersonStoryEngine.buildRandomLocalStoryDraft(
             recipe: recipe,
@@ -792,7 +792,7 @@ extension VideoEditorModel {
             personStoryDraft = draft
             selectedPersonIDs = recipe.selectedPersonIDs
             personStoryPrompt = recipe.prompt
-            aiStoryDirectingOptions = recipe.directingOptions
+            aiStoryOptions = recipe.directingOptions
             if saveCurrentClipStory(
                 name: draft.title,
                 note: "\(recipe.technique.title) · \(recipe.transitionPalette.title)"
@@ -807,7 +807,7 @@ extension VideoEditorModel {
             personStoryTemplate = .aiNarrative
             personStoryTransition = firstRecipe.transition
             personStoryPrompt = firstRecipe.prompt
-            aiStoryDirectingOptions = firstRecipe.directingOptions
+            aiStoryOptions = firstRecipe.directingOptions
             lastRandomStoryConceptID = firstRecipe.concept.id
             personStoryError = nil
             personScanStatus = "랜덤 스타일 \(savedCount)종 생성 완료 (스토리 보관함에 자동 저장됨)"
