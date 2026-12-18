@@ -145,8 +145,10 @@ public enum BRollPlanner {
         var usage: [UUID: [(sourceStart: Double, at: Double)]] = [:]
 
         func free(_ s: Double, _ e: Double) -> Bool {
-            !blocked.contains { $0.0 < e && $0.1 > s }
-                && !placed.contains { $0.start < e + options.minGap && $0.end + options.minGap > s }
+            // 프레임 계산의 아주 작은 오차(1e-15초 수준)로 막힌 구간 끝과 붙은 자리가 겹친다고 보지 않게 합니다.
+            let eps = 1e-6
+            return !blocked.contains { $0.0 < e - eps && $0.1 > s + eps }
+                && !placed.contains { $0.start < e + options.minGap - eps && $0.end + options.minGap > s + eps }
         }
         /// 자료에서 아직 안 쓴(또는 오래전에 쓴) 구간을 고릅니다.
         func sourceStart(for asset: MediaBinAsset, length: Double, at time: Double) -> Double? {
@@ -165,18 +167,47 @@ public enum BRollPlanner {
             }
             return nil
         }
-        func place(start: Double, length want: Double, asset: MediaBinAsset, reason: String) -> Bool {
+        /// [lo, hi] 안에서 막힌 곳을 피해 들어갈 자리를 찾습니다. cover가 있으면 그 시점(컷)을 반드시 덮습니다.
+        func place(near preferred: Double, length want: Double, within lo: Double, _ hi: Double,
+                   cover: Double? = nil, asset: MediaBinAsset, reason: String) -> Bool {
             var length = min(options.maxSeconds, max(options.minSeconds, want))
             if !asset.isImage {
                 let avail = (asset.outPoint > asset.inPoint ? asset.outPoint : asset.duration) - asset.inPoint
                 length = min(length, avail)
             }
-            let s = rate.snap(max(0, start)), e = rate.snap(min(total, s + length))
-            guard e - s >= options.minSeconds - 1e-6, free(s, e),
-                  let src = sourceStart(for: asset, length: e - s, at: s) else { return false }
-            placed.append(Placement(start: s, end: e, assetID: asset.id, sourceStart: src, reason: reason))
-            usage[asset.id, default: []].append((src, s))
-            return true
+            guard length >= options.minSeconds - 1e-6 else { return false }
+            let occupied = (blocked + placed.map { ($0.start - options.minGap, $0.end + options.minGap) })
+                .filter { $0.1 > lo && $0.0 < hi }.sorted { $0.0 < $1.0 }
+            var gaps: [(Double, Double)] = []
+            var cursor = max(0, lo)
+            for o in occupied {
+                if o.0 > cursor { gaps.append((cursor, o.0)) }
+                cursor = max(cursor, o.1)
+            }
+            if min(hi, total) > cursor { gaps.append((cursor, min(hi, total))) }
+            let margin = 0.3
+            for gap in gaps.sorted(by: { abs(($0.0 + $0.1) / 2 - preferred) < abs(($1.0 + $1.1) / 2 - preferred) }) {
+                let room = gap.1 - gap.0
+                guard room >= options.minSeconds else { continue }
+                let len = min(length, room)
+                var start: Double
+                if let cover {
+                    guard gap.0 <= cover - margin, gap.1 >= cover + margin else { continue }
+                    start = min(max(gap.0, cover - len * 0.35), gap.1 - len)
+                    guard start <= cover - margin + 1e-6, start + len >= cover + margin - 1e-6 else { continue }
+                } else {
+                    start = min(max(gap.0, preferred), gap.1 - len)
+                }
+                // 빈자리 안쪽 프레임 경계로 맞춥니다(시작은 올림, 끝은 내림).
+                let s = rate.seconds(ofFrame: Int((start * rate.fps - 1e-6).rounded(.up)))
+                let e = rate.seconds(ofFrame: Int(((start + len) * rate.fps + 1e-6).rounded(.down)))
+                guard e - s >= options.minSeconds - 1e-6, s >= gap.0 - 1e-6, e <= gap.1 + 1e-6, free(s, e),
+                      let src = sourceStart(for: asset, length: e - s, at: s) else { continue }
+                placed.append(Placement(start: s, end: e, assetID: asset.id, sourceStart: src, reason: reason))
+                usage[asset.id, default: []].append((src, s))
+                return true
+            }
+            return false
         }
         func ranked(for text: String) -> [(MediaBinAsset, Double)] {
             assets.map { ($0, score(text: text, asset: $0)) }
@@ -194,7 +225,7 @@ public enum BRollPlanner {
             guard i > 0, BroadcastFinishing.isJumpCut(project.clips[i - 1], clip) else { continue }
             let nearby = cues.filter { $0.endTime > t - 2 && $0.startTime < t + 3 }.map(\.text).joined(separator: " ")
             let choices = ranked(for: nearby)
-            let covered = choices.contains { place(start: t - 0.8, length: 3, asset: $0.0, reason: $0.1 > 0 ? "점프컷 가림 · 대사와 어울림" : "점프컷 가림") }
+            let covered = choices.contains { place(near: t - 1, length: 3, within: t - 3.5, t + 3.5, cover: t, asset: $0.0, reason: $0.1 > 0 ? "점프컷 가림 · 대사와 어울림" : "점프컷 가림") }
             if covered { result.coveredJumpCutClipIDs.append(clip.id) } else { result.skippedJumpCuts += 1 }
         }
 
@@ -202,13 +233,13 @@ public enum BRollPlanner {
         let assetByID = Dictionary(uniqueKeysWithValues: assets.map { ($0.id, $0) })
         for match in matches {
             guard let cue = cues.first(where: { $0.id == match.cueID }), let asset = assetByID[match.assetID] else { continue }
-            _ = place(start: cue.startTime + 0.3, length: cue.endTime - cue.startTime, asset: asset,
+            _ = place(near: cue.startTime + 0.3, length: cue.endTime - cue.startTime, within: cue.startTime, cue.endTime + 1, asset: asset,
                       reason: "대사 매칭 · " + (match.reason.isEmpty ? (asset.displayName as NSString).deletingPathExtension : match.reason))
         }
         for cue in cues {
             guard let best = ranked(for: cue.text).first, best.1 >= 1 else { continue }
             let tags = best.0.visualTags.prefix(2).joined(separator: ", ")
-            _ = place(start: cue.startTime + 0.3, length: cue.endTime - cue.startTime, asset: best.0,
+            _ = place(near: cue.startTime + 0.3, length: cue.endTime - cue.startTime, within: cue.startTime, cue.endTime + 1, asset: best.0,
                       reason: "대사 매칭 · " + (tags.isEmpty ? (best.0.displayName as NSString).deletingPathExtension : tags))
         }
 
@@ -223,7 +254,7 @@ public enum BRollPlanner {
                     if end - runStart >= options.longShotSeconds, !placed.contains(where: { $0.start >= runStart && $0.end <= end }) {
                         let mid = (runStart + end) / 2
                         let text = cues.filter { $0.endTime > mid - 3 && $0.startTime < mid + 3 }.map(\.text).joined(separator: " ")
-                        _ = ranked(for: text).contains { place(start: mid - 2, length: 4, asset: $0.0, reason: "긴 화면 변화") }
+                        _ = ranked(for: text).contains { place(near: mid - 2, length: 4, within: runStart + 2, end - 2, asset: $0.0, reason: "긴 화면 변화") }
                     }
                     runStart = end
                 }

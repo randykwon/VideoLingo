@@ -3946,3 +3946,35 @@ private func finishingProject() -> VideoEditProject {
     #expect(issues.contains { $0.message.contains("다시 나옵니다") && abs(($0.start ?? -1) - 12) < 0.01 })
     #expect(issues.contains { $0.message.contains("짧아") && abs(($0.start ?? -1) - 30) < 0.01 })
 }
+
+@Test func bRollPlannerSlidesAroundProtectedRangesInShortPieces() {
+    // 22초짜리 짧은 인터뷰: 인물 자막이 컷 근처까지 있어도 빈자리로 비켜서 넣어야 합니다.
+    let rate = BroadcastFrameRate.fps2997
+    let clips = [
+        VideoClipSegment(sourcePath: "/m/cam1.mp4", sourceDuration: 40, sourceStart: 2, sourceEnd: 8),
+        VideoClipSegment(sourcePath: "/m/cam1.mp4", sourceDuration: 40, sourceStart: 10, sourceEnd: 15),
+        VideoClipSegment(sourcePath: "/m/cam2.mp4", sourceDuration: 40, sourceStart: 9, sourceEnd: 14),
+        VideoClipSegment(sourcePath: "/m/cam3.mp4", sourceDuration: 40, sourceStart: 20, sourceEnd: 26),
+    ]
+    let speech = EditableSubtitleTrack(cues: [
+        EditableSubtitleCue(startTime: 1, endTime: 4.3, text: "인공지능이 방송 편집을 어떻게"),
+        EditableSubtitleCue(startTime: 4.4, endTime: 7.4, text: "현장의 목소리를 직접 들어 보겠습니다"),
+        EditableSubtitleCue(startTime: 16.5, endTime: 21, text: "건설 현장에서도 인공지능을 씁니다"),
+    ])
+    let supers = EditableSubtitleTrack(name: BroadcastLowerThirds.trackName, cues: [
+        EditableSubtitleCue(startTime: 1.3, endTime: 5.3, text: "김하늘\n앵커"),
+        EditableSubtitleCue(startTime: 7.8, endTime: 11.8, text: "이도윤\n교수"),
+    ])
+    let project = VideoEditProject(clips: clips, subtitleTracks: [speech, supers])
+    let office = MediaBinAsset(sourcePath: "/m/office.mp4", role: .bRoll, duration: 20, visualTags: ["computer", "technology"])
+    let street = MediaBinAsset(sourcePath: "/m/street.mp4", role: .bRoll, duration: 20, visualTags: ["city", "construction"])
+    for rate in [rate, BroadcastFrameRate.fps30, .fps25] {
+    let result = BRollPlanner.plan(project: project, assets: [office, street], rate: rate)
+    #expect(result.coveredJumpCutClipIDs == [clips[1].id])     // 6초 점프컷: 5.5~7.6 빈자리
+    #expect(result.placements.count >= 2)
+    for p in result.placements {
+        #expect(!supers.cues.contains { $0.startTime - 0.2 < p.end - 1e-6 && $0.endTime + 0.2 > p.start + 1e-6 })
+        #expect(p.start >= 3)
+    }
+    }
+}
