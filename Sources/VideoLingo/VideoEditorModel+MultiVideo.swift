@@ -829,18 +829,28 @@ extension VideoEditorModel {
     /// 멀티캠 세션의 전환 컷들을 실제 V1 타임라인 클립으로 반영(실체화)합니다 (⌘Z로 복구 가능).
     func applyMulticamToV1Timeline() {
         guard let session = project.multicamSession else { return }
-        let clips = MultiVideoEngine.materializeMulticamClips(session: session)
+        let result = MultiVideoEngine.materializeMulticam(session: session)
+        let clips = result.clips
         guard !clips.isEmpty else {
             multicamStatusMessage = "V1으로 반영할 유효한 멀티캠 구간이 없습니다."
             return
         }
         mutateProject(rebuildComposition: true) { proj in
             proj.clips = clips
+            // 이전에 반영한 멀티캠 분할·PiP 트랙은 새 결과로 바꿉니다.
+            proj.overlayClips.removeAll { $0.laneID == session.id }
+            let top = (proj.overlayClips.map(\.layerOrder).max() ?? -1) + 1
+            proj.overlayClips += result.overlays.map { overlay in
+                var copy = overlay
+                copy.layerOrder = top
+                return copy
+            }
         }
         selectedClipID = clips.first?.id
         fitTimelineToView()
-        statusMessage = "멀티캠 컷 \(clips.count)개를 V1 타임라인에 반영했습니다 (⌘Z로 복구 가능)."
-        multicamStatusMessage = "V1 타임라인 반영 완료 (\(clips.count)클립)"
+        let extra = result.overlays.isEmpty ? "" : ", 분할·PiP \(result.overlays.count)개"
+        statusMessage = "멀티캠 컷 \(clips.count)개\(extra)를 타임라인에 반영했습니다 (⌘Z로 복구 가능)."
+        multicamStatusMessage = "V1 타임라인 반영 완료 (\(clips.count)클립\(extra))"
         importSubtitlesForClips(clips)
     }
 

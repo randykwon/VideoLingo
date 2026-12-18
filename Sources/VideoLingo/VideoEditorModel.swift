@@ -149,6 +149,14 @@ final class VideoEditorModel {
     var multicamSyncProgress: Double = 0
     var multicamStatusMessage = ""
     @ObservationIgnored var multicamSyncTask: Task<Void, Never>?
+
+    /// 편집 문법 감독: 요청 문장, 프리셋(nil이면 LLM이 결정), 마지막 결과.
+    var directorBrief = ""
+    var directorPreset: EditGrammarPreset?
+    var isRunningDirector = false
+    var directorShots: [EditGrammarShot] = []
+    var directorSummary = ""
+    @ObservationIgnored var directorTask: Task<Void, Never>?
     @ObservationIgnored var proxyBatchTask: Task<Void, Never>?
     @ObservationIgnored var binIndexTask: Task<Void, Never>?
 

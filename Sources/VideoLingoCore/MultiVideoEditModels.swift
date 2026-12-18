@@ -278,6 +278,8 @@ public struct MulticamAngle: Codable, Sendable, Equatable, Identifiable, Hashabl
     public var speakerWeight: Double
     /// 멀티캠 최종 출력 시 오디오를 채택할 마스터 마이크 여부.
     public var isAudioMaster: Bool
+    /// 화면 크기(넓은 샷·미디엄·클로즈업). 분석 전에는 nil입니다.
+    public var framing: MulticamFraming?
 
     public init(
         id: UUID = UUID(),
@@ -313,17 +315,25 @@ public struct MulticamCutEvent: Codable, Sendable, Equatable, Identifiable, Hash
     public var timelineTime: TimeInterval
     public var angleIndex: Int
     public var reason: String
+    /// 2분할·PiP 배치. nil이면 단독 화면입니다.
+    public var layout: MulticamShotLayout?
+    /// 2분할 오른쪽 또는 PiP 작은 화면에 보일 앵글.
+    public var companionAngle: Int?
 
     public init(
         id: UUID = UUID(),
         timelineTime: TimeInterval,
         angleIndex: Int,
-        reason: String = "수동 전환"
+        reason: String = "수동 전환",
+        layout: MulticamShotLayout? = nil,
+        companionAngle: Int? = nil
     ) {
         self.id = id
         self.timelineTime = max(0, timelineTime.isFinite ? timelineTime : 0)
         self.angleIndex = max(0, angleIndex)
         self.reason = reason
+        self.layout = layout == .single ? nil : layout
+        self.companionAngle = self.layout == nil ? nil : companionAngle
     }
 }
 
@@ -359,6 +369,13 @@ public struct MulticamSession: Codable, Sendable, Equatable, Identifiable {
         guard !angles.isEmpty else { return 0 }
         let matched = cuts.last(where: { $0.timelineTime <= time + 0.02 })?.angleIndex ?? 0
         return min(angles.count - 1, max(0, matched))
+    }
+
+    /// 주어진 시각에 2분할·PiP로 함께 보이는 앵글입니다.
+    public func companionAngleIndex(at time: TimeInterval) -> Int? {
+        guard let cut = cuts.last(where: { $0.timelineTime <= time + 0.02 }), cut.layout != nil,
+              let other = cut.companionAngle, angles.indices.contains(other), other != cut.angleIndex else { return nil }
+        return other
     }
 }
 
@@ -725,9 +742,15 @@ public enum MultiVideoEngine {
     /// 멀티캠 세션의 컷 이벤트를 실제 V1 `VideoClipSegment` 배열로 변환(실체화)합니다.
     /// 각 컷 구간은 해당 카메라의 `audioOffsetSeconds`를 보정한 원본 타임코드로 잘라 이어 붙입니다.
     public static func materializeMulticamClips(session: MulticamSession) -> [VideoClipSegment] {
-        guard !session.angles.isEmpty else { return [] }
+        materializeMulticam(session: session).clips
+    }
+
+    /// 멀티캠 컷을 V1 클립과, 2분할·PiP 컷의 보조 앵글 오버레이로 바꿉니다.
+    /// 오버레이는 모두 세션 ID를 트랙 ID로 쓰는 한 트랙에 놓이고 소리는 꺼 둡니다.
+    public static func materializeMulticam(session: MulticamSession) -> (clips: [VideoClipSegment], overlays: [VideoOverlayClip]) {
+        guard !session.angles.isEmpty else { return ([], []) }
         let totalDur = session.totalDuration
-        guard totalDur > 0.2 else { return [] }
+        guard totalDur > 0.2 else { return ([], []) }
 
         var sortedCuts = session.cuts.sorted { $0.timelineTime < $1.timelineTime }
         if sortedCuts.isEmpty || (sortedCuts.first?.timelineTime ?? 0) > 0.05 {
@@ -735,6 +758,8 @@ public enum MultiVideoEngine {
         }
 
         var result: [VideoClipSegment] = []
+        var overlays: [VideoOverlayClip] = []
+        var outputTime: TimeInterval = 0
         for i in sortedCuts.indices {
             let cut = sortedCuts[i]
             let segStart = max(0, min(totalDur, cut.timelineTime))
@@ -757,8 +782,34 @@ public enum MultiVideoEngine {
                 sourceStart: srcStart,
                 sourceEnd: srcEnd
             ))
+
+            if let layout = cut.layout, let other = cut.companionAngle,
+               session.angles.indices.contains(other), other != angleIdx {
+                let companion = session.angles[other]
+                let otherStart = segStart - companion.audioOffsetSeconds
+                let otherEnd = min(companion.duration, otherStart + (srcEnd - srcStart))
+                if otherStart >= 0, otherEnd - otherStart >= 0.15 {
+                    var overlay = VideoOverlayClip(
+                        sourcePath: companion.sourcePath,
+                        displayName: "\(companion.label) · \(layout.title)",
+                        isImage: false,
+                        sourceDuration: companion.duration,
+                        sourceStart: otherStart,
+                        sourceEnd: otherEnd,
+                        timelineStart: outputTime,
+                        layout: layout == .split ? .splitLeftRight : .pipBottomRight,
+                        pipScale: 0.3,
+                        cornerRadius: layout == .split ? 0 : 12,
+                        volume: 0,
+                        isMuted: true
+                    )
+                    overlay.laneID = session.id
+                    overlays.append(overlay)
+                }
+            }
+            outputTime += srcEnd - srcStart
         }
-        return result
+        return (result, overlays)
     }
 
     // MARK: Phase D — LLM 멀티클립 스토리 조립 & B-Roll 자동 매칭 프롬프트/파서/실행기

@@ -601,3 +601,36 @@ enum MultiClipAIAssemblerService {
         }
     }
 }
+
+// MARK: - 편집 문법 감독용 카메라 화면 크기 분석
+
+enum MulticamFramingAnalyzer {
+    /// 앵글마다 프레임 몇 장에서 얼굴 크기와 수를 재서 넓은 샷·미디엄·클로즈업을 추정합니다.
+    nonisolated static func analyze(_ angles: [MulticamAngle]) async -> [MulticamFraming] {
+        var result: [MulticamFraming] = []
+        for angle in angles {
+            let generator = AVAssetImageGenerator(asset: AVURLAsset(url: angle.sourceURL))
+            generator.appliesPreferredTrackTransform = true
+            generator.maximumSize = CGSize(width: 640, height: 360)
+            generator.requestedTimeToleranceBefore = CMTime(seconds: 1, preferredTimescale: 600)
+            generator.requestedTimeToleranceAfter = CMTime(seconds: 1, preferredTimescale: 600)
+            var areas: [Double] = []
+            var counts: [Int] = []
+            for fraction in [0.1, 0.3, 0.5, 0.7, 0.9] {
+                if Task.isCancelled { return result + Array(repeating: .medium, count: angles.count - result.count) }
+                let time = CMTime(seconds: max(0.1, angle.duration * fraction), preferredTimescale: 600)
+                guard let image = try? await generator.image(at: time).image else { continue }
+                let request = VNDetectFaceRectanglesRequest()
+                try? VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+                let faces = request.results ?? []
+                areas.append(faces.map { Double($0.boundingBox.width * $0.boundingBox.height) }.max() ?? 0)
+                counts.append(faces.count)
+            }
+            guard !areas.isEmpty else { result.append(.medium); continue }
+            let area = areas.sorted()[areas.count / 2]
+            let count = counts.sorted()[counts.count / 2]
+            result.append(MulticamFraming.classify(largestFaceArea: area, faceCount: count))
+        }
+        return result
+    }
+}

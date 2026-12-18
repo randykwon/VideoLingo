@@ -152,6 +152,7 @@
 		FBC956BD7DCCD8D70F7498B6 /* VideoRestorationBackends.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65EEAA8767BD178157A3F27A /* VideoRestorationBackends.swift */; };
 		FD622FF84922BCF6A0AF6D4F /* KeyboardShortcuts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 56255223A93BEE599B1BE55B /* KeyboardShortcuts.swift */; };
 		FD76F04FE5F46E56BCE9CF22 /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A4C1EAFEF20CEC31F93495A2 /* AppModel.swift */; };
+		FE13E7FCBF6FC8F61E896B96 /* EditGrammarDirector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CD58760C13FD3A67CAA0014 /* EditGrammarDirector.swift */; };
 		FEFCAF89EBC417A671E65E2E /* ExternalLLMClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6CF6AE62B2660E16CC59D41 /* ExternalLLMClient.swift */; };
 		FFE9761B507941882595F5BA /* MultiViewLayoutEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB3DF4C9A304C2052714CC97 /* MultiViewLayoutEngine.swift */; };
 /* End PBXBuildFile section */
@@ -274,6 +275,7 @@
 		5A73D91F2306D6FC89FFECCB /* ClipIntroSubtitleService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipIntroSubtitleService.swift; sourceTree = "<group>"; };
 		5B61809EF91C6402D954532D /* EditorTransitionTimelineLane.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorTransitionTimelineLane.swift; sourceTree = "<group>"; };
 		5B975878B17BF1110E0E42F2 /* EditorAssetBankManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorAssetBankManager.swift; sourceTree = "<group>"; };
+		5CD58760C13FD3A67CAA0014 /* EditGrammarDirector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditGrammarDirector.swift; sourceTree = "<group>"; };
 		5E326C207F6A06E6237E456B /* Security.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Security.framework; path = System/Library/Frameworks/Security.framework; sourceTree = SDKROOT; };
 		62775C242691BCD4B3C8EDBD /* SpeakerLabelRewriter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeakerLabelRewriter.swift; sourceTree = "<group>"; };
 		646E49E8FB61BA60715DD692 /* MediaSidecarStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaSidecarStore.swift; sourceTree = "<group>"; };
@@ -551,6 +553,7 @@
 				706A159B88AE7E7F0E3B8EEE /* AppPaths.swift */,
 				904B2EC04F3FAC726905FCBB /* ASSSubtitleExporter.swift */,
 				C7868C57ECC020F746249066 /* ClipIntroSubtitleEngine.swift */,
+				5CD58760C13FD3A67CAA0014 /* EditGrammarDirector.swift */,
 				1C50D3371AE643DB10FC0C89 /* EditorAssetBank.swift */,
 				FDFCBC4A068391E4859D0012 /* EditTimelineEngine.swift */,
 				8EC51A820D92F89E1CC481FC /* EngineConfiguration.swift */,
@@ -858,6 +861,7 @@
 				EF482DA214B6AC77D99F0C03 /* ASSSubtitleExporter.swift in Sources */,
 				F1FBFD40AF667E1104575C7B /* AppPaths.swift in Sources */,
 				76FFD6D34B668DD57A853849 /* ClipIntroSubtitleEngine.swift in Sources */,
+				FE13E7FCBF6FC8F61E896B96 /* EditGrammarDirector.swift in Sources */,
 				9EB5B7D1CF5612C10E6745D8 /* EditTimelineEngine.swift in Sources */,
 				CC221F80F54A330FC04D341B /* EditorAssetBank.swift in Sources */,
 				979FCFF4B80122BF61360AD8 /* EngineConfiguration.swift in Sources */,
