@@ -729,6 +729,7 @@ private struct MultiViewMontageSheet: View {
     @State private var useAI = true
     @State private var keepAudio = false
     @State private var soundtrack: AudioBGMTrack?
+    @State private var previous: (clips: [VideoClipSegment], status: String)?
     @State private var plannedDuration = 0.0
     @State private var brief = ""
     @State private var seconds = 30
@@ -788,10 +789,23 @@ private struct MultiViewMontageSheet: View {
                     if job != nil {
                         Button("생성 취소") { job?.cancel() }
                     } else {
+                        Button("랜덤 자동 생성", systemImage: "dice") { generate(randomized: true) }
+                            .disabled(sources.count < 2)
+                            .help("LLM 연결 없이 현재 길이와 선택한 영상 범위 안에서 컷을 무작위로 구성합니다.")
                         Button("편집안 생성") { generate() }.disabled(sources.count < 2).buttonStyle(.borderedProminent)
                     }
                 } else {
-                    Button("다시 설정") { player.pause(); clips = []; status = ""; problem = nil }
+                    Button("다시 설정") { player.pause(); clips = []; previous = nil; status = ""; problem = nil }
+                    Button("다시 뽑기", systemImage: "dice") { generate(randomized: true) }
+                    if let saved = previous {
+                        Button("이전 안", systemImage: "arrow.uturn.backward") {
+                            player.pause()
+                            previous = (clips, status)
+                            clips = saved.clips
+                            status = saved.status
+                            problem = nil
+                        }
+                    }
                     Spacer()
                     Button("합본만 MP4로 저장…") { save() }.disabled(editor.isExporting)
                     Button("V1 끝에 이어 붙이기") {
@@ -803,7 +817,8 @@ private struct MultiViewMontageSheet: View {
                 }
             }
         }
-        .padding(20).frame(width: 750, height: 590)
+        .disabled(job != nil && !clips.isEmpty)
+        .padding(20).frame(width: 780, height: 590)
         .onDisappear { job?.cancel(); player.pause(); player.replaceCurrentItem(with: nil) }
     }
 
@@ -903,13 +918,16 @@ private struct MultiViewMontageSheet: View {
         }
     }
 
-    private func generate() {
+    private func generate(randomized: Bool = false) {
+        guard job == nil else { return }
+        guard clips.isEmpty || sourceID == editor.project.id else { problem = "프로젝트가 변경되었습니다."; return }
+        player.pause()
+        let oldStatus = status
         let inputs = sources
         let isFull = length != .highlights
         let candidates = isFull ? MultiViewMontage.chapters(inputs) : MultiViewMontage.candidates(inputs, target: Double(seconds))
         guard !candidates.isEmpty else { problem = "서로 다른 영상 2개 이상에서 각각 0.2초 이상의 구간을 지정해주세요."; return }
         problem = nil
-        soundtrack = nil
         sourceID = editor.project.id
         plannedDuration = estimate
         status = "편집 준비 중…"
@@ -927,7 +945,10 @@ private struct MultiViewMontageSheet: View {
                 let model = editor.preferredTranslationModel
                 var ranked = [VideoClipSegment]()
                 var label = "규칙 기반"
-                if requestsAI {
+                if randomized {
+                    label = "랜덤 편집 · Mac에서 생성"
+                    if !isFull { ranked = MultiViewMontage.randomHighlights(inputs, target: Double(seconds)) }
+                } else if requestsAI {
                     status = "편집용 LLM 연결 중…"
                     let llm = try await AIEditPlannerService.resolveLLM(preference: editor.aiEditPreference, appModel: appModel)
                     try Task.checkCancellation()
@@ -947,12 +968,16 @@ private struct MultiViewMontageSheet: View {
                     let ordering = ranked
                     sequence = try await Task.detached(priority: .userInitiated) { [style, interval] in
                         try MultiViewMontage.fullLength(inputs, synchronized: synchronized, style: style, interval: interval,
-                                                       ranked: ordering, dialogueEnds: ends)
+                                                       ranked: ordering, dialogueEnds: ends, randomized: randomized)
                     }.value
                     label += " · " + style.rawValue
                     if style == .dialogue && ends.values.allSatisfy(\.isEmpty) { label += " · 자막이 없어 균등 교차 적용" }
                 }
                 try Task.checkCancellation()
+                if !clips.isEmpty {
+                    previous = (clips, oldStatus)
+                }
+                soundtrack = nil
                 if let audio {
                     for i in sequence.indices { sequence[i].isMuted = true }
                     soundtrack = MultiViewMontage.continuousAudio(audio)
@@ -960,7 +985,7 @@ private struct MultiViewMontageSheet: View {
                 clips = sequence
                 status = label
             } catch {
-                status = ""
+                status = clips.isEmpty ? "" : oldStatus
                 if !Task.isCancelled { problem = error.localizedDescription }
             }
         }

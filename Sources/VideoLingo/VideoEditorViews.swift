@@ -3497,6 +3497,7 @@ private struct AIEditAssistantSidebarView: View {
     @State private var showStyleManager = false
     @State private var showSilenceOptions = false
     @State private var reviewPresented = false
+    @State private var randomTarget: Double?
     @State private var briefExpanded = false
 
     private var editor: VideoEditorModel { model.editor }
@@ -3523,6 +3524,24 @@ private struct AIEditAssistantSidebarView: View {
                 }
                 .font(.caption).controlSize(.small)
                 promptComposerSection
+                HStack {
+                    Button("랜덤 자동 생성", systemImage: "dice") {
+                        do {
+                            let plan = try AIEditPlanBuilder.randomPlan(project: editor.project, target: randomTarget)
+                            editor.stageAIPlan(plan, for: editor.project, target: randomTarget, cues: editor.aiTranscript?.cues)
+                        } catch { editor.aiEditErrorMessage = error.localizedDescription }
+                    }
+                    .help("현재 타임라인의 장면을 무작위로 섞습니다. 적용 전에 편집 계획을 검토할 수 있습니다.")
+                    Spacer()
+                    Picker("랜덤 편집 길이", selection: $randomTarget) {
+                        Text("전체 길이").tag(nil as Double?)
+                        ForEach([15.0,30.0,60.0], id: \.self) { duration in
+                            Text("\(Int(duration))초").tag(Optional(duration))
+                        }
+                    }.labelsHidden().fixedSize()
+                }
+                .controlSize(.small)
+                .disabled(editor.isRunningAIEdit || editor.project.clips.isEmpty)
 
                 if editor.isRunningAIEdit {
                     runningProgressCard

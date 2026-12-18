@@ -319,8 +319,11 @@ public enum StagedStoryEditor {
         /// 샷 안에서 쓸 부분(원본 초). 없으면 샷 전체.
         public var keepFrom: TimeInterval?
         public var keepTo: TimeInterval?
+        /// 검토 화면에서 끈 샷은 조립하지 않습니다.
+        public var isEnabled: Bool = true
 
-        public init(shot: Int, part: String, reason: String, keepFrom: TimeInterval? = nil, keepTo: TimeInterval? = nil) {
+        public init(shot: Int, part: String, reason: String, keepFrom: TimeInterval? = nil, keepTo: TimeInterval? = nil, isEnabled: Bool = true) {
+            self.isEnabled = isEnabled
             self.shot = shot
             self.part = part
             self.reason = reason
@@ -440,7 +443,7 @@ public enum StagedStoryEditor {
             guard let c = index.card(s.shot) else { return 0 }
             return (s.keepTo ?? c.end) - (s.keepFrom ?? c.start)
         }
-        var kept = steps
+        var kept = steps.filter(\.isEnabled)
         var dropped: [Int] = []
         while kept.reduce(0, { $0 + length($1) }) > target * 1.1 {
             let candidates = kept.enumerated().filter { $0.element.part == "body" }
@@ -469,7 +472,7 @@ public enum StagedStoryEditor {
         var decisions: [Decision] = []
         var newCues: [UUID: [EditableSubtitleCue]] = [:]
         var t = 0.0
-        for step in steps {
+        for step in steps where step.isEnabled {
             guard let card = index.card(step.shot) else { continue }
             let s = step.keepFrom ?? card.start, e = step.keepTo ?? card.end
             guard e - s >= EditTimelineEngine.minimumClipDuration else { continue }

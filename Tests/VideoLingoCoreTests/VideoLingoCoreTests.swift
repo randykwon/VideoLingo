@@ -4187,3 +4187,37 @@ private func storySourceProject() -> VideoEditProject {
     #expect(BRollPlanner.score(text: "공장에서 로봇이 일합니다", asset: asset) >= 2)
 }
 
+
+@Test func randomTimelineUsesNonOverlappingSections() throws {
+    let project = VideoEditProject(clips: [VideoClipSegment(sourcePath: "/a.mp4", sourceDuration: 128)])
+    for target: Double? in [nil, 15, 30, 60] {
+        let plan = try AIEditPlanBuilder.randomPlan(project: project, target: target)
+        let conform = AIEditConform(plan, project: project)
+        #expect(conform.issue == nil)
+        #expect(abs(conform.duration - (target ?? 128)) < 0.000001)
+        let ordered = conform.spans.sorted { $0.start < $1.start }
+        #expect(zip(ordered, ordered.dropFirst()).allSatisfy { $0.end <= $1.start + 0.000001 })
+        #expect(conform.spans.first?.start != ordered.first?.start)
+    }
+}
+
+@Test func randomMontageRespectsRangesAndTiming() throws {
+    let inputs = (0..<4).map { MediaBinAsset(sourcePath: "/\($0).mp4", duration: Double(23 + $0), inPoint: 3, outPoint: Double(20 + $0)) }
+    for _ in 0..<10 {
+        let highlights = MultiViewMontage.randomHighlights(inputs, target: 30)
+        #expect(abs(VideoEditProject(clips: highlights).totalDuration - 30) < 0.000001)
+        #expect(Set(highlights.map(\.sourcePath)).count == 4)
+        for style in MultiViewMontage.Style.allCases {
+            let full = try MultiViewMontage.fullLength(inputs, synchronized: false, style: style, interval: 3, randomized: true)
+            #expect(abs(VideoEditProject(clips: full).totalDuration - 74) < 0.000001)
+            for input in inputs {
+                let parts = full.filter { $0.sourcePath == input.sourcePath }
+                #expect(parts.first?.sourceStart == 3 && parts.last?.sourceEnd == input.outPoint)
+                #expect(zip(parts, parts.dropFirst()).allSatisfy { $0.sourceEnd == $1.sourceStart })
+            }
+            let sync = try MultiViewMontage.fullLength(inputs, synchronized: true, style: style, interval: 3, randomized: true)
+            #expect(abs(VideoEditProject(clips: sync).totalDuration - 20) < 0.000001)
+            #expect(Set(sync.map(\.sourcePath)).count == 4)
+        }
+    }
+}
