@@ -92,7 +92,7 @@ struct VideoLingoApp: App {
                 .preferredColorScheme(theme.colorScheme)
         }
         .defaultLaunchBehavior(.suppressed)
-        .defaultSize(width: 600, height: 500)
+        .defaultSize(width: 740, height: 600)
         .restorationBehavior(.disabled)
         Window("대량 번역", id: "batch") {
             BatchTranslationView()

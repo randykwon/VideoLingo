@@ -2628,6 +2628,93 @@ import Testing
     #expect(abs((fallback?.fraction ?? 0) - 0.82) < 0.001)
     #expect(YouTubeProgressParser.isMergingLine("[Merger] Merging formats into \"out.mp4\""))
     #expect(YouTubeDownloadQuality.p1080.ytdlpFormatSelector.contains("height<=1080"))
+    #expect(YouTubeURLValidator.extractVideoID("https://youtu.be/dQw4w9WgXcQ?t=12") == "dQw4w9WgXcQ")
+    #expect(YouTubeURLValidator.extractVideoID("https://www.youtube.com/shorts/abcDEF12345") == "abcDEF12345")
+    #expect(YouTubeURLValidator.extractVideoID("샘플 영상 [dQw4w9WgXcQ].mp4") == "dQw4w9WgXcQ")
+}
+
+@Test func youtubeDownloadHistoryStorePersistsScansAndFiltersCorrectly() throws {
+    let fm = FileManager.default
+    let tempDir = fm.temporaryDirectory.appending(path: "yt-history-test-\(UUID().uuidString)", directoryHint: .isDirectory)
+    try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: tempDir) }
+
+    let historyFile = tempDir.appending(path: "youtube-downloads.json")
+    let existingMedia = tempDir.appending(path: "Old Clip [abcDEF12345].mp4")
+    try Data(repeating: 0x11, count: 2048).write(to: existingMedia)
+    let companionSrt = tempDir.appending(path: "Old Clip [abcDEF12345].ko.srt")
+    try Data("1\n00:00:00,000 --> 00:00:01,000\n안녕\n".utf8).write(to: companionSrt)
+
+    let activeItem = YouTubeDownloadItem(
+        sourceURL: "https://www.youtube.com/watch?v=11111111111",
+        title: "진행 중이던 영상",
+        outputDirectory: tempDir.path,
+        status: .downloading,
+        progress: 0.42
+    )
+    let pinnedItem = YouTubeDownloadItem(
+        sourceURL: "https://www.youtube.com/watch?v=22222222222",
+        title: "즐겨찾기 영상",
+        outputDirectory: tempDir.path,
+        outputFilePath: "/nonexistent/missing.mp4",
+        status: .completed,
+        progress: 1.0,
+        fileSizeBytes: 500,
+        isPinned: true,
+        note: "핵심 인터뷰"
+    )
+
+    try YouTubeDownloadHistoryStore.save([activeItem, pinnedItem], to: historyFile, fileManager: fm)
+    let loaded = YouTubeDownloadHistoryStore.load(from: historyFile, fileManager: fm)
+    #expect(loaded.count == 2)
+    // 앱 재시작 시 진행 중이던 항목은 취소 상태로 정규화됨
+    #expect(loaded.first(where: { $0.id == activeItem.id })?.status == .cancelled)
+    #expect(loaded.first(where: { $0.id == pinnedItem.id })?.isPinned == true)
+    #expect(loaded.first(where: { $0.id == pinnedItem.id })?.note == "핵심 인터뷰")
+
+    // 저장 폴더 내 미등록 파일 + 동반 자막 자동 발견
+    let discovered = YouTubeDownloadHistoryStore.discoverUntrackedFiles(in: tempDir, existingItems: loaded, fileManager: fm)
+    #expect(discovered.count == 1)
+    #expect(discovered[0].title == "Old Clip")
+    #expect(discovered[0].videoID == "abcDEF12345")
+    #expect(discovered[0].fileSizeBytes == 2048)
+    #expect(discovered[0].subtitleFilePaths.count == 1)
+
+    // 이미 등록된 파일은 중복 발견되지 않음
+    let allItems = loaded + discovered
+    let discoveredAgain = YouTubeDownloadHistoryStore.discoverUntrackedFiles(in: tempDir, existingItems: allItems, fileManager: fm)
+    #expect(discoveredAgain.isEmpty)
+
+    // 필터 · 검색 · 핀 우선 정렬 검증
+    let missingOnly = YouTubeDownloadHistoryStore.filteredAndSorted(
+        items: allItems,
+        filter: .missing,
+        sort: .newest,
+        searchText: "",
+        fileExists: { $0.outputFilePath.map { fm.fileExists(atPath: $0) } ?? false }
+    )
+    #expect(missingOnly.count == 1)
+    #expect(missingOnly[0].id == pinnedItem.id)
+
+    let noteSearch = YouTubeDownloadHistoryStore.filteredAndSorted(
+        items: allItems,
+        filter: .all,
+        sort: .sizeDesc,
+        searchText: "인터뷰",
+        fileExists: { _ in true }
+    )
+    #expect(noteSearch.count == 1)
+    #expect(noteSearch[0].id == pinnedItem.id)
+
+    let sortedBySize = YouTubeDownloadHistoryStore.filteredAndSorted(
+        items: allItems,
+        filter: .all,
+        sort: .sizeDesc,
+        searchText: "",
+        fileExists: { _ in true }
+    )
+    // 즐겨찾기(pinned) 항목이 항상 최우선
+    #expect(sortedBySize.first?.id == pinnedItem.id)
 }
 
 @Test func personStoryBatchMergeAndAutoMergeSimilarPeopleWorkCorrectly() {
