@@ -160,6 +160,15 @@ final class VideoEditorModel {
     /// 비평가가 결과를 점검해 한두 번 다시 자르게 합니다.
     var directorUsesCritic = true
     var directorCriticNotes: [String] = []
+    /// 방송 편집: QC 결과, 안전 영역 가이드, 진행 상태.
+    var broadcastQCReport: BroadcastQCReport?
+    var broadcastQCReportURL: URL?
+    var broadcastSideFiles: [URL] = []
+    var isRunningBroadcastQC = false
+    var showsBroadcastQC = false
+    var showsSafeAreaGuides = false
+    var broadcastStatus = ""
+    var previewNominalFPS: Double = 0
     var isRunningDirector = false
     var directorShots: [EditGrammarShot] = []
     var directorSummary = ""
@@ -2763,6 +2772,11 @@ final class VideoEditorModel {
             let ext = options.subtitleFileFormat.fileExtension
             panel.nameFieldStringValue = "\(baseName).\(ext)"
             panel.allowedContentTypes = [UTType(filenameExtension: ext) ?? .plainText]
+        } else if options.broadcast.isEnabled {
+            let ext = options.broadcast.format.fileExtension
+            panel.title = "방송 납품 마스터 저장"
+            panel.nameFieldStringValue = "\(baseName)-master.\(ext)"
+            panel.allowedContentTypes = [UTType(filenameExtension: ext) ?? .movie]
         } else {
             panel.nameFieldStringValue = "\(baseName).mp4"
             panel.allowedContentTypes = [.mpeg4Movie]
@@ -2808,10 +2822,17 @@ final class VideoEditorModel {
                 } else {
                     output = try await exporter.export(project: snapshotProject, to: destinationURL, onProgress: progressHandler)
                 }
+                let broadcast = await exporter.lastBroadcastOutput
                 guard let self else { return }
                 self.isExporting = false
                 self.exportProgress = 1.0
                 self.lastExportedURL = output
+                if let broadcast {
+                    self.broadcastQCReport = snapshotProject.exportOptions.broadcast.writeQCReport ? broadcast.report : nil
+                    self.broadcastQCReportURL = broadcast.reportURL
+                    self.broadcastSideFiles = broadcast.sideFiles
+                    self.showsBroadcastQC = snapshotProject.exportOptions.broadcast.writeQCReport
+                }
                 self.exportStatusMessage = "내보내기 완료: \(output.lastPathComponent)"
                 self.statusMessage = "저장 완료: \(output.lastPathComponent)"
             } catch is CancellationError {
@@ -2915,6 +2936,7 @@ final class VideoEditorModel {
                 guard !Task.isCancelled else { return }
                 let item = AVPlayerItem(asset: built.composition)
                 item.audioMix = built.audioMix
+                self.previewNominalFPS = Double(built.nominalFrameRate)
                 item.videoComposition = VideoEditCompositionBuilder.makeVideoComposition(
                     for: built,
                     project: snapshotProject,
