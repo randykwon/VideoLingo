@@ -134,6 +134,55 @@ public enum EditTimelineEngine {
         return result
     }
 
+    public static func selectedRange(in clips: [VideoClipSegment], ids: Set<UUID>) -> Range<Int>? {
+        guard ids.count >= 2, let start = clips.firstIndex(where: { ids.contains($0.id) }),
+              start + ids.count <= clips.count else { return nil }
+        let range = start..<(start + ids.count)
+        return Set(clips[range].map(\.id)) == ids ? range : nil
+    }
+
+    /// 선택 밖의 경계는 유지하고, 일부만 붙일 수 있다면 원본 배열을 변경하지 않습니다.
+    public static func mergedSegment(_ selection: ArraySlice<VideoClipSegment>) -> VideoClipSegment? {
+        guard selection.count > 1 else { return nil }
+        let restored = joining(Array(selection), scope: .automatic)
+        let joined = joining(restored, scope: .continuous)
+        return joined.count == 1 ? joined.first : nil
+    }
+
+    public enum PrecisionEdit: String, CaseIterable, Sendable {
+        case rollIn = "앞 경계 롤링"
+        case rollOut = "뒤 경계 롤링"
+        case slip = "슬립"
+        case slide = "슬라이드"
+    }
+
+    /// delta는 타임라인 초 단위. 슬립은 소스만, 슬라이드는 양옆 클립만 변경합니다.
+    public static func adjusting(_ clips: [VideoClipSegment], at index: Int, tool: PrecisionEdit,
+                                 delta: TimeInterval) -> [VideoClipSegment]? {
+        guard clips.indices.contains(index), delta.isFinite, delta != 0 else { return nil }
+        var result = clips
+        let left: Int
+        let right: Int
+        switch tool {
+        case .rollIn: (left, right) = (index - 1, index)
+        case .rollOut: (left, right) = (index, index + 1)
+        case .slip: (left, right) = (index, index)
+        case .slide: (left, right) = (index - 1, index + 1)
+        }
+        guard clips.indices.contains(left), clips.indices.contains(right) else { return nil }
+        result[left].sourceEnd += delta * clips[left].playbackRate
+        result[right].sourceStart += delta * clips[right].playbackRate
+        for i in [left, right] {
+            let c = result[i]
+            guard c.sourceStart >= c.audioLeadIn - 1e-8, c.sourceEnd + c.audioTailOut <= c.sourceDuration + 1e-8,
+                  c.sourceEnd - c.sourceStart >= minimumClipDuration - 1e-8,
+                  c.effectiveDuration >= max(c.fadeInDuration, c.fadeOutDuration) else { return nil }
+            result[i].sourceStart = max(0, c.sourceStart)
+            result[i].sourceEnd = min(c.sourceDuration, c.sourceEnd)
+        }
+        return result
+    }
+
     /// 클립을 삭제합니다. rippleSubtitles가 true면 삭제된 클립 구간에 겹친 자막을 잘라내고 이후 자막을 앞당깁니다.
     public static func deleteClip(
         in project: VideoEditProject,
