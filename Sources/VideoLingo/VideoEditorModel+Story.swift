@@ -283,8 +283,8 @@ extension VideoEditorModel {
         isChatting = true
         let before = project
         let clipIndex = selectedClipID.flatMap { id in project.clips.firstIndex { $0.id == id } }
-        let context = EditChat.Context(playhead: currentTime, selectedClipIndex: clipIndex, selectedCueID: selectedCueID)
-        let history = chatTurns.dropLast().filter { !$0.isError }.map { EditChat.Turn(user: $0.user, reply: $0.reply) }
+        let context = VideoLingoCore.EditChat.Context(playhead: currentTime, selectedClipIndex: clipIndex, selectedCueID: selectedCueID)
+        let history = chatTurns.dropLast().filter { !$0.isError }.map { VideoLingoCore.EditChat.Turn(user: $0.user, reply: $0.reply) }
         Task { [weak self] in
             guard let self else { return }
             defer { self.isChatting = false }
@@ -294,7 +294,7 @@ extension VideoEditorModel {
             }
             do {
                 let llm = try await AIEditPlannerService.resolveLLM(preference: self.aiEditPreference, appModel: appModel)
-                let prompt = EditChat.prompt(project: before, context: context, history: Array(history), message: message)
+                let prompt = VideoLingoCore.EditChat.prompt(project: before, context: context, history: Array(history), message: message)
                 let client = ExternalLLMClient(configuration: llm.configuration, timeout: 180, maxAttempts: 2)
                 let user = try await llm.fittedPrompt(system: prompt.system, user: prompt.user)
                 let raw = try await client.complete(instructions: prompt.system, prompt: user,
