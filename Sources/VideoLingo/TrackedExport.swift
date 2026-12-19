@@ -63,3 +63,61 @@ enum TrackedExport {
         ]
     }
 }
+
+import CoreImage
+
+extension TrackedExport {
+    static func supportsASS(_ ffmpeg: URL) throws -> Bool {
+        let p = Process(), pipe = Pipe()
+        p.executableURL = ffmpeg
+        p.arguments = ["-hide_banner","-filters"]
+        p.standardOutput = pipe
+        p.standardError = FileHandle.nullDevice
+        try p.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return String(decoding:data,as:UTF8.self).split(separator:"\n").contains {
+            $0.split(separator:" ").dropFirst().first == "ass"
+        }
+    }
+
+    // Minimal FFmpeg builds omit libass. Reuse the native subtitle compositor and
+    // encode only changes in the overlay, with explicit blank frames between cues.
+    static func subtitleSequence(_ project: VideoEditProject, width: Int, height: Int, directory: URL) throws -> URL {
+        let duration = project.totalDuration
+        var times: Set<Double> = [0,duration]
+        for track in project.subtitleTracks where track.isVisible {
+            for cue in track.cues {
+                let start = max(0,cue.startTime), end = min(duration,cue.endTime)
+                guard end > start else { continue }
+                times.insert(start)
+                times.insert(end)
+                if track.style.animation != .none {
+                    times.formUnion(stride(from:start,to:end,by:1.0/30))
+                }
+            }
+        }
+        let compositor = SubtitleBurnInCompositor(tracks:project.subtitleTracks, renderSize:CGSize(width:width,height:height))
+        let context = CIContext(options:[.cacheIntermediates:false])
+        let clear = CIImage(color:.clear).cropped(to:CGRect(x:0,y:0,width:width,height:height))
+        let ordered = times.sorted()
+        var manifest = "ffconcat version 1.0\n"
+        for (i,t) in ordered.enumerated() {
+            try Task.checkCancellation()
+            let end = i+1 < ordered.count ? ordered[i+1] : t
+            let overlay = t < duration ? compositor.overlayImage(at:(t+end)/2) : nil
+            let name = overlay == nil ? "blank.png" : "cue\(i).png"
+            let url = directory.appending(path:name)
+            if !FileManager.default.fileExists(atPath:url.path) {
+                try autoreleasepool {
+                    try context.writePNGRepresentation(of:overlay ?? clear,to:url,format:.RGBA8,colorSpace:CGColorSpaceCreateDeviceRGB())
+                }
+            }
+            manifest += "file \(name)\noption framerate 1000\n"
+            if end > t { manifest += "duration \(end-t)\n" }
+        }
+        let url = directory.appending(path:"captions.ffconcat")
+        try manifest.write(to:url,atomically:true,encoding:.utf8)
+        return url
+    }
+}

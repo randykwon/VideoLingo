@@ -1594,7 +1594,8 @@ actor VideoEditExporter {
                 vfFilters.append(contentsOf: adv.ffmpegFilters())
             }
         }
-        if hasVisibleCues {
+        let nativeCaptions = hasVisibleCues ? try !TrackedExport.supportsASS(ffmpeg) : false
+        if hasVisibleCues && !nativeCaptions {
             let assURL = workDir.appending(path: "subtitles.ass")
             let assContent = ASSSubtitleExporter.ass(tracks: project.subtitleTracks)
             try assContent.write(to: assURL, atomically: true, encoding: .utf8)
@@ -1635,7 +1636,7 @@ actor VideoEditExporter {
                 mixURL = url
             }
         }
-        if project.trackedAttachments.isEmpty && vfFilters.isEmpty && activeOverlays.isEmpty && !needsMasterAudio && mixURL == nil && !project.exportOptions.codec.requiresFFmpeg {
+        if !nativeCaptions && project.trackedAttachments.isEmpty && vfFilters.isEmpty && activeOverlays.isEmpty && !needsMasterAudio && mixURL == nil && !project.exportOptions.codec.requiresFFmpeg {
             onProgress(0.92 * progressScale, "최종 파일 저장 중…")
             try FileManager.default.moveItem(at: mergedURL, to: destinationURL)
             return
@@ -1655,7 +1656,7 @@ actor VideoEditExporter {
             "-i", mergedURL.path
         ]
 
-        if !activeOverlays.isEmpty || !project.trackedAttachments.isEmpty {
+        if nativeCaptions || !activeOverlays.isEmpty || !project.trackedAttachments.isEmpty {
             // V2 오버레이 파일들을 추가 입력으로 연결하고 filter_complex로 합성합니다.
             for ov in activeOverlays {
                 if ov.isImage {
@@ -1730,7 +1731,13 @@ actor VideoEditExporter {
                 finalVideoLabel = "badge\(i)"
             }
             // 3) 하드섭 자막은 V2 오버레이보다 위에 번인
-            if hasVisibleCues {
+            if nativeCaptions {
+                let sequence = try TrackedExport.subtitleSequence(project, width: outW, height: outH, directory: workDir)
+                finalArgs += ["-f", "concat", "-safe", "0", "-i", sequence.path]
+                let index = activeOverlays.count + project.trackedAttachments.count + 1
+                complexParts.append("[\(finalVideoLabel)][\(index):v]overlay=0:0:eof_action=pass[vsub]")
+                finalVideoLabel = "vsub"
+            } else if hasVisibleCues {
                 let assURL = workDir.appending(path: "subtitles_overlay.ass")
                 let assContent = ASSSubtitleExporter.ass(tracks: project.subtitleTracks)
                 try assContent.write(to: assURL, atomically: true, encoding: .utf8)
@@ -1745,7 +1752,12 @@ actor VideoEditExporter {
             if let mixURL { finalArgs += ["-i", mixURL.path] }
             let graph = workDir.appending(path: "layers.ffgraph")
             try complexParts.joined(separator: ";").write(to: graph, atomically: true, encoding: .utf8)
-            finalArgs += ["-/filter_complex", graph.path, "-map", "[\(finalVideoLabel)]"]
+            if project.trackedAttachments.isEmpty {
+                finalArgs += ["-filter_complex", complexParts.joined(separator: ";")]
+            } else {
+                finalArgs += ["-/filter_complex", graph.path]
+            }
+            finalArgs += ["-map", "[\(finalVideoLabel)]"]
             finalArgs += outputCodec
         } else {
             if let mixURL { finalArgs += ["-i", mixURL.path] }
@@ -1753,7 +1765,7 @@ actor VideoEditExporter {
             if !vfFilters.isEmpty { finalArgs += ["-vf", vfFilters.joined(separator: ",")] }
             finalArgs += vfFilters.isEmpty && !project.exportOptions.codec.requiresFFmpeg ? ["-c:v", "copy"] : outputCodec
         }
-        finalArgs += ["-map", mixURL == nil ? "0:a?" : "\(activeOverlays.count + project.trackedAttachments.count + 1):a:0"]
+        finalArgs += ["-map", mixURL == nil ? "0:a?" : "\(activeOverlays.count + project.trackedAttachments.count + (nativeCaptions ? 2 : 1)):a:0"]
         if needsMasterAudio {
             finalArgs += ["-af", project.exportOptions.masterFilters.joined(separator: ","), "-t", String(project.totalDuration), "-ar", "48000", "-ac", "2", "-c:a", "aac", "-b:a", "256k"]
         } else {
