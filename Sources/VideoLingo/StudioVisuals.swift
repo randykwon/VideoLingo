@@ -100,6 +100,7 @@ struct StudioVisuals: Sendable {
         let video = AVAssetWriterInput(mediaType:.video,outputSettings:[
             AVVideoCodecKey:AVVideoCodecType.h264, AVVideoWidthKey:w, AVVideoHeightKey:h,
             AVVideoCompressionPropertiesKey:[AVVideoAverageBitRateKey:max(3000000,w*h*10)]])
+        video.mediaTimeScale = 60000
         video.transform = transform
         let adapter = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput:video, sourcePixelBufferAttributes:attrs)
         writer.add(video)
@@ -134,29 +135,31 @@ struct StudioVisuals: Sendable {
             first = first ?? stamp
             let time = CMTimeConvertScale(stamp - (first ?? stamp),timescale:60000,method:.default)
             if last.isValid && time <= last { continue }
-            try autoreleasepool {
-                guard let src = sample.imageBuffer, let pool = adapter.pixelBufferPool else { throw CocoaError(.fileReadCorruptFile) }
-                var target: CVPixelBuffer?
-                guard CVPixelBufferPoolCreatePixelBuffer(nil,pool,&target) == 0, let target else { throw CocoaError(.fileWriteOutOfSpace) }
-                if mode == .slow {
-                    guard let current = VTFrameProcessorFrame(buffer:src,presentationTimeStamp:time) else { throw CocoaError(.fileReadCorruptFile) }
-                    if let previous {
-                        let mid = last + CMTimeMultiplyByFloat64(time-last,multiplier:0.5)
-                        guard let dst = VTFrameProcessorFrame(buffer:target,presentationTimeStamp:mid),
-                              let params = VTLowLatencyFrameInterpolationParameters(sourceFrame:current,previousFrame:previous,
-                                    interpolationPhase:[0.5],destinationFrames:[dst]) else { throw CocoaError(.fileReadCorruptFile) }
-                        try processor.process(parameters:params)
-                        try append(target,mid)
-                    }
-                    try append(src,time)
-                    previous = current
-                } else {
+            guard let src = sample.imageBuffer, let pool = adapter.pixelBufferPool else { throw CocoaError(.fileReadCorruptFile) }
+            var target: CVPixelBuffer?
+            guard CVPixelBufferPoolCreatePixelBuffer(nil,pool,&target) == 0, let target else { throw CocoaError(.fileWriteOutOfSpace) }
+            if mode == .slow {
+                guard let current = VTFrameProcessorFrame(buffer:src,presentationTimeStamp:time) else { throw CocoaError(.fileReadCorruptFile) }
+                if let previous {
+                    let mid = last + CMTimeMultiplyByFloat64(time-last,multiplier:0.5)
+                    guard let dst = VTFrameProcessorFrame(buffer:target,presentationTimeStamp:mid),
+                          let params = VTLowLatencyFrameInterpolationParameters(sourceFrame:current,previousFrame:previous,
+                                interpolationPhase:[0.5],destinationFrames:[dst]) else { throw CocoaError(.fileReadCorruptFile) }
+                    var produced = false
+                    for try await _ in processor.process(parameters:params) { produced = true }
+                    guard produced else { throw CocoaError(.fileReadCorruptFile) }
+                    try append(target,mid)
+                }
+                try append(src,time)
+                previous = current
+            } else {
+                try autoreleasepool {
                     let original = CIImage(cvPixelBuffer:src)
                     let upright = original.transformed(by:transform)
                     let result = try composite(upright,background:image,cube:cube,segmentation:request)
                     context.render(result.transformed(by:transform.inverted()),to:target)
-                    try append(target,time)
                 }
+                try append(target,time)
             }
             last = time
             frames += 1
