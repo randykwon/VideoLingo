@@ -453,19 +453,23 @@ struct EditChatPane: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 9) {
+                        let showInsights = chat.proactive && !chat.insights.isEmpty && !chat.busy && chat.pendingAgent == nil
+                        // 대화가 비어 있으면 에이전트가 찾은 개선점을 맨 위에 먼저 보여 줍니다.
+                        if chat.messages.isEmpty && showInsights { insightCard }
                         if chat.messages.isEmpty { welcome }
                         ForEach(chat.messages) { m in
                             messageBubble(m)
                         }
                         if !editor.isRunningAIEdit && !chat.busy { proposal }
-                        if chat.proactive && !chat.insights.isEmpty && !chat.busy && chat.pendingAgent == nil {
-                            insightCard
-                        }
+                        if !chat.messages.isEmpty && showInsights { insightCard }
                         Color.clear.frame(height: 1).id("end")
                     }
                     .padding(.vertical, 3)
                 }
                 .onChange(of: chat.messages.last?.id) { proxy.scrollTo("end", anchor: .bottom) }
+                .onChange(of: chat.insights.map(\.id)) {
+                    if !chat.messages.isEmpty { proxy.scrollTo("end", anchor: .bottom) }
+                }
             }
 
             if chat.busy {

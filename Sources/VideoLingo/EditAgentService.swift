@@ -310,6 +310,7 @@ enum EditAgentService {
         }
 
         if !rangeOps.isEmpty {
+            rangeOps = EditAgentVerifier.mergeNearbyCuts(rangeOps)
             let plan = AIEditPlan(summary: "편집 에이전트 구간 편집", operations: rangeOps.map(\.op), engineLabel: "편집 에이전트")
             let conform = AIEditConform(plan, project: draft)
             if let issue = conform.issue {

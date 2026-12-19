@@ -258,8 +258,8 @@ public enum EditAgentVerifier {
         if before.totalDuration > 3, after.totalDuration < max(1, before.totalDuration * 0.15) {
             notes.append("영상이 \(EditAgentAnalyst.sec(before.totalDuration))초 → \(EditAgentAnalyst.sec(after.totalDuration))초로 거의 다 잘렸습니다. 의도가 아니면 되돌리세요.")
         }
-        let tinyBefore = before.clips.filter { $0.effectiveDuration < 0.12 }.count
-        let tinyAfter = after.clips.filter { $0.effectiveDuration < 0.12 }.count
+        let tinyBefore = before.clips.filter { $0.effectiveDuration < 0.3 }.count
+        let tinyAfter = after.clips.filter { $0.effectiveDuration < 0.3 }.count
         if tinyAfter > tinyBefore {
             notes.append("아주 짧은 조각 클립이 \(tinyAfter - tinyBefore)개 생겼습니다(깜빡임처럼 보일 수 있음).")
         }
@@ -272,6 +272,26 @@ public enum EditAgentVerifier {
             notes.append("겹치는 자막이 \(overlaps(after) - overlaps(before))곳 생겼습니다.")
         }
         return notes
+    }
+
+    /// 0.4초보다 가깝게 붙은 자르기들은 하나로 합칩니다(사이에 깜빡이는 조각이 남지 않게).
+    public static func mergeNearbyCuts(_ ops: [(op: AIEditOperation, summary: String)], gap: Double = 0.4) -> [(op: AIEditOperation, summary: String)] {
+        var cuts: [(s: Double, e: Double, summary: String)] = []
+        var others: [(op: AIEditOperation, summary: String)] = []
+        for item in ops {
+            if case .cutRange(let s, let e) = item.op.kind { cuts.append((s, e, item.summary)) } else { others.append(item) }
+        }
+        cuts.sort { $0.s < $1.s }
+        var merged: [(s: Double, e: Double, summary: String)] = []
+        for c in cuts {
+            if let last = merged.last, c.s - last.e < gap {
+                merged[merged.count - 1].e = max(last.e, c.e)
+                merged[merged.count - 1].summary += " · " + c.summary
+            } else {
+                merged.append(c)
+            }
+        }
+        return merged.map { (AIEditOperation(kind: .cutRange(start: $0.s, end: $0.e), reason: $0.summary), $0.summary) } + others
     }
 
     static func overlaps(_ project: VideoEditProject) -> Int {
