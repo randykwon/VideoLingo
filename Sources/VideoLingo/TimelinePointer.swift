@@ -156,3 +156,47 @@ struct RangeSweep:View {
         }
     }
 }
+
+enum DeskLabel:String,CaseIterable {
+    case blue="파랑",orange="주황",pink="분홍",purple="보라",green="초록",teal="청록"
+    var color:Color {
+        switch self {
+        case .blue: .blue
+        case .orange: .orange
+        case .pink: .pink
+        case .purple: .purple
+        case .green: .green
+        case .teal: .teal
+        }
+    }
+}
+struct TrimGrip:View {
+    let editor:VideoEditorModel
+    let clip:VideoClipSegment
+    let pps:CGFloat
+    let leading:Bool
+    @GestureState private var dx=0.0
+    func proposed(_ x:Double)->Double{
+        let dt=x/max(0.001,pps)*clip.playbackRate
+        return leading ? min(clip.sourceEnd-0.2,max(0,clip.sourceStart+dt)) :
+            min(clip.sourceDuration,max(clip.sourceStart+0.2,clip.sourceEnd+dt))
+    }
+    var body:some View {
+        Color.white.opacity(0.55).frame(width:8).contentShape(Rectangle())
+            .onHover { over in if over {NSCursor.resizeLeftRight.set()} else {NSCursor.arrow.set()} }
+            .overlay {
+                if dx != 0 {
+                    Rectangle().fill(.yellow).frame(width:2).overlay {
+                        Text(VideoEditorModel.formatTimestamp(proposed(dx))).font(.caption2.monospacedDigit())
+                            .fixedSize().padding(3).background(.black.opacity(0.8),in:Capsule()).foregroundStyle(.white)
+                    }.offset(x:dx).allowsHitTesting(false)
+                }
+            }
+            .highPriorityGesture(DragGesture(minimumDistance:2,coordinateSpace:.global)
+                .updating($dx){v,s,_ in s=v.translation.width}
+                .onEnded{v in
+                    let t=proposed(v.translation.width)
+                    editor.trimClip(id:clip.id,newSourceStart:leading ? t:clip.sourceStart,newSourceEnd:leading ? clip.sourceEnd:t)
+                })
+    }
+}

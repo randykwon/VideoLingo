@@ -44,6 +44,10 @@ final class VideoEditorModel {
                     clipThumbnails[id] = nil
                 }
                 thumbnailOrder.removeAll { !current.contains($0) }
+                for id in waveformKeys.keys.filter({!current.contains($0)}) {
+                    waveformTasks.removeValue(forKey:id)?.cancel()
+                    waveformKeys[id]=nil;clipWaveforms[id]=nil
+                }
             }
             if oldValue.subtitleTracks != project.subtitleTracks {
                 rebuildOverlapCache(previous: oldValue.subtitleTracks)
@@ -593,7 +597,7 @@ final class VideoEditorModel {
     private var pendingSource: VideoEditProject?
     private(set) var pendingTarget: Double?
     private(set) var reviewCues: [EditableSubtitleCue] = []
-    var aiPlanIsStale: Bool { pendingSource.map { $0 != project } ?? false }
+    var aiPlanIsStale: Bool { pendingSource.map { !$0.matchesPreview(project) } ?? false }
     var aiTranscript: EditableSubtitleTrack? {
         project.subtitleTracks.first { $0.id == aiTranscriptID } ??
             project.subtitleTracks.first { $0.isVisible && !$0.cues.isEmpty } ??
@@ -2621,7 +2625,7 @@ final class VideoEditorModel {
             statusMessage = "클립 양 끝에서 최소 0.2초 이상 떨어진 위치에서만 분할할 수 있습니다."
             return
         }
-        commitProject(result.project, rebuildComposition: true)
+        guard commitProject(result.project, rebuildComposition: true) else {return}
         selectedClipID = rightID
         statusMessage = "현재 위치(\(Self.formatTimestamp(currentTime)))에서 클립을 분할했습니다."
     }
@@ -3239,17 +3243,17 @@ final class VideoEditorModel {
         commitProject(copy, rebuildComposition: rebuildComposition, channelEQOnly: channelEQOnly)
     }
 
-    func commitProject(
+    @discardableResult func commitProject(
         _ next: VideoEditProject,
         rebuildComposition: Bool,
         channelEQOnly: Bool = false,
         targetTime: TimeInterval? = nil
-    ) {
+    ) -> Bool {
         guard let next = EditTimelineEngine.syncingLinkedAudio(from: project, to: next) else {
             errorMessage = "연결 음성의 원본 범위를 벗어납니다. 연결을 해제한 뒤 다시 편집하세요."
-            return
+            return false
         }
-        guard permitsEdit(next) else { return }
+        guard permitsEdit(next) else { return false }
         let audioChanged = next.audioTracks != project.audioTracks
         undoStack.append(project)
         if undoStack.count > maxUndoCount {
@@ -3264,6 +3268,7 @@ final class VideoEditorModel {
             let resume = min(targetTime ?? currentTime, max(0, duration))
             rebuildPreviewComposition(resumeAt: resume, autoPlay: isPlaying)
         }
+        return true
     }
 
     private func updateUndoFlags() {
@@ -3581,7 +3586,7 @@ final class VideoEditorModel {
 
     // MARK: - 프로젝트 자동 저장 / 복원
 
-    private func projectFileURL(for mediaURL: URL) -> URL {
+    func projectFileURL(for mediaURL: URL) -> URL {
         let dir = MediaSidecarStore.existingResultsDirectoryURL(for: mediaURL)
             ?? MediaSidecarStore.directoryURL(for: mediaURL)
         return dir.appending(path: "edit-project.json")
@@ -3601,15 +3606,8 @@ final class VideoEditorModel {
         saveTask = Task {
             try? await Task.sleep(for: .milliseconds(500))
             guard !Task.isCancelled else { return }
-            await Task.detached(priority: .utility) {
-                let dir = fileURL.deletingLastPathComponent()
-                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                let encoder = JSONEncoder()
-                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-                if let data = try? encoder.encode(snapshot) {
-                    try? data.write(to: fileURL, options: .atomic)
-                }
-            }.value
+            do { try await DeskHistory.shared.write(snapshot,to:fileURL) }
+            catch { self.statusMessage="자동 저장 실패 · "+error.localizedDescription }
         }
     }
 
@@ -3843,7 +3841,7 @@ final class VideoEditorModel {
             return
         }
         let needsRebuild = needsPreviewRebuild(from: project, to: result.project)
-        commitProject(result.project, rebuildComposition: needsRebuild, targetTime: 0)
+        guard commitProject(result.project, rebuildComposition: needsRebuild, targetTime: 0) else {return}
         selectedClipID = project.clips.first?.id
         selectedOverlayID = project.videoLayers.first?.id
         selectedCueID = selectedTrack?.cues.first?.id
@@ -4205,7 +4203,7 @@ final class VideoEditorModel {
             throw VideoLingoError.invalidPayload
         }
         let needsRebuild = needsPreviewRebuild(from: project, to: result.project)
-        commitProject(result.project, rebuildComposition: needsRebuild, targetTime: 0)
+        guard commitProject(result.project, rebuildComposition: needsRebuild, targetTime: 0) else {throw VideoLingoError.invalidPayload}
         selectedClipID = project.clips.first?.id
         selectedCueID = selectedTrack?.cues.first?.id
         statusMessage = "외부 에이전트(MCP/API) 편집 적용 완료 (\(result.appliedCount)건)"

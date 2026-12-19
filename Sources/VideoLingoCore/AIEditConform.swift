@@ -394,3 +394,44 @@ extension AIEditPlan {
         return abs(excess) < length - target ? next : nil
     }
 }
+
+extension AIEditPlan {
+    /// Restrict time edits to selected V1 placements. Convert keeps to explicit
+    /// deletions so the executor never drops footage outside the selection.
+    public func restrictingTimeline(to ids: Set<UUID>, in project: VideoEditProject) -> AIEditPlan {
+        let spans = EditTimelineEngine.clipPlacements(in:project.clips).filter{ ids.contains($0.clip.id) }
+        var result = self
+        result.operations = []
+        let keeps = operations.filter(\.isEnabled).flatMap { op -> [AITimeRange] in
+            if case .keepRanges(let ranges) = op.kind {return ranges}
+            return []
+        }.sorted{$0.start<$1.start}
+        for span in spans {
+            func add(_ kind:AIEditOperation.Kind,_ reason:String){
+                result.operations.append(.init(kind:kind,reason:reason))
+            }
+            if !keeps.isEmpty {
+                var cursor=span.timelineStart
+                for keep in keeps where keep.end>cursor && keep.start<span.timelineEnd {
+                    if keep.start-cursor>=0.2 {add(.cutRange(start:cursor,end:keep.start),"선택 클립의 유지 구간 사이 정리")}
+                    cursor=max(cursor,keep.end)
+                }
+                if span.timelineEnd-cursor>=0.2 {add(.cutRange(start:cursor,end:span.timelineEnd),"선택 클립의 제외 구간 정리")}
+            }
+            for op in operations where op.isEnabled {
+                switch op.kind {
+                case let .cutRange(a,b):
+                    let start=max(a,span.timelineStart),end=min(b,span.timelineEnd)
+                    if end-start>=0.2 {add(.cutRange(start:start,end:end),op.reason)}
+                case let .setSpeed(a,b,rate):
+                    let start=max(a,span.timelineStart),end=min(b,span.timelineEnd)
+                    if end-start>=0.2 {add(.setSpeed(start:start,end:end,rate:rate),op.reason)}
+                default:break
+                }
+            }
+        }
+        result.summary="선택 클립 \(spans.count)개 · 컷과 배속만 적용"
+        result.highlights=[]
+        return result
+    }
+}

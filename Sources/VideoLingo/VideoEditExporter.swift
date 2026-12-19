@@ -487,7 +487,7 @@ enum VideoEditCompositionBuilder {
         let compositor = hasVisibleCues
             ? SubtitleBurnInCompositor(tracks: project.subtitleTracks, renderSize: outputSize)
             : nil
-        let ciContext = CIContext(options: [.cacheIntermediates: false])
+        let ciContext = DeskGPU.composition
 
         let videoComp = AVMutableVideoComposition(asset: built.composition, applyingCIFiltersWithHandler: { request in
             var image = request.sourceImage

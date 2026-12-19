@@ -4794,3 +4794,38 @@ private func storySourceProject() -> VideoEditProject {
     let data = try JSONEncoder().encode(eq)
     #expect(try JSONDecoder().decode(AudioChannelEQConfig.self,from:data) == eq)
 }
+
+@Test func scopedPlanLeavesOutsideClipsAndGlobalSettingsAlone() {
+    let clips=(0..<3).map{VideoClipSegment(sourcePath:"/\($0).mov",sourceDuration:10)}
+    let p=VideoEditProject(clips:clips)
+    let plan=AIEditPlan(summary:"trim",operations:[
+        .init(kind:.keepRanges([.init(start:12,end:17)]),reason:"speech"),
+        .init(kind:.setColorEffect(presetName:"warm"),reason:"style")])
+    let scoped=plan.restrictingTimeline(to:[clips[1].id],in:p)
+    #expect(scoped.operations.count==2)
+    let output=AIEditPlanExecutor.apply(scoped,to:p,rippleSubtitles:true).project
+    #expect(output.totalDuration==25)
+    #expect(output.clips.first?.sourcePath==clips[0].sourcePath)
+    #expect(output.clips.last?.sourcePath==clips[2].sourcePath)
+    #expect(output.colorEffect==p.colorEffect)
+}
+
+@Test func scopedCutsAndSpeedDoNotEscapeSelectedClip() {
+    let clips=(0..<3).map{VideoClipSegment(sourcePath:"/\($0).mov",sourceDuration:10)}
+    let p=VideoEditProject(clips:clips)
+    let plan=AIEditPlan(summary:"cut",operations:[
+        .init(kind:.cutRange(start:0,end:12),reason:"a"),
+        .init(kind:.setSpeed(start:16,end:29,rate:2),reason:"b")])
+    let scoped=plan.restrictingTimeline(to:[clips[1].id],in:p)
+    #expect(scoped.operations.map(\.kind)==[.cutRange(start:10,end:12),.setSpeed(start:16,end:20,rate:2)])
+    #expect(plan.restrictingTimeline(to:[],in:p).operations.isEmpty)
+}
+
+@Test func clipLabelIsOptionalAndPersistent() throws {
+    var c=VideoClipSegment(sourcePath:"/c.mov",sourceDuration:10)
+    let old=try JSONEncoder().encode(c)
+    #expect(try JSONDecoder().decode(VideoClipSegment.self,from:old).timelineLabel==nil)
+    c.timelineLabel="주황"
+    let data=try JSONEncoder().encode(c)
+    #expect(try JSONDecoder().decode(VideoClipSegment.self,from:data).timelineLabel=="주황")
+}

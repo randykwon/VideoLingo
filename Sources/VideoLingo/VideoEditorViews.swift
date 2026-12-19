@@ -3178,7 +3178,7 @@ private struct EditorTimelineView: View {
                         .help("영상·음향 전환 — 경계의 + 또는 전환 블록을 우클릭하세요. 청록색 표시는 음향 전환입니다.")
                         Divider()
                         HStack(spacing: 5) {
-                            Image(systemName: "film")
+                            Image(systemName: editor.lockedLanes.contains(.mainVideo) ? "lock.fill":"film")
                                 .foregroundStyle(editor.focusedTrack == .mainVideo ? Color.accentColor : .secondary)
                             Text("V1 · A1")
                                 .font(.caption.weight(editor.focusedTrack == .mainVideo ? .semibold : .medium))
@@ -3800,7 +3800,6 @@ private struct VideoClipBlockView: View {
     let onSelectClip: () -> Void
 
     @GestureState private var dragOffsetX: CGFloat = 0
-    @State private var trimOrigin: (start: TimeInterval, end: TimeInterval)?
     @State private var isTransitionDropTargeted = false
 
     var body: some View {
@@ -3892,41 +3891,9 @@ private struct VideoClipBlockView: View {
             // 선택된 V1 클립 좌/우 끝점 드래그 트림 핸들
             if isSelected && editor.selectedClipIDs.count == 1 && w >= 32 {
                 HStack(spacing: 0) {
-                    Color.white.opacity(0.42)
-                        .frame(width: 6)
-                        .contentShape(Rectangle())
-                        .gesture(
-                            DragGesture(minimumDistance: 2)
-                                .onChanged { value in
-                                    if trimOrigin == nil {
-                                        trimOrigin = (clip.sourceStart, clip.sourceEnd)
-                                        editor.pushUndoSnapshotBeforeDrag()
-                                    }
-                                    guard let origin = trimOrigin else { return }
-                                    let dt = Double(value.translation.width / max(0.1, pps)) * clip.playbackRate
-                                    let nextStart = min(origin.end - 0.25, max(0, origin.start + dt))
-                                    editor.trimClip(id: clip.id, newSourceStart: nextStart, newSourceEnd: origin.end)
-                                }
-                                .onEnded { _ in trimOrigin = nil }
-                        )
-                    Spacer(minLength: 8)
-                    Color.white.opacity(0.42)
-                        .frame(width: 6)
-                        .contentShape(Rectangle())
-                        .gesture(
-                            DragGesture(minimumDistance: 2)
-                                .onChanged { value in
-                                    if trimOrigin == nil {
-                                        trimOrigin = (clip.sourceStart, clip.sourceEnd)
-                                        editor.pushUndoSnapshotBeforeDrag()
-                                    }
-                                    guard let origin = trimOrigin else { return }
-                                    let dt = Double(value.translation.width / max(0.1, pps)) * clip.playbackRate
-                                    let nextEnd = min(clip.sourceDuration, max(origin.start + 0.25, origin.end + dt))
-                                    editor.trimClip(id: clip.id, newSourceStart: origin.start, newSourceEnd: nextEnd)
-                                }
-                                .onEnded { _ in trimOrigin = nil }
-                        )
+                    TrimGrip(editor:editor,clip:clip,pps:pps,leading:true)
+                    Spacer(minLength:8)
+                    TrimGrip(editor:editor,clip:clip,pps:pps,leading:false)
                 }
                 .clipShape(Rectangle())
             }
@@ -3939,6 +3906,11 @@ private struct VideoClipBlockView: View {
                     isTransitionDropTargeted ? Color.purple : (isSelected ? Color.white : Color.white.opacity(0.28)),
                     lineWidth: isTransitionDropTargeted ? 2.5 : (isSelected ? 2 : 0.75)
                 )
+        }
+        .overlay(alignment:.top){
+            if let label=clip.timelineLabel.flatMap(DeskLabel.init(rawValue:)) {
+                Rectangle().fill(label.color).frame(height:5).allowsHitTesting(false)
+            }
         }
         .overlay(alignment: .topLeading) {
             ForEach(editor.project.sourceMarks) { mark in
@@ -3999,6 +3971,18 @@ private struct VideoClipBlockView: View {
             onSelectClip()
         }
         .contextMenu {
+            Menu("클립 색상") {
+                ForEach(DeskLabel.allCases,id:\.self) { label in
+                    Button(label.rawValue) {
+                        let ids=editor.selectedClipIDs.contains(clip.id) ? editor.selectedClipIDs : [clip.id]
+                        editor.mutateProject{ project in
+                            for i in project.clips.indices where ids.contains(project.clips[i].id) {
+                                project.clips[i].timelineLabel=label.rawValue
+                            }
+                        }
+                    }
+                }
+            }
             Button("복제") { editor.duplicateMain(clip.id,at:placement.timelineEnd) }
             ClipSelectionActions(editor: editor, id: clip.id)
             CutJoinActions(editor: editor, index: placement.clipIndex)
@@ -4012,6 +3996,10 @@ private struct VideoClipBlockView: View {
         .onChange(of: clip, initial: true) { _, _ in
             editor.ensureThumbnails(for: clip, desiredCount: thumbCount)
             if clip.detachedAudioID == nil { editor.ensureWaveform(for: clip, desiredBuckets: waveBuckets) }
+        }
+        .onChange(of:editor.cacheEpoch){
+            editor.ensureThumbnails(for:clip,desiredCount:thumbCount)
+            if clip.detachedAudioID == nil {editor.ensureWaveform(for:clip,desiredBuckets:waveBuckets)}
         }
         .onChange(of: thumbCount) { _, newCount in
             editor.ensureThumbnails(for: clip, desiredCount: newCount)
@@ -5685,7 +5673,14 @@ struct EditorTransitionPreviewOverlay: View {
     let editor: VideoEditorModel
 
     var body: some View {
-        if let state = editor.activeTransitionAtPlayhead {
+        if let state = editor.activeTransitionAtPlayhead { TransitionGraphic(state:state) }
+    }
+}
+
+struct TransitionGraphic:View {
+    let state:ActiveTransitionPreviewState
+    var body:some View {
+        Group {
             GeometryReader { geo in
                 let p = state.progress
                 let intensity = state.intensity

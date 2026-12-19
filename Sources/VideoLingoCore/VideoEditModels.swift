@@ -520,6 +520,7 @@ public struct VideoCropGeometry: Sendable, Equatable {
 
 /// 타임라인에 배치된 개별 영상 클립 구간입니다.
 public struct VideoClipSegment: Codable, Sendable, Equatable, Identifiable, Hashable {
+    public var timelineLabel: String?
     public var detachedAudioID: UUID?
     public var id: UUID
     public var sourcePath: String
@@ -614,7 +615,7 @@ public struct VideoClipSegment: Codable, Sendable, Equatable, Identifiable, Hash
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, detachedAudioID, sourcePath, displayName, sourceDuration, sourceStart, sourceEnd, playbackRate, volume, isMuted, fadeInDuration, fadeOutDuration, transitionIn
+        case id, timelineLabel, detachedAudioID, sourcePath, displayName, sourceDuration, sourceStart, sourceEnd, playbackRate, volume, isMuted, fadeInDuration, fadeOutDuration, transitionIn
         case audioLeadIn, audioTailOut, punchInScale, fadeInFloor, fadeOutFloor, autoCutTransition
         case keyframes, speedCurve, mask, blendMode, isReversed, freezeFrame, stabilization
     }
@@ -647,6 +648,7 @@ public struct VideoClipSegment: Codable, Sendable, Equatable, Identifiable, Hash
             fadeOutDuration: fadeOutDuration,
             transitionIn: transitionIn
         )
+        timelineLabel = try c.decodeIfPresent(String.self,forKey:.timelineLabel)
         detachedAudioID = try c.decodeIfPresent(UUID.self, forKey: .detachedAudioID)
         autoCutTransition = try c.decodeIfPresent(VideoClipTransition.self, forKey: .autoCutTransition)
         fadeInFloor = try c.decodeIfPresent(Double.self, forKey: .fadeInFloor)

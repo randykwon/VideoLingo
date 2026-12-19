@@ -200,9 +200,7 @@ private struct EffectSample:View {
                     }.frame(width:geo.size.width,height:geo.size.height).scaleEffect(k.scale).opacity(k.opacity)
                         .offset(x:k.offsetX*geo.size.width,y:k.offsetY*geo.size.height)
                     if let transition {
-                        let name=transition.rawValue.lowercased()
-                        Color.teal.opacity(name.contains("fade") || name.contains("dissolve") ? t : 1)
-                            .offset(x:name.contains("fade") || name.contains("dissolve") ? 0 : (name.contains("right") ? -1:1)*(1-t)*geo.size.width)
+                        TransitionGraphic(state:.init(type:transition,progress:t))
                     }
                 }
             }.frame(height:68).clipShape(RoundedRectangle(cornerRadius:7))

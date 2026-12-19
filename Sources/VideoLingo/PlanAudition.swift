@@ -43,7 +43,7 @@ struct PlanAudition:View {
                         .disabled(prompt.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || editor.isRunningAIEdit)
                     StudioButton(editor:editor)
                 }
-                if media.source==editor.project && !media.plans.isEmpty {
+                if media.source?.matchesPreview(editor.project)==true && !media.plans.isEmpty {
                     ForEach(media.plans.indices,id:\.self){ i in
                         let p=media.plans[i]
                         Button {
@@ -60,12 +60,17 @@ struct PlanAudition:View {
                 }
                 if let plan=editor.pendingAIPlan,!editor.aiPlanIsStale {
                     Button("현재 안 보관 · 최근 3개"){
-                        if media.source != editor.project {media.plans=[]}
+                        if media.source?.matchesPreview(editor.project) != true {media.plans=[]}
                         media.source=editor.project
                         media.plans.removeAll{$0==plan}
                         media.plans.append(plan)
                         if media.plans.count>3 {media.plans.removeFirst()}
                     }
+                    Button("선택 클립의 컷·배속만 남기기") {
+                        let narrowed=plan.restrictingTimeline(to:editor.selectedClipIDs,in:editor.project)
+                        if narrowed.operations.isEmpty {editor.aiEditErrorMessage="선택 영역에 적용할 컷·배속이 없습니다."}
+                        else {editor.pendingAIPlan=narrowed}
+                    }.disabled(editor.selectedClipIDs.isEmpty)
                     Text("V1 빨강은 삭제, 민트는 유지·속도 변경입니다.").font(.caption)
                     if !plan.deskIntervals.isEmpty {
                         Menu("변경 구간으로 이동"){

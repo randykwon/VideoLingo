@@ -93,7 +93,7 @@ import VideoLingoCore
         plans=[];source=nil;attempted=[]
     }
     func render(_ snapshot:VideoEditProject) {
-        if result != nil,rendered==snapshot {openResult();return}
+        if result != nil,rendered?.matchesPreview(snapshot)==true {openResult();return}
         guard !busy,!snapshot.clips.isEmpty else{return}
         clear()
         let dir=FileManager.default.temporaryDirectory.appending(path:"desk-"+UUID().uuidString)
@@ -143,6 +143,8 @@ struct DeskPerformance:View {
         @Bindable var media=editor.deskMedia
         VStack(alignment:.leading,spacing:12){
             Text("재생 성능과 작업").font(.headline)
+            Text(DeskGPU.device.map{"Metal · "+$0.name} ?? "Core Image 자동 처리").font(.caption)
+            HistoryMenu(editor:editor)
             Picker("AVPlayer 해상도 상한",selection:$media.quality){
                 Text("자동").tag(0); Text("1080p").tag(1080); Text("720p").tag(720); Text("540p").tag(540)
             }.onChange(of:media.quality){media.tune(editor.player.currentItem)}
@@ -171,7 +173,7 @@ struct RenderControls:View {
         VStack(alignment:.leading){
             HStack {
                 if media.busy {Button("렌더 취소"){media.stop()}}
-                else if media.result != nil && media.rendered==project {
+                else if media.result != nil && media.rendered?.matchesPreview(project)==true {
                     Button("결과 재생",systemImage:"play.fill"){editor.pause();media.openResult()}
                 } else {
                     Button("720p 백그라운드 렌더",systemImage:"film"){media.render(project)}.disabled(editor.isExporting)
@@ -181,5 +183,83 @@ struct RenderControls:View {
             if media.busy {ProgressView(value:media.progress)}
             if !media.status.isEmpty {Text(media.status).font(.caption).foregroundStyle(.secondary)}
         }
+    }
+}
+
+import Metal
+
+enum DeskGPU {
+    static let device=MTLCreateSystemDefaultDevice()
+    static func context(_ options:[CIContextOption:Any])->CIContext {
+        if let device {return CIContext(mtlDevice:device,options:options)}
+        return CIContext(options:options)
+    }
+    static let composition=context([.cacheIntermediates:false])
+}
+
+// Keep at most five previous autosaves, sampled no more than once per minute.
+actor DeskHistory {
+    static let shared=DeskHistory()
+    private func folder(_ file:URL)->URL {file.deletingLastPathComponent().appending(path:"EditHistory")}
+    func versions(_ file:URL)->[URL] {
+        let urls=(try? FileManager.default.contentsOfDirectory(at:folder(file),includingPropertiesForKeys:nil)) ?? []
+        return urls.filter{$0.pathExtension=="json" && Int($0.deletingPathExtension().lastPathComponent) != nil}
+            .sorted{$0.lastPathComponent>$1.lastPathComponent}
+    }
+    func write(_ snapshot:VideoEditProject,to file:URL,now:Date = .now) throws {
+        let fm=FileManager.default
+        let data=try JSONEncoder().encode(snapshot)
+        try fm.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)
+        if fm.fileExists(atPath:file.path){
+            let entries=versions(file)
+            let stamp=Int(now.timeIntervalSince1970)
+            let latest=entries.first.flatMap{Int($0.deletingPathExtension().lastPathComponent)} ?? 0
+            if stamp-latest>=60 {
+                let destination=folder(file).appending(path:"\(stamp).json")
+                do {
+                    try fm.createDirectory(at:folder(file),withIntermediateDirectories:true)
+                    try fm.copyItem(at:file,to:destination)
+                    for old in entries.dropFirst(4){try? fm.removeItem(at:old)}
+                } catch { NSLog("Edit history: %@",error.localizedDescription) }
+            }
+        }
+        try data.write(to:file,options:.atomic)
+    }
+    func read(_ file:URL)throws->VideoEditProject{
+        try JSONDecoder().decode(VideoEditProject.self,from:Data(contentsOf:file))
+    }
+}
+struct HistoryMenu:View {
+    let editor:VideoEditorModel
+    @State private var entries:[URL]=[]
+    var body:some View {
+        Menu("자동 저장 이전 버전 복원"){
+            if entries.isEmpty {Text("이전 버전 없음")}
+            ForEach(entries,id:\.self){url in
+                let stamp=Double(url.deletingPathExtension().lastPathComponent) ?? 0
+                Button(Date(timeIntervalSince1970:stamp).formatted(date:.abbreviated,time:.standard)){
+                    let previous=editor.project
+                    Task {
+                        do {
+                            let saved=try await DeskHistory.shared.read(url)
+                            guard previous==editor.project else{return}
+                            editor.commitProject(saved,rebuildComposition:true,targetTime:0)
+                        } catch { editor.errorMessage=error.localizedDescription }
+                    }
+                }
+            }
+        }.task {
+            if let source=editor.primarySourceURL { entries=await DeskHistory.shared.versions(editor.projectFileURL(for:source)) }
+        }
+    }
+}
+
+extension VideoEditProject {
+    func matchesPreview(_ other:VideoEditProject)->Bool {
+        var normalized=other
+        normalized.updatedAt=updatedAt
+        normalized.mediaBin=mediaBin
+        normalized.useProxiesForPreview=useProxiesForPreview
+        return self==normalized
     }
 }

@@ -149,7 +149,7 @@ struct StudioVisuals: Sendable {
             if reader.status == .reading { reader.cancelReading() }
             if writer.status == .writing { writer.cancelWriting() }
         }
-        let context = CIContext(options: [
+        let context = DeskGPU.context([
             .cacheIntermediates: false,
             .workingColorSpace: CGColorSpace(name: CGColorSpace.sRGB)!,
         ])
