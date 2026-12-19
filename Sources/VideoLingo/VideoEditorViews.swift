@@ -1941,6 +1941,7 @@ private struct EditorInspectorPane: View {
             }
 
             MasterAudioButton(editor: editor)
+            StudioButton(editor: editor)
 
             GroupBox("화면 색감 · 효과") {
                 VStack(alignment: .leading, spacing: 8) {
@@ -2892,6 +2893,7 @@ private struct TimelineClipTools: View {
                 .popover(isPresented: $review) { SourceReviewPanel(editor: editor) }
                 .help("⌥I·⌥O로 구간 지정 · F 즐겨찾기 · X 제외 후보 · U 표시 해제")
             MasterAudioButton(editor: editor)
+            StudioButton(editor: editor)
             Button("AI 전환", systemImage: "wand.and.stars") { showAITransitions.toggle() }
                 .help("편집용 LLM으로 영상 FX와 음향 전환 자동 적용")
                 .popover(isPresented: $showAITransitions) {
