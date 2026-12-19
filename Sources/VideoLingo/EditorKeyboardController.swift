@@ -99,6 +99,11 @@ struct EditorKeyboardMonitorModifier: ViewModifier {
         // Control 조합은 시스템 기본 동작 유지
         if flags.contains(.control) { return false }
 
+        // 클립 뱅크 목록이 포커스를 가지면 ⏎·Space·숫자·화살표는 목록이 처리합니다.
+        if editor.clipBankHasFocus, flags.subtracting([.shift, .numericPad, .function]).isEmpty {
+            return false
+        }
+
         // 멀티 보기: 1~8 타일 선택 · Space 재생 · ←/→ 탐색 · I/O 구간 · ⏎(E) V1에 추가 · ⇧⏎ 현재 위치에 삽입
         if editor.previewLayoutMode == .multiView, !editor.multiViewController.slots.isEmpty, flags.isEmpty || flags == .shift {
             if flags.isEmpty, chars.count == 1, let digit = Int(chars), (1...8).contains(digit) {
@@ -128,6 +133,9 @@ struct EditorKeyboardMonitorModifier: ViewModifier {
                 return true
             case "e":
                 editor.multiViewPlace(flags == .shift ? .insert : .append)
+                return true
+            case "b":
+                editor.addMultiViewSlotToClipBank()
                 return true
             case ",", ".":
                 editor.multiViewStep(by: chars == "," ? -1.0 / 30 : 1.0 / 30)

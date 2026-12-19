@@ -95,7 +95,7 @@ extension TrackedExport {
                 guard end > start else { continue }
                 times.insert(start)
                 times.insert(end)
-                if track.style.animation != .none {
+                if cue.styled(track.style).animation != .none {
                     times.formUnion(stride(from: start, to: end, by: 1.0 / 30))
                 }
             }

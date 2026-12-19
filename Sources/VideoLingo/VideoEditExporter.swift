@@ -831,7 +831,7 @@ final class SubtitleBurnInCompositor: @unchecked Sendable {
         let active = EditTimelineEngine.activeCues(in: tracks, at: time)
         guard !active.isEmpty else { return nil }
 
-        let hasAnimation = active.contains { $0.track.style.animation != .none }
+        let hasAnimation = active.contains { $0.cue.styled($0.track.style).animation != .none }
         let frameBucket = hasAnimation ? Int((time * 30.0).rounded()) : 0
         let key = active.map { "\($0.track.id.uuidString):\($0.cue.id.uuidString):\($0.cue.text)" }.joined(separator: "|") + "#\(frameBucket)"
         if let hit = lock.withLock({ key == lastCacheKey ? cachedOverlay : nil }) {
@@ -882,7 +882,7 @@ final class SubtitleBurnInCompositor: @unchecked Sendable {
         var bandsByZone: [SubtitleZone?: [ClosedRange<CGFloat>]] = [:]
 
         for entry in active {
-            let style = entry.track.style
+            let style = entry.cue.styled(entry.track.style)
             let zone = entry.cue.zone
             let maxTextWidth = zone == nil ? fullTextWidth : max(100, CGFloat(width) / 2 - horizontalMargin * 2)
             let zoneCenterX: CGFloat = switch zone {
@@ -1367,6 +1367,18 @@ actor VideoEditExporter {
         progressScale: Double = 1.0,
         onProgress: @escaping @Sendable (Double, String) -> Void
     ) async throws {
+        if project.graphicLayers.contains(where: { !$0.hidden }) {
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let url = dir.appendingPathComponent("base.mp4")
+            var base = project
+            base.graphicLayers = []
+            base.exportOptions.codec = .h264
+            try await exportWithAVFoundation(project: base, to: url, burnInSubtitles: burnInSubtitles, progressScale: progressScale * 0.45, onProgress: onProgress)
+            try await compositeGraphics(project, url, destinationURL, progressScale, onProgress)
+            return
+        }
         // V2 오버레이(B-Roll·PiP·분할 화면) · 클립 전환효과(xfade) 또는 hev1·MKV·WebM·AV1 소스가 포함된 경우 FFmpeg 리얼 코덱/멀티트랙 파이프라인으로 자동 전환합니다.
         let usedLayers = project.overlayClips.filter { $0.videoHidden != true || (!$0.isImage && !$0.isMuted && $0.volume > 0) }
         if let missing = usedLayers.first(where: { !FileManager.default.fileExists(atPath: $0.sourcePath) }) {
@@ -1841,7 +1853,8 @@ actor VideoEditExporter {
                 vfFilters.append(contentsOf: adv.ffmpegFilters())
             }
         }
-        let nativeCaptions = hasVisibleCues ? try !TrackedExport.supportsASS(ffmpeg) : false
+        let needsCueStyles = project.subtitleTracks.contains { $0.isVisible && $0.cues.contains { $0.ink != nil || $0.wordStarts != nil } }
+        let nativeCaptions = hasVisibleCues ? try (needsCueStyles || !TrackedExport.supportsASS(ffmpeg)) : false
         if hasVisibleCues && !nativeCaptions {
             let assURL = workDir.appending(path: "subtitles.ass")
             let assContent = ASSSubtitleExporter.ass(tracks: project.subtitleTracks)
@@ -2135,7 +2148,7 @@ actor VideoEditExporter {
                                                    maskPath: maskURL.path, width: width, height: height, fps: fps)
     }
 
-    private func checkNotCancelled() throws {
+    func checkNotCancelled() throws {
         if isCancelled || Task.isCancelled {
             throw CancellationError()
         }

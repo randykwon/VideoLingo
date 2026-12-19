@@ -405,6 +405,10 @@ struct EditChatPane: View {
     private var disabled: Bool { chat.busy || editor.isRunningAIEdit || editor.isExporting || chat.voice.state != .idle }
 
     private static let quickPresets: [(category: String, prompt: String)] = [
+        ("자막 편집", "현재 자막을 노란색으로 바꿔 줘"),
+        ("그래픽", "여기에 빨간 동그라미 추가해 줘"),
+        ("효과 수정", "방금 효과를 파란색으로 바꿔 줘"),
+        ("장면 연출", "장면별로 효과를 넣어 줘"),
         ("숏폼 완성", "9:16 숏폼으로 바꾸고 움직이는 인물 추적해 줘"),
         ("시네마 색감", "시네마 틸앤오렌지 색감 적용하고 잡음 제거해 줘"),
         ("예능 스타일", "예능 템플릿 적용하고 모든 클립에 줌인 전환 넣어 줘"),

@@ -30,17 +30,67 @@ struct EditorChannelManager: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        let layers = editor.project.videoLanes
-        let audio = editor.project.audioLanes
+        let layers = editor.displayedVideoLanes
+        let audio = editor.displayedAudioLanes
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("채널 관리").font(.title2.bold())
                 Spacer()
+                Button("+ V 트랙") { editor.addEmptyVideoLane() }
+                Button("+ A 트랙") { editor.addEmptyAudioLane() }
                 Button("메인 영상 추가…", systemImage: "film.stack") { editor.addClipsWithPanel() }.buttonStyle(.borderedProminent)
                 Button("PiP 추가…", systemImage: "video.badge.plus") { editor.addOverlayClipWithPanel() }
                 Button("오디오 추가…", systemImage: "waveform.badge.plus") { editor.chooseAudioLayers() }
                 Button("완료") { dismiss() }.keyboardShortcut(.cancelAction)
             }
+            HStack(spacing: 10) {
+                Label("타임라인 최대 영상 수", systemImage: "film.stack")
+                    .font(.caption.weight(.semibold))
+                Text(editor.timelineVideoLimitBadge)
+                    .font(.caption.monospacedDigit())
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.accentColor.opacity(0.14), in: Capsule())
+                Picker("한도 프리셋", selection: Binding(
+                    get: {
+                        let v = editor.timelineMaxVideoLimit
+                        return [0, 12, 24, 48, 96].contains(v) ? v : -1
+                    },
+                    set: { newVal in
+                        if newVal >= 0 { editor.timelineMaxVideoLimit = newVal }
+                    }
+                )) {
+                    Text("12개").tag(12)
+                    Text("24개 (기본)").tag(24)
+                    Text("48개").tag(48)
+                    Text("96개").tag(96)
+                    Text("무제한 (∞)").tag(0)
+                    if ![0, 12, 24, 48, 96].contains(editor.timelineMaxVideoLimit) {
+                        Text("직접 지정 (\(editor.timelineMaxVideoLimit)개)").tag(-1)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 135)
+                if !editor.isTimelineVideoLimitUnlimited {
+                    Stepper(
+                        value: Binding(
+                            get: { editor.timelineMaxVideoLimit },
+                            set: { editor.timelineMaxVideoLimit = max(1, $0) }
+                        ),
+                        in: 1...999
+                    ) {
+                        Text("\(editor.timelineMaxVideoLimit)개")
+                            .font(.caption.monospacedDigit())
+                    }
+                }
+                Spacer()
+                Text("무제한 선택 시 사실상 제한 없이 추가 가능")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             HStack {
                 Text("재생 헤드")
                 Text(VideoEditorModel.formatTimestamp(editor.currentTime)).monospacedDigit()

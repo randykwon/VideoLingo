@@ -14,6 +14,8 @@ struct EditorAssetBankSidebarView: View {
     @State private var favoritesOnly = false
     @State private var searchText = ""
     @State private var isDropTargeted = false
+    @AppStorage("assetBank.showClipBank") private var showClipBank = false
+    @State private var clipBank = ClipBankManager.shared
 
     private var editor: VideoEditorModel { model.editor }
 
@@ -29,42 +31,62 @@ struct EditorAssetBankSidebarView: View {
     }
 
     var body: some View {
+        VStack(spacing: 0) {
+            kindBar
+                .padding(.horizontal, 10)
+                .padding(.top, 10)
+            if showClipBank {
+                ClipBankPanel(editor: editor)
+            } else {
+                assetBody
+            }
+        }
+    }
+
+    /// 영상뱅크 · 클립 뱅크 · BGM 뱅크 전환
+    private var kindBar: some View {
         let videoCount = bank.items.filter { $0.kind == .video }.count
         let bgmCount = bank.items.filter { $0.kind == .bgm }.count
+        return HStack(spacing: 2) {
+            kindButton(title: "영상 \(videoCount)", symbol: EditorBankKind.video.symbol, selected: !showClipBank && selectedKind == .video,
+                       help: "인트로·아웃트로·B-Roll·로고처럼 파일째 다시 쓰는 소재") {
+                showClipBank = false; selectedKind = .video
+            }
+            kindButton(title: "클립 \(clipBank.entries.count)", symbol: "scissors", selected: showClipBank,
+                       help: "원본에서 골라 둔 장면(IN~OUT 구간)을 모아 두고 꺼내 쓰는 클립 뱅크") {
+                showClipBank = true
+            }
+            kindButton(title: "BGM \(bgmCount)", symbol: EditorBankKind.bgm.symbol, selected: !showClipBank && selectedKind == .bgm,
+                       help: "배경음악·효과음") {
+                showClipBank = false; selectedKind = .bgm
+            }
+        }
+        .padding(2)
+        .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
 
+    private func kindButton(title: String, symbol: String, selected: Bool, help: String, action: @escaping () -> Void) -> some View {
+        Button {
+            withAnimation(.snappy(duration: 0.16)) { action() }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: symbol).imageScale(.small)
+                Text(title).font(.caption.weight(selected ? .semibold : .regular)).lineLimit(1).monospacedDigit()
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 5)
+            .foregroundStyle(selected ? Color.white : Color.primary)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(selected ? Color.accentColor : Color.clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+    }
+
+    private var assetBody: some View {
         VStack(spacing: 0) {
             // 상단 영상뱅크 / BGM 뱅크 전환 + 액션 바
             VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 2) {
-                    ForEach(EditorBankKind.allCases) { kind in
-                        let isSelected = selectedKind == kind
-                        let count = kind == .video ? videoCount : bgmCount
-                        Button {
-                            withAnimation(.snappy(duration: 0.16)) {
-                                selectedKind = kind
-                            }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: kind.symbol)
-                                    .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
-                                Text("\(kind.title) (\(count))")
-                                    .font(.caption.weight(isSelected ? .semibold : .regular))
-                                    .lineLimit(1)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 5)
-                            .foregroundStyle(isSelected ? Color.white : Color.primary)
-                            .background(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(isSelected ? Color.accentColor : Color.clear)
-                            )
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(2)
-                .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
                 HStack(spacing: 6) {
                     Button(selectedKind == .video ? "영상 추가…" : "BGM 추가…", systemImage: "plus.circle.fill") {

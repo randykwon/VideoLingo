@@ -572,6 +572,9 @@ public enum EditAgentPromptBuilder {
             "- 자막 큐 수: \(subtitleCount)개, BGM/오디오 트랙: \(project.mixTracks.count)개"
         ]
 
+        for layer in project.graphicLayers.reversed().filter({ $0.active(currentTime) }).prefix(8) {
+            lines.append("- 화면 그래픽 \(layer.kind.rawValue) · \(layer.ink.rawValue) · \(layer.locked ? "잠김" : "편집 가능") · \(layer.text.prefix(48))")
+        }
         lines.append(EditAgentGrounding.contextBlock(for: userRequest, project: project, playhead: currentTime))
         if !readResults.isEmpty {
             lines.append("[조회 결과]")

@@ -17,6 +17,9 @@ final class VideoEditorModel {
     var canvasOffset = CGSize.zero
     var canvasScale = 1.0
     var canvasRotation = 0.0
+    var selectedGraphicID: UUID?
+    var drawingGraphic = false
+    var graphicNotice = ""
     var desk = EditWorkspace.basic
     var showInspector = true
     var timelineOnly = false
@@ -349,6 +352,8 @@ final class VideoEditorModel {
     var isShowingSceneCutSheet = false
     /// 여러 영상 합치기 창과, 창을 열 때 미리 넣어 둘 파일들.
     var isShowingMergeSheet = false
+    /// 클립 뱅크 목록에 키보드 포커스가 있으면 편집 단축키 대신 목록이 키를 받습니다.
+    var clipBankHasFocus = false
     var pendingMergeURLs: [URL] = []
     @ObservationIgnored private var sceneCutTask: Task<Void, Never>?
 
@@ -748,7 +753,49 @@ final class VideoEditorModel {
         return result
     }
 
+    /// 타임라인에 추가할 수 있는 최대 영상 수 설정입니다. 기본값 24개, 0이면 사실상 무제한(∞)입니다.
+    var timelineMaxVideoLimit: Int = (UserDefaults.standard.object(forKey: "editor.timelineMaxVideoLimit") as? Int) ?? 24 {
+        didSet {
+            let normalized = max(0, timelineMaxVideoLimit)
+            if normalized != timelineMaxVideoLimit {
+                timelineMaxVideoLimit = normalized
+                return
+            }
+            UserDefaults.standard.set(normalized, forKey: "editor.timelineMaxVideoLimit")
+        }
+    }
+
+    var isTimelineVideoLimitUnlimited: Bool {
+        timelineMaxVideoLimit == 0
+    }
+
+    /// 타임라인에 올라간 총 영상 개수 (V1 메인 클립 + V2 이상 멀티 영상 클립).
+    var totalTimelineVideoCount: Int {
+        project.clips.count + project.overlayClips.count
+    }
+
+    var remainingTimelineVideoSlots: Int? {
+        guard timelineMaxVideoLimit > 0 else { return nil }
+        return max(0, timelineMaxVideoLimit - totalTimelineVideoCount)
+    }
+
+    var timelineVideoLimitBadge: String {
+        isTimelineVideoLimitUnlimited
+            ? "영상 \(totalTimelineVideoCount) / ∞"
+            : "영상 \(totalTimelineVideoCount) / \(timelineMaxVideoLimit)"
+    }
+
+    func canAddMoreTimelineVideos(adding count: Int = 1) -> Bool {
+        guard timelineMaxVideoLimit > 0 else { return true }
+        return totalTimelineVideoCount + count <= timelineMaxVideoLimit
+    }
+
     func addEmptyVideoLane() {
+        let totalVideoTracks = 1 + displayedVideoLanes.count
+        if timelineMaxVideoLimit > 0 && totalVideoTracks >= timelineMaxVideoLimit {
+            statusMessage = "현재 최대 영상 설정(\(timelineMaxVideoLimit)개)에 도달했습니다. 타임라인 상단 ‘\(timelineVideoLimitBadge)’ 또는 채널 관리에서 한도를 늘리거나 ‘무제한’으로 변경하세요."
+            return
+        }
         let newID = UUID()
         extraVideoLaneIDs.append(newID)
         focusedTrack = .videoOverlay(newID)
@@ -783,6 +830,10 @@ final class VideoEditorModel {
     }
 
     func duplicateOverlayClip(id: UUID) {
+        guard canAddMoreTimelineVideos() else {
+            statusMessage = "최대 영상 설정(\(timelineMaxVideoLimit)개)에 도달해 복제할 수 없습니다. ‘\(timelineVideoLimitBadge)’에서 무제한으로 변경할 수 있습니다."
+            return
+        }
         guard let original = project.overlayClips.first(where: { $0.id == id }) else { return }
         var copy = original
         copy.id = UUID()
@@ -2028,10 +2079,23 @@ final class VideoEditorModel {
     }
 
     func addClips(_ urls: [URL], at time: Double? = nil) {
+        let targetURLs: [URL]
+        if let remaining = remainingTimelineVideoSlots {
+            guard remaining > 0 else {
+                statusMessage = "현재 최대 영상 설정(\(timelineMaxVideoLimit)개)에 도달했습니다. 타임라인 상단 ‘\(timelineVideoLimitBadge)’에서 한도를 늘리거나 ‘무제한’으로 변경하세요."
+                return
+            }
+            targetURLs = Array(urls.prefix(remaining))
+            if targetURLs.count < urls.count {
+                statusMessage = "최대 영상 설정(\(timelineMaxVideoLimit)개)에 맞춰 \(targetURLs.count)개만 추가합니다. 무제한 설정으로 변경할 수 있습니다."
+            }
+        } else {
+            targetURLs = urls
+        }
         let projectID = project.id
         Task { [weak self] in
             var newSegments: [VideoClipSegment] = []
-            for rawURL in urls {
+            for rawURL in targetURLs {
                 let std = rawURL.standardizedFileURL
                 let asset = AVURLAsset(url: std)
                 var dur = (try? await asset.load(.duration).seconds) ?? 0

@@ -690,6 +690,7 @@ struct VideoEditorWorkspaceView: View {
 
     @ViewBuilder private var inspectorPanel: some View {
         switch editor.desk {
+        case .graphics: GraphicDesk(editor: editor)
         case .ai: AIEditAssistantSidebarView()
         case .chat: EditChatPane(editor:editor)
         case .effects: EffectShelf(editor:editor)
@@ -925,6 +926,7 @@ struct VideoEditorWorkspaceView: View {
                     EditorPrivacyBlurPreviewOverlay(editor: editor)
                     EditorMotionTrackingPreviewOverlay(editor: editor)
                     EditorSubtitlePreviewOverlay(editor: editor)
+                    GraphicCanvas(editor: editor)
                     SkimPreview(skimmer: editor.skimmer)
                     if editor.showsSafeAreaGuides {
                         SafeAreaGuidesOverlay()
@@ -1046,7 +1048,7 @@ struct EditorSubtitlePreviewOverlay: View {
                     }
 
                     ForEach(Array(active.enumerated()), id: \.element.cue.id) { idx, entry in
-                        let style = entry.track.style
+                        let style = entry.cue.styled(entry.track.style)
                         let frameState = SubtitleEffectEvaluator.evaluate(
                             cue: entry.cue,
                             style: style,
@@ -3017,8 +3019,8 @@ private struct EditorTimelineView: View {
 
     var body: some View {
         @Bindable var editor = editor
-        let layers = Array(editor.videoLanes.enumerated().reversed())
-        let audio = Array(editor.audioLanes.enumerated())
+        let layers = Array(editor.displayedVideoLanes.enumerated().reversed())
+        let audio = Array(editor.displayedAudioLanes.enumerated())
         let totalDuration = max(10, editor.duration)
         let minPPS = editor.minPixelsPerSecond
         // Metal/CoreAnimation 최대 텍스처 한도(16,384px) 이내로 안전하게 제한해 장시간 영상에서도 60fps 유지
@@ -3037,13 +3039,54 @@ private struct EditorTimelineView: View {
                 Divider().frame(height: 14)
 
                 Menu("트랙 추가", systemImage: "plus") {
-                    Button("영상 트랙…") { editor.addOverlayClipWithPanel() }
-                    Button("오디오 트랙…") { editor.chooseAudioLayers() }
+                    Button("빈 영상 트랙 추가 (V2/V3…)") { editor.addEmptyVideoLane() }
+                    Button("빈 오디오 트랙 추가 (A2/A3…)") { editor.addEmptyAudioLane() }
+                    Divider()
+                    Button("영상 파일 바로 올리기…") { editor.addOverlayClipWithPanel() }
+                    Button("오디오 파일 바로 올리기…") { editor.chooseAudioLayers() }
                     Button("자막 파일…") { editor.importSubtitleFileWithPanel() }
                 }
                 .fixedSize()
                 .controlSize(.small)
-                .help("영상은 미리보기, 오디오는 BGM 행, 자막은 눈금자에 놓으세요.")
+                .help("V2/V3 영상 트랙과 A2/A3 오디오 트랙을 추가하거나 파일을 바로 올립니다.")
+
+                Button("+V") { editor.addEmptyVideoLane() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .help("타임라인에 새 영상 트랙(V2, V3…) 추가")
+
+                Button("+A") { editor.addEmptyAudioLane() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .help("타임라인에 새 오디오 트랙(A2, A3…) 추가")
+
+                Menu {
+                    Section("타임라인 최대 영상 수 (기본 24개 · 무제한 가능)") {
+                        ForEach([12, 24, 48, 96, 0], id: \.self) { limit in
+                            let label = limit == 0 ? "무제한 (∞ · 사실상 제한 없음)" : (limit == 24 ? "24개 (기본값)" : "\(limit)개")
+                            Button {
+                                editor.timelineMaxVideoLimit = limit
+                                editor.statusMessage = limit == 0
+                                    ? "타임라인 최대 영상 수를 무제한(∞)으로 변경했습니다."
+                                    : "타임라인 최대 영상 수를 \(limit)개로 설정했습니다."
+                            } label: {
+                                if editor.timelineMaxVideoLimit == limit {
+                                    Label(label, systemImage: "checkmark")
+                                } else {
+                                    Text(label)
+                                }
+                            }
+                        }
+                    }
+                    Divider()
+                    Button("채널 관리에서 직접 숫자 지정…") { showChannels = true }
+                } label: {
+                    Text(editor.timelineVideoLimitBadge)
+                        .font(.caption2.monospacedDigit())
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help("현재 타임라인 영상 수 / 최대 허용 수 (클릭해 24개 기본값 ↔ 무제한 전환)")
 
                 Toggle("스키밍", systemImage: "cursorarrow.motionlines", isOn: Binding(
                     get: { editor.skimmer.enabled }, set: { editor.skimmer.enabled = $0 }
@@ -3123,20 +3166,33 @@ private struct EditorTimelineView: View {
                         Color.clear.frame(height: rulerHeight)
                         Divider()
                         ForEach(layers, id: \.element.id) { index, layer in
-                            let isHidden = layer.items.allSatisfy { $0.videoHidden == true }
-                            HStack(spacing: 5) {
+                            let isHidden = !layer.items.isEmpty && layer.items.allSatisfy { $0.videoHidden == true }
+                            HStack(spacing: 4) {
                                 Button(isHidden ? "영상 표시" : "영상 숨기기", systemImage: isHidden ? "eye.slash" : "eye") {
                                     editor.toggleVideoLane(layer)
                                 }
                                 .buttonStyle(.borderless).labelStyle(.iconOnly).controlSize(.small)
+                                .disabled(layer.items.isEmpty)
                                 Text("V\(index + 2)")
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(.teal)
                                 Spacer(minLength: 0)
-                                Menu { VideoLaneActions(editor: editor, lane: layer) } label: { Image(systemName: "ellipsis.circle") }
+                                Button("영상 추가", systemImage: "plus.circle") {
+                                    editor.addOverlayClipWithPanel(lane: layer.id)
+                                }
+                                .buttonStyle(.borderless).labelStyle(.iconOnly).controlSize(.small)
+                                .help("V\(index + 2) 트랙에 영상·이미지 추가")
+                                Menu {
+                                    Button("V\(index + 2)에 영상·이미지 추가…") { editor.addOverlayClipWithPanel(lane: layer.id) }
+                                    if !layer.items.isEmpty {
+                                        VideoLaneActions(editor: editor, lane: layer)
+                                    }
+                                    Divider()
+                                    Button("트랙 삭제", role: .destructive) { editor.removeVideoLaneIncludingEmpty(layer.id) }
+                                } label: { Image(systemName: "ellipsis.circle") }
                                     .menuIndicator(.hidden).buttonStyle(.borderless).controlSize(.small).fixedSize()
                             }
-                            .padding(.horizontal, 10)
+                            .padding(.horizontal, 8)
                             .frame(width: trackHeaderWidth, height: 34, alignment: .leading)
                             .background(editor.focusedTrack == .videoOverlay(layer.id) ? Color.accentColor.opacity(0.14) : Color.clear)
                             .contentShape(Rectangle())
@@ -3146,12 +3202,19 @@ private struct EditorTimelineView: View {
                                 onSelectClip()
                             }
                             .contextMenu {
-                                Button("표시 / 숨김 (V)") { editor.toggleVideoLane(layer) }
-                                Button("V2 트랙에 영상·이미지 추가…") { editor.addOverlayClipWithPanel(lane: layer.id) }
+                                Button("V\(index + 2) 트랙에 영상·이미지 추가…") { editor.addOverlayClipWithPanel(lane: layer.id) }
+                                if !layer.items.isEmpty {
+                                    Button("표시 / 숨김 (V)") { editor.toggleVideoLane(layer) }
+                                }
                                 Divider()
-                                Button("트랙 삭제", role: .destructive) { editor.deleteVideoLane(layer.id) }
+                                Button("트랙 삭제", role: .destructive) { editor.removeVideoLaneIncludingEmpty(layer.id) }
                             }
                             .help(layer.items.map(\.displayName).joined(separator: "\n"))
+                            Divider()
+                        }
+                        if !editor.project.graphicLayers.isEmpty || editor.desk == .graphics {
+                            Button("G1 · 그래픽") { editor.desk = .graphics; editor.showInspector = true }
+                                .buttonStyle(.plain).font(.caption.bold()).foregroundStyle(.teal).frame(height: 32)
                             Divider()
                         }
                         // FX · 화면 전환 효과 전용 트랙 헤더
@@ -3245,15 +3308,28 @@ private struct EditorTimelineView: View {
                         }
                         Divider()
                         ForEach(audio, id: \.element.id) { index, track in
-                            AudioTrackHeader(editor: editor, index: index, lane: track)
-                                .frame(width: trackHeaderWidth, height: bgmLaneHeight)
-                                .background(editor.focusedTrack == .audioLane(track.id) ? Color.accentColor.opacity(0.14) : Color.clear)
-                                .contentShape(Rectangle())
-                                .onTapGesture {
-                                    editor.focusedTrack = .audioLane(track.id)
-                                    editor.selectedAudioTrackID = track.items.first?.id
-                                    onSelectBGM()
+                            HStack(spacing: 2) {
+                                AudioTrackHeader(editor: editor, index: index, lane: track)
+                                Button("오디오 추가", systemImage: "plus.circle") {
+                                    editor.chooseAudioLayers(lane: track.id)
                                 }
+                                .buttonStyle(.borderless).labelStyle(.iconOnly).controlSize(.small)
+                                .help("A\(index + 2) 트랙에 오디오·효과음 추가")
+                                .padding(.trailing, 6)
+                            }
+                            .frame(width: trackHeaderWidth, height: bgmLaneHeight)
+                            .background(editor.focusedTrack == .audioLane(track.id) ? Color.accentColor.opacity(0.14) : Color.clear)
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                editor.focusedTrack = .audioLane(track.id)
+                                editor.selectedAudioTrackID = track.items.first?.id
+                                onSelectBGM()
+                            }
+                            .contextMenu {
+                                Button("A\(index + 2) 트랙에 오디오 추가…") { editor.chooseAudioLayers(lane: track.id) }
+                                Divider()
+                                Button("트랙 삭제", role: .destructive) { editor.removeAudioLaneIncludingEmpty(track.id) }
+                            }
                             Divider()
                         }
                         ForEach(editor.project.subtitleTracks) { track in
@@ -3389,6 +3465,10 @@ private struct EditorTimelineView: View {
                                     } isTargeted: { targeted in
                                         targetedOverlayLaneID = targeted ? layer.id : (targetedOverlayLaneID == layer.id ? nil : targetedOverlayLaneID)
                                     }
+                                    Divider()
+                                }
+                                if !editor.project.graphicLayers.isEmpty || editor.desk == .graphics {
+                                    GraphicLane(editor: editor, pps: effectivePPS, width: contentWidth)
                                     Divider()
                                 }
                                 EditorTransitionTimelineLane(
@@ -3623,12 +3703,30 @@ private struct EditorTimelineView: View {
     private func audioLane(_ lane: TimelineLane<AudioBGMTrack>, pps: CGFloat, width: CGFloat) -> some View {
         ZStack(alignment: .leading) {
             Color(nsColor: .underPageBackgroundColor).opacity(0.18)
+            if lane.items.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "waveform.badge.plus")
+                        .font(.caption2)
+                        .foregroundStyle(.purple.opacity(0.7))
+                    Text("오디오 · 효과음을 드래그하거나 더블클릭해 이 트랙에 올리세요")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary.opacity(0.8))
+                }
+                .padding(.horizontal, 12)
+                .allowsHitTesting(false)
+            }
             ForEach(lane.items.filter { track in
                 track.timelineStart * pps <= visiblePixels.upperBound &&
                     (track.isLooping || track.timelineEnd * pps >= visiblePixels.lowerBound)
             }) { audioBlock($0, pps: pps, minWidth: lane.items.count > 1 ? 6 : 36, additional: $0) }
         }
         .frame(width: width, height: bgmLaneHeight, alignment: .leading)
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2) {
+            if lane.items.isEmpty {
+                editor.chooseAudioLayers(lane: lane.id)
+            }
+        }
         .overlay(EditorDropZoneOverlay(isTargeted: targetedAudioLaneID == lane.id, label: "오디오 트랙에 추가", accent: .purple, compact: true))
         .dropDestination(for: URL.self) { urls, point in
             editor.acceptFiles(urls, at: point.x / pps, lane: .audio, track: lane.id)
@@ -3718,6 +3816,13 @@ private struct ClipSelectionActions: View {
     let id: UUID
 
     var body: some View {
+        Button(editor.markedInterval != nil ? "표시한 구간을 클립 뱅크에 담기" : (editor.selectedClipIDs.count > 1 && editor.selectedClipIDs.contains(id) ? "선택한 \(editor.selectedClipIDs.count)개를 클립 뱅크에 담기" : "클립 뱅크에 담기"),
+               systemImage: "tray.and.arrow.down") {
+            if editor.markedInterval == nil && !editor.selectedClipIDs.contains(id) {
+                editor.selectClip(id, extending: false)
+            }
+            editor.addTimelineSelectionToClipBank()
+        }
         Menu("원본 구간 선별", systemImage: "star.square") {
             Button("즐겨찾기  F") { editor.markSource(.favorite, clipID: id) }
             Button("제외 후보  X") { editor.markSource(.rejected, clipID: id) }

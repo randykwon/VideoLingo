@@ -380,7 +380,7 @@ struct EditorMultiViewWorkspace: View {
 
                     Image(systemName: "keyboard")
                         .foregroundStyle(.secondary)
-                        .help("단축키: 1~8 타일 선택(소리도 그 타일만) · Space 재생 · ←/→ 1초(⇧ 5초) · ,/. 한 프레임 · I/O 구간 · ⏎ 또는 E: V1 끝에 추가 · ⇧⏎: 현재 위치에 삽입")
+                        .help("단축키: 1~8 타일 선택(소리도 그 타일만) · Space 재생 · ←/→ 1초(⇧ 5초) · ,/. 한 프레임 · I/O 구간 · ⏎ 또는 E: V1 끝에 추가 · ⇧⏎: 현재 위치에 삽입 · B: 클립 뱅크에 담기")
 
                     Toggle("편집 결과 함께 보기", isOn: $controller.showProgramMonitor)
                         .toggleStyle(.checkbox)
@@ -478,6 +478,7 @@ struct EditorMultiViewWorkspace: View {
                                 isSelected: controller.selectedSlotID == slot.id,
                                 isSyncedMode: controller.playbackMode == .synced,
                                 usedRanges: MultiViewPicking.usedRanges(source: slot.sourcePath, in: editor.project),
+                                onSaveToBank: { editor.addMultiViewSlotToClipBank(slot) },
                                 onSelect: { controller.selectedSlotID = slot.id },
                                 onToggleAudio: { controller.toggleSoloAudio(for: slot.id) },
                                 onMarkIn: { editor.multiViewMark(isIn: true, slot: slot) },
@@ -553,6 +554,7 @@ private struct EditorMultiViewTileCard: View {
     let isSyncedMode: Bool
     /// 이 원본에서 타임라인에 이미 쓴 구간(원본 초).
     var usedRanges: [ClosedRange<Double>] = []
+    var onSaveToBank: () -> Void = {}
     let onSelect: () -> Void
     let onToggleAudio: () -> Void
     let onMarkIn: () -> Void
@@ -721,6 +723,8 @@ private struct EditorMultiViewTileCard: View {
                 Button("V2 B-Roll 전체 덮기") { onAddV2(.fullCutaway) }
                 Button("V2 PiP 우하단") { onAddV2(.pipBottomRight) }
                 Button("V2 좌우 2분할") { onAddV2(.splitLeftRight) }
+                Divider()
+                Button("클립 뱅크에 담기", systemImage: "tray.and.arrow.down", action: onSaveToBank)
             } label: {
                 Image(systemName: "ellipsis")
             }
@@ -765,6 +769,8 @@ private struct EditorMultiViewTileCard: View {
                 Button("좌우 2분할") { onAddV2(.splitLeftRight) }
                 Button("상하 2분할") { onAddV2(.splitTopBottom) }
                 Button("4분할 우하단") { onAddV2(.splitGridBottomRight) }
+                Divider()
+                Button("IN~OUT을 클립 뱅크에 담기  B", systemImage: "tray.and.arrow.down", action: onSaveToBank)
             } label: {
                 Label("V2", systemImage: "square.on.square")
             }

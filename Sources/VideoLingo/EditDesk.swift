@@ -9,6 +9,7 @@ enum EditWorkspace: String, CaseIterable {
     case color = "색상 보정"
     case effects = "효과 라이브러리"
     case audio = "오디오 믹서"
+    case graphics = "그래픽"
     case ai = "AI 편집"
     case chat = "편집 도우미"
     case export = "내보내기"

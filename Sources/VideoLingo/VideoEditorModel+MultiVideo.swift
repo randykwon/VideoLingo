@@ -308,6 +308,10 @@ extension VideoEditorModel {
 
     /// 미디어 빈 에셋을 현재 플레이헤드 위치의 V2 오버레이 트랙에 추가합니다.
     func addBinAssetToV2Overlay(_ asset: MediaBinAsset, layout: VideoOverlayLayout = .fullCutaway, at time: Double? = nil, lane: UUID? = nil) {
+        guard canAddMoreTimelineVideos() else {
+            statusMessage = "현재 최대 영상 설정(\(timelineMaxVideoLimit)개)에 도달했습니다. 타임라인 상단 ‘\(timelineVideoLimitBadge)’ 또는 채널 관리에서 한도를 늘리거나 ‘무제한’으로 변경하세요."
+            return
+        }
         let defaultLen = asset.isImage ? 5.0 : min(asset.selectedDuration, max(3.0, min(10.0, asset.selectedDuration)))
         var overlay = VideoOverlayClip(
             sourcePath: asset.sourcePath,

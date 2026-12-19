@@ -929,6 +929,11 @@ extension AudioBGMTrack: TimelineLaneItem {
 public struct TimelineLane<Item: TimelineLaneItem>: Identifiable, Sendable {
     public let id: UUID
     public var items: [Item]
+
+    public init(id: UUID, items: [Item]) {
+        self.id = id
+        self.items = items
+    }
 }
 
 extension EditTimelineEngine {

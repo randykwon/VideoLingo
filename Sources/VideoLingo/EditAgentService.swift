@@ -84,7 +84,9 @@ enum EditAgentService {
         guard !enabled.isEmpty else { return [] }
 
         var steps: [EditAgentExecutionStep] = []
-        var draft = editor.project
+        let originalProject = editor.project
+        var graphicID = editor.selectedGraphicID
+        var draft = originalProject
         var didMutateDraft = false
         var needsRebuild = false
         var selectedClipIDToSet: UUID?
@@ -278,6 +280,25 @@ enum EditAgentService {
                     steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: false, detail: "그 위치에 자막을 넣지 못했습니다."))
                 }
 
+            case .graphic(let command):
+                var candidate = draft
+                var selection = graphicID
+                do {
+                    let profile = await GraphicTools.profile(for: command, project: draft, existing: editor.lastSignalProfile, at: editor.currentTime)
+                    if let error = command.apply(to: &candidate, at: editor.currentTime, selected: &selection, profile: profile) {
+                        steps.append(.init(summary: action.summary, succeeded: false, detail: error))
+                        continue
+                    }
+                    if command.track, let index = candidate.graphicLayers.firstIndex(where: {$0.id == selection}) {
+                        candidate.graphicLayers[index] = try await GraphicTools.track(candidate.graphicLayers[index], in: candidate)
+                    }
+                    graphicID = selection
+                    draft = candidate
+                    didMutateDraft = true
+                    steps.append(.init(summary: action.summary, succeeded: true))
+                } catch {
+                    steps.append(.init(summary: action.summary, succeeded: false, detail: error.localizedDescription))
+                }
             case .editSubtitle(let time, let text):
                 let order = draft.subtitleTracks.indices.sorted { a, b in
                     (draft.subtitleTracks[a].isVisible ? 0 : 1, a) < (draft.subtitleTracks[b].isVisible ? 0 : 1, b)
@@ -289,6 +310,7 @@ enum EditAgentService {
                         ?? cues.indices.min { abs(cues[$0].startTime - time) < abs(cues[$1].startTime - time) }.flatMap { abs(cues[$0].startTime - time) < 1.5 ? $0 : nil }
                     if let ci = hit {
                         draft.subtitleTracks[ti].cues[ci].text = text
+                        draft.subtitleTracks[ti].cues[ci].wordStarts = nil
                         selectedTrackAndCueToSet = (draft.subtitleTracks[ti].id, draft.subtitleTracks[ti].cues[ci].id)
                         done = true
                         break
@@ -357,7 +379,9 @@ enum EditAgentService {
         }
 
         if didMutateDraft {
+            guard editor.project == originalProject else { return [.init(summary: "작업 중 프로젝트가 바뀌었습니다. 다시 요청하세요.", succeeded: false)] }
             editor.commitProject(draft, rebuildComposition: needsRebuild)
+            editor.selectedGraphicID = graphicID
             if let clipID = selectedClipIDToSet {
                 editor.selectedClipID = clipID
             }

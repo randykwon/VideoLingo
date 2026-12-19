@@ -4996,3 +4996,71 @@ private func storySourceProject() -> VideoEditProject {
     #expect(parsedLLM[.viralShorts]?.title == "야간 핵심 쇼츠")
     #expect(parsedLLM[.viralShorts]?.keepRanges.count == 2)
 }
+
+@Test func graphicLayerVoiceEditAndLock() throws {
+    var p = VideoEditProject(clips: [.init(sourcePath: "/clip", sourceDuration: 8)])
+    var selected: UUID?
+    func run(_ line: String) throws -> String? {
+        let response = EditAgentLocalParser.parse(line, duration: 8, playhead: 2)
+        guard case let .graphic(command) = response?.actions.first?.kind else {
+            Issue.record("그래픽 명령 인식 실패 \(line)")
+            return "parse"
+        }
+        return command.apply(to: &p, at: 2, selected: &selected, profile: nil)
+    }
+    #expect(try run("여기에 빨간 동그라미 추가해 줘") == nil)
+    #expect(p.graphicLayers.first?.kind == .circle)
+    #expect(try run("방금 효과를 파란색으로 바꿔 줘") == nil)
+    #expect(p.graphicLayers.count == 1 && p.graphicLayers.first?.ink == .blue)
+    #expect(try run("효과를 오른쪽으로 이동해 줘") == nil)
+    #expect(p.graphicLayers.first?.x == 0.77)
+    if !p.graphicLayers.isEmpty { p.graphicLayers[0].locked = true }
+    #expect(try run("방금 효과 삭제") != nil)
+    #expect(p.graphicLayers.count == 1)
+    let roundTrip = try JSONDecoder().decode(VideoEditProject.self, from: JSONEncoder().encode(p))
+    #expect(roundTrip == p)
+}
+
+@Test func graphicCueTimingAndSpeakers() throws {
+    var a = EditableSubtitleCue(startTime: 0, endTime: 4, text: "안녕 좋은 아침", speaker: "가")
+    a.wordStarts = [0, 0.1, 0.8]
+    #expect(a.wordIndex(0.2, count: 3) == 1)
+    #expect(a.wordIndex(0.75, count: 3) == 1)
+    #expect(a.wordIndex(0.9, count: 2) == nil)
+    var p = VideoEditProject(clips: [.init(sourcePath: "/clip", sourceDuration: 8)])
+    p.subtitleTracks = [.init(cues: [a, .init(startTime: 4, endTime: 7, text: "하하", speaker: "나")])]
+    var id: UUID?
+    let issue = GraphicCommand(.speakers).apply(to: &p, at: 0, selected: &id, profile: nil)
+    #expect(issue == nil)
+    #expect(p.subtitleTracks[0].cues[0].ink != p.subtitleTracks[0].cues[1].ink)
+    #expect(p.recommendations(profile: nil, laughsOnly: true).first?.kind == .pop)
+    let reply = EditAgentLocalParser.parse("현재 자막을 오늘의 이야기로 바꿔 줘", duration: 8, playhead: 2)
+    #expect(reply?.actions.first?.kind == .editSubtitle(time: 2, text: "오늘의 이야기"))
+}
+
+@Test func graphicVoiceNaturalCaptionsAndBeatMapping() throws {
+    func parse(_ text: String) -> EditAgentAction.Kind? {
+        EditAgentLocalParser.parse(text, duration: 10, playhead: 1)?.actions.first?.kind
+    }
+    #expect(parse("여기에 자막으로 ‘오늘의 이야기’ 넣어줘") == .addSubtitleAtPlayhead(text: "오늘의 이야기"))
+    guard case let .graphic(bubble) = parse("말풍선에 반가워요 넣어줘") else {
+        Issue.record("말풍선 추가 인식 실패")
+        return
+    }
+    #expect(bubble.kind == .bubble && bubble.text == "반가워요")
+    guard case let .graphic(title) = parse("인물 뒤에 ‘여행 이야기’라는 제목을 크게 넣어줘") else {
+        Issue.record("인물 뒤 제목 인식 실패")
+        return
+    }
+    #expect(title.kind == .behind && title.scale == 1.5 && title.text == "여행 이야기")
+    var clip = VideoClipSegment(sourcePath: "/clip", sourceDuration: 12, sourceStart: 2, sourceEnd: 10)
+    clip.playbackRate = 2
+    var p = VideoEditProject(clips: [clip])
+    let profile = VideoEditSignalProfile(sourcePath: "/clip", duration: 12, audioBeats: [1, 2, 4, 5, 10.5])
+    #expect(p.graphicSignals(profile, beats: true) == [0, 1, 1.5])
+    p.subtitleTracks = [.init(cues: [.init(startTime: 0, endTime: 3, text: "[화자 1] 안녕하세요", highlightedKeywords: ["안녕하세요"])])]
+    var selected: UUID?
+    #expect(GraphicCommand(.keywords).apply(to: &p, at: 1, selected: &selected, profile: nil) == nil)
+    #expect(p.graphicLayers.first?.text == "안녕하세요")
+    #expect(p.subtitleTracks.first?.cues.first?.graphicSpeaker == "화자 1")
+}

@@ -96,6 +96,7 @@ struct MediaBinSidebarView: View {
                                 onAddV2: { layout in editor.addBinAssetToV2Overlay(asset, layout: layout) },
                                 onAddMulticam: { editor.addBinAssetToMulticam(asset) },
                                 onGenerateProxy: { editor.generateProxyForAsset(id: asset.id) },
+                                onSaveToClipBank: { editor.addBinAssetToClipBank(asset) },
                                 onChangeRole: { role in
                                     editor.updateMediaBinAsset(id: asset.id) { $0.role = role }
                                 },
@@ -235,6 +236,7 @@ private struct MediaBinAssetCard: View {
     let onAddV2: (VideoOverlayLayout) -> Void
     let onAddMulticam: () -> Void
     let onGenerateProxy: () -> Void
+    var onSaveToClipBank: () -> Void = {}
     let onChangeRole: (MediaBinAssetRole) -> Void
     let onDelete: () -> Void
 
@@ -359,6 +361,9 @@ private struct MediaBinAssetCard: View {
             Button("V1 현재 위치에 끼워넣기", systemImage: "arrow.down.to.line", action: onInsertV1)
             Button("V2 B-Roll로 얹기", systemImage: "rectangle.inset.filled") { onAddV2(.fullCutaway) }
             Button("V2 PiP(우하단)로 얹기", systemImage: "pip.fill") { onAddV2(.pipBottomRight) }
+            if !asset.isImage {
+                Button("IN~OUT 구간을 클립 뱅크에 담기", systemImage: "tray.and.arrow.down", action: onSaveToClipBank)
+            }
             Button("영상뱅크에 영구 보관", systemImage: "archivebox") {
                 EditorAssetBankManager.shared.registerVideoAsset(asset)
             }
@@ -520,6 +525,18 @@ struct EditorOverlayTimelineLane: View {
     var body: some View {
         ZStack(alignment: .leading) {
             Color(nsColor: .underPageBackgroundColor).opacity(0.55)
+            if lane.items.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "film.stack")
+                        .font(.caption2)
+                        .foregroundStyle(.teal.opacity(0.75))
+                    Text("영상 · 이미지를 드래그하거나 더블클릭해 이 트랙에 올리세요")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary.opacity(0.8))
+                }
+                .padding(.horizontal, 12)
+                .allowsHitTesting(false)
+            }
             ForEach(lane.items.filter { item in
                 dragging?.id == item.id || (item.timelineStart * pixelsPerSecond <= visiblePixels.upperBound &&
                     (item.timelineStart + item.duration) * pixelsPerSecond >= visiblePixels.lowerBound)
@@ -634,6 +651,15 @@ struct EditorOverlayTimelineLane: View {
                     onSelectOverlay(ov.id)
                 }
                 .contextMenu {
+                    Menu("배치 레이아웃") {
+                        Button("전체 덮기 (B-Roll)") { editor.updateOverlay(id: ov.id) { $0.layout = .fullCutaway } }
+                        Button("PiP 우하단") { editor.updateOverlay(id: ov.id) { $0.layout = .pipBottomRight } }
+                        Button("PiP 우상단") { editor.updateOverlay(id: ov.id) { $0.layout = .pipTopRight } }
+                        Button("좌우 2분할") { editor.updateOverlay(id: ov.id) { $0.layout = .splitLeftRight } }
+                        Button("상하 2분할") { editor.updateOverlay(id: ov.id) { $0.layout = .splitTopBottom } }
+                    }
+                    Button("클립 복제", systemImage: "plus.square.on.square") { editor.duplicateOverlayClip(id: ov.id) }
+                    Divider()
                     if !ov.isImage { ClipAudioAction(editor: editor, clipID: ov.id, detachedID: ov.detachedAudioID) }
                     VideoChannelCuts(editor: editor, layer: ov)
                     Button("클립 삭제", role: .destructive) { editor.deleteOverlay(id: ov.id) }
@@ -649,6 +675,12 @@ struct EditorOverlayTimelineLane: View {
             }
         }
         .frame(width: contentWidth, height: 34, alignment: .leading)
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2) {
+            if lane.items.isEmpty {
+                editor.addOverlayClipWithPanel(lane: lane.id)
+            }
+        }
         .zIndex(dragging == nil ? 0 : 1)
     }
 }
