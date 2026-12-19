@@ -5099,3 +5099,61 @@ private func storySourceProject() -> VideoEditProject {
     #expect(cmd.apply(to: &p, at: 1, selected: &selected, profile: nil) == nil)
     #expect(p.graphicLayers.first?.brightness == 0.2)
 }
+
+@Test func productionAssistantRecognizesKoreanThemes() {
+    #expect(ProductionTheme.detect("뮤직비디오를 만들어줘") == .music)
+    #expect(ProductionTheme.detect("'CF처럼 영상'를 만들어줘") == .ad)
+    #expect(ProductionTheme.detect("영화처림") == .film)
+    #expect(ProductionTheme.detect("시트콤 처럼") == .sitcom)
+    #expect(ProductionTheme.detect("브이로그로 편집") == .vlog)
+    #expect(ProductionTheme.detect("다큐처럼 만들어줘") == .documentary)
+    #expect(ProductionTheme.detect("자막 추가 영화처럼") == nil)
+    var brief = ProductionBrief(.ad)
+    #expect(brief.configure("세로 30초 빠르게"))
+    #expect(brief.aspect == .shortForm9x16 && brief.length == 30 && brief.rhythm < 1)
+}
+
+@Test func productionMontageFollowsMusicAndTrims() throws {
+    let p = VideoEditProject(clips: [
+        .init(sourcePath: "a", sourceDuration: 20, sourceStart: 3, sourceEnd: 9),
+        .init(sourcePath: "b", sourceDuration: 20, sourceStart: 2, sourceEnd: 8)
+    ])
+    let song = AudioBGMTrack(sourcePath: "song.wav", sourceDuration: 19.25)
+    let b = ProductionBrief(.music)
+    #expect(throws: ProductionCut.Failure.self) { try ProductionCut.make(source: p, brief: b, music: nil, beats: []) }
+    let cut = try ProductionCut.make(source: p, brief: b, music: song, beats: [3.5, 6, 9, 12, 16])
+    let result = cut.output
+    #expect(abs(result.totalDuration - 19.25) < 0.001)
+    #expect(result.clips.first?.effectiveDuration == 3.5)
+    #expect(result.clips.allSatisfy { $0.isMuted })
+    #expect(Set(result.clips.map(\.id)).count == result.clips.count)
+    #expect(Set(result.clips.map(\.sourcePath)).count == 2)
+    for shot in result.clips {
+        let origin = try #require(p.clips.first { $0.sourcePath == shot.sourcePath })
+        #expect(shot.sourceStart >= origin.sourceStart && shot.sourceEnd <= origin.sourceEnd)
+    }
+    #expect(result.bgmTrack?.isLooping == false)
+    #expect(result.graphicLayers.contains { $0.kind == .pulse })
+    #expect(result.id == p.id && p.clips.count == 2)
+}
+
+@Test func productionDialogueAndAdvertisingAreDistinct() throws {
+    let p = VideoEditProject(clips: [.init(sourcePath: "a", sourceDuration: 5)], subtitleTracks: [
+        .init(cues: [.init(startTime: 1, endTime: 3, text: "하하", speaker: "진행자")])
+    ])
+    let sitcom = try ProductionCut.make(source: p, brief: .init(.sitcom), music: nil, beats: []).output
+    #expect(sitcom.clips == p.clips)
+    #expect(sitcom.graphicLayers.first?.kind == .pop)
+    #expect(sitcom.subtitleTracks.first?.cues.first?.ink != nil)
+    let film = try ProductionCut.make(source: p, brief: .init(.film), music: nil, beats: []).output
+    #expect(film.colorEffect.saturation < 1 && film.clips == p.clips)
+    let doc = try ProductionCut.make(source: p, brief: .init(.documentary), music: nil, beats: []).output
+    #expect(doc.graphicLayers.first?.text == "진행자")
+    var b = ProductionBrief(.ad)
+    b.title = "라임"
+    b.ending = "오늘 만나보세요"
+    let ad = try ProductionCut.make(source: p, brief: b, music: nil, beats: []).output
+    #expect(abs(ad.totalDuration - 15) < 0.001)
+    #expect(ad.graphicLayers.contains { $0.text == b.ending && abs($0.end - 15) < 0.001 })
+    #expect(ad.subtitleTracks.isEmpty && ad.clips.allSatisfy { !$0.isMuted })
+}
