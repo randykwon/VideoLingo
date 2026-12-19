@@ -163,6 +163,13 @@ struct StudioVisuals: Sendable {
             if frames % 6 == 0 { await progress(min(0.98,time.seconds/duration)) }
         }
         guard reader.status == .completed, frames >= (mode == .slow ? 2 : 1) else { throw reader.error ?? CocoaError(.fileReadCorruptFile) }
+        // The last source frame has no neighbour. Hold it for the final half interval.
+        if let previous {
+            let tail = last.seconds + (duration - last.seconds) / 2
+            if tail > last.seconds && tail < duration {
+                try append(previous.buffer, CMTime(seconds:tail,preferredTimescale:60000))
+            }
+        }
         writer.endSession(atSourceTime:CMTime(seconds:duration,preferredTimescale:60000))
         video.markAsFinished()
         await writer.finishWriting()

@@ -556,6 +556,16 @@ private struct RealtimeStripView: View {
             HStack {
                 Text(track.displayName).lineLimit(1)
                 Spacer()
+                Button(track.isMuted ? "음소거 해제" : "음소거") {
+                    if editor.project.bgmTrack?.id == track.id {
+                        editor.updateBGMTrack { $0.isMuted.toggle() }
+                    } else { editor.editAudio(track.id) { $0.isMuted.toggle() } }
+                }
+                if editor.project.bgmTrack?.id != track.id {
+                    Button(track.isSolo == true ? "솔로 해제" : "솔로") {
+                        editor.editAudioLane(track.lane) { $0.isSolo = track.isSolo != true }
+                    }.help("다른 보조 오디오를 음소거합니다. BGM과 원본은 유지합니다.")
+                }
                 Picker("프리셋", selection: Binding(get: { eq.preset }, set: { p in
                     draft = .from(preset:p)
                     save()

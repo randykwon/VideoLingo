@@ -3327,6 +3327,7 @@ private struct EditorTimelineView: View {
                                         pixelsPerSecond: Double(effectivePPS),
                                         contentWidth: contentWidth,
                                         onSelectOverlay: { _ in onSelectClip() },
+                                        visiblePixels: visiblePixels,
                                         lane: layer
                                     )
                                     .overlay(EditorDropZoneOverlay(isTargeted: targetedOverlayLaneID == layer.id, label: "V2 트랙에 배치", accent: .teal, compact: true))
@@ -3428,9 +3429,9 @@ private struct EditorTimelineView: View {
     }
 
     private func videoClipLane(pps: CGFloat, width: CGFloat) -> some View {
-        let placements = editor.clipPlacements.filter {
-            $0.timelineEnd * pps >= visiblePixels.lowerBound && $0.timelineStart * pps <= visiblePixels.upperBound
-        }
+        let scale = max(pps, 0.001)
+        let placements = EditTimelineEngine.visiblePlacements(editor.clipPlacements,
+            in: (visiblePixels.lowerBound / scale)...(visiblePixels.upperBound / scale))
         return ZStack(alignment: .leading) {
             Color(nsColor: .underPageBackgroundColor).opacity(0.5)
             ForEach(placements, id: \.clip.id) { placement in
@@ -3563,7 +3564,10 @@ private struct EditorTimelineView: View {
     private func audioLane(_ lane: TimelineLane<AudioBGMTrack>, pps: CGFloat, width: CGFloat) -> some View {
         ZStack(alignment: .leading) {
             Color(nsColor: .underPageBackgroundColor).opacity(0.18)
-            ForEach(lane.items) { audioBlock($0, pps: pps, minWidth: lane.items.count > 1 ? 6 : 36, additional: $0) }
+            ForEach(lane.items.filter { track in
+                track.timelineStart * pps <= visiblePixels.upperBound &&
+                    (track.isLooping || track.timelineEnd * pps >= visiblePixels.lowerBound)
+            }) { audioBlock($0, pps: pps, minWidth: lane.items.count > 1 ? 6 : 36, additional: $0) }
         }
         .frame(width: width, height: bgmLaneHeight, alignment: .leading)
         .overlay(EditorDropZoneOverlay(isTargeted: targetedAudioLaneID == lane.id, label: "오디오 트랙에 추가", accent: .purple, compact: true))

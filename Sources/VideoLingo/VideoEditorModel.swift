@@ -24,6 +24,13 @@ final class VideoEditorModel {
                     selectedClipID = project.clips.first(where: { $0.id == clipFocus })?.id
                 }
                 cachedClipPlacements = EditTimelineEngine.clipPlacements(in: project.clips)
+                let current = Set(project.clips.map(\.id))
+                for id in thumbnailKeys.keys.filter({ !current.contains($0) }) {
+                    thumbnailTasks.removeValue(forKey: id)?.cancel()
+                    thumbnailKeys[id] = nil
+                    clipThumbnails[id] = nil
+                }
+                thumbnailOrder.removeAll { !current.contains($0) }
             }
             if oldValue.subtitleTracks != project.subtitleTracks {
                 rebuildOverlapCache(previous: oldValue.subtitleTracks)
@@ -256,6 +263,7 @@ final class VideoEditorModel {
 
     /// 타임라인 클립 썸네일 스트립 캐시 (clip.id -> [NSImage]).
     private(set) var clipThumbnails: [UUID: [NSImage]] = [:]
+    @ObservationIgnored private var thumbnailOrder: [UUID] = []
     @ObservationIgnored private var thumbnailKeys: [UUID: String] = [:]
     @ObservationIgnored private var thumbnailTasks: [UUID: Task<Void, Never>] = [:]
 
@@ -1035,6 +1043,7 @@ final class VideoEditorModel {
         privacyTask = nil
         for task in thumbnailTasks.values { task.cancel() }
         thumbnailTasks.removeAll()
+        thumbnailOrder.removeAll()
         thumbnailKeys.removeAll()
         clipThumbnails.removeAll()
         for task in waveformTasks.values { task.cancel() }
@@ -1385,6 +1394,14 @@ final class VideoEditorModel {
         let clampedCount = min(12, max(1, desiredCount))
         let key = "\(clip.sourcePath)|\(Int((clip.sourceStart * 10).rounded()))|\(Int((clip.sourceEnd * 10).rounded()))|\(clampedCount)"
         if thumbnailKeys[clip.id] == key { return }
+        thumbnailOrder.removeAll { $0 == clip.id }
+        thumbnailOrder.append(clip.id)
+        if thumbnailOrder.count > 192 {
+            let stale = thumbnailOrder.removeFirst()
+            thumbnailTasks.removeValue(forKey: stale)?.cancel()
+            thumbnailKeys[stale] = nil
+            clipThumbnails[stale] = nil
+        }
         thumbnailKeys[clip.id] = key
         thumbnailTasks[clip.id]?.cancel()
 
@@ -3180,17 +3197,19 @@ final class VideoEditorModel {
 
     func mutateProject(
         rebuildComposition: Bool = false,
+        channelEQOnly: Bool = false,
         _ block: (inout VideoEditProject) -> Void
     ) {
         var copy = project
         block(&copy)
         copy.updatedAt = .now
-        commitProject(copy, rebuildComposition: rebuildComposition)
+        commitProject(copy, rebuildComposition: rebuildComposition, channelEQOnly: channelEQOnly)
     }
 
     func commitProject(
         _ next: VideoEditProject,
         rebuildComposition: Bool,
+        channelEQOnly: Bool = false,
         targetTime: TimeInterval? = nil
     ) {
         guard let next = EditTimelineEngine.syncingLinkedAudio(from: project, to: next) else {
@@ -3207,7 +3226,7 @@ final class VideoEditorModel {
         duration = next.totalDuration
         updateUndoFlags()
         scheduleAutoSave()
-        if rebuildComposition || (audioChanged && !isUsingMPVEngine) {
+        if rebuildComposition || (audioChanged && !channelEQOnly && !isUsingMPVEngine) {
             let resume = min(targetTime ?? currentTime, max(0, duration))
             rebuildPreviewComposition(resumeAt: resume, autoPlay: isPlaying)
         }

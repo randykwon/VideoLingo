@@ -512,6 +512,7 @@ struct EditorOverlayTimelineLane: View {
     let contentWidth: CGFloat
     let onSelectOverlay: (UUID) -> Void
 
+    let visiblePixels: ClosedRange<CGFloat>
     let lane: TimelineLane<VideoOverlayClip>
     @GestureState private var dragging: (id: UUID, offset: CGSize)?
     @State private var trimOrigin: (id: UUID, sourceStart: TimeInterval, sourceEnd: TimeInterval, timelineStart: TimeInterval)?
@@ -519,7 +520,10 @@ struct EditorOverlayTimelineLane: View {
     var body: some View {
         ZStack(alignment: .leading) {
             Color(nsColor: .underPageBackgroundColor).opacity(0.55)
-            ForEach(lane.items) { ov in
+            ForEach(lane.items.filter { item in
+                dragging?.id == item.id || (item.timelineStart * pixelsPerSecond <= visiblePixels.upperBound &&
+                    (item.timelineStart + item.duration) * pixelsPerSecond >= visiblePixels.lowerBound)
+            }) { ov in
                 let translation = dragging?.id == ov.id ? dragging?.offset ?? .zero : .zero
                 let x = CGFloat(ov.timelineStart * pixelsPerSecond)
                 let w = max(lane.items.count > 1 ? 6 : 28, CGFloat(ov.duration * pixelsPerSecond))

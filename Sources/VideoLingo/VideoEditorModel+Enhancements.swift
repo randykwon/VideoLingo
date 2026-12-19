@@ -40,7 +40,7 @@ extension VideoEditorModel {
     }
 
     func updateAudioTrackChannelEQ(trackID: UUID, _ mutate: (inout AudioChannelEQConfig) -> Void) {
-        mutateProject(rebuildComposition: false) { proj in
+        mutateProject(channelEQOnly: true) { proj in
             if proj.bgmTrack?.id == trackID {
                 var eq = proj.bgmTrack?.channelEQ ?? AudioChannelEQConfig()
                 mutate(&eq)

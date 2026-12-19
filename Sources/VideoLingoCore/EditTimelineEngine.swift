@@ -30,20 +30,33 @@ public enum EditTimelineEngine {
         timelineTime: TimeInterval,
         in clips: [VideoClipSegment]
     ) -> (placement: TimelineClipPlacement, sourceTime: TimeInterval)? {
-        let placements = clipPlacements(in: clips)
-        guard !placements.isEmpty else { return nil }
-        let clampedTime = max(0, timelineTime)
-        for placement in placements {
-            if clampedTime < placement.timelineEnd || placement.clipIndex == placements.count - 1 {
-                let offsetInTimeline = max(0, min(clampedTime - placement.timelineStart, placement.clip.effectiveDuration))
-                let sourceTime = min(
-                    placement.clip.sourceEnd,
-                    placement.clip.sourceStart + offsetInTimeline * placement.clip.playbackRate
-                )
-                return (placement, sourceTime)
-            }
+        locate(timelineTime: timelineTime, placements: clipPlacements(in: clips))
+    }
+
+    /// Placements must come from clipPlacements(in:), in timeline order.
+    private static func lowerBound(_ placements: [TimelineClipPlacement], _ before: (TimelineClipPlacement) -> Bool) -> Int {
+        var lo = 0, hi = placements.count
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            if before(placements[mid]) { lo = mid + 1 } else { hi = mid }
         }
-        return nil
+        return lo
+    }
+
+    public static func visiblePlacements(_ placements: [TimelineClipPlacement], in range: ClosedRange<Double>) -> ArraySlice<TimelineClipPlacement> {
+        let start = lowerBound(placements) { $0.timelineEnd < range.lowerBound }
+        let end = lowerBound(placements) { $0.timelineStart <= range.upperBound }
+        return placements[start..<end]
+    }
+
+    public static func locate(timelineTime: TimeInterval, placements: [TimelineClipPlacement])
+        -> (placement: TimelineClipPlacement, sourceTime: TimeInterval)? {
+        guard !placements.isEmpty else { return nil }
+        let t = max(0, timelineTime)
+        let index = lowerBound(placements) { $0.timelineEnd <= t }
+        let placement = placements[min(index, placements.count - 1)]
+        let offset = max(0, min(t - placement.timelineStart, placement.clip.effectiveDuration))
+        return (placement, min(placement.clip.sourceEnd, placement.clip.sourceStart + offset * placement.clip.playbackRate))
     }
 
     /// 지정한 타임라인 시각에서 해당 클립을 2개로 분할합니다.

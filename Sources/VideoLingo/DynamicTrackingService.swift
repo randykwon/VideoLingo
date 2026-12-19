@@ -26,12 +26,13 @@ enum DynamicTrackingService {
         var lastFocusX = 0.5
         var lastFocusY = 0.45
 
+        let placements = EditTimelineEngine.clipPlacements(in: clips)
         for idx in 0..<sampleCount {
             try Task.checkCancellation()
             let t = min(totalDur - 0.05, Double(idx) * step + step * 0.5)
             onProgress?(Double(idx) / Double(sampleCount), "움직이는 인물 추적 중… (\(idx + 1)/\(sampleCount))")
 
-            guard let located = EditTimelineEngine.locate(timelineTime: t, in: clips) else { continue }
+            guard let located = EditTimelineEngine.locate(timelineTime: t, placements: placements) else { continue }
             let path = located.placement.clip.sourcePath
             let gen: AVAssetImageGenerator
             if let existing = generators[path] {

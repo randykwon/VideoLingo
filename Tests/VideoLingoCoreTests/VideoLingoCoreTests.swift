@@ -4775,3 +4775,22 @@ private func storySourceProject() -> VideoEditProject {
     let dump = ["VF=" + graph, "OV=" + overlay.filters.joined(separator: ";"), "OVOUT=" + overlay.outputLabel]
     try? dump.joined(separator: "\n").write(toFile: "/private/tmp/claude-501/s/283413457133/scratchpad/ffx/filters.txt", atomically: true, encoding: .utf8)
 }
+
+@Test func viewportAndSeekingMatchContiguousCuts() {
+    let clips = (0..<10000).map { VideoClipSegment(sourcePath:"/\($0).mp4",sourceDuration:2) }
+    let p = EditTimelineEngine.clipPlacements(in:clips)
+    #expect(EditTimelineEngine.visiblePlacements(p,in:5000...5004).map(\.clipIndex) == [2499,2500,2501,2502])
+    #expect(EditTimelineEngine.visiblePlacements(p,in:21000...22000).isEmpty)
+    #expect(EditTimelineEngine.visiblePlacements([],in:0...1).isEmpty)
+    #expect(EditTimelineEngine.locate(timelineTime:5000,placements:p)?.placement.clipIndex == 2500)
+    #expect(EditTimelineEngine.locate(timelineTime:25000,placements:p)?.sourceTime == 2)
+}
+
+@Test func channelTrimRoundTrip() throws {
+    var eq = AudioChannelEQConfig()
+    #expect(eq.isIdentity)
+    eq.trimDB = -18
+    #expect(!eq.isIdentity)
+    let data = try JSONEncoder().encode(eq)
+    #expect(try JSONDecoder().decode(AudioChannelEQConfig.self,from:data) == eq)
+}

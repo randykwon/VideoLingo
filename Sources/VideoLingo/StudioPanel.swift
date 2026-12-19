@@ -25,7 +25,7 @@ private struct StudioPanel: View {
     @State private var task: Task<Void,Never>?
     @State private var progress = 0.0
     @State private var message: String?
-    private var clip: VideoClipSegment? { editor.selectedClip ?? editor.project.clips.first(where: { _ in editor.project.clips.count == 1 }) }
+    private var clip: VideoClipSegment? { editor.selectedClip ?? (editor.project.clips.count == 1 ? editor.project.clips.first : nil) }
 
     var body: some View {
         VStack(alignment:.leading,spacing:14) {
@@ -123,7 +123,7 @@ private struct StudioPanel: View {
                         original = snapshot
                         return
                     }
-                    guard original == snapshot else { events = []; throw CocoaError(.fileWriteFileExists) }
+                    guard original == snapshot else { events = []; throw VideoLingoError.modelUnavailable("편집 내용이 변경되었습니다. 연출을 다시 생성하세요.") }
                     next = try await StudioDirection.applying(events,to:snapshot)
                 } else if let clip, let i = snapshot.clips.firstIndex(where:{ $0.id == clip.id }) {
                     var settings = visual
