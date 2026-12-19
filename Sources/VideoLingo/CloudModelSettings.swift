@@ -86,7 +86,11 @@ struct CloudModelSheet: View {
     @Environment(\.dismiss) private var dismiss
     let translation: Bool
     @State private var provider = CloudProvider.openai
-    @State private var address = "", key = "", name = "", search = "", notice = ""
+    @State private var address = ""
+    @State private var key = ""
+    @State private var name = ""
+    @State private var search = ""
+    @State private var notice = ""
     @State private var ids: [String] = []
     @State private var working = false
     @State private var task: Task<Void, Never>?

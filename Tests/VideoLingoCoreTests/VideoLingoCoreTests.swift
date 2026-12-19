@@ -5168,3 +5168,80 @@ private func storySourceProject() -> VideoEditProject {
     #expect(draft.clips.contains { $0.sourcePath == "b" })
     #expect(abs(draft.totalDuration - 4) < 0.001)
 }
+
+private final class CloudFixture: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        guard let url = request.url else { return }
+        let claude = url.host == "api.anthropic.com"
+        let gemini = url.host == "generativelanguage.googleapis.com"
+        let base = gemini ? "/v1beta/openai" : "/v1"
+        let auth = request.value(forHTTPHeaderField: "Authorization")
+        if claude {
+            #expect(auth == nil)
+            #expect(request.value(forHTTPHeaderField: "x-api-key") == "fixture")
+            #expect(request.value(forHTTPHeaderField: "anthropic-version") != nil)
+        } else {
+            #expect(auth == "Bearer fixture")
+            #expect(request.value(forHTTPHeaderField: "x-api-key") == nil)
+        }
+        var reply = #"{"data":[{"id":"model-test"}]}"#
+        if request.httpMethod == "GET" {
+            #expect(url.path == base + "/models")
+        } else {
+            #expect(url.path == base + (claude ? "/messages":"/chat/completions"))
+            var data = request.httpBody ?? Data()
+            if let stream = request.httpBodyStream {
+                stream.open()
+                defer { stream.close() }
+                var bytes = [UInt8](repeating: 0, count: 4096)
+                while true {
+                    let n = stream.read(&bytes, maxLength: 4096)
+                    if n <= 0 { break }
+                    data.append(contentsOf: bytes.prefix(n))
+                }
+            }
+            let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            #expect(obj?["model"] as? String == "model-test")
+            if claude {
+                #expect(obj?["system"] != nil && obj?["response_format"] == nil)
+                let messages = obj?["messages"] as? [[String: Any]]
+                #expect(messages?.count == 1)
+                if let blocks = messages?.first?["content"] as? [[String: Any]] {
+                    #expect(blocks.last?["type"] as? String == "image")
+                    #expect((blocks.last?["source"] as? [String: String])?["media_type"] == "image/jpeg")
+                }
+                reply = #"{"content":[{"type":"thinking","thinking":"not returned"},{"type":"text","text":"OK"}]}"#
+            } else {
+                if !gemini {
+                    #expect(obj?["max_completion_tokens"] != nil)
+                    #expect(obj?["temperature"] == nil && obj?["max_tokens"] == nil)
+                }
+                reply = #"{"choices":[{"message":{"content":"OK"}}]}"#
+            }
+        }
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(reply.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+@Test func cloudModelProvidersUseIsolatedAuthAndMessages() async throws {
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [CloudFixture.self]
+    let session = URLSession(configuration: config)
+    defer { session.invalidateAndCancel() }
+    for endpoint in ["https://api.openai.com/v1", "https://api.anthropic.com/v1", "https://generativelanguage.googleapis.com/v1beta/openai"] {
+        let ids = try await ExternalLLMClient.fetchAvailableModels(endpoint: endpoint, apiKey: "fixture", session: session)
+        #expect(ids == ["model-test"])
+        let settings = try #require(ExternalLLMClient.Configuration(endpoint: endpoint, model: "model-test", apiKey: "fixture"))
+        let client = ExternalLLMClient(configuration: settings, session: session)
+        let response = try await client.probe()
+        #expect(response == "OK")
+        let image = try await client.completeWithImages(instructions: "test", prompt: "test", jpegImages: [Data([1,2])], schema: .init(name: "demo", schemaJSON: #"{"type":"object"}"#))
+        #expect(image == "OK")
+    }
+}
