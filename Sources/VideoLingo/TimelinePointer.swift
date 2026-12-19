@@ -84,7 +84,7 @@ struct TimelinePointer: NSViewRepresentable {
             stop()
             guard window != nil else {return}
             monitor = NSEvent.addLocalMonitorForEvents(matching:[.scrollWheel,.magnify,.smartMagnify,.otherMouseDragged,.leftMouseDragged]) { [weak self] e in
-                MainActor.assumeIsolated { self?.handle(e) == true ? nil : e }
+                let handled = MainActor.assumeIsolated { self?.handle(e) == true }; return handled ? nil : e
             }
         }
         func stop(){ if let monitor { NSEvent.removeMonitor(monitor) };monitor=nil; revision += 1 }

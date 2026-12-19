@@ -126,7 +126,11 @@ struct EditorSidebarView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onAppear {
             editor.syncFromAppModel(model)
+            if editor.deskMedia.autoProxy {editor.ensurePrimaryClipInMediaBin();editor.deskMedia.requestProxy(editor)}
         }
+        .onChange(of:editor.project.mediaBin){editor.deskMedia.requestProxy(editor)}
+        .onChange(of:editor.proxyProgressByAssetID.count){editor.deskMedia.requestProxy(editor)}
+        .onChange(of:editor.project.clips.map(\.sourcePath)){if editor.deskMedia.autoProxy {editor.ensurePrimaryClipInMediaBin()}}
         .sheet(isPresented: $showClipIntroSheet) {
             ClipIntroSubtitleSheetView()
                 .environment(model)

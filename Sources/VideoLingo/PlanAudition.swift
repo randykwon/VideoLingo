@@ -1,0 +1,84 @@
+import SwiftUI
+import VideoLingoCore
+
+extension AIEditPlan {
+    var deskIntervals:[(Double,Double,Bool)] {
+        operations.filter(\.isEnabled).flatMap { op -> [(Double,Double,Bool)] in
+            switch op.kind {
+            case let .cutRange(a,b):return [(a,b,false)]
+            case let .setSpeed(a,b,_):return [(a,b,true)]
+            case let .keepRanges(ranges):return ranges.map{($0.start,$0.end,true)}
+            default:return []
+            }
+        }
+    }
+}
+struct PlanGhost:View {
+    let editor:VideoEditorModel
+    let pps:CGFloat
+    var body:some View {
+        if let plan=editor.pendingAIPlan,!editor.aiPlanIsStale {
+            Canvas { context,size in
+                for (a,b,keep) in plan.deskIntervals {
+                    let rect=CGRect(x:a*pps,y:0,width:max(1,(b-a)*pps),height:size.height)
+                    context.fill(Path(rect),with:.color((keep ? Color.mint : Color.red).opacity(0.33)))
+                    context.fill(Path(CGRect(x:rect.minX,y:0,width:rect.width,height:4)),with:.color(keep ? .mint:.red))
+                }
+            }.allowsHitTesting(false)
+        }
+    }
+}
+
+struct PlanAudition:View {
+    let editor:VideoEditorModel
+    @State private var prompt=""
+    @Environment(AppModel.self) private var app
+    var body:some View {
+        let media=editor.deskMedia
+        GroupBox("AI 연출과 편집안 비교"){
+            VStack(alignment:.leading,spacing:7){
+                TextField("예시 · 도입부를 짧게 편집해 줘",text:$prompt,axis:.vertical).lineLimit(1...4)
+                HStack {
+                    Button("계획 생성"){editor.runCustomAIEditPrompt(prompt,appModel:app)}
+                        .disabled(prompt.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || editor.isRunningAIEdit)
+                    StudioButton(editor:editor)
+                }
+                if media.source==editor.project && !media.plans.isEmpty {
+                    ForEach(media.plans.indices,id:\.self){ i in
+                        let p=media.plans[i]
+                        Button {
+                            editor.stageAIPlan(p,for:editor.project,cues:editor.aiTranscript?.cues)
+                        } label:{
+                            HStack{
+                                Text(["A","B","C"][i]).bold()
+                                Text(p.summary).lineLimit(1)
+                                Spacer()
+                                Text(VideoEditorModel.formatTimestamp(AIEditPlanExecutor.estimateResultDuration(for:p,on:editor.project)))
+                            }
+                        }
+                    }
+                }
+                if let plan=editor.pendingAIPlan,!editor.aiPlanIsStale {
+                    Button("현재 안 보관 · 최근 3개"){
+                        if media.source != editor.project {media.plans=[]}
+                        media.source=editor.project
+                        media.plans.removeAll{$0==plan}
+                        media.plans.append(plan)
+                        if media.plans.count>3 {media.plans.removeFirst()}
+                    }
+                    Text("V1 빨강은 삭제, 민트는 유지·속도 변경입니다.").font(.caption)
+                    if !plan.deskIntervals.isEmpty {
+                        Menu("변경 구간으로 이동"){
+                            ForEach(Array(plan.deskIntervals.enumerated()),id:\.offset){_,r in
+                                Button(VideoEditorModel.formatTimestamp(r.0)+" – "+VideoEditorModel.formatTimestamp(r.1)){editor.seek(to:r.0)}
+                            }
+                        }
+                    }
+                    if AIEditConform(plan,project:editor.project).issue == nil {
+                        RenderControls(editor:editor,project:AIEditPlanExecutor.apply(plan,to:editor.project,rippleSubtitles:editor.rippleSubtitles).project)
+                    }
+                }
+            }
+        }
+    }
+}

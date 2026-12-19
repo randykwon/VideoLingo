@@ -1044,7 +1044,18 @@ final class VideoEditorModel {
         seek(to: currentTime + (forward ? step : -step))
     }
 
+    var cacheEpoch=0
+    func purgeDeskImages(){
+        for t in thumbnailTasks.values { t.cancel() }
+        for t in waveformTasks.values { t.cancel() }
+        thumbnailTasks.removeAll();waveformTasks.removeAll()
+        thumbnailKeys.removeAll();thumbnailOrder.removeAll();waveformKeys.removeAll()
+        clipThumbnails.removeAll();clipWaveforms.removeAll()
+        cacheEpoch += 1
+    }
+
     func teardown() {
+        proxyBatchTask?.cancel()
         deskMedia.reset()
         skimmer.stop()
         detachTask?.cancel()
@@ -3311,6 +3322,7 @@ final class VideoEditorModel {
                 let built = try await VideoEditCompositionBuilder.build(project: snapshotProject, useProxies: true, bus: self.channelBus)
                 guard !Task.isCancelled else { return }
                 let item = AVPlayerItem(asset: built.composition)
+                self.deskMedia.tune(item)
                 item.audioMix = built.audioMix
                 self.previewNominalFPS = Double(built.nominalFrameRate)
                 item.videoComposition = VideoEditCompositionBuilder.makeVideoComposition(
