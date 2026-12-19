@@ -1288,6 +1288,20 @@ final class AppModel {
         }
     }
 
+    /// 여러 영상 합치기: 편집 모드로 넘어가 합치기 창을 엽니다. 열린 영상이 없으면 먼저 파일을 고릅니다.
+    func startMergingVideos() {
+        if mediaURL == nil {
+            let urls = VideoEditorModel.chooseMergeFiles()
+            guard let first = urls.first else { return }
+            loadVideo(first, remember: true)
+            playerMode = .editing
+            editor.openMergeSheet(with: urls)
+        } else {
+            playerMode = .editing
+            editor.openMergeSheet()
+        }
+    }
+
     /// 시청 멀티 뷰에서 열려 있는 영상들을 그대로 편집 모드의 '멀티 보기' 작업 공간으로 넘겨 편집을 시작합니다.
     func openMultiViewInEditor(urls: [URL]) {
         var seen: Set<String> = []

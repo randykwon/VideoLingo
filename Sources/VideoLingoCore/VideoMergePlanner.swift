@@ -62,6 +62,10 @@ public struct MergeNote: Sendable, Equatable, Identifiable {
     public var level: Level
     public var text: String
     public var id: String { text }
+    public init(level: Level, text: String) {
+        self.level = level
+        self.text = text
+    }
 }
 
 public enum MergeOrder: String, Sendable, CaseIterable, Identifiable {

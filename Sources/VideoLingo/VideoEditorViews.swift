@@ -680,6 +680,12 @@ struct VideoEditorWorkspaceView: View {
         )) {
             SceneCutDetectionSheetView(editor: editor)
         }
+        .sheet(isPresented: Binding(
+            get: { editor.isShowingMergeSheet },
+            set: { editor.isShowingMergeSheet = $0 }
+        )) {
+            MergeVideosSheet(editor: editor)
+        }
     }
 
     @ViewBuilder private var inspectorPanel: some View {
@@ -704,6 +710,11 @@ struct VideoEditorWorkspaceView: View {
                     editor.addClipsWithPanel()
                 }
                 .help("타임라인 끝에 새 영상 클립 추가")
+
+                Button("영상 합치기", systemImage: "rectangle.stack.badge.plus") {
+                    editor.openMergeSheet()
+                }
+                .help("여러 영상을 골라 순서를 정하고 한 편으로 이어 붙이기 (크기·방향이 달라도 한 화면에 맞춤)")
 
                 Menu("V2 추가", systemImage: "square.on.square") {
                     Button("B-Roll 전체 덮기…", systemImage: "rectangle.inset.filled") {

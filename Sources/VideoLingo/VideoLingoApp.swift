@@ -207,6 +207,8 @@ private struct VideoLingoCommands: Commands {
             Button("영상 열기…") { model?.openVideo() }
                 .keyboardShortcut(shortcuts[.openVideo].keyEquivalent, modifiers: shortcuts[.openVideo].modifiers)
                 .disabled(model == nil)
+            Button("여러 영상 합치기…", systemImage: "rectangle.stack.badge.plus") { model?.startMergingVideos() }
+                .disabled(model == nil)
             LibrarySharingButton()
             Button("스트리밍 영상 다운로드…", systemImage: "arrow.down.circle") {
                 openWindow(id: "youtube-download")
