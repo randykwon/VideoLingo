@@ -609,7 +609,9 @@ public enum EditAgentPromptBuilder {
                 continue
             }
             let args = item["args"] as? [String: Any] ?? [:]
-            if let action = decodeAction(tool: tool, args: args, duration: duration, playhead: playhead) {
+            // 작은 모델이 같은 도구를 되풀이하는 일이 있어 똑같은 작업은 한 번만 넣습니다.
+            if let action = decodeAction(tool: tool, args: args, duration: duration, playhead: playhead),
+               !actions.contains(where: { $0.kind == action.kind }) {
                 actions.append(action)
             }
         }

@@ -55,6 +55,13 @@ import Testing
     let prompt = EditAgentPromptBuilder.buildUserPrompt(userRequest: "q", project: project, currentTime: 0, selectedClipIDs: [], recentHistory: [],
                                                         readResults: ["search_transcript(\"x\"): 일치하는 대사 없음"])
     #expect(prompt.contains("[조회 결과]") && prompt.contains("[대사"))
+    // 실제 모델로 확인할 때 쓸 프롬프트를 임시 폴더에 남깁니다.
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("vl-agent-prompt")
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    try? EditAgentCatalog.systemPrompt(allowReads: true).write(to: dir.appendingPathComponent("system.txt"), atomically: true, encoding: .utf8)
+    try? EditAgentCatalog.responseSchema(allowReads: true).schemaJSON.write(to: dir.appendingPathComponent("schema.json"), atomically: true, encoding: .utf8)
+    try? EditAgentPromptBuilder.buildUserPrompt(userRequest: "{{REQ}}", project: project, currentTime: 0, selectedClipIDs: [], recentHistory: [])
+        .write(to: dir.appendingPathComponent("user.txt"), atomically: true, encoding: .utf8)
 }
 
 /// 같은 요청 안의 구간 편집은 모두 원래 시각 기준으로 한 번에 적용됩니다(에이전트 실행이 이렇게 묶어 보냄).

@@ -97,9 +97,9 @@ public enum EditAgentCatalog {
         .init("split_at", .edit, "그 시각에서 클립을 나눕니다.", args: [.init("time", .number(min: 0, max: 86400))], example: #"{"time":5}"#),
         .init("remove_silences", .edit, "긴 무음 구간을 자동으로 잘라냅니다."),
         // 자막
-        .init("add_subtitle", .edit, "재생 위치(또는 time)에 자막을 넣습니다.", args: [.init("text", .text), .init("time", .number(min: 0, max: 86400), required: false)],
+        .init("add_subtitle", .edit, "새 자막을 재생 위치(또는 time)에 추가합니다. 이미 있는 자막을 고칠 때는 쓰지 마세요.", args: [.init("text", .text), .init("time", .number(min: 0, max: 86400), required: false)],
               example: #"{"text":"자막 내용"}"#),
-        .init("edit_subtitle", .edit, "그 시각에 보이는 자막의 글자를 바꿉니다(줄이기·고치기).", args: [.init("time", .number(min: 0, max: 86400)), .init("text", .text)],
+        .init("edit_subtitle", .edit, "이미 있는 자막의 글자를 바꿉니다(줄이기·고치기·다듬기). time은 [대사]에서 그 줄의 시작 시각.", args: [.init("time", .number(min: 0, max: 86400)), .init("text", .text)],
               example: #"{"time":3,"text":"고친 자막"}"#),
         // 연출
         .init("auto_zoom", .edit, "자막 강조 지점(느낌표·강조어·웃음)에 줌인, 화자 전환 컷에 줌아웃을 넣습니다.",
@@ -169,7 +169,12 @@ public enum EditAgentCatalog {
         1) 모든 시각은 초 단위이고, 지금 타임라인(요청을 받은 순간) 기준입니다. 여러 구간을 한 번에 자르거나 배속해도 각각 원래 시각 그대로 쓰세요. 앱이 순서를 맞춥니다.
         2) 복합 요청이면 필요한 도구를 모두 actions에 넣으세요.
         3) 질문이거나 할 편집이 없으면 actions를 []로 두고 reply로 답하세요.
-        4) 시각은 0 이상, 전체 길이 이하.
+        4) 시각은 0 이상, 전체 길이 이하. 같은 도구를 같은 값으로 두 번 넣지 마세요.
+
+        예시 ([대사]에 "[5.7~7.3초] 현장의 목소리를 들어 보겠습니다"가 있을 때):
+        - "현장 목소리 자막 짧게 바꿔줘" → {"reply":"5.7초 자막을 줄였어요","actions":[{"tool":"edit_subtitle","args":{"time":5.7,"text":"현장 목소리 듣기"}}]}
+        - "앞 3초 자르고 10~12초 2배속" → {"reply":"앞 3초를 자르고 10~12초를 2배속했어요","actions":[{"tool":"cut_range","args":{"start":0,"end":3}},{"tool":"set_speed_range","args":{"start":10,"end":12,"rate":2}}]}
+        - "현장 얘기 나올 때 박수 스티커" → {"reply":"5.7초에 박수 스티커를 넣었어요","actions":[{"tool":"add_sticker","args":{"sticker":"clap","time":5.7}}]}
         \(allowReads
             ? "5) 내용으로 가리키는 지시인데 아래 [대사]에 근거가 없으면 search_transcript·find_shots·list_clips만 넣어 보내세요. 결과를 받은 뒤 편집 도구를 고릅니다. 조회와 편집 도구를 섞지 마세요."
             : "5) [조회 결과]를 근거로 바로 편집 도구를 고르세요. 찾지 못했으면 actions를 []로 두고 이유를 reply로 알려 주세요.")
