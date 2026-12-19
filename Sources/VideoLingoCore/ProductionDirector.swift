@@ -136,11 +136,17 @@ public struct ProductionCut: Sendable {
                     case .vlog: 3.5
                     default: fraction < 0.16 || fraction > 0.88 ? 3.6 : (fraction < 0.55 ? 2.2 : 1.25)
                     }
-                let target = cursor + min(longest, interval * b.rhythm)
+                // Give shorter angles a turn, even when another clip could fill the entire song.
+                let start = (shots.count + b.variant % pool.count) % pool.count
+                let preferred = pool[start].trimmedSourceDuration
+                let pacing = [1.0, 0.83, 1.17][b.variant % 3]
+                let openingLimit =
+                    shots.isEmpty && pool.count > 1 && duration >= 1 && duration <= 4.5 ? duration * 0.5 : duration
+                let target = cursor + min(preferred, interval * b.rhythm * pacing, openingLimit)
                 while beat < marks.count && marks[beat] < target - 0.38 { beat += 1 }
                 var end = min(target, duration)
                 if beat < marks.count, marks[beat] <= target + 0.38, marks[beat] - cursor >= 0.45,
-                    marks[beat] - cursor <= longest
+                    marks[beat] - cursor <= preferred
                 {
                     end = marks[beat]
                 }
@@ -153,7 +159,6 @@ public struct ProductionCut: Sendable {
                 }
                 let span = end - cursor
                 guard span >= 0.1 else { throw Failure("영상 구간이 너무 짧습니다.") }
-                let start = (shots.count + b.variant % pool.count) % pool.count
                 let order = (0..<pool.count).map { (start + $0) % pool.count }
                 let candidates = order.filter { pool[$0].trimmedSourceDuration + 0.00001 >= span }
                 guard let index = candidates.first(where: { $0 != previous }) ?? candidates.first else {
@@ -226,7 +231,9 @@ public struct ProductionCut: Sendable {
             p.graphicLayers.append(g)
         }
         let intro = min(3, duration * 0.26)
-        if !b.title.isEmpty || theme == .music { overlay(.title, label, 0, intro, 0.4) }
+        if !b.title.isEmpty || theme == .music || (theme == .film && label != "새 편집 프로젝트") {
+            overlay(.title, label, 0, intro, 0.4)
+        }
         overlay(.lower, b.subtitle, theme == .ad ? duration * 0.33 : 0, min(duration * 0.3, 4), 0.67)
         overlay(.title, b.ending, max(0, duration - intro), intro, 0.56)
         switch theme {

@@ -5158,3 +5158,13 @@ private func storySourceProject() -> VideoEditProject {
     #expect(ad.graphicLayers.contains { $0.text == b.ending && abs($0.end - 15) < 0.001 })
     #expect(ad.subtitleTracks.isEmpty && ad.clips.allSatisfy { !$0.isMuted })
 }
+
+@Test func productionShortClipRotation() throws {
+    let p = VideoEditProject(clips: [
+        .init(sourcePath: "a", sourceDuration: 10), .init(sourcePath: "b", sourceDuration: 0.8)
+    ])
+    let audio = AudioBGMTrack(sourcePath: "song", sourceDuration: 4)
+    let draft = try ProductionCut.make(source: p, brief: .init(.music), music: audio, beats: []).output
+    #expect(draft.clips.contains { $0.sourcePath == "b" })
+    #expect(abs(draft.totalDuration - 4) < 0.001)
+}

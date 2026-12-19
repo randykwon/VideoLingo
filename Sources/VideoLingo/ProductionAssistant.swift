@@ -336,7 +336,11 @@ extension EditChat {
             return true
         }
         if s.contains("내보내") || s == "저장해줘" {
-            state.save(e)
+            if state.cut != nil && state.source == e.project { state.save(e) } else { say("저장할 초안을 먼저 만드세요.") }
+            return true
+        }
+        if s.contains("다른버전") && !state.brief.theme.montage {
+            say("대사 순서를 보존하는 테마입니다. 다른 분위기를 원하시면 영화, 시트콤, 다큐 중 하나를 골라 주세요.")
             return true
         }
         if s.contains("다른버전") {
@@ -585,7 +589,7 @@ struct ProductionPanel: View {
                 if p.clips.count > 50 { Text("처음 50컷 표시") }
             }
             RenderControls(editor: editor, project: p)
-            Text("5  완성 · H.264 MP4 · 1080p").bold()
+            Text("5  완성 · H.264 MP4 · 최대 1080p").bold()
             HStack {
                 Button("별도 MP4 저장") { state.save(editor) }.buttonStyle(.borderedProminent)
                 Button("타임라인 적용") { confirm = true }
