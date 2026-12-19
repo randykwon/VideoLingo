@@ -246,37 +246,9 @@ struct ProEnhancementStudioSheetView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     } else {
+                        Button(editor.isPlaying ? "일시 정지" : "믹스 재생") { editor.togglePlayback() }
                         ForEach(channels) { track in
-                            let eq = track.channelEQ ?? AudioChannelEQConfig()
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack {
-                                    Text(track.displayName)
-                                        .font(.callout.weight(.medium))
-                                        .lineLimit(1)
-                                    Spacer()
-                                    Picker("EQ 프리셋", selection: Binding(
-                                        get: { eq.preset },
-                                        set: { p in editor.updateAudioTrackChannelEQ(trackID: track.id) { $0 = .from(preset: p) } }
-                                    )) {
-                                        ForEach(AudioChannelEQPreset.allCases) { p in
-                                            Text(p.title).tag(p)
-                                        }
-                                    }
-                                    .labelsHidden()
-                                    .controlSize(.mini)
-                                    .frame(width: 145)
-                                }
-                                HStack(spacing: 10) {
-                                    Text("저음 \(String(format: "%+.0fdB", eq.bassDB))").font(.caption2.monospacedDigit()).frame(width: 58, alignment: .leading)
-                                    Slider(value: Binding(get: { eq.bassDB }, set: { v in editor.updateAudioTrackChannelEQ(trackID: track.id) { $0.bassDB = v } }), in: -12...12)
-                                    Text("중음 \(String(format: "%+.0fdB", eq.midDB))").font(.caption2.monospacedDigit()).frame(width: 58, alignment: .leading)
-                                    Slider(value: Binding(get: { eq.midDB }, set: { v in editor.updateAudioTrackChannelEQ(trackID: track.id) { $0.midDB = v } }), in: -12...12)
-                                    Text("고음 \(String(format: "%+.0fdB", eq.trebleDB))").font(.caption2.monospacedDigit()).frame(width: 58, alignment: .leading)
-                                    Slider(value: Binding(get: { eq.trebleDB }, set: { v in editor.updateAudioTrackChannelEQ(trackID: track.id) { $0.trebleDB = v } }), in: -12...12)
-                                }
-                                .controlSize(.mini)
-                            }
-                            .padding(.vertical, 4)
+                            RealtimeStripView(editor: editor, track: track)
                         }
                     }
                 }
@@ -544,34 +516,58 @@ struct EditorMotionTrackingPreviewOverlay: View {
             GeometryReader { geo in
                 ForEach(attachments) { item in
                     if let pt = item.position(at: editor.currentTime) {
-                        Group {
-                            switch item.kind {
-                            case .text:
-                                Text(item.text)
-                                    .font(.system(size: max(14, item.fontSize * pt.scale), weight: .bold))
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .background(Color.black.opacity(0.72), in: Capsule())
-                                    .overlay(Capsule().strokeBorder(Color.yellow.opacity(0.8), lineWidth: 1.5))
-                            case .sticker:
-                                Text(item.stickerEmoji)
-                                    .font(.system(size: max(28, 42 * pt.scale)))
-                                    .shadow(radius: 4)
-                            case .image:
-                                if let path = item.imagePath, let nsImg = NSImage(contentsOfFile: path) {
-                                    Image(nsImage: nsImg)
-                                        .resizable()
-                                        .scaledToFit()
-                                        .frame(width: 84 * pt.scale, height: 84 * pt.scale)
-                                }
-                            }
-                        }
+                        TrackedBadge(item: item)
+                            .fixedSize()
+                            .scaleEffect(geo.size.height / 720 * pt.scale)
                         .position(x: geo.size.width * pt.x, y: geo.size.height * pt.y)
                     }
                 }
             }
             .allowsHitTesting(false)
         }
+    }
+}
+
+private struct RealtimeStripView: View {
+    let editor: VideoEditorModel
+    let track: AudioBGMTrack
+    @State private var draft: AudioChannelEQConfig?
+    private var eq: AudioChannelEQConfig { draft ?? track.channelEQ ?? AudioChannelEQConfig() }
+    private func save() {
+        guard let draft else { return }
+        editor.updateAudioTrackChannelEQ(trackID: track.id) { $0 = draft }
+        self.draft = nil
+    }
+    private func slider(_ label: String, _ range: ClosedRange<Double>, _ get: @escaping (AudioChannelEQConfig) -> Double,
+                        _ set: @escaping (inout AudioChannelEQConfig, Double) -> Void) -> some View {
+        HStack {
+            Text(label).frame(width: 70, alignment: .leading)
+            Slider(value: Binding(get: { get(eq) }, set: { value in
+                var next = eq
+                set(&next,value)
+                draft = next
+                editor.channelBus.set(track.id,next)
+            }), in: range, step: 1, onEditingChanged: { if !$0 { save() } }).accessibilityLabel(label)
+            Text(String(format: "%.0f",get(eq))).monospacedDigit().frame(width: 35)
+        }.font(.caption)
+    }
+    var body: some View {
+        VStack {
+            HStack {
+                Text(track.displayName).lineLimit(1)
+                Spacer()
+                Picker("프리셋", selection: Binding(get: { eq.preset }, set: { p in
+                    draft = .from(preset:p)
+                    save()
+                })) {
+                    ForEach(AudioChannelEQPreset.allCases) { Text($0.title).tag($0) }
+                }.frame(width: 180)
+            }
+            slider("게인 dB", -60...6, { $0.trimDB ?? 0 }) { $0.trimDB = $1 }
+            slider("저역 컷 Hz", 0...300, { Double($0.lowCutHz) }) { $0.lowCutHz = Int($1) }
+            slider("저음 dB", -12...12, { $0.bassDB }) { $0.bassDB = $1 }
+            slider("중음 dB", -12...12, { $0.midDB }) { $0.midDB = $1 }
+            slider("고음 dB", -12...12, { $0.trebleDB }) { $0.trebleDB = $1 }
+        }.controlSize(.small).onDisappear { save() }
     }
 }

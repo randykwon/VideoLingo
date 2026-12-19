@@ -1232,6 +1232,17 @@ extension VideoEditorModel {
             if audioPlayers[track.id] == nil {
                 player.currentItem?.audioTimePitchAlgorithm = .timeDomain
                 audioPlayers[track.id] = player
+                Task { @MainActor [weak player, channelBus] in
+                    guard let item = player?.currentItem,
+                          let src = try? await item.asset.loadTracks(withMediaType: .audio).first else { return }
+                    let params = AVMutableAudioMixInputParameters(track: src)
+                    do {
+                        try ChannelProcessing.install(track, on: params, bus: channelBus)
+                        let mix = AVMutableAudioMix()
+                        mix.inputParameters = [params]
+                        item.audioMix = mix
+                    } catch { NSLog("Channel EQ: %@", error.localizedDescription) }
+                }
             }
             if forceSeek || abs(player.currentTime().seconds - position) > 0.15 {
                 player.seek(to: CMTime(seconds: position, preferredTimescale: 600))

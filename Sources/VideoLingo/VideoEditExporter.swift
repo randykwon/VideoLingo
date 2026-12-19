@@ -1152,7 +1152,7 @@ actor VideoEditExporter {
         }
         let hasActiveOverlays = !usedLayers.isEmpty
         let hasActiveTransitions = project.clips.contains { $0.transitionIn.isActive }
-        let hasActiveProEffects = project.clips.contains { $0.hasActiveProEffects }
+        let hasActiveProEffects = !project.trackedAttachments.isEmpty || project.clips.contains { $0.hasActiveProEffects }
             || project.exportOptions.frameRate != .original
             || (project.colorEffect.isEnabled && (project.colorEffect.advanced?.isIdentity == false))
             || (project.dynamicReframe?.isActive == true)
@@ -1635,7 +1635,7 @@ actor VideoEditExporter {
                 mixURL = url
             }
         }
-        if vfFilters.isEmpty && activeOverlays.isEmpty && !needsMasterAudio && mixURL == nil && !project.exportOptions.codec.requiresFFmpeg {
+        if project.trackedAttachments.isEmpty && vfFilters.isEmpty && activeOverlays.isEmpty && !needsMasterAudio && mixURL == nil && !project.exportOptions.codec.requiresFFmpeg {
             onProgress(0.92 * progressScale, "최종 파일 저장 중…")
             try FileManager.default.moveItem(at: mergedURL, to: destinationURL)
             return
@@ -1655,7 +1655,7 @@ actor VideoEditExporter {
             "-i", mergedURL.path
         ]
 
-        if !activeOverlays.isEmpty {
+        if !activeOverlays.isEmpty || !project.trackedAttachments.isEmpty {
             // V2 오버레이 파일들을 추가 입력으로 연결하고 filter_complex로 합성합니다.
             for ov in activeOverlays {
                 if ov.isImage {
@@ -1721,6 +1721,14 @@ actor VideoEditExporter {
             complexParts.append(contentsOf: overlayGraph.filters)
             var finalVideoLabel = overlayGraph.outputLabel
 
+            for (i, item) in project.trackedAttachments.enumerated() {
+                try Task.checkCancellation()
+                let png = workDir.appending(path: "badge\(i).png")
+                try await TrackedExport.render(item, to: png, height: outH)
+                finalArgs += ["-loop", "1", "-framerate", "60", "-t", String(project.totalDuration), "-i", png.path]
+                complexParts += TrackedExport.filters(item, index: i + 1 + activeOverlays.count, base: finalVideoLabel, output: "badge\(i)")
+                finalVideoLabel = "badge\(i)"
+            }
             // 3) 하드섭 자막은 V2 오버레이보다 위에 번인
             if hasVisibleCues {
                 let assURL = workDir.appending(path: "subtitles_overlay.ass")
@@ -1735,7 +1743,9 @@ actor VideoEditExporter {
             }
 
             if let mixURL { finalArgs += ["-i", mixURL.path] }
-            finalArgs += ["-filter_complex", complexParts.joined(separator: ";"), "-map", "[\(finalVideoLabel)]"]
+            let graph = workDir.appending(path: "layers.ffgraph")
+            try complexParts.joined(separator: ";").write(to: graph, atomically: true, encoding: .utf8)
+            finalArgs += ["-filter_complex_script", graph.path, "-map", "[\(finalVideoLabel)]"]
             finalArgs += outputCodec
         } else {
             if let mixURL { finalArgs += ["-i", mixURL.path] }
@@ -1743,7 +1753,7 @@ actor VideoEditExporter {
             if !vfFilters.isEmpty { finalArgs += ["-vf", vfFilters.joined(separator: ",")] }
             finalArgs += vfFilters.isEmpty && !project.exportOptions.codec.requiresFFmpeg ? ["-c:v", "copy"] : outputCodec
         }
-        finalArgs += ["-map", mixURL == nil ? "0:a?" : "\(activeOverlays.count + 1):a:0"]
+        finalArgs += ["-map", mixURL == nil ? "0:a?" : "\(activeOverlays.count + project.trackedAttachments.count + 1):a:0"]
         if needsMasterAudio {
             finalArgs += ["-af", project.exportOptions.masterFilters.joined(separator: ","), "-t", String(project.totalDuration), "-ar", "48000", "-ac", "2", "-c:a", "aac", "-b:a", "256k"]
         } else {
