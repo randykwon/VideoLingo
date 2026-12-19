@@ -5245,3 +5245,16 @@ private final class CloudFixture: URLProtocol, @unchecked Sendable {
         #expect(image == "OK")
     }
 }
+
+@Test func jobHistoryDoesNotPersistCloudCredentials() throws {
+    let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: url) }
+    let store = try JobStore(url: url)
+    let id = UUID()
+    let options = ProcessingOptions(externalServerEndpoint: "https://api.anthropic.com/v1", externalServerModel: "test", externalServerAPIKey: "test-only", translationEngine: .externalOpenAI)
+    try store.createJob(id: id, mediaURL: URL(fileURLWithPath: "/tmp/movie"), options: options)
+    let saved = try #require(try store.processingOptions(jobID: id))
+    #expect(saved.externalServerAPIKey == nil)
+    #expect(saved.externalServerModel == "test")
+    #expect(options.externalServerAPIKey == "test-only")
+}

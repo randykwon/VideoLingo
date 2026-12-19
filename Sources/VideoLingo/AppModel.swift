@@ -3103,7 +3103,7 @@ final class AppModel {
 
     func currentProcessingOptions() -> ProcessingOptions {
         let runtime = ManagedRuntimeManager.shared
-        let effectiveOpenAIKey = Self.translationKey(externalServerEndpoint)
+        let effectiveOpenAIKey = translationEngine == .externalOpenAI ? Self.translationKey(externalServerEndpoint) : nil
         let effectiveSTTModel: String = switch sttEngine {
         case .whisperKit: sttModel
         case .managedWhisper: "managed-whisper:\(runtime.selectedSTT)"

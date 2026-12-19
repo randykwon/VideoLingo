@@ -25,7 +25,15 @@ public final class JobStore: @unchecked Sendable {
     }
 
     public func createJob(id: UUID, mediaURL: URL, options: ProcessingOptions) throws {
-        let optionData = try WireCodec.encode(options)
+        // Credentials belong to the live service request, never to a playback history record.
+        var stored = options
+        stored.externalServerAPIKey = nil
+        stored.managedSTTAPIKey = nil
+        stored.managedTranslationAPIKey = nil
+        stored.deepgramAPIKey = nil
+        stored.azureAPIKey = nil
+        stored.localTranslationAPIKey = nil
+        let optionData = try WireCodec.encode(stored)
         try withStatement("""
             INSERT INTO jobs(id, media_url, options, status, progress, current_chunk, total_chunks, message, updated_at)
             VALUES(?, ?, ?, ?, 0, 0, 0, ?, ?)
