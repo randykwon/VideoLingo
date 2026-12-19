@@ -4292,6 +4292,8 @@ private struct AIEditAssistantSidebarView: View {
                 Divider()
                 EditChatSection(editor: editor)
                 Divider()
+                CreatorToolsSection(editor: editor)
+                Divider()
                 FootageStorySection(editor: editor)
                 Divider()
                 visualSceneSearchSection

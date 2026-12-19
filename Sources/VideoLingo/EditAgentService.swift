@@ -13,7 +13,7 @@ enum EditAgentService {
         appModel: AppModel,
         recentHistory: [(user: Bool, text: String)]
     ) async throws -> EditAgentResponse {
-        let llm = try await AIEditAssistantService.resolveLLM(
+        let llm = try await AIEditPlannerService.resolveLLM(
             preference: editor.aiEditPreference,
             appModel: appModel
         )
@@ -154,7 +154,7 @@ enum EditAgentService {
                     continue
                 }
                 for idx in 1..<draft.clips.count {
-                    draft.clips[idx].transitionIn = VideoTransitionConfig(type: type, duration: duration)
+                    draft.clips[idx].transitionIn = VideoClipTransition(type: type, duration: duration)
                 }
                 didMutateDraft = true
                 needsRebuild = true
@@ -241,7 +241,7 @@ enum EditAgentService {
                 if let issue = AIEditConform(plan, project: draft).issue {
                     steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: false, detail: issue))
                 } else {
-                    let applied = AIEditEngine.apply(plan, to: draft, rippleSubtitles: true)
+                    let applied = AIEditPlanExecutor.apply(plan, to: draft, rippleSubtitles: true)
                     draft = applied.project
                     didMutateDraft = true
                     needsRebuild = true
@@ -257,7 +257,7 @@ enum EditAgentService {
                 if let issue = AIEditConform(plan, project: draft).issue {
                     steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: false, detail: issue))
                 } else {
-                    let applied = AIEditEngine.apply(plan, to: draft, rippleSubtitles: true)
+                    let applied = AIEditPlanExecutor.apply(plan, to: draft, rippleSubtitles: true)
                     draft = applied.project
                     didMutateDraft = true
                     needsRebuild = true
@@ -273,7 +273,7 @@ enum EditAgentService {
                 if let issue = AIEditConform(plan, project: draft).issue {
                     steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: false, detail: issue))
                 } else {
-                    let applied = AIEditEngine.apply(plan, to: draft, rippleSubtitles: true)
+                    let applied = AIEditPlanExecutor.apply(plan, to: draft, rippleSubtitles: true)
                     draft = applied.project
                     didMutateDraft = true
                     needsRebuild = true
