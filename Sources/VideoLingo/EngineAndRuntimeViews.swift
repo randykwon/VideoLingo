@@ -12,7 +12,6 @@ struct EngineSettingsTabView: View {
     @State private var deepgramKey = ""
     @State private var azureKey = ""
     @State private var localTranslationKey = ""
-    @State private var externalOpenAIKey = ""
     @State private var showingManagedModels = false
     @State private var statusMessage: String?
     @State private var isTestingLocalAPI = false
@@ -260,54 +259,17 @@ struct EngineSettingsTabView: View {
                     }
 
                 case .externalOpenAI:
-                    HStack(spacing: 6) {
-                        Button("Ollama") { model.externalServerEndpoint = "http://localhost:11434/v1" }
-                        Button("LM Studio") { model.externalServerEndpoint = "http://localhost:1234/v1" }
-                        Button("vLLM") { model.externalServerEndpoint = "http://localhost:8000/v1" }
-                        Button("OpenAI") { model.externalServerEndpoint = "https://api.openai.com/v1" }
-                        Button("OpenRouter") { model.externalServerEndpoint = "https://openrouter.ai/api/v1" }
-                    }
-                    .controlSize(.small)
-                    TextField("서버 주소", text: $model.externalServerEndpoint, prompt: Text("http://localhost:11434/v1"))
-                        .textFieldStyle(.roundedBorder)
-                    TextField("모델 이름", text: $model.externalServerModel, prompt: Text("qwen3:8b · gemma3:12b · gpt-4.1-mini"))
-                        .textFieldStyle(.roundedBorder)
-                    if !model.discoveredExternalModels.isEmpty {
-                        Picker("서버에서 불러온 모델", selection: $model.externalServerModel) {
-                            ForEach(model.discoveredExternalModels, id: \.self) { id in
-                                Text(id).tag(id)
-                            }
-                        }
-                    }
-                    SecureField("서버 API 키 (인증 없는 로컬 서버는 비워 두세요)", text: $externalOpenAIKey)
-                        .textFieldStyle(.roundedBorder)
-                    HStack(spacing: 8) {
-                        Button(model.isFetchingExternalModels ? "조회 중…" : "서버 모델 목록 불러오기", systemImage: "arrow.triangle.2.circlepath") {
-                            Task {
-                                try? APIKeyStore.write(externalOpenAIKey, account: .externalOpenAI)
-                                await model.fetchExternalServerModels()
-                            }
-                        }
-                        .disabled(model.isFetchingExternalModels || model.externalServerEndpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        Button(model.isTestingExternalServer ? "확인 중…" : "연결 테스트") {
-                            Task {
-                                try? APIKeyStore.write(externalOpenAIKey, account: .externalOpenAI)
-                                await model.testExternalServerConnection()
-                            }
-                        }
-                        .disabled(model.isTestingExternalServer)
-                        if model.isTestingExternalServer || model.isFetchingExternalModels {
-                            ProgressView().controlSize(.small)
-                        }
-                    }
-                    if !model.externalServerTestMessage.isEmpty {
-                        Text(model.externalServerTestMessage)
-                            .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                    }
+                    ExternalServerFields()
                 }
             }
 
             Section("자체 모델 · API 키 관리") {
+                if model.translationEngine != .externalOpenAI {
+                    HStack {
+                        CloudModelButton(translation: true)
+                        Text("번역 · OpenAI, Claude, Gemini 등").foregroundStyle(.secondary)
+                    }
+                }
                 HStack(spacing: 12) {
                     Button("자체 모델 · 서버 관리…", systemImage: "server.rack") {
                         showingManagedModels = true
@@ -342,8 +304,6 @@ struct EngineSettingsTabView: View {
         deepgramKey = APIKeyStore.read(.deepgram)
         azureKey = APIKeyStore.read(.azure)
         localTranslationKey = APIKeyStore.read(.localTranslation)
-        let storedOpenAI = APIKeyStore.read(.externalOpenAI)
-        externalOpenAIKey = storedOpenAI.isEmpty ? model.externalServerAPIKey : storedOpenAI
     }
 
     private func saveAllAPIKeys() {
@@ -351,9 +311,6 @@ struct EngineSettingsTabView: View {
             try APIKeyStore.write(deepgramKey, account: .deepgram)
             try APIKeyStore.write(azureKey, account: .azure)
             try APIKeyStore.write(localTranslationKey, account: .localTranslation)
-            try APIKeyStore.write(externalOpenAIKey, account: .externalOpenAI)
-            // 기존 UserDefaults 평문 키는 키체인 이관 후 제거합니다.
-            model.externalServerAPIKey = ""
             AppModel.notifyAPIKeysUpdated()
             statusMessage = "API 키를 macOS 키체인에 저장했습니다."
         } catch {

@@ -7,6 +7,8 @@ enum LibraryWebPage {
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="referrer" content="no-referrer">
 <title>VAutoLang · 스트리밍 라이브러리</title>
+<link rel="icon" type="image/png" href="app-icon.png">
+<link rel="apple-touch-icon" href="app-icon.png">
 <style>
 *{box-sizing:border-box} [hidden]{display:none!important}
 :root{
@@ -28,8 +30,7 @@ main,nav{max-width:1620px;margin:auto;padding:20px clamp(14px,3.5vw,56px)}
 nav,.row{display:flex;gap:9px;align-items:center;flex-wrap:wrap}
 nav{padding-block:12px;justify-content:space-between}
 #brand{display:flex;align-items:center;gap:9px;font-size:20px;font-weight:750;letter-spacing:-.7px;padding:0;border:0;background:none}
-#brand i{background:linear-gradient(135deg,#ff6a64,#ff3b5c);border-radius:9px;width:34px;height:26px;display:grid;place-items:center;box-shadow:0 4px 12px rgba(255,67,92,.35)}
-#brand i:before{content:"";border:6.5px solid transparent;border-left:10px solid #fff;margin-left:8px}
+#brand .brand-icon{width:30px;height:30px;border-radius:8px;object-fit:cover;display:block;box-shadow:0 3px 10px rgba(0,0,0,.38)}
 #search{flex:1;min-width:180px;max-width:520px;border-radius:22px;padding-inline:18px;background:rgba(255,255,255,.04)}
 small,.muted{color:var(--dim);font-size:13px}
 .live{display:inline-flex;align-items:center;gap:7px;padding:4px 10px;border-radius:999px;background:rgba(255,255,255,.04);border:1px solid var(--line)}
@@ -109,7 +110,7 @@ details .row{margin:8px 0}
 }
 </style>
 <header><nav>
-<button id="brand" aria-label="라이브러리로"><i></i>VAutoLang</button>
+<button id="brand" aria-label="라이브러리로"><img class="brand-icon" src="app-icon.png" alt="VAutoLang">VAutoLang</button>
 <input type="search" id="search" placeholder="영상 제목, 폴더, 확장자 검색" aria-label="영상 제목 또는 폴더 검색">
 <small class="live" id="status">연결 중</small>
 </nav></header>

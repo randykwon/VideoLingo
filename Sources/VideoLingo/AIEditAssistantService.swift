@@ -37,7 +37,7 @@ struct AIEditLLMPreference: Sendable, Equatable {
         }
     }
 
-    private static func account(_ endpoint: String) -> String { "aiEdit." + endpoint }
+    static func account(_ endpoint: String) -> String { "aiEdit." + endpoint }
     var customModel: String
     var customAPIKey: String
 
@@ -544,8 +544,7 @@ actor AIEditPlannerService {
         let appEndpoint = appModel.externalServerEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
         let appServerModel = appModel.externalServerModel.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !appEndpoint.isEmpty && !appServerModel.isEmpty else { return nil }
-        let keychainKey = APIKeyStore.read(.externalOpenAI)
-        let effectiveKey = keychainKey.isEmpty ? appModel.externalServerAPIKey : keychainKey
+        let effectiveKey = AppModel.translationKey(appEndpoint)
         guard let config = ExternalLLMClient.Configuration(
             endpoint: appEndpoint,
             model: appServerModel,

@@ -563,6 +563,36 @@ private final class PlaybackSession: Sendable {
 private struct PlaybackClient: Sendable {
     let connection: NWConnection
 
+    private static let cachedAppIconPNG: Data? = {
+        let candidate: NSImage? =
+            NSImage(named: NSImage.Name("AppIcon"))
+            ?? Bundle.main.url(forResource: "AppIcon", withExtension: "icns").flatMap { NSImage(contentsOf: $0) }
+            ?? NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath)
+        guard let image = candidate else { return nil }
+        let side = 256
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: side,
+            pixelsHigh: side,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else { return nil }
+        rep.size = NSSize(width: side, height: side)
+        NSGraphicsContext.saveGraphicsState()
+        if let ctx = NSGraphicsContext(bitmapImageRep: rep) {
+            NSGraphicsContext.current = ctx
+            ctx.imageInterpolation = .high
+            image.draw(in: NSRect(x: 0, y: 0, width: side, height: side), from: .zero, operation: .copy, fraction: 1.0)
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        return rep.representation(using: .png, properties: [:])
+    }()
+
     func serve(_ session: PlaybackSession, host: String) async {
         var buffer = Data()
         let delimiter = Data("\r\n\r\n".utf8)
@@ -663,6 +693,13 @@ private struct PlaybackClient: Sendable {
                     } else {
                         try await reply("200 OK", "text/html; charset=utf-8", session.htmlData, head,
                                         etag: session.htmlETag, cacheControl: "private, no-cache", keepAlive: keepAlive)
+                    }
+                } else if path == "app-icon.png" || path == "favicon.ico" || path == "apple-touch-icon.png" {
+                    if let iconData = Self.cachedAppIconPNG {
+                        try await reply("200 OK", "image/png", iconData, head,
+                                        cacheControl: "public, max-age=86400", keepAlive: keepAlive)
+                    } else {
+                        try await reply("404 Not Found", keepAlive: keepAlive)
                     }
                 } else if path == "ping" {
                     let payload = Data("{\"ok\":true,\"count\":\(session.movieCount)}".utf8)

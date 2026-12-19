@@ -470,7 +470,8 @@ struct EditorSidebarView: View {
                 } description: {
                     Text("영상을 열거나 '클립 추가…'로 타임라인에 추가하세요.")
                 } actions: {
-                    Button("영상 클립 추가…") { editor.addClipsWithPanel() }
+                    CreationMenu(editor: editor)
+                Button("영상 클립 추가…") { editor.addClipsWithPanel() }
                         .buttonStyle(.borderedProminent)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -705,6 +706,7 @@ struct VideoEditorWorkspaceView: View {
         @Bindable var editor = editor
         return HStack(spacing: 8) {
             DeskMenu(editor:editor, tab:$inspectorTab)
+            CreationMenu(editor: editor)
 
             Divider().frame(height: 18)
 
@@ -994,9 +996,9 @@ struct VideoEditorWorkspaceView: View {
 
     private var emptyEditorState: some View {
         ContentUnavailableView {
-            Label("편집할 영상을 선택하세요", systemImage: "scissors")
+            Label("영상 편집·생성", systemImage: "film.stack")
         } description: {
-            Text("Finder에서 영상을 여기에 놓거나 아래 버튼으로 클립을 추가하세요.")
+            Text("영상을 놓아 편집하거나 테마를 선택해 기획부터 시작하세요.")
         } actions: {
             HStack(spacing: 10) {
                 Button("영상 클립 추가…") {
@@ -5504,7 +5506,7 @@ private struct EditingLLMControls: View {
 
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("편집용 LLM").font(.headline)
+                Text("편집·생성 LLM").font(.headline)
                 Spacer()
                 Button("자체 모델 · 서버 관리…", systemImage: "cpu") {
                     isShowingManagedModels = true
@@ -5513,6 +5515,10 @@ private struct EditingLLMControls: View {
                 .help("편집용 LLM 탭에서 모델과 컨텍스트를 관리합니다.")
             }
 
+            HStack {
+                CloudModelButton().disabled(busy)
+                Text("OpenAI · Claude · Gemini · OpenRouter").font(.caption).foregroundStyle(.secondary)
+            }
             Text(busy ? "AI 편집이 진행 중입니다. 작업이 끝나면 연결 설정을 변경할 수 있습니다." : "모든 편집 창에 자동으로 적용됩니다. 번역용 모델은 별도로 설정할 수 있습니다.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -5626,31 +5632,8 @@ private struct EditingLLMControls: View {
 
             case .customEndpoint:
                 VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 4) {
-                        Button("Ollama") {
-                            editor.aiEditPreference.customEndpoint = "http://localhost:11434/v1"
-                        }
-                        Button("LM Studio") {
-                            editor.aiEditPreference.customEndpoint = "http://localhost:1234/v1"
-                        }
-                        Button("OpenRouter") {
-                            editor.aiEditPreference.customEndpoint = "https://openrouter.ai/api/v1"
-                        }
-                        Button("OpenAI") {
-                            editor.aiEditPreference.customEndpoint = "https://api.openai.com/v1"
-                        }
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
-
-                    Form {
-                        TextField("API 주소", text: $editor.aiEditPreference.customEndpoint)
-                            .help("자체 llama.cpp, Ollama, LM Studio, OpenAI, Gemini OpenAI 호환 주소")
-                        TextField("모델 이름", text: $editor.aiEditPreference.customModel)
-                            .help("예: gemma3-4b, qwen2.5:14b, gpt-4o-mini")
-                        SecureField("API 키 (로컬 서버는 비워둠)", text: $editor.aiEditPreference.customAPIKey)
-                    }
-                    .formStyle(.columns)
+                    Text(editor.aiEditPreference.customEndpoint).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                    TextField("모델 이름", text: $editor.aiEditPreference.customModel).textFieldStyle(.roundedBorder)
                     EditorModelCatalog(preference: $editor.aiEditPreference)
                         .id(editor.aiEditPreference.customEndpoint)
                 }

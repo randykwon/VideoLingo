@@ -3888,7 +3888,7 @@ struct SettingsView: View {
             ServerSettingsView()
                 .tabItem { Label("LLM 서버", systemImage: "server.rack") }
             EditingLLMSettingsTab()
-                .tabItem { Label("편집용 LLM", systemImage: "film.stack") }
+                .tabItem { Label("편집·생성 LLM", systemImage: "film.stack") }
             ModelFilesSettingsView()
                 .tabItem { Label("모델 파일", systemImage: "square.and.arrow.down") }
             AdvancedFeatureSettingsView()
@@ -4994,54 +4994,11 @@ struct ExternalServerFields: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        @Bindable var model = model
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Menu("서버 프리셋") {
-                    Button("Ollama (localhost:11434)") { model.externalServerEndpoint = "http://localhost:11434/v1" }
-                    Button("LM Studio (localhost:1234)") { model.externalServerEndpoint = "http://localhost:1234/v1" }
-                    Button("vLLM (localhost:8000)") { model.externalServerEndpoint = "http://localhost:8000/v1" }
-                    Divider()
-                    Button("OpenAI API") { model.externalServerEndpoint = "https://api.openai.com/v1" }
-                    Button("OpenRouter API") { model.externalServerEndpoint = "https://openrouter.ai/api/v1" }
-                }
-                .controlSize(.small)
-                Spacer()
-                Button("모델 목록") {
-                    Task { await model.fetchExternalServerModels() }
-                }
-                .controlSize(.small)
-                .disabled(model.isFetchingExternalModels || model.externalServerEndpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-            TextField("서버 주소", text: $model.externalServerEndpoint, prompt: Text("http://localhost:11434/v1"))
-                .textFieldStyle(.roundedBorder)
-            TextField("모델 이름", text: $model.externalServerModel, prompt: Text("qwen3:8b · gemma3:12b"))
-                .textFieldStyle(.roundedBorder)
-            if !model.discoveredExternalModels.isEmpty {
-                Picker("서버 모델", selection: $model.externalServerModel) {
-                    ForEach(model.discoveredExternalModels, id: \.self) { Text($0).tag($0) }
-                }
-            }
-            HStack(spacing: 8) {
-                Button("연결 테스트") {
-                    Task { await model.testExternalServerConnection() }
-                }
-                .controlSize(.small)
-                .disabled(model.isTestingExternalServer)
-                if model.isTestingExternalServer || model.isFetchingExternalModels {
-                    ProgressView().controlSize(.small)
-                }
-                Spacer()
-                SettingsLink {
-                    Text("키 설정")
-                }
-                .controlSize(.small)
-            }
-            if !model.externalServerTestMessage.isEmpty {
-                Text(model.externalServerTestMessage)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
+            CloudModelButton(translation: true)
+            if !model.externalServerEndpoint.isEmpty {
+                Text(model.externalServerModel).font(.caption.bold()).textSelection(.enabled)
+                Text(model.externalServerEndpoint).font(.caption2).foregroundStyle(.secondary).textSelection(.enabled)
             }
         }
     }

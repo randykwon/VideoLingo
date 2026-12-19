@@ -37,7 +37,11 @@ public struct ExternalLLMClient: Sendable {
             let withScheme = trimmed.contains("://") ? trimmed : "http://\(trimmed)"
             var normalized = withScheme
             while normalized.hasSuffix("/") { normalized.removeLast() }
-            if !normalized.hasSuffix("/chat/completions") {
+            if let host = URL(string: normalized)?.host?.lowercased(), host == "api.anthropic.com" {
+                normalized = "https://api.anthropic.com/v1/messages"
+            } else if URL(string: normalized)?.host?.lowercased() == "generativelanguage.googleapis.com" {
+                normalized = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+            } else if !normalized.hasSuffix("/chat/completions") {
                 if !normalized.hasSuffix("/v1") { normalized += "/v1" }
                 normalized += "/chat/completions"
             }
@@ -137,9 +141,8 @@ public struct ExternalLLMClient: Sendable {
         request.httpMethod = "POST"
         request.timeoutInterval = timeout
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if let apiKey = configuration.apiKey {
-            request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        }
+        try Self.authorize(&request, key: configuration.apiKey)
+        let host = configuration.endpoint.host?.lowercased()
         // 추론(thinking) 모델은 사고 과정에 토큰을 먼저 씁니다. 여유가 부족하면 응답이 빈 채로 돌아오므로
         // 실측 기준으로 넉넉한 하한을 둡니다. (think:false·chat_template_kwargs는 Ollama에서 효과가 없었습니다.)
         let tokenBudget = max(1024, min(4096, maximumTokens))
@@ -151,6 +154,26 @@ public struct ExternalLLMClient: Sendable {
             "messages": messages
         ]
         if let responseFormat { body["response_format"] = responseFormat }
+        if host == "api.anthropic.com" {
+            var system = messages.first?["content"] as? String ?? ""
+            if let schema = responseFormat?["json_schema"] as? [String: Any], let object = schema["schema"] {
+                let json = try JSONSerialization.data(withJSONObject: object)
+                system += "\nReturn only JSON conforming to this schema.\n" + String(decoding: json, as: UTF8.self)
+            }
+            var user = messages.last ?? [:]
+            if let blocks = user["content"] as? [[String: Any]] {
+                user["content"] = blocks.map { block -> [String: Any] in
+                    guard let image = block["image_url"] as? [String: String], let url = image["url"],
+                          let base64 = url.split(separator: ",").last else { return block }
+                    return ["type": "image", "source": ["type": "base64", "media_type": "image/jpeg", "data": String(base64)]]
+                }
+            }
+            body = ["model": configuration.model, "max_tokens": tokenBudget, "system": system, "messages": [user]]
+        } else if host == "api.openai.com" {
+            body.removeValue(forKey: "temperature")
+            body.removeValue(forKey: "max_tokens")
+            body["max_completion_tokens"] = tokenBudget
+        }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
         var lastError: Error?
@@ -159,7 +182,7 @@ public struct ExternalLLMClient: Sendable {
             let data: Data
             let response: URLResponse
             do {
-                (data, response) = try await session.data(for: request)
+                (data, response) = try await session.data(for: request, delegate: NoKeyRedirect.shared)
             } catch is CancellationError {
                 throw CancellationError()
             } catch let urlError as URLError where urlError.code == .cancelled {
@@ -184,7 +207,7 @@ public struct ExternalLLMClient: Sendable {
                    Self.looksLikeSchemaRejection(data) {
                     throw SchemaRejected()
                 }
-                let detail = String(data: data, encoding: .utf8)?.prefix(200) ?? ""
+                let detail = configuration.apiKey == nil ? String((String(data: data, encoding: .utf8) ?? "").prefix(200)) : Self.statusHint(http.statusCode)
                 let wrapped = VideoLingoError.modelUnavailable("외부 LLM 서버 오류 \(http.statusCode): \(detail)")
                 lastError = wrapped
                 if attempt + 1 < maxAttempts && Self.isRetryableStatusCode(http.statusCode) {
@@ -196,6 +219,14 @@ public struct ExternalLLMClient: Sendable {
                 throw wrapped
             }
 
+            if host == "api.anthropic.com" {
+                let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+                let blocks = json?["content"] as? [[String: Any]] ?? []
+                let text = blocks.filter { $0["type"] as? String == "text" }.compactMap { $0["text"] as? String }.joined(separator: "\n")
+                let cleaned = TranslationTextSanitizer.cleanLLMOutput(text)
+                guard !cleaned.isEmpty else { throw VideoLingoError.modelUnavailable("Claude 응답에 텍스트가 없습니다. 모델과 출력 한도를 확인하세요.") }
+                return cleaned
+            }
             guard
                 let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                 let choices = object["choices"] as? [[String: Any]],
@@ -272,12 +303,10 @@ public struct ExternalLLMClient: Sendable {
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.timeoutInterval = timeout
         let trimmedKey = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !trimmedKey.isEmpty {
-            request.setValue("Bearer \(trimmedKey)", forHTTPHeaderField: "Authorization")
-        }
+        try authorize(&request, key: trimmedKey)
         let (data, response): (Data, URLResponse)
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await session.data(for: request, delegate: NoKeyRedirect.shared)
         } catch is CancellationError {
             throw CancellationError()
         } catch let urlError as URLError where urlError.code == .cancelled {
@@ -287,7 +316,7 @@ public struct ExternalLLMClient: Sendable {
         }
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            throw VideoLingoError.modelUnavailable("모델 목록 조회 오류 HTTP \(status)")
+            throw VideoLingoError.modelUnavailable("모델 목록 조회 오류 HTTP \(status) · \(statusHint(status))")
         }
         return try parseModelList(data)
     }
@@ -298,6 +327,11 @@ public struct ExternalLLMClient: Sendable {
         let withScheme = trimmed.contains("://") ? trimmed : "http://\(trimmed)"
         var normalized = withScheme
         while normalized.hasSuffix("/") { normalized.removeLast() }
+        switch URL(string: normalized)?.host?.lowercased() {
+        case "api.anthropic.com": return URL(string: "https://api.anthropic.com/v1/models")
+        case "generativelanguage.googleapis.com": return URL(string: "https://generativelanguage.googleapis.com/v1beta/openai/models")
+        default: break
+        }
         if normalized.hasSuffix("/chat/completions") {
             normalized = String(normalized.dropLast("/chat/completions".count))
         }
@@ -335,5 +369,41 @@ public struct ExternalLLMClient: Sendable {
             return Array(Set(ollama.models.map(\.name).filter { !$0.isEmpty })).sorted()
         }
         throw VideoLingoError.modelUnavailable("서버의 모델 목록 형식을 해석할 수 없습니다.")
+    }
+}
+
+private final class NoKeyRedirect: NSObject, URLSessionTaskDelegate {
+    static let shared = NoKeyRedirect()
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        let original = task.originalRequest
+        let hasKey = original?.value(forHTTPHeaderField: "Authorization") != nil || original?.value(forHTTPHeaderField: "x-api-key") != nil
+        completionHandler(hasKey ? nil : request)
+    }
+}
+
+extension ExternalLLMClient {
+    static func authorize(_ request: inout URLRequest, key: String?) throws {
+        let host = request.url?.host?.lowercased() ?? ""
+        if ["api.openai.com", "api.anthropic.com", "generativelanguage.googleapis.com", "openrouter.ai"].contains(host) {
+            guard request.url?.scheme == "https", key?.isEmpty == false else {
+                throw VideoLingoError.modelUnavailable("HTTPS 주소와 제공사 API 키를 확인하세요.")
+            }
+        }
+        guard let key, !key.isEmpty else { return }
+        if host == "api.anthropic.com" {
+            request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+            request.setValue(key, forHTTPHeaderField: "x-api-key")
+        } else {
+            request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        }
+    }
+    static func statusHint(_ code: Int) -> String {
+        switch code {
+        case 401, 403: "API 키와 모델 사용 권한을 확인하세요."
+        case 429: "요청 한도와 잔여 크레딧을 확인하세요."
+        case 400, 404, 422: "모델 ID, 지원 기능과 입력 길이를 확인하세요."
+        default: "서버 상태와 연결 주소를 확인하세요."
+        }
     }
 }

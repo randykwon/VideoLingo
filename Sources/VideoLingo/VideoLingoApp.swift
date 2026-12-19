@@ -299,7 +299,7 @@ private struct VideoLingoCommands: Commands {
             Button("전체화면 전환") { model?.toggleFullScreen() }
                 .keyboardShortcut("f", modifiers: [.command, .control])
                 .disabled(model == nil)
-            Button(model?.playerMode == .editing ? "감상 모드로 돌아가기" : "편집 모드") {
+            Button(model?.playerMode == .editing ? "감상 모드로 돌아가기" : "편집·생성 모드") {
                 guard let model else { return }
                 model.playerMode = (model.playerMode == .editing) ? .viewing : .editing
             }

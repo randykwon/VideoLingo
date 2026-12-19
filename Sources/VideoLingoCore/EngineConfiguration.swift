@@ -43,7 +43,7 @@ public enum TranslationEngineKind: String, Codable, CaseIterable, Identifiable, 
         case .appleFoundation: "Apple Intelligence · Foundation Models"
         case .azure: "Azure Translator · 언어 자동 감지"
         case .localAPI: "로컬 LLM · 커스텀 번역 API"
-        case .externalOpenAI: "외부 OpenAI 호환 서버 (Ollama · LM Studio · vLLM)"
+        case .externalOpenAI: "외부 LLM API (OpenAI · Claude · Gemini · 호환 서버)"
         }
     }
 }

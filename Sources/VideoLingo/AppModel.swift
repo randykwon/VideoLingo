@@ -60,7 +60,7 @@ enum PlayerWorkspaceMode: String, CaseIterable, Identifiable {
         switch self {
         case .translation: "번역"
         case .viewing: "감상"
-        case .editing: "편집"
+        case .editing: "편집·생성"
         }
     }
     var symbol: String {
@@ -649,7 +649,14 @@ final class AppModel {
     }
 
     /// 외부 LLM 서버 주소입니다. 예: http://localhost:11434/v1 (Ollama), http://localhost:1234/v1 (LM Studio)
-    var externalServerEndpoint = UserDefaults.standard.string(forKey: "externalServerEndpoint") ?? "" {
+    var externalServerEndpoint: String = {
+        let defaults = UserDefaults.standard
+        let endpoint = defaults.string(forKey: "externalServerEndpoint") ?? ""
+        if defaults.string(forKey: "translation.legacyEndpoint") == nil {
+            defaults.set(endpoint, forKey: "translation.legacyEndpoint")
+        }
+        return endpoint
+    }() {
         didSet {
             UserDefaults.standard.set(externalServerEndpoint, forKey: "externalServerEndpoint")
             broadcastSharedPreferences()
@@ -662,10 +669,6 @@ final class AppModel {
             broadcastSharedPreferences()
         }
     }
-    /// 인증이 필요한 서버를 위한 선택 항목입니다. 비워 두면 인증 헤더를 보내지 않습니다.
-    var externalServerAPIKey = UserDefaults.standard.string(forKey: "externalServerAPIKey") ?? "" {
-        didSet { UserDefaults.standard.set(externalServerAPIKey, forKey: "externalServerAPIKey") }
-    }
     /// 연결 테스트 결과 메시지입니다.
     var externalServerTestMessage = ""
     var isTestingExternalServer = false
@@ -674,8 +677,7 @@ final class AppModel {
 
     /// OpenAI 호환 서버의 `/v1/models`에서 설치된 모델 목록을 조회합니다.
     func fetchExternalServerModels() async {
-        let keychainKey = APIKeyStore.read(.externalOpenAI)
-        let effectiveKey = keychainKey.isEmpty ? externalServerAPIKey : keychainKey
+        let effectiveKey = Self.translationKey(externalServerEndpoint)
         isFetchingExternalModels = true
         externalServerTestMessage = String(localized: "서버 모델 목록을 조회하는 중…")
         defer { isFetchingExternalModels = false }
@@ -698,8 +700,7 @@ final class AppModel {
 
     /// 설정 화면에서 외부 서버 연결을 실제로 확인합니다.
     func testExternalServerConnection() async {
-        let keychainKey = APIKeyStore.read(.externalOpenAI)
-        let effectiveKey = keychainKey.isEmpty ? externalServerAPIKey : keychainKey
+        let effectiveKey = Self.translationKey(externalServerEndpoint)
         guard let config = ExternalLLMClient.Configuration(
             endpoint: externalServerEndpoint,
             model: externalServerModel,
@@ -3102,8 +3103,7 @@ final class AppModel {
 
     func currentProcessingOptions() -> ProcessingOptions {
         let runtime = ManagedRuntimeManager.shared
-        let keychainOpenAI = APIKeyStore.read(.externalOpenAI)
-        let effectiveOpenAIKey = keychainOpenAI.isEmpty ? externalServerAPIKey : keychainOpenAI
+        let effectiveOpenAIKey = Self.translationKey(externalServerEndpoint)
         let effectiveSTTModel: String = switch sttEngine {
         case .whisperKit: sttModel
         case .managedWhisper: "managed-whisper:\(runtime.selectedSTT)"
