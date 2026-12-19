@@ -525,6 +525,19 @@ final class VideoEditorModel {
     @ObservationIgnored var enhancementAudioPlayer: AVAudioPlayer?
     @ObservationIgnored var voiceAuditionTask: Task<Void, Never>?
 
+    // 멀티모달 5축 분석 · 다중 테마 편집 에이전트 상태
+    var isShowingMultimodalAgentSheet = false
+    var isRunningMultimodalAgent = false
+    var multimodalAgentProgress: Double = 0
+    var multimodalAgentStatus: String = ""
+    var multimodalAgentError: String?
+    var multimodalReport: MultimodalAnalysisReport?
+    var multimodalSuggestions: [MultimodalEditSuggestion] = []
+    var themedEditVariants: [ThemedEditVariant] = []
+    var activeThemedVariantID: UUID?
+    var projectSnapshotBeforeThemeAgent: VideoEditProject?
+    @ObservationIgnored var multimodalAgentTask: Task<Void, Never>?
+
     // 인라인 AI 자막 번역 상태
     var isTranslatingCue = false
     var pendingAppleCueTranslation: PendingAppleCueTranslation?
