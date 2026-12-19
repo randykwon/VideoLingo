@@ -266,6 +266,7 @@ struct VideoFormatConvertSheet: View {
                         Image(systemName: "trash")
                             .foregroundStyle(.secondary)
                     }
+                    .accessibilityLabel("목록에서 제거")
                     .buttonStyle(.borderless)
                     .disabled(converter.isConverting)
                     .help("목록에서 제거")

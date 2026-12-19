@@ -32,6 +32,7 @@ struct SceneCutDetectionSheetView: View {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(.secondary)
                 }
+                .accessibilityLabel("닫기")
                 .buttonStyle(.plain)
                 .help("닫기")
             }

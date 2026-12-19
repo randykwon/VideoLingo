@@ -925,6 +925,7 @@ struct UnifiedModelManagerSheet: View {
                 } label: {
                     Image(systemName: "trash")
                 }
+                .accessibilityLabel("모델 파일 삭제")
                 .buttonStyle(.borderless)
                 .disabled(isLocked)
                 .help("모델 파일 삭제")
@@ -1048,6 +1049,7 @@ struct UnifiedModelManagerSheet: View {
                 } label: {
                     Image(systemName: "trash")
                 }
+                .accessibilityLabel("모델 파일 삭제")
                 .buttonStyle(.borderless)
                 .disabled(isLocked || busyServerRoles.contains(item.role))
                 .help("모델 파일 삭제")

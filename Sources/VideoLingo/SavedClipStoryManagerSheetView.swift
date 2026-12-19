@@ -51,6 +51,7 @@ struct SavedClipStoryManagerSheetView: View {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(.secondary)
                 }
+                .accessibilityLabel("닫기")
                 .buttonStyle(.plain)
                 .help("닫기")
             }
@@ -280,6 +281,7 @@ struct SavedClipStoryManagerSheetView: View {
                     } label: {
                         Image(systemName: "trash")
                     }
+                    .accessibilityLabel("이 스토리 삭제")
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
                     .help("이 스토리 삭제")

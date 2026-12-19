@@ -314,6 +314,7 @@ struct EditorMultiViewWorkspace: View {
                         } label: {
                             Image(systemName: "gobackward.5")
                         }
+                        .accessibilityLabel("모든 슬롯 5초 뒤로")
                         .help("모든 슬롯 5초 뒤로")
 
                         Button {
@@ -332,6 +333,7 @@ struct EditorMultiViewWorkspace: View {
                         } label: {
                             Image(systemName: "goforward.5")
                         }
+                        .accessibilityLabel("모든 슬롯 5초 앞으로")
                         .help("모든 슬롯 5초 앞으로")
                     }
                     .buttonStyle(.bordered)

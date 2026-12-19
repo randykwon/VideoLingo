@@ -1157,6 +1157,7 @@ struct ViewingMultiViewWorkspace: View {
                     Image(systemName: "chevron.down")
                         .font(.caption2)
                 }
+                .accessibilityLabel("자막 언어")
                 .menuStyle(.button)
                 .fixedSize()
                 .help("자막 언어 · 원문 함께 보기 · 전체 추가/제외 설정")
@@ -1727,6 +1728,7 @@ private struct MultiViewTileCard: View {
                     Image(systemName: "ellipsis.circle")
                         .font(.caption)
                 }
+                .accessibilityLabel("속도")
                 .menuStyle(.borderlessButton)
                 .fixedSize()
                 .help("속도 · 2개 크게 배치 · 파일 휴지통/영구 삭제")
@@ -1737,6 +1739,7 @@ private struct MultiViewTileCard: View {
                     Image(systemName: "xmark")
                         .font(.caption.weight(.semibold))
                 }
+                .accessibilityLabel("이 영상 슬롯 닫기")
                 .help("이 영상 슬롯 닫기")
             }
             .buttonStyle(.plain)
@@ -1884,6 +1887,7 @@ private struct MultiViewTileBottomControls: View {
                     Button { tile.seek(by: -5) } label: {
                         Image(systemName: "gobackward.5")
                     }
+                    .accessibilityLabel("5초 뒤로")
                     .help("5초 뒤로")
                     Button { tile.seek(by: -1) } label: {
                         Text("-1s")
@@ -1902,6 +1906,7 @@ private struct MultiViewTileBottomControls: View {
                     Button { tile.seek(by: 5) } label: {
                         Image(systemName: "goforward.5")
                     }
+                    .accessibilityLabel("5초 앞으로")
                     .help("5초 앞으로")
                 }
                 .font(.caption)
@@ -1928,6 +1933,7 @@ private struct MultiViewTileBottomControls: View {
                             .font(.caption)
                             .foregroundStyle(!tile.isMuted && controller.tiles.filter({ !$0.isMuted }).count == 1 ? Color.accentColor : Color.white.opacity(0.8))
                     }
+                    .accessibilityLabel("이 영상만 소리 켜기")
                     .buttonStyle(.plain)
                     .help("이 영상만 소리 켜기 (나머지 음소거)")
 
@@ -2408,6 +2414,7 @@ private struct MultiViewDuplicateManagerSheet: View {
             } label: {
                 Image(systemName: "finder")
             }
+            .accessibilityLabel("Finder에서 보기")
             .buttonStyle(.borderless)
             .help("Finder에서 보기")
         }

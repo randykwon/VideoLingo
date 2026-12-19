@@ -33,6 +33,7 @@ struct SpeakerAudioSeparationSheetView: View {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(.secondary)
                 }
+                .accessibilityLabel("닫기")
                 .buttonStyle(.plain)
                 .help("닫기")
             }
@@ -219,6 +220,7 @@ struct SpeakerAudioSeparationSheetView: View {
                                     } label: {
                                         Image(systemName: "folder")
                                     }
+                                    .accessibilityLabel("Finder에서 WAV 파일 보기")
                                     .buttonStyle(.bordered)
                                     .controlSize(.mini)
                                     .help("Finder에서 WAV 파일 보기")

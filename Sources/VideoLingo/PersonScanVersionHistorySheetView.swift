@@ -39,6 +39,7 @@ struct PersonScanVersionHistorySheetView: View {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(.secondary)
                 }
+                .accessibilityLabel("닫기")
                 .buttonStyle(.plain)
                 .help("닫기")
             }
@@ -224,6 +225,7 @@ struct PersonScanVersionHistorySheetView: View {
                     } label: {
                         Image(systemName: "trash")
                     }
+                    .accessibilityLabel("이 버전 삭제")
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
                     .help("이 버전 삭제")

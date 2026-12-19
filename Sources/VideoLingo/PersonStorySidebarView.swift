@@ -122,6 +122,7 @@ struct PersonStorySidebarView: View {
                 } label: {
                     Image(systemName: "slider.horizontal.3")
                 }
+                .accessibilityLabel("민감도")
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .help("민감도 · 캡쳐 앞뒤 여유 · 최소 캡쳐 길이 플로팅 창 열기/닫기")
@@ -141,6 +142,7 @@ struct PersonStorySidebarView: View {
                 } label: {
                     Image(systemName: "sparkle.magnifyingglass")
                 }
+                .accessibilityLabel("오픈웨이트 VLM 자연어 영상 장면·인물 검색")
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .help("오픈웨이트 VLM 자연어 영상 장면·인물 검색")
@@ -343,6 +345,7 @@ struct PersonStorySidebarView: View {
                         } label: {
                             Image(systemName: "arrow.uturn.forward")
                         }
+                        .accessibilityLabel("다시 실행")
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                         .help("복원한 합치기 · 분리 작업을 다시 적용합니다.")
@@ -533,6 +536,7 @@ struct PersonStorySidebarView: View {
                                     Image(systemName: "person.crop.circle.badge.minus")
                                         .font(.caption)
                                 }
+                                .accessibilityLabel("이 출연 구간을 별도 인물로 수동 분리")
                                 .buttonStyle(.borderless)
                                 .help("이 출연 구간을 별도 인물로 수동 분리")
                             }
@@ -543,6 +547,7 @@ struct PersonStorySidebarView: View {
                                 Image(systemName: "plus.circle")
                                     .font(.caption)
                             }
+                            .accessibilityLabel("이 장면을 스토리보드에 추가")
                             .buttonStyle(.borderless)
                             .help("이 장면을 스토리보드에 추가")
                         }
@@ -979,6 +984,7 @@ struct PersonStorySidebarView: View {
                 } label: {
                     Image(systemName: "sparkles")
                 }
+                .accessibilityLabel("편집 기법별 랜덤 생성 또는 3가지 스타일 비교 생성")
                 .menuStyle(.borderlessButton)
                 .fixedSize()
                 .disabled(editor.isGeneratingPersonStory || editor.recognizedPeople.isEmpty)
@@ -1182,6 +1188,7 @@ struct PersonStorySidebarView: View {
                                 Image(systemName: "minus.circle")
                                     .font(.caption2)
                             }
+                            .accessibilityLabel("이 장면 길이 1초 줄이기")
                             .buttonStyle(.borderless)
                             .disabled(beat.duration <= 0.55)
                             .help("이 장면 길이 1초 줄이기")
@@ -1192,6 +1199,7 @@ struct PersonStorySidebarView: View {
                                 Image(systemName: "plus.circle")
                                     .font(.caption2)
                             }
+                            .accessibilityLabel("이 장면 길이 1초 늘리기")
                             .buttonStyle(.borderless)
                             .disabled(beat.duration >= beat.sourceDuration - 0.05)
                             .help("이 장면 길이 1초 늘리기")
@@ -1656,6 +1664,7 @@ private struct PersonCaptureSettingsFloatingView: View {
                                     Image(systemName: "xmark")
                                         .font(.system(size: 8, weight: .bold))
                                 }
+                                .accessibilityLabel("\(preset.name) 프리셋 삭제")
                                 .buttonStyle(.plain)
                                 .foregroundStyle(.secondary)
                                 .help("'\(preset.name)' 프리셋 삭제")
@@ -1954,6 +1963,7 @@ struct FaceVoiceMappingSheetView: View {
                             Image(systemName: "play.circle")
                                 .font(.caption)
                         }
+                        .accessibilityLabel("이 목소리 화자의 대표 발화 구간 미리듣기")
                         .buttonStyle(.borderless)
                         .help("이 목소리 화자의 대표 발화 구간 미리듣기")
                     }

@@ -102,7 +102,8 @@ extension VideoEditorModel {
         guard !expanded.isEmpty else { return }
 
         let existingPaths = Set(project.mediaBin.map(\.sourcePath))
-        let newURLs = expanded.map(\.standardizedFileURL).filter { !existingPaths.contains($0.path(percentEncoded: false)) }
+        var queued = existingPaths
+        let newURLs = expanded.map(\.standardizedFileURL).filter { queued.insert($0.path(percentEncoded: false)).inserted }
         guard !newURLs.isEmpty else {
             mediaBinStatusMessage = "이미 미디어 빈에 등록된 파일입니다."
             return
@@ -116,13 +117,20 @@ extension VideoEditorModel {
                 inspectedAssets.append(asset)
             }
             guard let self, !inspectedAssets.isEmpty else { return }
+            // 분석하는 동안 같은 파일을 또 가져왔을 수 있으므로, 넣는 순간 다시 한 번 중복을 거른다.
+            var seen = Set(self.project.mediaBin.map(\.sourcePath))
+            let fresh = inspectedAssets.filter { seen.insert($0.sourcePath).inserted }
+            guard !fresh.isEmpty else {
+                self.mediaBinStatusMessage = "이미 미디어 빈에 등록된 파일입니다."
+                return
+            }
             self.mutateProject(rebuildComposition: false) { proj in
-                proj.mediaBin.append(contentsOf: inspectedAssets)
+                proj.mediaBin.append(contentsOf: fresh)
             }
             if self.selectedMediaBinAssetID == nil {
-                self.selectedMediaBinAssetID = inspectedAssets.first?.id
+                self.selectedMediaBinAssetID = fresh.first?.id
             }
-            self.mediaBinStatusMessage = "미디어 \(inspectedAssets.count)개를 빈에 추가했습니다."
+            self.mediaBinStatusMessage = "미디어 \(fresh.count)개를 빈에 추가했습니다."
             for asset in inspectedAssets {
                 self.loadThumbnailForBinAsset(asset)
             }
@@ -880,8 +888,14 @@ extension VideoEditorModel {
                 updated[idx].role = result.suggestedRole
             }
             guard let self else { return }
+            // 태깅하는 동안 빈에 추가·삭제된 항목은 그대로 두고, 태그와 역할만 반영한다.
+            let tagged = Dictionary(updated.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             self.mutateProject(rebuildComposition: false) { proj in
-                proj.mediaBin = updated
+                for idx in proj.mediaBin.indices {
+                    guard let result = tagged[proj.mediaBin[idx].id] else { continue }
+                    proj.mediaBin[idx].visualTags = result.visualTags
+                    proj.mediaBin[idx].role = result.role
+                }
             }
             self.isIndexingMediaBin = false
             self.mediaBinStatusMessage = "미디어 \(updated.count)개 Apple Vision 태깅 & A/B-Roll 분류 완료!"

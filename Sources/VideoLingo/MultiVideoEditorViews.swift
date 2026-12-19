@@ -339,6 +339,7 @@ private struct MediaBinAssetCard: View {
                     } label: {
                         Image(systemName: "bolt.horizontal")
                     }
+                    .accessibilityLabel("이 영상의 720p 경량 프록시 생성")
                     .help("이 영상의 720p 경량 프록시 생성")
                 }
             }

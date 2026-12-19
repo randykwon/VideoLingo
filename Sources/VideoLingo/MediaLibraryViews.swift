@@ -282,6 +282,7 @@ struct PlayerMediaLibraryView: View {
                             Image(systemName: "minus.circle")
                                 .foregroundStyle(.secondary)
                         }
+                        .accessibilityLabel("멀티 뷰에서 제외")
                         .buttonStyle(.borderless)
                         .help("멀티 뷰에서 제외")
                     }
@@ -354,6 +355,7 @@ struct PlayerMediaLibraryView: View {
                 Image(systemName: "stop.circle.fill")
                     .foregroundStyle(.red)
             }
+            .accessibilityLabel("이 영상의 백그라운드 STT·번역 중지")
             .buttonStyle(.borderless)
             .help("이 영상의 백그라운드 STT·번역 중지")
         } else if job?.status == .failed {
@@ -363,6 +365,7 @@ struct PlayerMediaLibraryView: View {
                 Image(systemName: "arrow.clockwise.circle")
                     .foregroundStyle(.orange)
             }
+            .accessibilityLabel("백그라운드 STT·번역 다시 시도")
             .buttonStyle(.borderless)
             .help("백그라운드 STT·번역 다시 시도")
         } else {
@@ -1190,6 +1193,7 @@ private struct LibraryMultiViewTile: View {
                     Image(systemName: "trash")
                         .foregroundStyle(.secondary)
                 }
+                .accessibilityLabel("이 영상 파일 휴지통 이동 또는 디스크에서 영구 삭제")
                 .menuStyle(.borderlessButton)
                 .fixedSize()
                 .disabled(AppModel.videoIsBeingProcessed(item.videoURL))

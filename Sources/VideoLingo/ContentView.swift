@@ -52,16 +52,11 @@ struct ContentView: View {
             } else {
             VStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: 12) {
-                    HStack(spacing: 8) {
-                        Picker("플레이어 모드", selection: $model.playerMode) {
-                            ForEach(PlayerWorkspaceMode.allCases) { mode in
-                                Label(mode.title, systemImage: mode.symbol).tag(mode)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
+                    HStack(spacing: 6) {
+                        PlayerModePicker(selection: $model.playerMode)
                         Button("심플 메뉴로 전환", systemImage: "list.bullet") { simpleSidebar = true }
                             .labelStyle(.iconOnly)
+                            .controlSize(.small)
                             .help("핵심 버튼만 표시하는 심플 메뉴로 전환")
                     }
 
@@ -138,7 +133,7 @@ struct ContentView: View {
                     SidebarModelQuickCard()
                 }
                 .controlSize(.large)
-                .padding(16)
+                .padding(12)
 
                 Divider()
                 VSplitView {
@@ -519,6 +514,7 @@ struct ContentView: View {
                         Image(systemName: "xmark.circle.fill")
                             .foregroundStyle(.secondary)
                     }
+                    .accessibilityLabel("백그라운드 포맷 변환 취소")
                     .buttonStyle(.plain)
                     .help("백그라운드 포맷 변환 취소")
                 }
@@ -550,13 +546,7 @@ private struct SimpleSidebarView: View {
     var body: some View {
         @Bindable var model = model
         VStack(alignment: .leading, spacing: 12) {
-            Picker("플레이어 모드", selection: $model.playerMode) {
-                ForEach(PlayerWorkspaceMode.allCases) { mode in
-                    Label(mode.title, systemImage: mode.symbol).tag(mode)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
+            PlayerModePicker(selection: $model.playerMode)
             HStack(spacing: 8) {
                 Button("영상 열기", systemImage: "film") { model.openVideo() }
                 Button("폴더 열기…", systemImage: "folder") { model.openVideoFolder() }
@@ -625,13 +615,7 @@ private struct ViewingSidebarView: View {
         @Bindable var theme = theme
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 12) {
-                Picker("플레이어 모드", selection: $model.playerMode) {
-                    ForEach(PlayerWorkspaceMode.allCases) { mode in
-                        Label(mode.title, systemImage: mode.symbol).tag(mode)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
+                PlayerModePicker(selection: $model.playerMode)
 
                 Picker("감상 화면", selection: Binding(
                     get: { model.isViewingMultiView },
@@ -2254,6 +2238,7 @@ struct PlayerControlBar: View {
                             .frame(width: 22, height: 22)
                             .contentShape(Rectangle())
                     }
+                    .accessibilityLabel("5초 뒤로")
                     .buttonStyle(.borderless)
                     .disabled(duration <= 0)
                     .help("5초 뒤로")
@@ -2302,6 +2287,7 @@ struct PlayerControlBar: View {
                             .frame(width: 22, height: 22)
                             .contentShape(Rectangle())
                     }
+                    .accessibilityLabel("5초 앞으로")
                     .buttonStyle(.borderless)
                     .disabled(duration <= 0)
                     .help("5초 앞으로")
@@ -2411,6 +2397,7 @@ struct PlaybackSpeedButton: View {
                             Image(systemName: "minus")
                                 .frame(width: 18, height: 18)
                         }
+                        .accessibilityLabel("0.1× 느리게")
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                         .disabled(rate <= AppModel.playbackSpeedRange.lowerBound + 0.001)
@@ -2428,6 +2415,7 @@ struct PlaybackSpeedButton: View {
                             Image(systemName: "plus")
                                 .frame(width: 18, height: 18)
                         }
+                        .accessibilityLabel("0.1× 빠르게")
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                         .disabled(rate >= AppModel.playbackSpeedRange.upperBound - 0.001)
@@ -2723,6 +2711,7 @@ struct PrecisionVolumeControl: View {
                         .frame(width: 16, height: 18)
                         .contentShape(Rectangle())
                 }
+                .accessibilityLabel("음량 1% 낮추기")
                 .buttonStyle(.borderless)
                 .disabled(volume <= 0.001)
                 .help("음량 1% 낮추기 (⇧ 5%)")
@@ -2795,6 +2784,7 @@ struct PrecisionVolumeControl: View {
                         .frame(width: 16, height: 18)
                         .contentShape(Rectangle())
                 }
+                .accessibilityLabel("음량 1% 높이기")
                 .buttonStyle(.borderless)
                 .disabled(volume >= 0.999)
                 .help("음량 1% 높이기 (⇧ 5%)")
@@ -3637,6 +3627,7 @@ private struct TranscriptInspector: View {
             } label: {
                 Image(systemName: "doc.on.doc")
             }
+            .accessibilityLabel("이 문장의 원문과 번역 복사")
             .buttonStyle(.borderless)
             .help("이 문장의 원문과 번역 복사")
 
@@ -3646,6 +3637,7 @@ private struct TranscriptInspector: View {
                 } label: {
                     Image(systemName: "waveform.badge.magnifyingglass")
                 }
+                .accessibilityLabel("이 문장의 청크 STT 재추출")
                 .buttonStyle(.borderless)
                 .help("이 문장이 속한 청크(#\(item.chunkIndex + 1)) STT 재추출")
                 .disabled(!model.canRegenerateSegment)
@@ -3654,6 +3646,7 @@ private struct TranscriptInspector: View {
                 } label: {
                     Image(systemName: "character.book.closed")
                 }
+                .accessibilityLabel("이 문장의 청크 번역 재생성")
                 .buttonStyle(.borderless)
                 .help("이 문장이 속한 청크(#\(item.chunkIndex + 1)) 번역 재생성")
                 .disabled(!model.canRegenerateSegment)
@@ -3740,6 +3733,7 @@ private struct TranscriptInspector: View {
             } label: {
                 Image(systemName: "waveform.badge.magnifyingglass")
             }
+            .accessibilityLabel("이 구간 STT 재추출")
             .buttonStyle(.borderless)
             .help("이 구간 STT 재추출")
             .disabled(!model.canRegenerateSegment)
@@ -3748,6 +3742,7 @@ private struct TranscriptInspector: View {
             } label: {
                 Image(systemName: "character.book.closed")
             }
+            .accessibilityLabel("이 문장 번역 재생성")
             .buttonStyle(.borderless)
             .help("이 문장 번역 재생성")
             .disabled(!model.canRegenerateSegment)
@@ -5019,5 +5014,25 @@ private func translationModelName(_ modelID: String) -> String {
     case ProcessingOptions.localAPITranslationModelID: String(localized: "로컬 커스텀 번역 API")
     case ProcessingOptions.externalServerModelID: String(localized: "외부 LLM 서버 (OpenAI 호환)")
     default: modelID
+    }
+}
+
+
+/// 번역·감상·편집 사이드바가 함께 쓰는 모드 전환 버튼.
+/// 모드를 바꿔도 같은 자리, 같은 크기에 있어야 손이 헤매지 않는다.
+struct PlayerModePicker: View {
+    @Binding var selection: PlayerWorkspaceMode
+
+    var body: some View {
+        Picker("플레이어 모드", selection: $selection) {
+            ForEach(PlayerWorkspaceMode.allCases) { mode in
+                Label(mode.title, systemImage: mode.symbol).tag(mode)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .controlSize(.regular)
+        .fixedSize()
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

@@ -64,13 +64,7 @@ struct EditorSidebarView: View {
         @Bindable var model = model
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 10) {
-                Picker("플레이어 모드", selection: $model.playerMode) {
-                    ForEach(PlayerWorkspaceMode.allCases) { mode in
-                        Label(mode.title, systemImage: mode.symbol).tag(mode)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
+                PlayerModePicker(selection: $model.playerMode)
 
                 HStack(spacing: 2) {
                     ForEach(SidebarTab.allCases) { tab in
@@ -319,6 +313,7 @@ struct EditorSidebarView: View {
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
                                 }
+                                .accessibilityLabel("텍스트 기반 컷 편집")
                                 .buttonStyle(.borderless)
                                 .help("텍스트 기반 컷 편집: 이 대사 구간의 영상까지 함께 잘라내기 (⌘Z로 복구)")
                             }
@@ -416,6 +411,7 @@ struct EditorSidebarView: View {
                     } label: {
                         Image(systemName: "slider.horizontal.3")
                     }
+                    .accessibilityLabel("STT 언어")
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .disabled(placements.isEmpty)
@@ -4450,6 +4446,7 @@ private struct AIEditAssistantSidebarView: View {
             } label: {
                 Image(systemName: "plus.circle")
             }
+            .accessibilityLabel("커스텀 편집 스타일 프로필 추가·관리")
             .buttonStyle(.bordered)
             .controlSize(.small)
             .help("커스텀 편집 스타일 프로필 추가·관리")
@@ -4497,7 +4494,8 @@ private struct AIEditAssistantSidebarView: View {
                 Button {
                     showLLMSettings.toggle()
                 } label: {
-                    Image(systemName: "gearshape")
+                    Label("LLM 연결 설정", systemImage: "gearshape")
+                        .labelStyle(.iconOnly)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
@@ -4619,6 +4617,7 @@ private struct AIEditAssistantSidebarView: View {
                 Image(systemName: "xmark")
                     .font(.caption2)
             }
+            .accessibilityLabel("오류 닫기")
             .buttonStyle(.borderless)
             .help("오류 닫기")
         }
@@ -4838,6 +4837,7 @@ private struct AIEditAssistantSidebarView: View {
                 } label: {
                     Image(systemName: "bookmark.fill")
                 }
+                .accessibilityLabel("메인 타임라인을 유지한 채 별도 숏폼 변형 프로젝트로 저장")
                 .buttonStyle(.bordered)
                 .controlSize(.mini)
                 .disabled(editor.isRunningAIEdit)
@@ -4889,6 +4889,7 @@ private struct AIEditAssistantSidebarView: View {
                     Image(systemName: "play.circle")
                         .font(.callout)
                 }
+                .accessibilityLabel("이 구간으로 이동해 미리보기 재생")
                 .buttonStyle(.borderless)
                 .help("이 구간으로 이동해 미리보기 재생")
             }
@@ -5390,6 +5391,7 @@ private struct AIEditAssistantSidebarView: View {
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                             }
+                            .accessibilityLabel("변형 삭제")
                             .buttonStyle(.borderless)
                             .help("변형 삭제")
                         }

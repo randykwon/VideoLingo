@@ -581,6 +581,7 @@ struct YouTubeDownloadView: View {
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
+                .accessibilityLabel("더 보기 및 파일 관리")
                 .menuStyle(.borderlessButton)
                 .fixedSize()
                 .help("더 보기 및 파일 관리")

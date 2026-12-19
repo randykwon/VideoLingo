@@ -372,6 +372,7 @@ struct EditChatSection: View {
                 } label: {
                     Image(systemName: "arrow.up.circle.fill").font(.title3)
                 }
+                .accessibilityLabel("보내기")
                 .buttonStyle(.borderless)
                 .disabled(editor.chatInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || editor.isChatting || editor.isRunningAIEdit)
                 .help("보내기 (Return)")
