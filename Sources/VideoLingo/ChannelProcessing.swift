@@ -107,7 +107,7 @@ final class ChannelProcessing {
             process: { tap, count, _, buffers, written, flags in
                 let status = MTAudioProcessingTapGetSourceAudio(tap, count, buffers, flags, nil, written)
                 guard status == noErr else { written.pointee = 0; return }
-                state(tap).process(buffers, frames: written.pointee, reset: flags.pointee.contains(.startOfStream))
+                state(tap).process(buffers, frames: written.pointee, reset: flags.pointee & kMTAudioProcessingTapFlag_StartOfStream != 0)
             })
         var tap: MTAudioProcessingTap?
         guard MTAudioProcessingTapCreate(nil, &cb, kMTAudioProcessingTapCreationFlag_PreEffects, &tap) == noErr,
