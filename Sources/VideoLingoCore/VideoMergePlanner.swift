@@ -13,9 +13,9 @@ public enum MixedSourceFit: String, Codable, Sendable, CaseIterable, Identifiabl
 
     public var title: String {
         switch self {
-        case .blurFill: "흐린 배경으로 채우기"
-        case .fit: "검은 여백으로 맞추기"
-        case .fill: "꽉 채우기(가장자리 잘림)"
+        case .blurFill: "흐린 배경"
+        case .fit: "검은 여백"
+        case .fill: "꽉 채우기(잘림)"
         }
     }
 }

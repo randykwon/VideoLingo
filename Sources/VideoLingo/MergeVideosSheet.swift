@@ -63,12 +63,12 @@ struct MergeVideosSheet: View {
                     .frame(minWidth: 380, idealWidth: 420)
                 Divider()
                 settings
-                    .frame(width: 300)
+                    .frame(width: 320)
             }
             Divider()
             footer
         }
-        .frame(width: 760, height: 540)
+        .frame(width: 800, height: 580)
         .task {
             if items.isEmpty {
                 replaceTimeline = editor.mergeShouldReplaceByDefault
@@ -155,6 +155,7 @@ struct MergeVideosSheet: View {
                     }
                     .listStyle(.inset)
                     .onDeleteCommand { remove(selection) }
+                    notesPanel
                 }
             }
         }
@@ -169,6 +170,31 @@ struct MergeVideosSheet: View {
             Task { await add(urls) }
             return true
         } isTargeted: { isDropTargeted = $0 }
+    }
+
+    /// 합치기 전에 알아야 할 점: 목록 바로 아래에 두어 스크롤 없이 보이게 합니다.
+    @ViewBuilder private var notesPanel: some View {
+        let notes = VideoMergePlanner.review(sources, aspect: aspect, fit: fit)
+            + unreadable.map { MergeNote(level: .warn, text: "열 수 없는 파일이라 뺐습니다: \($0)") }
+        if !notes.isEmpty {
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(notes) { note in
+                        Label {
+                            Text(note.text).font(.callout).fixedSize(horizontal: false, vertical: true)
+                        } icon: {
+                            Image(systemName: note.level == .warn ? "exclamationmark.triangle.fill" : "info.circle")
+                                .foregroundStyle(note.level == .warn ? Color.orange : Color.secondary)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+            }
+            .frame(maxHeight: 150)
+            .background(.quaternary.opacity(0.4))
+        }
     }
 
     private func row(index: Int, item: Item) -> some View {
@@ -249,27 +275,13 @@ struct MergeVideosSheet: View {
                 .disabled(!isMixed && !items.isEmpty)
             }
             Section("이어 붙이기") {
-                Toggle("영상 사이 부드럽게 넘기기(디졸브 0.5초)", isOn: $dissolve)
+                Toggle("영상 사이 디졸브(0.5초)", isOn: $dissolve)
                 Picker("타임라인", selection: $replaceTimeline) {
-                    Text("새로 만들기(지금 타임라인 교체)").tag(true)
+                    Text("새로 만들기(교체)").tag(true)
                     Text("지금 타임라인 끝에 붙이기").tag(false)
                 }
                 .pickerStyle(.radioGroup)
                 .disabled(editor.project.clips.isEmpty)
-            }
-            let notes = VideoMergePlanner.review(sources, aspect: aspect, fit: fit)
-                + unreadable.map { MergeNote(level: .warn, text: "열 수 없는 파일이라 뺐습니다: \($0)") }
-            if !notes.isEmpty {
-                Section("확인해 주세요") {
-                    ForEach(notes) { note in
-                        Label {
-                            Text(note.text).font(.callout).fixedSize(horizontal: false, vertical: true)
-                        } icon: {
-                            Image(systemName: note.level == .warn ? "exclamationmark.triangle.fill" : "info.circle")
-                                .foregroundStyle(note.level == .warn ? Color.orange : Color.secondary)
-                        }
-                    }
-                }
             }
         }
         .formStyle(.grouped)
