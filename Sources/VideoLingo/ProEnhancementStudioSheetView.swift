@@ -32,6 +32,7 @@ struct ProEnhancementStudioSheetView: View {
     @State private var trackKind: MotionAttachmentKind = .text
     @State private var trackText: String = "여기에 주목!"
     @State private var trackEmoji: String = "🔥"
+    @State private var trackImagePath: String?
     @State private var trackStartX: Double = 0.5
     @State private var trackStartY: Double = 0.4
     @State private var trackDuration: Double = 5.0
@@ -91,6 +92,7 @@ struct ProEnhancementStudioSheetView: View {
         }
         .padding(18)
         .frame(width: 760, height: 620)
+        .onDisappear { editor.stopAudioAudition() }
     }
 
     // MARK: - 1. 고급 색상 보정 (LUT · HSL · 컬러 휠 · 톤 커브)
@@ -102,7 +104,7 @@ struct ProEnhancementStudioSheetView: View {
                 Section("3D LUT 프리셋 & 외부 .cube LUT") {
                     Picker("내장 LUT 프리셋", selection: Binding(
                         get: { adv.lutPreset },
-                        set: { p in editor.updateAdvancedColorGrading { $0.lutPreset = p; $0.customCubeLUTPath = nil } }
+                        set: { p in editor.updateAdvancedColorGrading(immediatePreview: true) { $0.lutPreset = p; $0.customCubeLUTPath = nil } }
                     )) {
                         ForEach(BuiltInLUTPreset.allCases) { p in
                             Text(p.title).tag(p)
@@ -115,7 +117,7 @@ struct ProEnhancementStudioSheetView: View {
                                 .font(.caption)
                                 .foregroundStyle(Color.accentColor)
                             Button("해제", role: .destructive) {
-                                editor.updateAdvancedColorGrading { $0.customCubeLUTPath = nil }
+                                editor.updateAdvancedColorGrading(immediatePreview: true) { $0.customCubeLUTPath = nil }
                             }
                             .controlSize(.mini)
                         } else {
@@ -183,7 +185,7 @@ struct ProEnhancementStudioSheetView: View {
                     HStack {
                         Spacer()
                         Button("고급 색상 초기화", role: .destructive) {
-                            editor.updateAdvancedColorGrading { $0 = AdvancedColorGradingConfig() }
+                            editor.updateAdvancedColorGrading(immediatePreview: true) { $0 = AdvancedColorGradingConfig() }
                         }
                         .controlSize(.small)
                     }
@@ -236,6 +238,40 @@ struct ProEnhancementStudioSheetView: View {
                                 get: { voice.strength },
                                 set: { v in editor.updateVoiceEnhancement { $0.strength = v } }
                             ), in: 0.2...1.0)
+                        }
+                        HStack(spacing: 8) {
+                            Button {
+                                editor.auditionVoiceEnhancement(bypass: false)
+                            } label: {
+                                Label("AI 음성 미리듣기 (8초)", systemImage: "waveform.and.magnifyingglass")
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(editor.isAuditioningVoice || editor.project.clips.isEmpty)
+
+                            Button {
+                                editor.auditionVoiceEnhancement(bypass: true)
+                            } label: {
+                                Label("원본 비교", systemImage: "ear")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(editor.isAuditioningVoice || editor.project.clips.isEmpty)
+
+                            Button("정지") {
+                                editor.stopAudioAudition()
+                            }
+                            .controlSize(.small)
+
+                            if editor.isAuditioningVoice {
+                                ProgressView().controlSize(.small)
+                            }
+                            Spacer()
+                        }
+                        if let err = editor.auditionVoiceError {
+                            Label(err, systemImage: "exclamationmark.triangle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.red)
                         }
                     }
                 }
@@ -293,27 +329,48 @@ struct ProEnhancementStudioSheetView: View {
                     .padding(6)
                 }
 
-                GroupBox("객체 모션 트래킹 (자막 · 스티커를 움직이는 물체에 부착)") {
+                GroupBox("객체 모션 트래킹 (자막 · 스티커 · 이미지를 움직이는 물체에 부착)") {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 8) {
                             Picker("유형", selection: $trackKind) {
                                 Text("추적 자막").tag(MotionAttachmentKind.text)
                                 Text("추적 스티커").tag(MotionAttachmentKind.sticker)
+                                Text("추적 이미지").tag(MotionAttachmentKind.image)
                             }
                             .pickerStyle(.segmented)
-                            .frame(width: 200)
+                            .frame(width: 260)
 
                             if trackKind == .text {
                                 TextField("물체에 붙일 자막", text: $trackText)
                                     .textFieldStyle(.roundedBorder)
                                     .controlSize(.small)
-                            } else {
+                            } else if trackKind == .sticker {
                                 HStack(spacing: 4) {
                                     ForEach(["🔥", "✨", "👀", "❤️", "🎯", "💥"], id: \.self) { em in
                                         Button(em) { trackEmoji = em }
                                             .buttonStyle(.bordered)
                                             .tint(trackEmoji == em ? Color.accentColor : nil)
                                             .controlSize(.small)
+                                    }
+                                }
+                            } else {
+                                HStack(spacing: 6) {
+                                    Button("이미지 선택…") {
+                                        if let picked = editor.chooseMotionTrackingImageWithPanel() {
+                                            trackImagePath = picked
+                                        }
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                    if let path = trackImagePath {
+                                        Text(URL(fileURLWithPath: path).lastPathComponent)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    } else {
+                                        Text("PNG/JPG/GIF 등 선택")
+                                            .font(.caption)
+                                            .foregroundStyle(.tertiary)
                                     }
                                 }
                             }
@@ -338,6 +395,7 @@ struct ProEnhancementStudioSheetView: View {
                                     kind: trackKind,
                                     text: trackText,
                                     stickerEmoji: trackEmoji,
+                                    imagePath: trackImagePath,
                                     initialX: trackStartX,
                                     initialY: trackStartY,
                                     duration: trackDuration
@@ -347,14 +405,20 @@ struct ProEnhancementStudioSheetView: View {
                             }
                             .buttonStyle(.borderedProminent)
                             .controlSize(.small)
-                            .disabled(editor.isRunningDynamicTracking || editor.project.clips.isEmpty)
+                            .disabled(editor.isRunningDynamicTracking || editor.project.clips.isEmpty || (trackKind == .image && (trackImagePath?.isEmpty ?? true)))
                         }
 
                         if !editor.project.trackedAttachments.isEmpty {
                             Divider()
                             ForEach(editor.project.trackedAttachments) { item in
                                 HStack {
-                                    Text(item.kind == .sticker ? item.stickerEmoji : "💬 \(item.text)")
+                                    Text(
+                                        item.kind == .sticker
+                                            ? item.stickerEmoji
+                                            : (item.kind == .image
+                                                ? "🖼️ \(item.imagePath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "이미지")"
+                                                : "💬 \(item.text)")
+                                    )
                                         .font(.callout.weight(.medium))
                                     Text("\(StorySourceTimeRangeSpec.formatTimecode(item.startTime))~\(StorySourceTimeRangeSpec.formatTimecode(item.endTime)) · \(item.points.count)pt")
                                         .font(.caption.monospacedDigit())
@@ -381,6 +445,10 @@ struct ProEnhancementStudioSheetView: View {
                         Text(editor.dynamicTrackingStatus)
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                        Button("취소", role: .cancel) {
+                            editor.cancelDynamicTracking()
+                        }
+                        .controlSize(.mini)
                     }
                 }
                 if let err = editor.dynamicTrackingError {
@@ -437,6 +505,14 @@ struct ProEnhancementStudioSheetView: View {
                                     .foregroundStyle(.secondary)
                             }
                             Spacer()
+                            Button {
+                                editor.previewBuiltInSFX(sfx)
+                            } label: {
+                                Image(systemName: editor.previewingSFXID == sfx.id ? "stop.fill" : "play.fill")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                            .help(editor.previewingSFXID == sfx.id ? "미리듣기 정지" : "효과음 미리듣기")
                             Button("삽입", systemImage: "plus.circle.fill") {
                                 editor.insertBuiltInSFXAtPlayhead(sfx)
                             }

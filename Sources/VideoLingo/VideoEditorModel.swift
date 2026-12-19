@@ -492,7 +492,13 @@ final class VideoEditorModel {
     var stockSearchResults: [StockMediaItem] = []
     var isSearchingStock = false
     var stockError: String?
+    var previewingSFXID: String?
+    var isAuditioningVoice = false
+    var auditionVoiceError: String?
     @ObservationIgnored var dynamicTrackingTask: Task<Void, Never>?
+    @ObservationIgnored var advancedColorRebuildTask: Task<Void, Never>?
+    @ObservationIgnored var enhancementAudioPlayer: AVAudioPlayer?
+    @ObservationIgnored var voiceAuditionTask: Task<Void, Never>?
 
     // 인라인 AI 자막 번역 상태
     var isTranslatingCue = false

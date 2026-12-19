@@ -10,12 +10,20 @@ extension VideoEditorModel {
 
     // MARK: - A) 고급 색상 보정 (.cube LUT 포함) & AI 음성 복원 & 채널별 EQ
 
-    func updateAdvancedColorGrading(_ mutate: (inout AdvancedColorGradingConfig) -> Void) {
-        mutateProject(rebuildComposition: false) { proj in
+    func updateAdvancedColorGrading(immediatePreview: Bool = false, _ mutate: (inout AdvancedColorGradingConfig) -> Void) {
+        mutateProject(rebuildComposition: immediatePreview) { proj in
             proj.colorEffect.isEnabled = true
             var adv = proj.colorEffect.advanced ?? AdvancedColorGradingConfig()
             mutate(&adv)
             proj.colorEffect.advanced = adv.isIdentity ? nil : adv
+        }
+        if !immediatePreview && !isUsingMPVEngine {
+            advancedColorRebuildTask?.cancel()
+            advancedColorRebuildTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(120))
+                guard !Task.isCancelled, let self else { return }
+                self.rebuildPreviewComposition(resumeAt: self.currentTime, autoPlay: self.isPlaying)
+            }
         }
     }
 
@@ -27,7 +35,7 @@ extension VideoEditorModel {
         panel.canChooseDirectories = false
         panel.allowedContentTypes = [UTType(filenameExtension: "cube") ?? .data]
         guard panel.runModal() == .OK, let picked = panel.url else { return }
-        updateAdvancedColorGrading { adv in
+        updateAdvancedColorGrading(immediatePreview: true) { adv in
             adv.customCubeLUTPath = picked.path
         }
         statusMessage = "3D LUT '\(picked.lastPathComponent)' 적용 완료"
@@ -37,6 +45,46 @@ extension VideoEditorModel {
         mutateProject(rebuildComposition: false) { proj in
             mutate(&proj.exportOptions.voiceEnhancement)
         }
+    }
+
+    func auditionVoiceEnhancement(bypass: Bool) {
+        stopAudioAudition()
+        guard !project.clips.isEmpty else {
+            auditionVoiceError = "미리들을 클립이 타임라인에 없습니다."
+            return
+        }
+        isAuditioningVoice = true
+        auditionVoiceError = nil
+        let snapshot = project
+        let playhead = currentTime
+        voiceAuditionTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let exporter = VideoEditExporter()
+                let data = try await exporter.previewMasterAudio(project: snapshot, at: playhead, bypass: bypass)
+                try Task.checkCancellation()
+                let player = try AVAudioPlayer(data: data)
+                player.prepareToPlay()
+                self.enhancementAudioPlayer = player
+                self.isAuditioningVoice = false
+                player.play()
+                self.statusMessage = bypass ? "원본 오디오 8초 미리듣기 재생 중…" : "AI 음성 복원 8초 미리듣기 재생 중…"
+            } catch is CancellationError {
+                self.isAuditioningVoice = false
+            } catch {
+                self.isAuditioningVoice = false
+                self.auditionVoiceError = error.localizedDescription
+            }
+        }
+    }
+
+    func stopAudioAudition() {
+        voiceAuditionTask?.cancel()
+        voiceAuditionTask = nil
+        enhancementAudioPlayer?.stop()
+        enhancementAudioPlayer = nil
+        previewingSFXID = nil
+        isAuditioningVoice = false
     }
 
     func updateAudioTrackChannelEQ(trackID: UUID, _ mutate: (inout AudioChannelEQConfig) -> Void) {
@@ -82,7 +130,7 @@ extension VideoEditorModel {
                         }
                     }
                 )
-                self.mutateProject(rebuildComposition: false) { proj in
+                self.mutateProject(rebuildComposition: true) { proj in
                     proj.dynamicReframe = track
                     if proj.aspectPreset == .original {
                         proj.aspectPreset = .shortForm9x16
@@ -101,10 +149,28 @@ extension VideoEditorModel {
     }
 
     func clearDynamicReframe() {
-        mutateProject(rebuildComposition: false) { proj in
+        mutateProject(rebuildComposition: true) { proj in
             proj.dynamicReframe = nil
         }
         statusMessage = "동적 리프레임 추적을 해제했습니다."
+    }
+
+    func cancelDynamicTracking() {
+        dynamicTrackingTask?.cancel()
+        dynamicTrackingTask = nil
+        isRunningDynamicTracking = false
+        dynamicTrackingStatus = "추적이 취소되었습니다."
+    }
+
+    func chooseMotionTrackingImageWithPanel() -> String? {
+        let panel = NSOpenPanel()
+        panel.title = "물체에 부착할 이미지 선택"
+        panel.prompt = "이미지 선택"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowedContentTypes = [.png, .jpeg, .heic, .tiff, .gif, .webP]
+        guard panel.runModal() == .OK, let picked = panel.url else { return nil }
+        return picked.path
     }
 
     // MARK: - B) 모션 트래킹 (자막 · 스티커 · 이미지를 물체에 부착)
@@ -113,10 +179,15 @@ extension VideoEditorModel {
         kind: MotionAttachmentKind,
         text: String,
         stickerEmoji: String,
+        imagePath: String? = nil,
         initialX: Double,
         initialY: Double,
         duration trackDuration: TimeInterval
     ) {
+        if kind == .image, (imagePath?.isEmpty ?? true) {
+            dynamicTrackingError = "부착할 이미지를 먼저 선택해 주세요."
+            return
+        }
         guard let located = EditTimelineEngine.locate(timelineTime: currentTime, in: project.clips) else {
             dynamicTrackingError = "추적을 시작할 클립 위치로 플레이헤드를 이동해 주세요."
             return
@@ -153,6 +224,7 @@ extension VideoEditorModel {
                     kind: kind,
                     text: text.isEmpty ? "주목!" : text,
                     stickerEmoji: stickerEmoji.isEmpty ? "🔥" : stickerEmoji,
+                    imagePath: kind == .image ? imagePath : nil,
                     startTime: tlStart,
                     endTime: tlStart + maxRemaining,
                     points: points
@@ -187,7 +259,35 @@ extension VideoEditorModel {
         statusMessage = "🎨 디자인 템플릿 '\(template.title)'을(를) 프로젝트 전체에 적용했습니다 (⌘Z 되돌리기)."
     }
 
-    // MARK: - C) 내장 프로 효과음 즉시 삽입 & 온라인 스톡 검색/추가
+    // MARK: - C) 내장 프로 효과음 미리듣기 · 즉시 삽입 & 온라인 스톡 검색/추가
+
+    func previewBuiltInSFX(_ item: StockMediaItem) {
+        if previewingSFXID == item.id {
+            stopAudioAudition()
+            return
+        }
+        stopAudioAudition()
+        stockError = nil
+        previewingSFXID = item.id
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let url = try await OnlineStockMediaService.materializeSFX(item)
+                let player = try AVAudioPlayer(contentsOf: url)
+                player.prepareToPlay()
+                self.enhancementAudioPlayer = player
+                player.play()
+                let waitMs = max(300, Int((item.duration * 1000).rounded()) + 120)
+                try? await Task.sleep(for: .milliseconds(waitMs))
+                if self.previewingSFXID == item.id {
+                    self.previewingSFXID = nil
+                }
+            } catch {
+                self.previewingSFXID = nil
+                self.stockError = error.localizedDescription
+            }
+        }
+    }
 
     func insertBuiltInSFXAtPlayhead(_ item: StockMediaItem) {
         stockError = nil

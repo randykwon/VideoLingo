@@ -458,6 +458,8 @@ enum VideoEditCompositionBuilder {
     ) -> AVVideoComposition? {
         let hasVisibleCues = burnInSubtitles && project.subtitleTracks.contains { $0.isVisible && !$0.cues.isEmpty }
         let needsColor = project.colorEffect.isEnabled && !project.colorEffect.isIdentity
+        let dynamicReframe = project.dynamicReframe
+        let needsDynamicReframe = (dynamicReframe?.isActive == true) && project.aspectPreset != .original
         let needsCropOrScale = project.aspectPreset != .original || project.resolutionPreset != .original
         let needsPrivacyBlur = project.privacyBlur.isEnabled && !project.privacyBlur.boxes.isEmpty
         // 점프컷 확대(펀치인) 구간: 타임라인 시작·끝·배율.
@@ -472,12 +474,15 @@ enum VideoEditCompositionBuilder {
         let needsPunchIn = !punchIns.isEmpty
         // 1단계 전문 편집(키프레임·마스크·흔들림 보정 확대)을 미리보기에도 그립니다.
         let proRenderer = ProEditingRenderer(project: project)
-        guard hasVisibleCues || needsColor || needsCropOrScale || needsPrivacyBlur || needsPunchIn || proRenderer != nil else { return nil }
+        guard hasVisibleCues || needsColor || needsCropOrScale || needsDynamicReframe || needsPrivacyBlur || needsPunchIn || proRenderer != nil else { return nil }
 
         let sourceSize = built.sourceSize
         let crop = built.cropGeometry
         let outputSize = built.outputRenderSize
+        let aspectRatio = project.aspectPreset.targetAspectRatio
         let color = project.colorEffect
+        let parsedCubeLUT = (needsColor ? color.advanced?.customCubeLUTPath : nil)
+            .flatMap { AdvancedColorGradingPreview.loadCubeLUT(at: $0) }
         let privacyBlur = project.privacyBlur
         let compositor = hasVisibleCues
             ? SubtitleBurnInCompositor(tracks: project.subtitleTracks, renderSize: outputSize)
@@ -510,12 +515,23 @@ enum VideoEditCompositionBuilder {
                 let srcH = max(1, srcExtent.height)
                 let scaleXToSrc = srcW / max(1, sourceSize.width)
                 let scaleYToSrc = srcH / max(1, sourceSize.height)
-                let cropRect = CGRect(
-                    x: srcExtent.minX + CGFloat(crop.cropX) * scaleXToSrc,
-                    y: srcExtent.minY + CGFloat(crop.cropY) * scaleYToSrc,
-                    width: CGFloat(crop.cropWidth) * scaleXToSrc,
-                    height: CGFloat(crop.cropHeight) * scaleYToSrc
-                )
+                let cropRect: CGRect
+                if needsDynamicReframe, let dr = dynamicReframe, let targetRatio = aspectRatio {
+                    let ratio = CGFloat(targetRatio)
+                    let cropW = (srcW / srcH > ratio) ? (srcH * ratio) : srcW
+                    let cropH = (srcW / srcH > ratio) ? srcH : (srcW / ratio)
+                    let focusX = CGFloat(dr.focusX(at: request.compositionTime.seconds))
+                    let cx = srcExtent.minX + (srcW - cropW) * focusX
+                    let cy = srcExtent.minY + (srcH - cropH) * 0.5
+                    cropRect = CGRect(x: cx, y: cy, width: cropW, height: cropH)
+                } else {
+                    cropRect = CGRect(
+                        x: srcExtent.minX + CGFloat(crop.cropX) * scaleXToSrc,
+                        y: srcExtent.minY + CGFloat(crop.cropY) * scaleYToSrc,
+                        width: CGFloat(crop.cropWidth) * scaleXToSrc,
+                        height: CGFloat(crop.cropHeight) * scaleYToSrc
+                    )
+                }
                 image = image
                     .cropped(to: cropRect)
                     .transformed(by: CGAffineTransform(translationX: -cropRect.minX, y: -cropRect.minY))
@@ -543,6 +559,9 @@ enum VideoEditCompositionBuilder {
                     graded = graded.applyingFilter("CISharpenLuminance", parameters: [
                         kCIInputSharpnessKey: color.sharpness
                     ])
+                }
+                if let adv = color.advanced, !adv.isIdentity {
+                    graded = AdvancedColorGradingPreview.apply(adv, cubeLUT: parsedCubeLUT, to: graded)
                 }
                 image = graded.cropped(to: extent)
             }
@@ -588,6 +607,166 @@ enum VideoEditCompositionBuilder {
         })
         videoComp.renderSize = outputSize
         return videoComp
+    }
+}
+
+/// 고급 색상 보정(LUT 프리셋 · `.cube` 3D LUT · HSL · 3-Way 컬러 휠 · 5포인트 톤 커브)을
+/// 실시간 프리뷰(`AVVideoComposition` CoreImage 파이프라인)에 GPU 가속으로 렌더링합니다.
+private enum AdvancedColorGradingPreview {
+    struct ParsedCubeLUT: Sendable {
+        let dimension: Int
+        let data: Data
+    }
+
+    private static let cacheLock = NSLock()
+    private nonisolated(unsafe) static var cubeCache: [String: ParsedCubeLUT] = [:]
+
+    static func loadCubeLUT(at path: String) -> ParsedCubeLUT? {
+        guard !path.isEmpty, FileManager.default.fileExists(atPath: path) else { return nil }
+        let modTime = (try? FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        let cacheKey = "\(path)#\(modTime)"
+        if let hit = cacheLock.withLock({ cubeCache[cacheKey] }) {
+            return hit
+        }
+        guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
+        var dim = 0
+        var floats: [Float] = []
+        for rawLine in text.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty || line.hasPrefix("#") || line.hasPrefix("TITLE") || line.hasPrefix("DOMAIN_") {
+                continue
+            }
+            if line.hasPrefix("LUT_3D_SIZE") {
+                let parts = line.split(whereSeparator: \.isWhitespace)
+                if parts.count >= 2, let n = Int(parts[1]), n >= 2, n <= 65 {
+                    dim = n
+                    floats.reserveCapacity(n * n * n * 4)
+                }
+                continue
+            }
+            let parts = line.split(whereSeparator: \.isWhitespace)
+            if parts.count >= 3,
+               let r = Float(parts[0]),
+               let g = Float(parts[1]),
+               let b = Float(parts[2]) {
+                floats.append(r)
+                floats.append(g)
+                floats.append(b)
+                floats.append(1.0)
+            }
+        }
+        guard dim >= 2, floats.count == dim * dim * dim * 4 else { return nil }
+        let data = floats.withUnsafeBufferPointer { Data(buffer: $0) }
+        let parsed = ParsedCubeLUT(dimension: dim, data: data)
+        cacheLock.withLock {
+            if cubeCache.count > 8 { cubeCache.removeAll() }
+            cubeCache[cacheKey] = parsed
+        }
+        return parsed
+    }
+
+    static func apply(_ adv: AdvancedColorGradingConfig, cubeLUT: ParsedCubeLUT?, to input: CIImage) -> CIImage {
+        var img = input
+
+        // 1) 커스텀 .cube 3D LUT 또는 내장 LUT 프리셋
+        if let cubeLUT {
+            img = img.applyingFilter("CIColorCubeWithColorSpace", parameters: [
+                "inputCubeDimension": cubeLUT.dimension,
+                "inputCubeData": cubeLUT.data,
+                "inputColorSpace": CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+            ])
+        } else {
+            switch adv.lutPreset {
+            case .none:
+                break
+            case .tealOrange:
+                img = img.applyingFilter("CIColorMatrix", parameters: [
+                    "inputRVector": CIVector(x: 1.07, y: 0, z: 0, w: 0),
+                    "inputGVector": CIVector(x: 0, y: 1.02, z: 0, w: 0),
+                    "inputBVector": CIVector(x: 0, y: 0, z: 0.94, w: 0),
+                    "inputBiasVector": CIVector(x: -0.025, y: 0.008, z: 0.035, w: 0)
+                ]).applyingFilter("CIColorControls", parameters: [
+                    kCIInputContrastKey: 1.08,
+                    kCIInputSaturationKey: 1.12
+                ])
+            case .kodakFilm:
+                img = img.applyingFilter("CIColorMatrix", parameters: [
+                    "inputRVector": CIVector(x: 1.05, y: 0, z: 0, w: 0),
+                    "inputGVector": CIVector(x: 0, y: 1.02, z: 0, w: 0),
+                    "inputBVector": CIVector(x: 0, y: 0, z: 0.95, w: 0),
+                    "inputBiasVector": CIVector(x: 0.015, y: 0.006, z: -0.018, w: 0)
+                ]).applyingFilter("CIColorControls", parameters: [
+                    kCIInputContrastKey: 1.06,
+                    kCIInputSaturationKey: 1.08
+                ])
+            case .monoNoir:
+                img = img.applyingFilter("CIColorControls", parameters: [
+                    kCIInputBrightnessKey: -0.03,
+                    kCIInputContrastKey: 1.25,
+                    kCIInputSaturationKey: 0.0
+                ])
+            case .vividShorts:
+                img = img.applyingFilter("CIColorControls", parameters: [
+                    kCIInputBrightnessKey: 0.02,
+                    kCIInputContrastKey: 1.12,
+                    kCIInputSaturationKey: 1.28
+                ])
+            case .pastelVlog:
+                img = img.applyingFilter("CIColorMatrix", parameters: [
+                    "inputRVector": CIVector(x: 1.03, y: 0, z: 0, w: 0),
+                    "inputGVector": CIVector(x: 0, y: 1.02, z: 0, w: 0),
+                    "inputBVector": CIVector(x: 0, y: 0, z: 1.01, w: 0),
+                    "inputBiasVector": CIVector(x: 0.015, y: 0.008, z: 0.015, w: 0)
+                ]).applyingFilter("CIColorControls", parameters: [
+                    kCIInputBrightnessKey: 0.04,
+                    kCIInputContrastKey: 0.94,
+                    kCIInputSaturationKey: 0.92
+                ])
+            }
+        }
+
+        // 2) HSL 색상 보정
+        if abs(adv.hueShiftDegrees) >= 0.5 {
+            img = img.applyingFilter("CIHueAdjust", parameters: [
+                kCIInputAngleKey: adv.hueShiftDegrees * .pi / 180.0
+            ])
+        }
+        if abs(adv.hslSaturationDelta) >= 0.01 || abs(adv.hslLuminanceDelta) >= 0.01 {
+            img = img.applyingFilter("CIColorControls", parameters: [
+                kCIInputSaturationKey: max(0.0, 1.0 + adv.hslSaturationDelta),
+                kCIInputBrightnessKey: adv.hslLuminanceDelta * 0.5
+            ])
+        }
+
+        // 3) 3-Way 컬러 휠 (Shadows / Midtones / Highlights)
+        if !adv.shadowsWheel.isZero || !adv.midtonesWheel.isZero || !adv.highlightsWheel.isZero {
+            let rGain = CGFloat(max(0.2, 1.0 + adv.highlightsWheel.r * 0.55 + adv.midtonesWheel.r * 0.35))
+            let gGain = CGFloat(max(0.2, 1.0 + adv.highlightsWheel.g * 0.55 + adv.midtonesWheel.g * 0.35))
+            let bGain = CGFloat(max(0.2, 1.0 + adv.highlightsWheel.b * 0.55 + adv.midtonesWheel.b * 0.35))
+            let rBias = CGFloat(adv.shadowsWheel.r * 0.30 + adv.midtonesWheel.r * 0.08)
+            let gBias = CGFloat(adv.shadowsWheel.g * 0.30 + adv.midtonesWheel.g * 0.08)
+            let bBias = CGFloat(adv.shadowsWheel.b * 0.30 + adv.midtonesWheel.b * 0.08)
+            img = img.applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: rGain, y: 0, z: 0, w: 0),
+                "inputGVector": CIVector(x: 0, y: gGain, z: 0, w: 0),
+                "inputBVector": CIVector(x: 0, y: 0, z: bGain, w: 0),
+                "inputBiasVector": CIVector(x: rBias, y: gBias, z: bBias, w: 0)
+            ])
+        }
+
+        // 4) 5포인트 색상 톤 커브
+        if !adv.toneCurve.isIdentity {
+            let tc = adv.toneCurve
+            img = img.applyingFilter("CIToneCurve", parameters: [
+                "inputPoint0": CIVector(x: 0.0, y: CGFloat(tc.blacks)),
+                "inputPoint1": CIVector(x: 0.25, y: CGFloat(tc.shadows)),
+                "inputPoint2": CIVector(x: 0.50, y: CGFloat(tc.midtones)),
+                "inputPoint3": CIVector(x: 0.75, y: CGFloat(tc.highlights)),
+                "inputPoint4": CIVector(x: 1.0, y: CGFloat(tc.whites))
+            ])
+        }
+
+        return img
     }
 }
 
