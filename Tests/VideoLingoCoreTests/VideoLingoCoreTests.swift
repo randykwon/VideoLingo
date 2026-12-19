@@ -4829,3 +4829,71 @@ private func storySourceProject() -> VideoEditProject {
     let data=try JSONEncoder().encode(c)
     #expect(try JSONDecoder().decode(VideoClipSegment.self,from:data).timelineLabel=="주황")
 }
+
+@Test func editAgentLocalParserHandlesSingleAndCompoundKoreanCommands() {
+    // 1) 복합 한국어 명령 ("9:16 숏폼으로 바꾸고 시네마 틸앤오렌지 색감 넣고 잡음 제거해 줘")
+    let compound = EditAgentLocalParser.parse(
+        "9:16 숏폼으로 바꾸고 시네마 틸앤오렌지 색감 넣고 잡음 제거해 줘",
+        duration: 60,
+        playhead: 10
+    )
+    #expect(compound != nil)
+    #expect(compound?.actions.count == 3)
+    #expect(compound?.actions[0].kind == .setAspectRatio(.shortForm9x16))
+    #expect(compound?.actions[1].kind == .applyLUTPreset(.tealOrange))
+    if case .configureVoiceEnhancement(let nr, _, _, _, let reset) = compound?.actions[2].kind {
+        #expect(nr == true)
+        #expect(reset == false)
+    } else {
+        Issue.record("Expected configureVoiceEnhancement action")
+    }
+
+    // 2) 효과음 · 디자인 템플릿 · 4K 60fps · 프리즈 프레임 · 전환 효과
+    let sfx = EditAgentLocalParser.parse("여기에 우쉬 효과음 넣어 줘", duration: 30, playhead: 5)
+    #expect(sfx?.actions.first?.kind == .insertSFX(sfxID: "sfx-whoosh", title: "시네마 우쉬 (Whoosh)"))
+
+    let tpl = EditAgentLocalParser.parse("예능 템플릿 적용해 줘", duration: 30, playhead: 5)
+    #expect(tpl?.actions.first?.kind == .applyDesignTemplate(.varietyPop))
+
+    let export4k = EditAgentLocalParser.parse("4K 60fps로 출력 설정 바꿔 줘", duration: 30, playhead: 5)
+    #expect(export4k?.actions.first?.kind == .setExportPreset(resolution: .p2160, frameRate: .fps60))
+
+    let freeze = EditAgentLocalParser.parse("여기서 3초 프리즈 프레임 넣어 줘", duration: 30, playhead: 5)
+    #expect(freeze?.actions.first?.kind == .insertFreezeFrame(duration: 3.0))
+
+    let tr = EditAgentLocalParser.parse("모든 클립에 줌인 전환 넣어 줘", duration: 30, playhead: 5)
+    #expect(tr?.actions.first?.kind == .applyTransitionToAllClips(type: .zoomIn, duration: 0.4))
+
+    // 3) 창의적 복합 요청은 nil을 반환해 LLM 에이전트로 라우팅
+    let creative = EditAgentLocalParser.parse("재미있는 대사만 골라서 감동적인 예고편으로 편집해 줘", duration: 60, playhead: 0)
+    #expect(creative == nil)
+}
+
+@Test func editAgentPromptBuilderParsesStructuredLLMToolCalls() {
+    let raw = """
+    ```json
+    {
+      "reply": "쇼츠용으로 세로 변환하고 시네마 색감과 줌인 전환을 적용했습니다.",
+      "actions": [
+        {"tool": "set_aspect_ratio", "args": {"preset": "shortForm9x16"}},
+        {"tool": "apply_lut", "args": {"preset": "tealOrange"}},
+        {"tool": "apply_transitions", "args": {"type": "zoomIn", "duration": 0.4}},
+        {"tool": "set_export_preset", "args": {"resolution": "p2160", "frameRate": "fps60"}}
+      ]
+    }
+    ```
+    """
+    let parsed = EditAgentPromptBuilder.parseLLMResponse(
+        raw,
+        engineLabel: "테스트 LLM",
+        duration: 45,
+        playhead: 12
+    )
+    #expect(parsed != nil)
+    #expect(parsed?.reply.contains("세로 변환") == true)
+    #expect(parsed?.actions.count == 4)
+    #expect(parsed?.actions[0].kind == .setAspectRatio(.shortForm9x16))
+    #expect(parsed?.actions[1].kind == .applyLUTPreset(.tealOrange))
+    #expect(parsed?.actions[2].kind == .applyTransitionToAllClips(type: .zoomIn, duration: 0.4))
+    #expect(parsed?.actions[3].kind == .setExportPreset(resolution: .p2160, frameRate: .fps60))
+}

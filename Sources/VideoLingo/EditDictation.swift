@@ -35,11 +35,20 @@ private final class SpeechFeed: @unchecked Sendable {
     private var recognizer:SFSpeechRecognizer?
     private var task:SFSpeechRecognitionTask?
     private var timer:Task<Void,Never>?
+    private var silenceTimer:Task<Void,Never>?
+    private var onAutoFinishCallback:(@MainActor @Sendable ()->Void)?
+    private var hasHeardSpeech=false
     private var token=UUID()
-    func start(onText:@escaping @MainActor @Sendable (String)->Void) {
+    func start(
+        autoFinishOnSilence:Bool=false,
+        onText:@escaping @MainActor @Sendable (String)->Void,
+        onAutoFinish:(@MainActor @Sendable ()->Void)?=nil
+    ) {
         guard state == .idle else{return}
         error=nil
         state = .authorizing
+        hasHeardSpeech=false
+        onAutoFinishCallback=autoFinishOnSilence ? onAutoFinish : nil
         let id=UUID()
         token=id
         Task { [weak self] in
@@ -63,15 +72,43 @@ private final class SpeechFeed: @unchecked Sendable {
             let feed=SpeechFeed()
             feed.request.requiresOnDeviceRecognition=true
             feed.request.shouldReportPartialResults=true
-            feed.request.contextualStrings=["타임라인","배속","클립","자막 추가","무음 제거","분할","크로스 디졸브"]
+            feed.request.contextualStrings=[
+                "타임라인","배속","클립","자막 추가","무음 제거","분할","크로스 디졸브",
+                "9대16","숏폼","시네마","틸앤오렌지","코닥 필름","흑백 느와르","비비드","파스텔",
+                "동적 리프레임","인물 추적","잡음 제거","노이즈 제거","대사 복원","잔향 제거",
+                "효과음","우쉬","팝 버블","딩동","셔터","글리치","라이저",
+                "역재생","흔들림 보정","프리즈 프레임","속도 곡선","스피드 램프","히어로 슬로우","4K","60프레임","템플릿"
+            ]
             self.engine=engine
             self.feed=feed
             self.recognizer=recognizer
             feed.attach(input,format:format)
             self.task=feed.recognize(recognizer){[weak self] text,final,failure in
                 guard let self,self.token==id else{return}
-                if let text,!text.isEmpty {onText(text)}
-                if final {self.cancel()}
+                if let text,!text.isEmpty {
+                    onText(text)
+                    self.hasHeardSpeech=true
+                    if autoFinishOnSilence && self.state == .listening {
+                        self.silenceTimer?.cancel()
+                        self.silenceTimer=Task { [weak self] in
+                            try? await Task.sleep(for:.milliseconds(1600))
+                            guard !Task.isCancelled,let self,self.token==id,self.state == .listening else{return}
+                            let cb=self.onAutoFinishCallback
+                            self.onAutoFinishCallback=nil
+                            self.finish()
+                            try? await Task.sleep(for:.milliseconds(250))
+                            guard self.state == .idle || self.state == .finishing else{return}
+                            if self.state != .idle { self.cancel() }
+                            cb?()
+                        }
+                    }
+                }
+                if final {
+                    let cb=self.hasHeardSpeech ? self.onAutoFinishCallback : nil
+                    self.onAutoFinishCallback=nil
+                    self.cancel()
+                    cb?()
+                }
                 else if let failure {self.fail("음성 인식을 종료했습니다. "+failure)}
             }
             do {
@@ -95,6 +132,8 @@ private final class SpeechFeed: @unchecked Sendable {
     func finish(){
         guard state == .listening else {cancel();return}
         state = .finishing
+        silenceTimer?.cancel()
+        silenceTimer=nil
         stopInput()
         timer?.cancel()
         timer=Task {[weak self] in
@@ -107,6 +146,9 @@ private final class SpeechFeed: @unchecked Sendable {
         token=UUID()
         timer?.cancel()
         timer=nil
+        silenceTimer?.cancel()
+        silenceTimer=nil
+        onAutoFinishCallback=nil
         stopInput()
         task?.cancel()
         task=nil
