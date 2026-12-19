@@ -612,6 +612,8 @@ struct RealtimeStripView: View {
     private func save() {
         guard let draft else { return }
         editor.updateAudioTrackChannelEQ(trackID: track.id) { $0 = draft }
+        let committed=editor.project.audioTracks.first(where:{$0.id==track.id}) ?? editor.project.bgmTrack
+        if let committed, committed.id==track.id {editor.channelBus.set(track.id,committed.channelEQ ?? .init())}
         self.draft = nil
     }
     private func slider(_ label: String, _ range: ClosedRange<Double>, _ get: @escaping (AudioChannelEQConfig) -> Double,
@@ -657,5 +659,6 @@ struct RealtimeStripView: View {
             slider("중음 dB", -12...12, { $0.midDB }) { $0.midDB = $1 }
             slider("고음 dB", -12...12, { $0.trebleDB }) { $0.trebleDB = $1 }
         }.controlSize(.small).onDisappear { save() }
+            .disabled(editor.lockedLanes.contains(editor.project.bgmTrack?.id==track.id ? .bgm : .audioLane(track.lane)))
     }
 }

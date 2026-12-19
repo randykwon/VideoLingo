@@ -26,7 +26,12 @@ final class VideoEditorModel {
 
     var project = VideoEditProject() {
         didSet {
-            if oldValue.id != project.id { lockedLanes.removeAll(); deskMedia.reset() }
+            if oldValue.id != project.id {
+                lockedLanes.removeAll()
+                deskMedia.reset()
+                canvasMode = .off
+                sweepMode = false
+            }
             if oldValue.id != project.id || oldValue.clips != project.clips {
                 skimmer.stop()
                 selectionIn = nil
@@ -273,6 +278,7 @@ final class VideoEditorModel {
     @ObservationIgnored private var cachedOverlapByTrack: [UUID: Set<UUID>] = [:]
     /// 타임라인 자막/핸들 드래그 시 클립 경계·플레이헤드·인접 자막 자석 스냅 여부.
     var snapEnabled = true
+    var snapToAnalysis = true
     /// 드래그 중 현재 스냅된 기준 시각 (타임라인에 수직 가이드선 표시용).
     var activeSnapGuideTime: TimeInterval?
 
@@ -662,7 +668,7 @@ final class VideoEditorModel {
 
         if let engine = mpvEngine, isUsingMPVEngine {
             let clipVol: Double
-            if let located = EditTimelineEngine.locate(timelineTime: currentTime, in: project.clips) {
+            if let located = EditTimelineEngine.locate(timelineTime: currentTime, placements: clipPlacements) {
                 clipVol = located.placement.clip.monitorGain(at: currentTime - located.placement.timelineStart)
             } else {
                 clipVol = 1.0
@@ -1378,16 +1384,32 @@ final class VideoEditorModel {
 
     func snapTimelineTime(
         _ candidate: TimeInterval,
-        excludingCueID: UUID? = nil
+        excludingCueID: UUID? = nil,
+        includePlayhead: Bool = true
     ) -> TimeInterval {
         guard snapEnabled else {
             activeSnapGuideTime = nil
             return max(0, candidate)
         }
-        var targets: [TimeInterval] = [0, currentTime, duration]
-        for placement in clipPlacements {
+        var targets: [TimeInterval] = [0, duration]
+        if includePlayhead {targets.append(currentTime)}
+        let window = max(0,candidate-0.36)...max(0,candidate+0.36)
+        for placement in EditTimelineEngine.visiblePlacements(clipPlacements,in:window) {
             targets.append(placement.timelineStart)
             targets.append(placement.timelineEnd)
+            if snapToAnalysis {
+                for mark in project.sourceMarks {
+                    if let span=mark.interval(in:placement) {targets += [span.lowerBound,span.upperBound]}
+                }
+                let clip=placement.clip
+                if let profile=lastSignalProfile,profile.sourcePath==clip.sourcePath,
+                   !clip.isReversed,clip.freezeFrame==nil,clip.speedCurve?.isActive != true {
+                    let local=clip.sourceStart+(candidate-placement.timelineStart)*clip.playbackRate
+                    for beat in profile.audioBeats where abs(beat-local)<0.36*clip.playbackRate && beat>=clip.sourceStart && beat<=clip.sourceEnd {
+                        targets.append(placement.timelineStart+(beat-clip.sourceStart)/clip.playbackRate)
+                    }
+                }
+            }
         }
         if let track = selectedTrack {
             for cue in track.cues where cue.id != excludingCueID {
@@ -2632,7 +2654,7 @@ final class VideoEditorModel {
 
     /// 현재 재생 위치를 선택 클립의 시작점(In)으로 설정해 앞부분을 잘라냅니다.
     func trimStartToPlayhead() {
-        guard let located = EditTimelineEngine.locate(timelineTime: currentTime, in: project.clips) else { return }
+        guard let located = EditTimelineEngine.locate(timelineTime: currentTime, placements: clipPlacements) else { return }
         let clip = located.placement.clip
         guard located.sourceTime > clip.sourceStart + EditTimelineEngine.minimumClipDuration else { return }
         let updated = EditTimelineEngine.trimClip(
@@ -2649,7 +2671,7 @@ final class VideoEditorModel {
 
     /// 현재 재생 위치를 선택 클립의 종료점(Out)으로 설정해 뒷부분을 잘라냅니다.
     func trimEndToPlayhead() {
-        guard let located = EditTimelineEngine.locate(timelineTime: currentTime, in: project.clips) else { return }
+        guard let located = EditTimelineEngine.locate(timelineTime: currentTime, placements: clipPlacements) else { return }
         let clip = located.placement.clip
         guard located.sourceTime < clip.sourceEnd - EditTimelineEngine.minimumClipDuration else { return }
         let updated = EditTimelineEngine.trimClip(
@@ -3491,7 +3513,7 @@ final class VideoEditorModel {
         updatePlayState: Bool = true
     ) {
         guard let engine = mpvEngine else { return }
-        guard let located = EditTimelineEngine.locate(timelineTime: timelineTime, in: project.clips) else { return }
+        guard let located = EditTimelineEngine.locate(timelineTime: timelineTime, placements: clipPlacements) else { return }
         let placement = located.placement
         let sourceTime = located.sourceTime
         activeMPVClipIndex = placement.clipIndex

@@ -58,6 +58,11 @@ struct EditorKeyboardMonitorModifier: ViewModifier {
             }
         }
 
+        if keyCode == 53, flags.isEmpty {
+            if editor.sweepMode { editor.sweepMode=false;return true }
+            if editor.canvasMode != .off {editor.canvasMode = .off;return true}
+            if editor.timelineOnly {editor.timelineOnly=false;return true}
+        }
         // ⌘ 단축키
         if flags.contains(.command) {
             if flags == .command && chars == "z" {

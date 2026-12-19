@@ -3047,6 +3047,7 @@ private struct EditorTimelineView: View {
                 ContextTools(editor:editor,onSelectCue:onSelectCue)
                 Menu {
                     Toggle("키프레임 표시",isOn:$editor.showKeys)
+                    Toggle("구간 표시·분석한 박자에 스냅",isOn:$editor.snapToAnalysis)
                     ForEach([30,48,76],id:\.self){ h in Button("오디오 높이 · "+String(h)) {bgmLaneHeight=Double(h)} }
                     ForEach([46,72,106],id:\.self){ h in Button("V1 높이 · "+String(h)) {rowHeight=Double(h)} }
                     Divider()
@@ -3054,6 +3055,7 @@ private struct EditorTimelineView: View {
                     Text("⇧ 휠 / 가운데 버튼 드래그 · 이동")
                     Text("⌥ 드래그 · V1 복제")
                     Text("⌘ 클릭 · 개별 선택")
+                    Text("⇧ 눈금자 클릭 · 박자와 경계 스냅")
                 } label:{Image(systemName:"computermouse")}.fixedSize().help("타임라인 표시와 제스처")
                 Divider().frame(height: 14)
                 Spacer()
@@ -3454,7 +3456,9 @@ private struct EditorTimelineView: View {
                 }
                 .onEnded { value in
                     let target = max(0, Double(value.location.x / pps))
-                    editor.seek(to: target, exact: true)
+                    let snapped = NSEvent.modifierFlags.contains(.shift) ? editor.snapTimelineTime(target,includePlayhead:false) : target
+                    editor.seek(to:snapped,exact:true)
+                    editor.clearSnapGuide()
                 }
         )
     }
@@ -3950,9 +3954,13 @@ private struct VideoClipBlockView: View {
                 }
         )
         .dropDestination(for: String.self) { payloads, _ in
+            if payloads.contains("desk:motion") {
+                return MotionSlot.apply(editor,to:clip.id)
+            }
             for payload in payloads where payload.hasPrefix("desk:key:") {
                 if let preset = ClipKeyframePreset(rawValue:String(payload.dropFirst(9))) {
                     editor.applyKeyframePreset(preset,to:clip.id)
+                    editor.showKeys=true
                     return true
                 }
             }
@@ -3976,6 +3984,7 @@ private struct VideoClipBlockView: View {
             onSelectClip()
         }
         .contextMenu {
+            Button("키프레임 프리셋 저장"){MotionSlot.save(clip)}.disabled(clip.keyframes.isEmpty)
             Menu("클립 색상") {
                 ForEach(DeskLabel.allCases,id:\.self) { label in
                     Button(label.rawValue) {
