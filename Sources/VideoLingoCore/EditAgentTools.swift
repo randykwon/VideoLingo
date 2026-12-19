@@ -463,7 +463,7 @@ public enum EditAgentLocalParser {
             return [EditAgentAction(kind: .toggleReverseSelectedClip(enable: !turnOff))]
         }
         if compact.contains("흔들림보정") || compact.contains("손떨림보정") || compact.contains("안정화") {
-            let strength: StabilizationStrength = compact.contains("강하") ? .strong : (compact.contains("약하") ? .light : .medium)
+            let strength: StabilizationStrength = compact.contains("강하") ? .strong : (compact.contains("약하") ? .subtle : .medium)
             return [EditAgentAction(kind: .setStabilizationSelectedClip(enabled: !turnOff, strength: strength))]
         }
         if compact.contains("프리즈프레임") || compact.contains("정지화면") || compact.contains("화면멈춤") {
@@ -537,7 +537,7 @@ public enum EditAgentPromptBuilder {
     - insert_sfx: {"sfxId":"sfx-whoosh|sfx-pop|sfx-ding|sfx-boom|sfx-shutter|sfx-glitch|sfx-beep|sfx-riser"}
     - apply_transitions: {"type":"none|crossDissolve|fadeToBlack|fadeToWhite|zoomIn|slideLeft|wipeLeft","duration":0.45}
     - toggle_reverse: {"enable":true}
-    - set_stabilization: {"enabled":true,"strength":"light|medium|strong"}
+    - set_stabilization: {"enabled":true,"strength":"subtle|medium|strong"}
     - apply_speed_curve: {"preset":"none|montage|heroMoment|bulletTime|jumpIn|jumpOut"}
     - insert_freeze_frame: {"duration":2.0}
     - set_export_preset: {"resolution":"original|p720|p1080|p2160","frameRate":"original|fps24|fps30|fps60"}
