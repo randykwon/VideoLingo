@@ -172,6 +172,7 @@
 		C1981A1EE6324F23D961F2A2 /* SpeakerAudioSeparationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9AD6D8F802399C2E52E6DF4D /* SpeakerAudioSeparationService.swift */; };
 		C2377194C5DF3AA801D312D3 /* PlanAudition.swift in Sources */ = {isa = PBXBuildFile; fileRef = 319571259BB35D296CD4D710 /* PlanAudition.swift */; };
 		C5257550C483933B996AE491 /* OnlineStockMediaService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E07AD58DF8F875695CD37A5 /* OnlineStockMediaService.swift */; };
+		C52851BFF546CA547331E36E /* ClipBankTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF4D079171166B6D1B59EA3F /* ClipBankTests.swift */; };
 		C745B0E84D143B68076E94C4 /* FaceModelAndVLMSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB4A27C6F1FD2EE61221A8C8 /* FaceModelAndVLMSheetView.swift */; };
 		C85A36934F0C64F910BECECD /* MultiViewPicking.swift in Sources */ = {isa = PBXBuildFile; fileRef = 848AC35EF1C4B3599E226B25 /* MultiViewPicking.swift */; };
 		C8B50347D9F60259974A8764 /* SavedClipStoryManagerSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52E7758D782FF4A15625B1C3 /* SavedClipStoryManagerSheetView.swift */; };
@@ -510,6 +511,7 @@
 		FB71E2F3DBD11142F18AAAC3 /* VideoEditorModel+MultimodalAgent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "VideoEditorModel+MultimodalAgent.swift"; sourceTree = "<group>"; };
 		FDFCBC4A068391E4859D0012 /* EditTimelineEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditTimelineEngine.swift; sourceTree = "<group>"; };
 		FE4D38D34EF53BDDB64B5A26 /* VideoFormatConversion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoFormatConversion.swift; sourceTree = "<group>"; };
+		FF4D079171166B6D1B59EA3F /* ClipBankTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipBankTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -859,6 +861,7 @@
 		D9CA6F5F5FED550E69A1524D /* VideoLingoCoreTests */ = {
 			isa = PBXGroup;
 			children = (
+				FF4D079171166B6D1B59EA3F /* ClipBankTests.swift */,
 				67CE1BDE736A8F3EB54AA09A /* CreatorEffectsTests.swift */,
 				B261D8696DA84DCB732C0568 /* EditAgentProactiveTests.swift */,
 				08A3467F7D93CF94A1B24D8F /* EditAgentStage1Tests.swift */,
@@ -1070,6 +1073,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				C52851BFF546CA547331E36E /* ClipBankTests.swift in Sources */,
 				57D177863DEC95E1B98D4638 /* CreatorEffectsTests.swift in Sources */,
 				B63253FE51AD50F5F0C98607 /* EditAgentProactiveTests.swift in Sources */,
 				37EBC917B2068B66F9C8AB91 /* EditAgentStage1Tests.swift in Sources */,
