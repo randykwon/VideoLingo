@@ -6,10 +6,27 @@ import VideoLingoCore
 /// The realtime callback reads one small value per buffer, never waiting on UI work.
 final class ChannelBus: Sendable {
     private let levels = Mutex<[UUID: AudioChannelEQConfig]>([:])
+    private let peaks = Mutex<[UUID:(Float,Double)]>([:])
+    func report(_ id:UUID,_ level:Float){
+        let now=CFAbsoluteTimeGetCurrent()
+        _ = peaks.withLockIfAvailable { values in
+            guard let old=values[id] else {return}
+            values[id]=(max(level,old.0*Float(exp(-8*max(0,now-old.1)))),now)
+        }
+    }
+    func peak(_ id:UUID)->Float{
+        let value=peaks.withLock{$0[id]}
+        guard let value else{return 0}
+        return value.0 * Float(exp(-8*max(0,CFAbsoluteTimeGetCurrent()-value.1)))
+    }
     func synchronize(_ tracks: [AudioBGMTrack]) {
         var snapshot: [UUID: AudioChannelEQConfig] = [:]
         for track in tracks { snapshot[track.id] = track.channelEQ ?? .init() }
         levels.withLock { $0 = snapshot }
+        peaks.withLock { values in
+            values=values.filter{snapshot[$0.key] != nil}
+            for id in snapshot.keys where values[id] == nil {values[id]=(0,0)}
+        }
     }
     func set(_ id: UUID, _ value: AudioChannelEQConfig) {
         levels.withLock { $0[id] = value }
@@ -91,7 +108,9 @@ final class ChannelProcessing {
             let filter = Strip(setting, rate: rate)
             for i in strips.indices { strips[i] = filter }
         }
-        guard !setting.isIdentity else { return }
+        let bypass=setting.isIdentity
+        if bypass && bus == nil {return}
+        var peak:Float=0
         var channel = 0
         for buffer in UnsafeMutableAudioBufferListPointer(list) {
             guard let data = buffer.mData?.assumingMemoryBound(to: Float.self) else { return }
@@ -100,11 +119,15 @@ final class ChannelProcessing {
             let count = min(frames * n, Int(buffer.mDataByteSize) / 4)
             for c in 0..<n {
                 var filter = strips[channel + c]
-                for i in stride(from: c, to: count, by: n) { data[i] = filter.apply(data[i]) }
+                for i in stride(from:c,to:count,by:n) {
+                    if !bypass {data[i]=filter.apply(data[i])}
+                    peak=max(peak,abs(data[i]))
+                }
                 strips[channel + c] = filter
             }
             channel += n
         }
+        bus?.report(id,peak)
     }
 
     static func install(_ track: AudioBGMTrack, on params: AVMutableAudioMixInputParameters, bus: ChannelBus?) throws {

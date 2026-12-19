@@ -604,7 +604,7 @@ struct EditorMotionTrackingPreviewOverlay: View {
     }
 }
 
-private struct RealtimeStripView: View {
+struct RealtimeStripView: View {
     let editor: VideoEditorModel
     let track: AudioBGMTrack
     @State private var draft: AudioChannelEQConfig?

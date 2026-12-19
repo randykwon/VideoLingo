@@ -892,8 +892,8 @@ struct VideoEditorWorkspaceView: View {
                         .scaleEffect(kfTransform.scale * editor.canvasScale)
                         .rotationEffect(.degrees(kfTransform.rotationDegrees + editor.canvasRotation))
                         .offset(
-                            x: previewGeo.size.width ** kfTransform.offsetX + editor.canvasOffset.width,
-                            y: previewGeo.size.height ** kfTransform.offsetY + editor.canvasOffset.height
+                            x: previewGeo.size.width * kfTransform.offsetX + editor.canvasOffset.width,
+                            y: previewGeo.size.height * kfTransform.offsetY + editor.canvasOffset.height
                         )
                         .opacity(kfTransform.opacity)
                     }
