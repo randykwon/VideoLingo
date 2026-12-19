@@ -99,6 +99,44 @@ struct EditorKeyboardMonitorModifier: ViewModifier {
         // Control 조합은 시스템 기본 동작 유지
         if flags.contains(.control) { return false }
 
+        // 멀티 보기: 1~8 타일 선택 · Space 재생 · ←/→ 탐색 · I/O 구간 · ⏎(E) V1에 추가 · ⇧⏎ 현재 위치에 삽입
+        if editor.previewLayoutMode == .multiView, !editor.multiViewController.slots.isEmpty, flags.isEmpty || flags == .shift {
+            if flags.isEmpty, chars.count == 1, let digit = Int(chars), (1...8).contains(digit) {
+                editor.multiViewSelect(index: digit - 1)
+                return true
+            }
+            switch keyCode {
+            case 49:
+                editor.multiViewTogglePlay()
+                return true
+            case 123, 124:
+                let step: Double = flags == .shift ? 5 : 1
+                editor.multiViewStep(by: keyCode == 123 ? -step : step)
+                return true
+            case 36, 76:
+                editor.multiViewPlace(flags == .shift ? .insert : .append)
+                return true
+            default:
+                break
+            }
+            switch chars {
+            case "i":
+                editor.multiViewMark(isIn: true)
+                return true
+            case "o":
+                editor.multiViewMark(isIn: false)
+                return true
+            case "e":
+                editor.multiViewPlace(flags == .shift ? .insert : .append)
+                return true
+            case ",", ".":
+                editor.multiViewStep(by: chars == "," ? -1.0 / 30 : 1.0 / 30)
+                return true
+            default:
+                break
+            }
+        }
+
         if flags == .option && (keyCode == 34 || keyCode == 31) {
             editor.setReviewPoint(start: keyCode == 34)
             return true

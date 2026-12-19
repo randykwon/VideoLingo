@@ -208,10 +208,11 @@ final class EditorMultiViewController {
         }
     }
 
-    func syncAllSlots(playing: Bool, at timelineTime: TimeInterval, forceSeek: Bool) {
+    /// targets: 원본 경로별로 지금 보여야 할 원본 시각(플레이헤드 아래 클립 기준 + 멀티캠 오프셋).
+    func syncAllSlots(playing: Bool, targets: [String: TimeInterval], forceSeek: Bool) {
         guard playbackMode == .synced else { return }
         for slot in slots {
-            let target = min(slot.duration, max(0, timelineTime))
+            let target = min(slot.duration, max(0, targets[slot.sourcePath] ?? 0))
             let drift = abs(slot.currentTime - target)
             if forceSeek || drift > 0.30 {
                 slot.seek(to: target, exact: forceSeek)
@@ -273,6 +274,17 @@ struct EditorMultiViewWorkspace: View {
                         if editor.previewLayoutMode == .multiView { controller.startPolling() }
                     }) {
                         MultiViewMontageSheet(editor: editor, appModel: appModel)
+                    }
+
+                    if !MultiViewPicking.untouchedOriginalClipIDs(in: editor.project).isEmpty,
+                       editor.project.clips.count > MultiViewPicking.untouchedOriginalClipIDs(in: editor.project).count {
+                        Button("고른 장면만 남기기", systemImage: "scissors.badge.ellipsis") {
+                            editor.keepOnlyPickedScenes()
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.orange)
+                        .controlSize(.small)
+                        .help("처음 열 때 들어온 원본 통째 클립을 빼고, 여기서 고른 장면들만 타임라인에 남깁니다 (⌘Z로 되돌리기)")
                     }
 
                     let pendingFromViewing = importableViewingMultiViewURLs
@@ -360,6 +372,16 @@ struct EditorMultiViewWorkspace: View {
                     .fixedSize()
                     .help("동시 보기 그리드 열 개수")
 
+                    Toggle("넓게", isOn: Binding(get: { !editor.showInspector }, set: { editor.showInspector = !$0 }))
+                        .toggleStyle(.checkbox)
+                        .controlSize(.small)
+                        .font(.caption)
+                        .help("오른쪽 속성 패널을 접어 영상 타일을 크게 봅니다")
+
+                    Image(systemName: "keyboard")
+                        .foregroundStyle(.secondary)
+                        .help("단축키: 1~8 타일 선택(소리도 그 타일만) · Space 재생 · ←/→ 1초(⇧ 5초) · ,/. 한 프레임 · I/O 구간 · ⏎ 또는 E: V1 끝에 추가 · ⇧⏎: 현재 위치에 삽입")
+
                     Toggle("편집 결과 함께 보기", isOn: $controller.showProgramMonitor)
                         .toggleStyle(.checkbox)
                         .controlSize(.small)
@@ -431,16 +453,12 @@ struct EditorMultiViewWorkspace: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color.black.opacity(0.9))
             } else {
-                let colCount: Int = {
-                    if controller.forcedColumns > 0 { return controller.forcedColumns }
-                    switch slots.count {
-                    case 1: return 1
-                    case 2...4: return 2
-                    case 5...6: return 3
-                    default: return 4
-                    }
-                }()
-                let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: colCount)
+                GeometryReader { geo in
+                // 열 수는 공간에 맞춰 모든 타일이 스크롤 없이 가장 크게 보이도록 고릅니다.
+                let colCount = controller.forcedColumns > 0
+                    ? controller.forcedColumns
+                    : MultiViewPicking.gridColumns(count: slots.count, width: geo.size.width - 20, height: geo.size.height - 20)
+                let columns = Array(repeating: GridItem(.flexible(minimum: 0), spacing: 8), count: colCount)
 
                 ScrollView {
                     LazyVGrid(columns: columns, spacing: 8) {
@@ -450,47 +468,17 @@ struct EditorMultiViewWorkspace: View {
                                 slot: slot,
                                 isSelected: controller.selectedSlotID == slot.id,
                                 isSyncedMode: controller.playbackMode == .synced,
+                                usedRanges: MultiViewPicking.usedRanges(source: slot.sourcePath, in: editor.project),
                                 onSelect: { controller.selectedSlotID = slot.id },
                                 onToggleAudio: { controller.toggleSoloAudio(for: slot.id) },
-                                onMarkIn: {
-                                    let t = min(slot.currentTime, max(0, slot.outPoint - 0.3))
-                                    slot.inPoint = t
-                                    editor.updateMediaBinAsset(id: slot.assetID) { $0.inPoint = t }
-                                    editor.statusMessage = "'\(slot.displayName)' IN 지점: \(VideoEditorModel.formatTimestamp(t))"
-                                },
-                                onMarkOut: {
-                                    let t = max(slot.inPoint + 0.3, min(slot.duration, slot.currentTime))
-                                    slot.outPoint = t
-                                    editor.updateMediaBinAsset(id: slot.assetID) { $0.outPoint = t }
-                                    editor.statusMessage = "'\(slot.displayName)' OUT 지점: \(VideoEditorModel.formatTimestamp(t))"
-                                },
+                                onMarkIn: { editor.multiViewMark(isIn: true, slot: slot) },
+                                onMarkOut: { editor.multiViewMark(isIn: false, slot: slot) },
                                 onQuickCut: {
                                     editor.quickCutMultiViewSlot(slot)
                                 },
-                                onAppendV1: {
-                                    if let asset = editor.project.mediaBin.first(where: { $0.id == slot.assetID }) {
-                                        var updated = asset
-                                        updated.inPoint = slot.inPoint
-                                        updated.outPoint = slot.outPoint
-                                        editor.appendBinAssetToV1(updated)
-                                    }
-                                },
-                                onInsertV1: {
-                                    if let asset = editor.project.mediaBin.first(where: { $0.id == slot.assetID }) {
-                                        var updated = asset
-                                        updated.inPoint = slot.inPoint
-                                        updated.outPoint = slot.outPoint
-                                        editor.insertBinAssetAtPlayheadV1(updated)
-                                    }
-                                },
-                                onAddV2: { layout in
-                                    if let asset = editor.project.mediaBin.first(where: { $0.id == slot.assetID }) {
-                                        var updated = asset
-                                        updated.inPoint = slot.inPoint
-                                        updated.outPoint = slot.outPoint
-                                        editor.addBinAssetToV2Overlay(updated, layout: layout)
-                                    }
-                                },
+                                onAppendV1: { editor.multiViewPlace(.append, slot: slot) },
+                                onInsertV1: { editor.multiViewPlace(.insert, slot: slot) },
+                                onAddV2: { layout in editor.multiViewPlace(.overlay(layout), slot: slot) },
                                 onRemove: {
                                     controller.removeSlot(id: slot.id)
                                 }
@@ -498,6 +486,7 @@ struct EditorMultiViewWorkspace: View {
                         }
                     }
                     .padding(10)
+                }
                 }
                 .background(Color.black.opacity(0.92))
             }
@@ -551,6 +540,8 @@ private struct EditorMultiViewTileCard: View {
     @Bindable var slot: EditorMultiViewSlot
     let isSelected: Bool
     let isSyncedMode: Bool
+    /// 이 원본에서 타임라인에 이미 쓴 구간(원본 초).
+    var usedRanges: [ClosedRange<Double>] = []
     let onSelect: () -> Void
     let onToggleAudio: () -> Void
     let onMarkIn: () -> Void
@@ -577,7 +568,7 @@ private struct EditorMultiViewTileCard: View {
 
                 // 상단 정보 바
                 HStack(spacing: 5) {
-                    Text("#\(index + 1)")
+                    Text(index < 8 ? "\(index + 1)" : "#\(index + 1)")
                         .font(.system(size: 10, weight: .bold).monospacedDigit())
                         .padding(.horizontal, 5)
                         .padding(.vertical, 2)
@@ -659,49 +650,21 @@ private struct EditorMultiViewTileCard: View {
                         .foregroundStyle(.white.opacity(0.8))
                 }
 
-                // IN/OUT 마킹 + 타임라인 바로 넣기 버튼 행
-                HStack(spacing: 4) {
-                    Button("IN", action: onMarkIn)
-                        .help("현재 위치를 시작점(IN)으로 지정")
-                    Button("OUT", action: onMarkOut)
-                        .help("현재 위치를 끝점(OUT)으로 지정")
+                // 고른 구간(IN~OUT)과 이미 타임라인에 쓴 구간을 한눈에.
+                rangeStrip
 
-                    Text("\(VideoEditorModel.formatTimestamp(slot.inPoint))–\(VideoEditorModel.formatTimestamp(slot.outPoint))")
-                        .font(.system(size: 9).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-
-                    Spacer(minLength: 2)
-
-                    Button {
-                        onQuickCut()
-                    } label: {
-                        Label("5초", systemImage: "bolt.fill")
-                    }
-                    .tint(.orange)
-                    .help("현재 시점 기준 5초(-1초 ~ +4초)를 즉시 V1 타임라인에 퀵 컷 추가")
-                    Button("+ V1", action: onAppendV1)
-                        .help("지정한 IN~OUT 구간을 V1 타임라인 끝에 추가")
-                    Button("삽입", action: onInsertV1)
-                        .help("지정한 IN~OUT 구간을 현재 타임라인 위치에 끼워넣기")
-                    Menu("+ V2") {
-                        Button("B-Roll 전체 덮기") { onAddV2(.fullCutaway) }
-                        Button("PiP 우하단") { onAddV2(.pipBottomRight) }
-                        Button("PiP 우상단") { onAddV2(.pipTopRight) }
-                        Divider()
-                        Button("좌우 2분할") { onAddV2(.splitLeftRight) }
-                        Button("상하 2분할") { onAddV2(.splitTopBottom) }
-                        Button("4분할 우하단") { onAddV2(.splitGridBottomRight) }
-                    }
-                    .help("지정한 IN~OUT 구간을 현재 위치의 V2 오버레이로 얹기")
+                // IN/OUT 마킹 + 타임라인 바로 넣기 버튼 행 (좁으면 아이콘만)
+                ViewThatFits(in: .horizontal) {
+                    controlRow(compact: false)
+                    controlRow(compact: true).labelStyle(.iconOnly)
+                    minimalControlRow
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.mini)
             }
             .padding(.horizontal, 7)
             .padding(.vertical, 6)
             .background(Color(nsColor: .windowBackgroundColor).opacity(0.95))
         }
+        .frame(minWidth: 0, maxWidth: .infinity)
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -709,7 +672,100 @@ private struct EditorMultiViewTileCard: View {
         )
         .onTapGesture(perform: onSelect)
     }
+
+    private var rangeStrip: some View {
+        GeometryReader { geo in
+            let total = max(0.5, slot.duration)
+            let w = geo.size.width
+            ZStack(alignment: .leading) {
+                Capsule().fill(.white.opacity(0.12))
+                ForEach(Array(usedRanges.enumerated()), id: \.offset) { _, range in
+                    Rectangle().fill(Color.orange.opacity(0.85))
+                        .frame(width: max(2, (range.upperBound - range.lowerBound) / total * w))
+                        .offset(x: range.lowerBound / total * w)
+                }
+                Rectangle().strokeBorder(Color.accentColor, lineWidth: 1.5)
+                    .background(Color.accentColor.opacity(0.25))
+                    .frame(width: max(3, (slot.outPoint - slot.inPoint) / total * w))
+                    .offset(x: slot.inPoint / total * w)
+            }
+            .clipShape(Capsule())
+        }
+        .frame(height: 5)
+        .help(usedRanges.isEmpty ? "파란 칸: 고른 구간(IN~OUT)" : "파란 칸: 고른 구간 · 주황: 이미 타임라인에 쓴 구간 \(usedRanges.count)곳")
+    }
+
+    /// 타일이 아주 좁을 때: 자주 쓰는 IN·OUT·V1만 두고 나머지는 메뉴로.
+    private var minimalControlRow: some View {
+        HStack(spacing: 3) {
+            Button("IN", action: onMarkIn).help("시작점(IN) · 단축키 I")
+            Button("OUT", action: onMarkOut).help("끝점(OUT) · 단축키 O")
+            Spacer(minLength: 0)
+            Button(action: onAppendV1) { Image(systemName: "plus.rectangle") }
+                .help("IN~OUT 구간을 V1 끝에 추가 · 단축키 ⏎ 또는 E")
+            Menu {
+                Button("5초 퀵 컷", systemImage: "bolt.fill", action: onQuickCut)
+                Button("현재 위치에 삽입", systemImage: "arrow.down.to.line", action: onInsertV1)
+                Divider()
+                Button("V2 B-Roll 전체 덮기") { onAddV2(.fullCutaway) }
+                Button("V2 PiP 우하단") { onAddV2(.pipBottomRight) }
+                Button("V2 좌우 2분할") { onAddV2(.splitLeftRight) }
+            } label: {
+                Image(systemName: "ellipsis")
+            }
+            .menuIndicator(.hidden)
+            .fixedSize()
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.mini)
+    }
+
+    @ViewBuilder private func controlRow(compact: Bool) -> some View {
+        HStack(spacing: 4) {
+            Button("IN", action: onMarkIn)
+                .help("현재 위치를 시작점(IN)으로 지정 · 단축키 I")
+            Button("OUT", action: onMarkOut)
+                .help("현재 위치를 끝점(OUT)으로 지정 · 단축키 O")
+            if !compact {
+                Text("\(VideoEditorModel.formatTimestamp(slot.inPoint))–\(VideoEditorModel.formatTimestamp(slot.outPoint))")
+                    .font(.system(size: 9).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 2)
+            Button(action: onQuickCut) {
+                Label("5초", systemImage: "bolt.fill")
+            }
+            .tint(.orange)
+            .help("현재 시점 기준 5초(-1초 ~ +4초)를 바로 V1 끝에 추가")
+            Button(action: onAppendV1) {
+                Label("V1", systemImage: "plus.rectangle")
+            }
+            .help("IN~OUT 구간을 V1 끝에 추가 · 단축키 ⏎ 또는 E")
+            Button(action: onInsertV1) {
+                Label("삽입", systemImage: "arrow.down.to.line")
+            }
+            .help("IN~OUT 구간을 현재 타임라인 위치에 끼워넣기 · 단축키 ⇧⏎")
+            Menu {
+                Button("B-Roll 전체 덮기") { onAddV2(.fullCutaway) }
+                Button("PiP 우하단") { onAddV2(.pipBottomRight) }
+                Button("PiP 우상단") { onAddV2(.pipTopRight) }
+                Divider()
+                Button("좌우 2분할") { onAddV2(.splitLeftRight) }
+                Button("상하 2분할") { onAddV2(.splitTopBottom) }
+                Button("4분할 우하단") { onAddV2(.splitGridBottomRight) }
+            } label: {
+                Label("V2", systemImage: "square.on.square")
+            }
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("IN~OUT 구간을 현재 위치의 V2 오버레이로 얹기")
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.mini)
+    }
 }
+
 
 private struct MultiViewMontageSheet: View {
     let editor: VideoEditorModel

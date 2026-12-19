@@ -464,7 +464,7 @@ extension VideoEditorModel {
 
         // 2) 멀티 보기 편집 (동기 재생 모드일 때 최대 8영상 타임라인 동기화)
         if previewLayoutMode == .multiView {
-            multiViewController.syncAllSlots(playing: playing, at: time, forceSeek: forceSeek)
+            multiViewController.syncAllSlots(playing: playing, targets: multiViewSyncTargets(at: time), forceSeek: forceSeek)
         }
 
         // 3) 멀티캠 4분할 모니터 플레이어 동기화
@@ -510,7 +510,7 @@ extension VideoEditorModel {
             syncMultiViewSlots()
             multiViewController.startPolling()
             if multiViewController.playbackMode == .synced {
-                multiViewController.syncAllSlots(playing: isPlaying, at: currentTime, forceSeek: true)
+                multiViewController.syncAllSlots(playing: isPlaying, targets: multiViewSyncTargets(at: currentTime), forceSeek: true)
             }
         case .multicam:
             openOrCreateMulticamSession()
