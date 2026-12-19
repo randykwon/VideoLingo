@@ -316,6 +316,9 @@ public struct AudioChannelEQConfig: Codable, Sendable, Equatable, Hashable {
     public func ffmpegAudioFilters() -> [String] {
         guard !isIdentity else { return [] }
         var out: [String] = []
+        if let trimDB, abs(trimDB) >= 0.01 {
+            out.append(String(format: "volume=%.2fdB", min(6, max(-60, trimDB))))
+        }
         if lowCutHz > 10 {
             out.append("highpass=f=\(lowCutHz)")
         }

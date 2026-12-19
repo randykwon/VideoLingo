@@ -42,9 +42,7 @@ final class VideoEditorModel {
                 cachedAudioLanes = project.audioLanes
             }
             if oldValue.audioTracks != project.audioTracks || oldValue.bgmTrack != project.bgmTrack {
-                for track in project.audioTracks + [project.bgmTrack].compactMap({ $0 }) {
-                    channelBus.set(track.id, track.channelEQ ?? .init())
-                }
+                channelBus.synchronize(project.audioTracks + [project.bgmTrack].compactMap { $0 })
                 syncAudioLayers(playing: isPlaying, at: currentTime, forceSeek: true)
             }
             if oldValue.overlayClips != project.overlayClips {

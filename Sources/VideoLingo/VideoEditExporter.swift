@@ -1726,7 +1726,7 @@ actor VideoEditExporter {
                 try Task.checkCancellation()
                 let png = workDir.appending(path: "badge\(i).png")
                 try await TrackedExport.render(item, to: png, height: outH)
-                finalArgs += ["-loop", "1", "-framerate", "60", "-t", String(project.totalDuration), "-i", png.path]
+                finalArgs += ["-loop", "1", "-framerate", "60", "-t", String(max(0.1, item.endTime - item.startTime + 0.05)), "-i", png.path]
                 complexParts += TrackedExport.filters(item, index: i + 1 + activeOverlays.count, base: finalVideoLabel, output: "badge\(i)")
                 finalVideoLabel = "badge\(i)"
             }
