@@ -768,6 +768,10 @@ public enum EditAgentPromptBuilder {
             command.y = doubleVal("y")
             command.opacity = doubleVal("opacity")
             command.scale = doubleVal("scale")
+            command.angle = doubleVal("angle")
+            command.brightness = doubleVal("brightness")
+            command.saturation = doubleVal("saturation")
+            command.blur = doubleVal("blur")
             command.track = boolVal("track") ?? false
             return .init(kind: .graphic(command))
         case "add_sticker":

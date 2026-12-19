@@ -85,6 +85,7 @@ enum EditAgentService {
 
         var steps: [EditAgentExecutionStep] = []
         let originalProject = editor.project
+        let graphicPlayhead = editor.currentTime
         var graphicID = editor.selectedGraphicID
         var draft = originalProject
         var didMutateDraft = false
@@ -280,25 +281,6 @@ enum EditAgentService {
                     steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: false, detail: "그 위치에 자막을 넣지 못했습니다."))
                 }
 
-            case .graphic(let command):
-                var candidate = draft
-                var selection = graphicID
-                do {
-                    let profile = await GraphicTools.profile(for: command, project: draft, existing: editor.lastSignalProfile, at: editor.currentTime)
-                    if let error = command.apply(to: &candidate, at: editor.currentTime, selected: &selection, profile: profile) {
-                        steps.append(.init(summary: action.summary, succeeded: false, detail: error))
-                        continue
-                    }
-                    if command.track, let index = candidate.graphicLayers.firstIndex(where: {$0.id == selection}) {
-                        candidate.graphicLayers[index] = try await GraphicTools.track(candidate.graphicLayers[index], in: candidate)
-                    }
-                    graphicID = selection
-                    draft = candidate
-                    didMutateDraft = true
-                    steps.append(.init(summary: action.summary, succeeded: true))
-                } catch {
-                    steps.append(.init(summary: action.summary, succeeded: false, detail: error.localizedDescription))
-                }
             case .editSubtitle(let time, let text):
                 let order = draft.subtitleTracks.indices.sorted { a, b in
                     (draft.subtitleTracks[a].isVisible ? 0 : 1, a) < (draft.subtitleTracks[b].isVisible ? 0 : 1, b)
@@ -323,7 +305,7 @@ enum EditAgentService {
                     steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: false, detail: "그 시각에 자막이 없습니다."))
                 }
 
-            case .autoZoom, .addSticker:
+            case .graphic, .autoZoom, .addSticker:
                 lateActions.append(action)
 
             case .runDynamicReframe, .insertSFX, .insertFreezeFrame, .removeSilences, .seek, .play, .pause, .undo:
@@ -349,6 +331,27 @@ enum EditAgentService {
         var stickerSounds: [(sound: String, time: Double, title: String, attachmentID: UUID)] = []
         for action in lateActions {
             switch action.kind {
+            case .graphic(var command):
+                command.time = command.time.map(mapTime)
+                let playhead = mapTime(graphicPlayhead)
+                var candidate = draft
+                var selection = graphicID
+                do {
+                    let profile = await GraphicTools.profile(for: command, project: draft, existing: editor.lastSignalProfile, at: playhead)
+                    if let error = command.apply(to: &candidate, at: playhead, selected: &selection, profile: profile) {
+                        steps.append(.init(summary: action.summary, succeeded: false, detail: error))
+                        continue
+                    }
+                    if command.track, let index = candidate.graphicLayers.firstIndex(where: {$0.id == selection}) {
+                        candidate.graphicLayers[index] = try await GraphicTools.track(candidate.graphicLayers[index], in: candidate)
+                    }
+                    graphicID = selection
+                    draft = candidate
+                    didMutateDraft = true
+                    steps.append(.init(summary: action.summary, succeeded: true))
+                } catch {
+                    steps.append(.init(summary: action.summary, succeeded: false, detail: error.localizedDescription))
+                }
             case .autoZoom(let raw):
                 let style = AutoZoomPlanner.Style(rawValue: raw) ?? .punch
                 let result = AutoZoomPlanner.plan(project: draft, options: .init(style: style))
@@ -380,7 +383,10 @@ enum EditAgentService {
 
         if didMutateDraft {
             guard editor.project == originalProject else { return [.init(summary: "작업 중 프로젝트가 바뀌었습니다. 다시 요청하세요.", succeeded: false)] }
-            editor.commitProject(draft, rebuildComposition: needsRebuild)
+            guard !Task.isCancelled else { return [] }
+            guard editor.commitProject(draft, rebuildComposition: needsRebuild) else {
+                return [.init(summary: "편집을 적용하지 못했습니다. 잠긴 트랙과 연결 음성 범위를 확인하세요.", succeeded: false)]
+            }
             editor.selectedGraphicID = graphicID
             if let clipID = selectedClipIDToSet {
                 editor.selectedClipID = clipID

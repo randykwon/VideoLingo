@@ -94,49 +94,47 @@ extension VideoEditorModel {
         let segments = ClipBankEngine.segments(for: usable)
         let total = segments.reduce(0) { $0 + $1.effectiveDuration }
         var landedAt = currentTime
+        var next = project
 
         switch placement {
         case .append:
-            landedAt = EditTimelineEngine.clipPlacements(in: project.clips).last?.timelineEnd ?? 0
-            mutateProject(rebuildComposition: true) { $0.clips.append(contentsOf: segments) }
+            landedAt = EditTimelineEngine.clipPlacements(in: next.clips).last?.timelineEnd ?? 0
+            next.clips.append(contentsOf: segments)
         case .insert:
             let at = currentTime
-            mutateProject(rebuildComposition: true) { proj in
-                let placements = EditTimelineEngine.clipPlacements(in: proj.clips)
-                var index: Int
-                if let hit = placements.first(where: { at > $0.timelineStart + 0.15 && at < $0.timelineEnd - 0.15 }) {
-                    proj = EditTimelineEngine.splitClip(in: proj, at: at).project
-                    index = min(proj.clips.count, hit.clipIndex + 1)
-                    landedAt = at
-                } else {
-                    index = placements.firstIndex(where: { $0.timelineStart >= at - 0.15 }) ?? proj.clips.count
-                    landedAt = index < placements.count ? placements[index].timelineStart : (placements.last?.timelineEnd ?? 0)
-                }
-                Self.shiftSubtitleCues(in: &proj, from: landedAt, by: total)
-                for i in proj.overlayClips.indices where proj.overlayClips[i].timelineStart >= landedAt - 0.01 {
-                    proj.overlayClips[i].timelineStart += total
-                }
-                proj.clips.insert(contentsOf: segments, at: index)
+            let placements = EditTimelineEngine.clipPlacements(in: next.clips)
+            var index: Int
+            if let hit = placements.first(where: { at > $0.timelineStart + 0.15 && at < $0.timelineEnd - 0.15 }) {
+                next = EditTimelineEngine.splitClip(in: next, at: at).project
+                index = min(next.clips.count, hit.clipIndex + 1)
+                landedAt = at
+            } else {
+                index = placements.firstIndex(where: { $0.timelineStart >= at - 0.15 }) ?? next.clips.count
+                landedAt = index < placements.count ? placements[index].timelineStart : (placements.last?.timelineEnd ?? 0)
             }
+            Self.shiftSubtitleCues(in: &next, from: landedAt, by: total)
+            for i in next.overlayClips.indices where next.overlayClips[i].timelineStart >= landedAt - 0.01 {
+                next.overlayClips[i].timelineStart += total
+            }
+            next.clips.insert(contentsOf: segments, at: index)
         case .overlay(let layout):
-            let at = currentTime
-            mutateProject(rebuildComposition: true) { proj in
-                var cursor = at
-                for entry in usable {
-                    proj.overlayClips.append(VideoOverlayClip(
-                        sourcePath: entry.sourcePath, displayName: entry.name, sourceDuration: entry.sourceDuration,
-                        sourceStart: entry.start, sourceEnd: entry.end, timelineStart: cursor, layout: layout))
-                    cursor += entry.duration
-                }
+            var cursor = currentTime
+            for entry in usable {
+                next.overlayClips.append(VideoOverlayClip(
+                    sourcePath: entry.sourcePath, displayName: entry.name, sourceDuration: entry.sourceDuration,
+                    sourceStart: entry.start, sourceEnd: entry.end, timelineStart: cursor, layout: layout))
+                cursor += entry.duration
             }
         }
+        next.updatedAt = .now
+        // 미리보기 재구성이 끝나면 새 장면 시작에서 멈춰 있도록 targetTime으로 넘깁니다(바로 seek하면 재구성이 되돌림).
+        guard commitProject(next, rebuildComposition: true, targetTime: landedAt + 0.001) else { return }
 
         if case .overlay = placement {} else {
             selectedClipID = segments.first?.id
             importSubtitlesForClips(segments)
         }
         clipBank.markUsed(usable.map(\.id))
-        seek(to: landedAt)
         let what = usable.count == 1 ? "'\(usable[0].name)'" : "클립 \(usable.count)개(\(Self.formatTimestamp(total)))"
         let whereText: String
         switch placement {

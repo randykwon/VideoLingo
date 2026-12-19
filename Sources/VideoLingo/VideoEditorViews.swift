@@ -3214,7 +3214,7 @@ private struct EditorTimelineView: View {
                         }
                         if !editor.project.graphicLayers.isEmpty || editor.desk == .graphics {
                             Button("G1 · 그래픽") { editor.desk = .graphics; editor.showInspector = true }
-                                .buttonStyle(.plain).font(.caption.bold()).foregroundStyle(.teal).frame(height: 32)
+                                .buttonStyle(.plain).font(.caption.bold()).foregroundStyle(.teal).frame(height: GraphicRows(editor.project.graphicLayers).height)
                             Divider()
                         }
                         // FX · 화면 전환 효과 전용 트랙 헤더

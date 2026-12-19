@@ -5064,3 +5064,38 @@ private func storySourceProject() -> VideoEditProject {
     #expect(p.graphicLayers.first?.text == "안녕하세요")
     #expect(p.subtitleTracks.first?.cues.first?.graphicSpeaker == "화자 1")
 }
+
+@Test func graphicBeatLoopAndLegacyDecode() throws {
+    var project = VideoEditProject(clips: [.init(sourcePath: "/main", sourceDuration: 5)])
+    project.bgmTrack = .init(sourcePath: "/music", sourceDuration: 2, timelineStart: 0.5, isLooping: true)
+    let profile = VideoEditSignalProfile(sourcePath: "/music", duration: 2, audioBeats: [0.25, 1.25])
+    #expect(project.graphicSignals(profile, beats: true) == [0.75, 1.75, 2.75, 3.75, 4.75])
+    var selected: UUID?
+    let command = GraphicCommand(.add, kind: .pulse)
+    let error = command.apply(to: &project, at: 2.5, selected: &selected, profile: profile)
+    #expect(error == nil)
+    #expect(project.graphicLayers.first?.beats == [0.25, 1.25, 2.25])
+    let data = try JSONEncoder().encode(project)
+    var json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    json.removeValue(forKey: "graphicLayers")
+    let legacy = try JSONDecoder().decode(VideoEditProject.self, from: JSONSerialization.data(withJSONObject: json))
+    #expect(legacy.graphicLayers.isEmpty)
+    #expect(legacy.clips == project.clips)
+}
+
+@Test func graphicVoiceEditFilterAndRotation() throws {
+    func command(_ line: String) -> GraphicCommand? {
+        let action = EditAgentLocalParser.parse(line, duration: 5, playhead: 1)?.actions.first
+        if case .graphic(let cmd) = action?.kind { return cmd }
+        return nil
+    }
+    #expect(command("빨간 동그라미를 파란색으로 바꿔줘")?.ink == .blue)
+    #expect(command("방금 화살표를 45도 회전해줘")?.angle == 45)
+    #expect(command("방금 효과 불투명도를 40퍼센트로 바꿔줘")?.opacity == 0.4)
+    let cmd = try #require(command("조정 레이어 밝기를 20으로 바꿔줘"))
+    var p = VideoEditProject(clips: [.init(sourcePath: "/clip", sourceDuration: 5)])
+    p.graphicLayers = [.init(.adjust, start: 0, duration: 3)]
+    var selected = p.graphicLayers.first?.id
+    #expect(cmd.apply(to: &p, at: 1, selected: &selected, profile: nil) == nil)
+    #expect(p.graphicLayers.first?.brightness == 0.2)
+}

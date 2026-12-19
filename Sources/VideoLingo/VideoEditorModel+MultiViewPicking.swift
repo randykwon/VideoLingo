@@ -49,36 +49,21 @@ extension VideoEditorModel {
     /// 고른 구간을 타임라인에 올리고, 결과 화면을 그 장면으로 옮긴 뒤 다음 장면을 이어서 고르기 쉽게 IN을 방금 OUT으로 옮깁니다.
     func multiViewPlace(_ placement: MultiViewPlacement, slot target: EditorMultiViewSlot? = nil) {
         guard let slot = target ?? multiViewSelectedSlot,
-              var asset = project.mediaBin.first(where: { $0.id == slot.assetID }) else { return }
-        asset.inPoint = slot.inPoint
-        asset.outPoint = slot.outPoint
+              let asset = project.mediaBin.first(where: { $0.id == slot.assetID }) else { return }
         let usedOut = slot.outPoint
-        pause()
+        let entry = ClipBankEntry(sourcePath: slot.sourcePath, name: asset.displayName, start: slot.inPoint, end: slot.outPoint,
+                                  sourceDuration: slot.duration, width: asset.width, height: asset.height)
         switch placement {
-        case .append:
-            appendBinAssetToV1(asset)
-            seekToSelectedClipStart()
-        case .insert:
-            insertBinAssetAtPlayheadV1(asset)
-            seekToSelectedClipStart()
-        case .overlay(let layout):
-            let at = currentTime
-            addBinAssetToV2Overlay(asset, layout: layout, at: at)
-            seek(to: at)
+        case .append: placeClipBankEntries([entry], .append)
+        case .insert: placeClipBankEntries([entry], .insert)
+        case .overlay(let layout): placeClipBankEntries([entry], .overlay(layout))
         }
         // 다음 장면은 방금 쓴 끝에서 이어서 고릅니다.
         if usedOut < slot.duration - 0.5 {
             slot.inPoint = usedOut
             slot.outPoint = slot.duration
             slot.seek(to: usedOut, exact: true)
-            updateMediaBinAsset(id: slot.assetID) { $0.inPoint = usedOut; $0.outPoint = slot.duration }
         }
-    }
-
-    private func seekToSelectedClipStart() {
-        guard let id = selectedClipID,
-              let hit = EditTimelineEngine.clipPlacements(in: project.clips).first(where: { $0.clip.id == id }) else { return }
-        seek(to: hit.timelineStart)
     }
 
     func multiViewStep(by delta: Double) {

@@ -19,6 +19,7 @@ public struct GraphicCommand: Sendable, Equatable {
     public var duration: Double?
     public var text: String?
     public var x: Double?, y: Double?, scale: Double?, opacity: Double?
+    public var angle: Double?, brightness: Double?, saturation: Double?, blur: Double?
     public var track = false
     public init(_ mode: Mode, kind: GraphicKind? = nil) {
         self.mode = mode
@@ -42,6 +43,7 @@ public struct GraphicCommand: Sendable, Equatable {
             else { return nil }
             return String(raw[range]).trimmingCharacters(in: .whitespacesAndNewlines)
         }
+        if s.hasPrefix("자막추가") || s.hasPrefix("여기에자막추가") { return nil }
         if any("중요한단어", "핵심단어", "핵심어", "키워드") && any("강조", "튀어", "노란", "크게") {
             return .graphic(.init(.keywords))
         }
@@ -55,10 +57,21 @@ public struct GraphicCommand: Sendable, Equatable {
             (.mint, ["민트", "초록"]), (.white, ["흰", "하얀"]), (.pink, ["핑크", "분홍"]), (.purple, ["보라"]),
             (.black, ["검정", "검은"]),
         ]
-        let ink = colors.first { $0.1.contains(where: s.contains) }?.0
+        var ink: GraphicInk?
+        var latest = s.startIndex
+        for (color, names) in colors {
+            for name in names {
+                if let index = s.range(of: name, options: .backwards)?.lowerBound, index >= latest {
+                    latest = index
+                    ink = color
+                }
+            }
+        }
         let time = capture(#"(\d+(?:\.\d+)?)\s*초\s*(?:에|부터|지점)"#).flatMap(Double.init)
         let quoted = capture(#"['‘“"]([^'’”"]+)['’”"]"#)
-        let changing = any("바꿔", "수정", "변경", "고쳐", "바꾸", "옮겨", "이동", "키워", "줄여", "크게", "작게", "방금", "선택한", "진하게", "연하게")
+        let changing = any(
+            "바꿔", "수정", "변경", "고쳐", "바꾸", "옮겨", "이동", "키워", "줄여", "크게", "작게", "방금", "선택한", "진하게", "연하게", "회전", "돌려",
+            "조절")
         let replacement = quoted ?? capture(#"(?:자막|문구|내용|제목|말풍선)(?:을|를|은|는)?\s+(.+?)(?:으?로)\s*(?:바꿔|변경|수정|고쳐)"#)
         if any("자막") && !any("예능", "뒤", "말풍선", "흐르는", "효과", "그래픽") && any("추가", "넣어", "달아") {
             if let text = quoted ?? capture(#"(?:자막을?|자막으로)\s+(.+?)(?:이?라고|라는|이라고|으?로|을|를)?\s*(?:추가|넣어|달아)"#)
@@ -118,6 +131,13 @@ public struct GraphicCommand: Sendable, Equatable {
         }
         if any("크게", "키워") { c.scale = 1.5 } else if any("작게", "줄여") { c.scale = 0.65 }
         if any("연하게", "반투명") { c.opacity = 0.5 } else if any("진하게") { c.opacity = 1 }
+        c.angle = capture(#"(-?\d+(?:\.\d+)?)\s*도\s*(?:로\s*)?(?:회전|돌려)"#).flatMap(Double.init)
+        if let percent = capture(#"불투명도(?:를)?\s*(\d+)\s*(?:%|퍼센트)"#).flatMap(Double.init) { c.opacity = percent / 100 }
+        if kind == .adjust || any("효과", "레이어") {
+            if let value = capture(#"밝기(?:를)?\s*(-?\d+)"#).flatMap(Double.init) { c.brightness = value / 100 }
+            if let value = capture(#"채도(?:를)?\s*(\d+)"#).flatMap(Double.init) { c.saturation = value / 100 }
+            c.blur = capture(#"(?:블러|흐림)(?:를|을)?\s*(\d+)"#).flatMap(Double.init)
+        }
         c.text = quoted ?? (changing && ink == nil && c.scale == nil && c.x == nil && c.y == nil ? replacement : nil)
         if c.mode == .add, kind?.usesText == true, c.text == nil {
             c.text =
@@ -128,7 +148,8 @@ public struct GraphicCommand: Sendable, Equatable {
             c.text = capture(#"(?:제목|말풍선|가격표|이름표|설명선|자막)(?:에|으로)?\s+(?:추가\s+)?(.+?)(?:을|를)?\s*(?:넣어|추가|띄워)"#)
         }
         if c.mode == .edit && c.x == nil && c.y == nil && c.scale == nil && c.ink == nil && c.duration == nil
-            && c.text == nil && c.opacity == nil && !c.track
+            && c.text == nil && c.opacity == nil && c.angle == nil && c.brightness == nil && c.saturation == nil
+            && c.blur == nil && !c.track
         {
             return nil
         }
@@ -222,6 +243,12 @@ public struct GraphicCommand: Sendable, Equatable {
             if let x { g.x = min(1, max(0, x)) }
             if let y { g.y = min(1, max(0, y)) }
             if let scale { g.scale = min(4, max(0.1, scale)) }
+            if let angle { g.angle = min(180, max(-180, angle)) }
+            if g.kind == .adjust {
+                if let brightness { g.brightness = min(1, max(-1, brightness)) }
+                if let saturation { g.saturation = min(2, max(0, saturation)) }
+                if let blur { g.blur = min(40, max(0, blur)) }
+            }
             if let opacity { g.opacity = min(1, max(0, opacity)) }
             if let i, project.graphicLayers[i] == g && !track { return "변경할 수 있는 속성이 없습니다." }
             if let i { project.graphicLayers[i] = g } else { project.graphicLayers.append(g) }

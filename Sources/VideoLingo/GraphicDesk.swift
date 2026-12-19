@@ -8,7 +8,15 @@ enum GraphicTools {
         guard command.kind == .pulse, command.mode == .add,
             let hit = EditTimelineEngine.locate(timelineTime: command.time ?? time, in: project.clips)
         else { return existing }
-        let clip = hit.placement.clip
+        var clip = hit.placement.clip
+        if let music = project.mixTracks.first(where: {
+            !$0.isMuted && $0.volume > 0 && $0.effectiveDuration > 0.01 && $0.timelineStart < project.totalDuration
+                && ($0.isLooping || $0.timelineEnd > (command.time ?? time))
+        }) {
+            clip = VideoClipSegment(
+                sourcePath: music.sourcePath, sourceDuration: music.sourceDuration,
+                sourceStart: music.sourceStart, sourceEnd: music.sourceEnd)
+        }
         if let existing, existing.sourcePath == clip.sourcePath, !existing.audioBeats.isEmpty { return existing }
         var marks = [Double]()
         var piece = clip
@@ -66,6 +74,20 @@ extension VideoEditorModel {
     }
 }
 
+struct GraphicRows {
+    var row: [UUID: Int] = [:]
+    var height: CGFloat
+    init(_ layers: [GraphicLayer]) {
+        var ends = [Double]()
+        for layer in layers.sorted(by: { $0.start < $1.start }) {
+            let n = ends.firstIndex(where: { $0 <= layer.start }) ?? ends.count
+            if n == ends.count { ends.append(layer.end) } else { ends[n] = layer.end }
+            row[layer.id] = n
+        }
+        height = CGFloat(max(1, ends.count) * 32)
+    }
+}
+
 struct GraphicLane: View {
     let editor: VideoEditorModel
     let pps: CGFloat
@@ -73,7 +95,8 @@ struct GraphicLane: View {
     @State private var moving: UUID?
     @State private var offset = 0.0
     var body: some View {
-        ZStack(alignment: .leading) {
+        let rows = GraphicRows(editor.project.graphicLayers)
+        ZStack(alignment: .topLeading) {
             Color.teal.opacity(0.05)
             ForEach(editor.project.graphicLayers) { g in
                 let selected = g.id == editor.selectedGraphicID
@@ -98,9 +121,12 @@ struct GraphicLane: View {
                             editor.focusGraphic(copy)
                         }
                     )
-                    .offset(x: g.start * pps + (moving == g.id ? offset : 0)).zIndex(selected ? 1 : 0)
+                    .offset(
+                        x: g.start * pps + (moving == g.id ? offset : 0),
+                        y: CGFloat(rows.row[g.id, default: 0] * 32 + 3)
+                    ).zIndex(selected ? 1 : 0)
             }
-        }.frame(width: width, height: 32).clipped()
+        }.frame(width: width, height: rows.height).clipped()
     }
 }
 
@@ -262,8 +288,10 @@ struct GraphicDesk: View {
                         }
                     }
                 }
-                Text("인물 분리·보정·돋보기는 렌더 미리보기에서 확인하세요. 비트 강조는 현재 원본 음원의 강한 박자를 사용합니다.").foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                Text("인물 분리·보정·돋보기는 렌더 미리보기에서 확인하세요. 비트 강조는 BGM·오디오 트랙을 우선하고 없으면 원본의 강한 박자를 사용합니다.").foregroundStyle(
+                    .secondary
+                )
+                .fixedSize(horizontal: false, vertical: true)
                 RenderControls(editor: editor, project: editor.project)
             }.padding(12)
         }.controlSize(.small)

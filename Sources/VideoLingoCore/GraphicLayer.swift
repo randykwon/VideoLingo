@@ -126,6 +126,22 @@ extension VideoEditProject {
         guard let profile else { return [] }
         let marks = beats ? profile.audioBeats : profile.sceneCuts.map(\.time)
         var times: [Double] = []
+        if beats,
+            let audio = mixTracks.first(where: { !$0.isMuted && $0.volume > 0 && $0.sourcePath == profile.sourcePath }),
+            audio.effectiveDuration > 0.01
+        {
+            let offsets = marks.filter { $0 >= audio.sourceStart && $0 < audio.sourceEnd }
+                .map { ($0 - audio.sourceStart) / audio.playbackRate }
+            guard !offsets.isEmpty else { return [] }
+            var base = audio.timelineStart
+            let end = totalDuration
+            while base < end {
+                times += offsets.map { base + $0 }.filter { $0 < end }
+                if !audio.isLooping { break }
+                base += audio.effectiveDuration
+            }
+            return times.sorted()
+        }
         for p in EditTimelineEngine.clipPlacements(in: clips) where p.clip.sourcePath == profile.sourcePath {
             let c = p.clip
             for t in marks where t >= c.sourceStart && t < c.sourceEnd {
