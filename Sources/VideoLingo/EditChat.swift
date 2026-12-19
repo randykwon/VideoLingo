@@ -37,6 +37,18 @@ import VideoLingoCore
     var busy = false
     var statusText = ""
     var context = [String]()
+    /// 에이전트가 스스로 찾은 개선점(편집이 바뀔 때마다 다시 살펴봅니다).
+    var insights = [EditAgentInsight]()
+    @ObservationIgnored private var dismissedInsights = Set<String>()
+    @ObservationIgnored private var scanTask: Task<Void, Never>?
+
+    /// 능동 제안: 편집을 살펴 다듬을 곳을 먼저 알려 줍니다.
+    var proactive: Bool = UserDefaults.standard.object(forKey: "editChat.proactive") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(proactive, forKey: "editChat.proactive")
+            if !proactive { insights = [] }
+        }
+    }
 
     /// 즉시 실행 모드: ON이면 에이전트가 파악한 편집 도구를 바로 실행하고 결과 카드 + 1클릭 되돌리기를 표시합니다.
     var autoApply: Bool = UserDefaults.standard.object(forKey: "editChat.autoApply") as? Bool ?? true {
@@ -71,7 +83,47 @@ import VideoLingoCore
         busy = false
         statusText = ""
         context = []
+        insights = []
+        dismissedInsights = []
         requestID = UUID()
+    }
+
+    // MARK: 능동 분석
+
+    /// 편집이 바뀐 뒤 잠시 기다렸다가 다시 살펴봅니다.
+    func scheduleScan(_ editor: VideoEditorModel, delay: Double = 1.2) {
+        guard proactive else { return }
+        scanTask?.cancel()
+        scanTask = Task { [weak self, weak editor] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled, let self, let editor else { return }
+            self.refreshInsights(editor)
+        }
+    }
+
+    func refreshInsights(_ editor: VideoEditorModel) {
+        guard proactive else { insights = []; return }
+        insights = EditAgentAnalyst.scan(editor.project).filter { !dismissedInsights.contains($0.id) }
+    }
+
+    func dismissInsight(_ insight: EditAgentInsight) {
+        dismissedInsights.insert(insight.id)
+        insights.removeAll { $0.id == insight.id }
+    }
+
+    func applyInsight(_ insight: EditAgentInsight, editor: VideoEditorModel, app: AppModel) {
+        guard !busy, !editor.isRunningAIEdit, !editor.isExporting, !insight.actions.isEmpty else { return }
+        say("💡 " + insight.title, user: true)
+        runAgentActions(insight.actions, replyPrefix: insight.isActionable ? "‘\(insight.title)’ 다듬었습니다." : "", on: editor, app: app)
+    }
+
+    /// 실행 가능한 제안을 한 번에(같은 타임라인 기준이라 시각이 서로 어긋나지 않습니다).
+    func applyAllInsights(editor: VideoEditorModel, app: AppModel) {
+        let picked = insights.filter(\.isActionable)
+        guard !busy, !picked.isEmpty else { return }
+        say("💡 제안 \(picked.count)개 모두 적용", user: true)
+        let actions = picked.flatMap { $0.actions.filter(\.mutatesProject) }
+        runAgentActions(actions, replyPrefix: "제안 \(picked.count)개를 적용했습니다.", on: editor, app: app)
     }
 
     func say(_ text: String, user: Bool = false, steps: [EditAgentExecutionStep] = [], canUndoAction: Bool = false) {
@@ -242,7 +294,7 @@ import VideoLingoCore
                     recentHistory: recent,
                     onLookup: { [weak self] tools in
                         guard let self, self.requestID == id else { return }
-                        let names = tools.map { ["search_transcript": "대사", "find_shots": "샷", "list_clips": "클립 목록"][$0] ?? $0 }
+                        let names = tools.map { ["search_transcript": "대사", "find_shots": "샷", "list_clips": "클립 목록", "review_edit": "편집 점검"][$0] ?? $0 }
                         self.statusText = "\(Set(names).sorted().joined(separator: "·")) 찾아보는 중…"
                     }
                 )
@@ -300,12 +352,20 @@ import VideoLingoCore
         agentTask?.cancel()
         agentTask = Task { [weak self, weak editor, weak app] in
             guard let self, let editor, let app else { return }
-            let steps = await EditAgentService.execute(actions: actions, on: editor, appModel: app)
+            // 살펴보기 → 실행 → 확인
+            let before = editor.project
+            let warnings = EditAgentVerifier.preflight(actions, project: before)
+            var steps = await EditAgentService.execute(actions: actions, on: editor, appModel: app)
             guard self.requestID == id else { return }
             self.busy = false
             self.statusText = ""
             let okCount = steps.filter(\.succeeded).count
             let failCount = steps.count - okCount
+            if didMutateAny && okCount > 0 {
+                let notes = warnings + EditAgentVerifier.check(before: before, after: editor.project, actions: actions, steps: steps)
+                steps += notes.map { EditAgentExecutionStep(summary: "확인 필요", succeeded: false, detail: $0) }
+                if notes.isEmpty { steps.append(EditAgentExecutionStep(summary: "결과 확인: 길이·자막·클립 이상 없음", succeeded: true)) }
+            }
             let headline: String
             if failCount == 0 {
                 headline = replyPrefix.isEmpty ? "\(okCount)개 편집 작업을 완료했습니다." : replyPrefix
@@ -313,6 +373,14 @@ import VideoLingoCore
                 headline = "\(okCount)개 완료, \(failCount)개 실패했습니다."
             }
             self.say(headline, steps: steps, canUndoAction: didMutateAny && okCount > 0)
+            if didMutateAny && self.proactive {
+                let known = Set(self.insights.map(\.id))
+                self.refreshInsights(editor)
+                let fresh = self.insights.filter { !known.contains($0.id) && $0.isActionable }
+                if let next = fresh.first {
+                    self.say("💡 하나 더 보여요: \(next.title). 아래 제안 카드에서 바로 적용할 수 있어요.")
+                }
+            }
         }
     }
 }
@@ -372,6 +440,8 @@ struct EditChatPane: View {
                     .help("마이크로 말한 뒤 1.6초 침묵하면 자동으로 전송합니다.")
                 Toggle("음성 안내", isOn: $chat.speakReplies)
                     .help("완료 요약을 한국어 음성으로 읽어줍니다.")
+                Toggle("능동 제안", isOn: $chat.proactive)
+                    .help("편집을 스스로 살펴 군말·빈 구간·반복 촬영 같은 다듬을 곳을 먼저 알려 줍니다.")
                 Spacer()
             }
             .toggleStyle(.checkbox)
@@ -388,6 +458,9 @@ struct EditChatPane: View {
                             messageBubble(m)
                         }
                         if !editor.isRunningAIEdit && !chat.busy { proposal }
+                        if chat.proactive && !chat.insights.isEmpty && !chat.busy && chat.pendingAgent == nil {
+                            insightCard
+                        }
                         Color.clear.frame(height: 1).id("end")
                     }
                     .padding(.vertical, 3)
@@ -442,6 +515,8 @@ struct EditChatPane: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(11)
+        .onAppear { chat.refreshInsights(editor) }
+        .onChange(of: editor.project) { chat.scheduleScan(editor) }
         .onDisappear { chat.voice.cancel() }
         .sheet(isPresented: $chat.review) {
             if let plan = editor.pendingAIPlan {
@@ -546,6 +621,58 @@ struct EditChatPane: View {
             }
         }
         .padding(.vertical, 6)
+    }
+
+    private var insightCard: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Label("에이전트가 찾은 개선점 \(chat.insights.count)", systemImage: "lightbulb.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.yellow)
+                    Spacer()
+                    if chat.insights.filter(\.isActionable).count >= 2 {
+                        Button("모두 적용") { chat.applyAllInsights(editor: editor, app: app) }
+                            .controlSize(.mini)
+                            .buttonStyle(.borderedProminent)
+                            .help("실행할 수 있는 제안을 한 번에 적용합니다. ⌘Z 한 번으로 되돌릴 수 있습니다.")
+                    }
+                }
+                ForEach(chat.insights) { insight in
+                    HStack(alignment: .top, spacing: 7) {
+                        Image(systemName: insight.category.symbol)
+                            .foregroundStyle(insight.severity == .warn ? Color.orange : insight.severity == .suggest ? Color.accentColor : Color.secondary)
+                            .frame(width: 16)
+                            .padding(.top, 1)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(insight.title).font(.caption.weight(.medium))
+                            Text(insight.detail)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            HStack(spacing: 6) {
+                                if insight.isActionable {
+                                    Button("적용") { chat.applyInsight(insight, editor: editor, app: app) }
+                                } else if !insight.actions.isEmpty {
+                                    Button("보러 가기") { chat.applyInsight(insight, editor: editor, app: app) }
+                                }
+                                if let t = insight.start, insight.isActionable {
+                                    Button("위치 보기") { editor.pause(); editor.seek(to: min(t, editor.project.totalDuration)) }
+                                }
+                                Button("숨기기") { chat.dismissInsight(insight) }
+                                    .foregroundStyle(.secondary)
+                            }
+                            .controlSize(.mini)
+                            .buttonStyle(.bordered)
+                            .padding(.top, 2)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .disabled(disabled)
     }
 
     @ViewBuilder private var proposal: some View {

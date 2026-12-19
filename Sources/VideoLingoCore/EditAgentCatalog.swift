@@ -86,6 +86,7 @@ public enum EditAgentCatalog {
         .init("find_shots", .read, "영상 색인의 샷 카드(화면 설명·화자·샷 크기)에서 장면을 찾습니다.",
               args: [.init("query", .text)], example: #"{"query":"클로즈업"}"#),
         .init("list_clips", .read, "타임라인 클립 목록(번호·시각·원본 파일·배속·효과)을 받습니다.", example: "{}"),
+        .init("review_edit", .read, "지금 편집을 점검해 다듬을 곳(늦은 첫머리, 말 없는 빈 구간, 군말, 같은 말 반복, 오래 그대로인 화면, 읽기 어려운 자막)과 시각을 받습니다. '알아서 다듬어줘'·'뭐 고칠까?' 같은 요청에 먼저 쓰세요.", example: "{}"),
         // 타임라인
         .init("cut_range", .edit, "구간을 잘라냅니다.", args: [.init("start", .number(min: 0, max: 86400)), .init("end", .number(min: 0, max: 86400))],
               example: #"{"start":0,"end":3}"#),
@@ -176,7 +177,7 @@ public enum EditAgentCatalog {
         - "앞 3초 자르고 10~12초 2배속" → {"reply":"앞 3초를 자르고 10~12초를 2배속했어요","actions":[{"tool":"cut_range","args":{"start":0,"end":3}},{"tool":"set_speed_range","args":{"start":10,"end":12,"rate":2}}]}
         - "현장 얘기 나올 때 박수 스티커" → {"reply":"5.7초에 박수 스티커를 넣었어요","actions":[{"tool":"add_sticker","args":{"sticker":"clap","time":5.7}}]}
         \(allowReads
-            ? "5) 내용으로 가리키는 지시인데 아래 [대사]에 근거가 없으면 search_transcript·find_shots·list_clips만 넣어 보내세요. 결과를 받은 뒤 편집 도구를 고릅니다. 조회와 편집 도구를 섞지 마세요."
+            ? "5) 내용으로 가리키는 지시인데 아래 [대사]에 근거가 없으면 search_transcript·find_shots·list_clips만, 무엇을 고칠지 정해 달라는 요청(알아서 다듬기)이면 review_edit만 넣어 보내세요. 결과를 받은 뒤 편집 도구를 고릅니다. 조회와 편집 도구를 섞지 마세요."
             : "5) [조회 결과]를 근거로 바로 편집 도구를 고르세요. 찾지 못했으면 actions를 []로 두고 이유를 reply로 알려 주세요.")
         """
     }
@@ -310,6 +311,8 @@ public enum EditAgentGrounding {
             return "find_shots(\"\(query)\"):\n" + findShots(project, query: query).joined(separator: "\n")
         case "list_clips":
             return "list_clips:\n" + clipList(project).joined(separator: "\n")
+        case "review_edit":
+            return EditAgentAnalyst.report(project)
         default:
             return "\(tool): 알 수 없는 조회 도구"
         }
