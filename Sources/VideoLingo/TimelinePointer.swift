@@ -92,13 +92,14 @@ struct TimelinePointer: NSViewRepresentable {
         var scale = 1.0, maximum = 140.0
         private var monitor: Any?
         private var revision = 0
+        private var startedHere = false
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             stop()
             guard window != nil else { return }
             monitor = NSEvent.addLocalMonitorForEvents(matching: [
-                .scrollWheel, .magnify, .smartMagnify, .otherMouseDragged, .leftMouseDragged,
+                .scrollWheel, .magnify, .smartMagnify, .otherMouseDragged, .leftMouseDown, .leftMouseDragged,
             ]) { [weak self] e in
                 let handled = MainActor.assumeIsolated { self?.handle(e) == true }
                 return handled ? nil : e
@@ -115,7 +116,9 @@ struct TimelinePointer: NSViewRepresentable {
             else { return false }
             let clip = scroll.contentView
             let point = clip.convert(e.locationInWindow, from: nil)
-            guard clip.bounds.contains(point), visibleRect.contains(convert(e.locationInWindow, from: nil)) else {
+            let inside = clip.bounds.contains(point) && visibleRect.contains(convert(e.locationInWindow,from:nil))
+            if e.type == .leftMouseDown {startedHere = inside; return false}
+            guard inside else {
                 return false
             }
             let x = point.x - clip.bounds.minX
@@ -126,6 +129,7 @@ struct TimelinePointer: NSViewRepresentable {
                 scroll.reflectScrolledClipView(clip)
             }
             if e.type == .leftMouseDragged {
+                guard startedHere else{return false}
                 if x < 22 {
                     move(clip.bounds.minX - 10)
                 } else if x > clip.bounds.width - 22 {

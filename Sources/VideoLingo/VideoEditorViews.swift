@@ -2873,6 +2873,7 @@ private struct SourceReviewPanel: View {
 }
 
 struct TimelineClipTools: View {
+    @State private var moreTools=false
     @State private var review = false
     @State private var showAITransitions = false
     let editor: VideoEditorModel
@@ -2882,11 +2883,17 @@ struct TimelineClipTools: View {
         ViewThatFits(in: .horizontal) {
             controls.labelStyle(.titleAndIcon)
             controls.labelStyle(.iconOnly)
-            ScrollView(.horizontal) {
-                controls.labelStyle(.iconOnly)
-            }
-            .scrollIndicators(.hidden)
-            .frame(height: 26)
+            HStack(spacing:4) {
+                Button("분할",systemImage:"scissors"){editor.splitAtPlayhead()}.help("재생 헤드에서 분할")
+                Button("편집 도구 더 보기",systemImage:"ellipsis.circle"){moreTools.toggle()}
+                    .help("트림 · 정밀 편집 · 병합 · 자막 · AI 전환")
+                    .popover(isPresented:$moreTools) {
+                        VStack(alignment:.leading,spacing:8) {
+                            Text("클립 편집 도구").font(.headline)
+                            controls.labelStyle(.iconOnly)
+                        }.padding(12)
+                    }
+            }.labelStyle(.iconOnly).controlSize(.small)
         }
     }
 
@@ -3044,7 +3051,10 @@ private struct EditorTimelineView: View {
                 Divider().frame(height: 14)
                 LaneLocks(editor:editor)
                 Toggle("범위 선택",systemImage:"rectangle.dashed",isOn:$editor.sweepMode).toggleStyle(.button).labelStyle(.iconOnly).help("V1 위를 드래그해 여러 클립 선택 · ⇧로 추가")
-                ContextTools(editor:editor,onSelectCue:onSelectCue)
+                ViewThatFits(in:.horizontal) {
+                    ContextTools(editor:editor,onSelectCue:onSelectCue)
+                    ContextTools(editor:editor,onSelectCue:onSelectCue).labelStyle(.iconOnly)
+                }
                 Menu {
                     Toggle("키프레임 표시",isOn:$editor.showKeys)
                     Toggle("구간 표시·분석한 박자에 스냅",isOn:$editor.snapToAnalysis)
@@ -5982,6 +5992,7 @@ private struct AudioSegmentWaveform: View {
         EditorClipWaveformOverlay(peaks: editor.clipWaveforms[track.id] ?? [])
             .opacity(0.55)
             .onChange(of: clip, initial: true) { _, _ in editor.ensureWaveform(for: clip, desiredBuckets: buckets) }
+            .onChange(of:editor.cacheEpoch){editor.ensureWaveform(for:clip,desiredBuckets:buckets)}
             .onChange(of: buckets) { _, count in editor.ensureWaveform(for: clip, desiredBuckets: count) }
     }
 }
