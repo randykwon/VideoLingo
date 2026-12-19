@@ -46,6 +46,7 @@
 		330022C7F9EF6FC2C18BA1C8 /* BroadcastDelivery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F56D60E4610156B9432EF71 /* BroadcastDelivery.swift */; };
 		3513E6D9E4D52EFFA377E5B7 /* VoiceRecognitionService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78859F38E5C189F2C5E2B5F3 /* VoiceRecognitionService.swift */; };
 		36CD4058B1D2A97C02658AEB /* MobileContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E62F296B7BDF8CB730EE7572 /* MobileContentView.swift */; };
+		37EBC917B2068B66F9C8AB91 /* EditAgentStage1Tests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08A3467F7D93CF94A1B24D8F /* EditAgentStage1Tests.swift */; };
 		3B3BF982281D67ABEC4D2C6C /* VideoEditorModel+Story.swift in Sources */ = {isa = PBXBuildFile; fileRef = D60D7EC12D1E91B9FE9ED1DC /* VideoEditorModel+Story.swift */; };
 		3CC748D447BC90DDBB0D19F4 /* ProEnhancementModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1BE64CE2662785C030CD1CC /* ProEnhancementModels.swift */; };
 		3E0F49135B470FE612E4F3AB /* SceneCutDetectionEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA4B89F2294C421C3FA0B939 /* SceneCutDetectionEngine.swift */; };
@@ -85,6 +86,7 @@
 		708B27CAFF2001C1650D2E40 /* MediaDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = A4B7964BF779A1D49A28B618 /* MediaDiagnostics.swift */; };
 		71AF96C00DB31CB885B81BB7 /* VideoLingoCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 0E827E047831CF98D776646F /* VideoLingoCore.framework */; };
 		71CA479FF422A0D6A92A495E /* EmbeddedAPIServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46546950666544E955B03C39 /* EmbeddedAPIServer.swift */; };
+		74D8081E75CC220D8EAB6500 /* EditAgentCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9171A956ED5C6A9B02FC57B4 /* EditAgentCatalog.swift */; };
 		76CC2D41CBE1755C0EF376A9 /* VideoLingoMobileApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 56207C7826B10154A0FE4983 /* VideoLingoMobileApp.swift */; };
 		76FFD6D34B668DD57A853849 /* ClipIntroSubtitleEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7868C57ECC020F746249066 /* ClipIntroSubtitleEngine.swift */; };
 		7801A494162B37D90C22C492 /* VideoRestorationCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C15D356E320CB977268C06A /* VideoRestorationCatalog.swift */; };
@@ -279,6 +281,7 @@
 		035614FDC96E1C02E6607D5C /* MobileVideoLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileVideoLibrary.swift; sourceTree = "<group>"; };
 		035E596BAE60D7ACCBEE11AF /* VideoEditorModel+ProEditing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "VideoEditorModel+ProEditing.swift"; sourceTree = "<group>"; };
 		06DE0FDEAB3FF7BDD7ACC311 /* EngineAndRuntimeViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngineAndRuntimeViews.swift; sourceTree = "<group>"; };
+		08A3467F7D93CF94A1B24D8F /* EditAgentStage1Tests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditAgentStage1Tests.swift; sourceTree = "<group>"; };
 		0B7BDA26205243CACCD6B7BB /* Translation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Translation.framework; path = System/Library/Frameworks/Translation.framework; sourceTree = SDKROOT; };
 		0BE9B261AB9CC3E509DDBBAA /* ProEditingInspectorSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProEditingInspectorSheetView.swift; sourceTree = "<group>"; };
 		0C832255181DE453DEE6FEEB /* DemosaicPipeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemosaicPipeline.swift; sourceTree = "<group>"; };
@@ -385,6 +388,7 @@
 		904B2EC04F3FAC726905FCBB /* ASSSubtitleExporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ASSSubtitleExporter.swift; sourceTree = "<group>"; };
 		90C158E751A85A0B3C729BCF /* AudioExtractionLimiter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioExtractionLimiter.swift; sourceTree = "<group>"; };
 		912CBB102511410FE90EF5E3 /* VLMVideoSearchService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VLMVideoSearchService.swift; sourceTree = "<group>"; };
+		9171A956ED5C6A9B02FC57B4 /* EditAgentCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditAgentCatalog.swift; sourceTree = "<group>"; };
 		917E28FBB3CD4CAC89F3EDE2 /* CreatorToolsViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CreatorToolsViews.swift; sourceTree = "<group>"; };
 		9412B5696C6971E97CAF4C63 /* EditUtterance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditUtterance.swift; sourceTree = "<group>"; };
 		94D447662B4C674FF8EBAF47 /* MultiViewDirectors.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MultiViewDirectors.swift; sourceTree = "<group>"; };
@@ -690,6 +694,7 @@
 				C47AD65511058E7BB0D59CCA /* BRollPlanner.swift */,
 				C7868C57ECC020F746249066 /* ClipIntroSubtitleEngine.swift */,
 				35C71D8B38BE0CD1CADBF8E3 /* CreatorEffects.swift */,
+				9171A956ED5C6A9B02FC57B4 /* EditAgentCatalog.swift */,
 				DAD70429CEDAC7B2063E0A11 /* EditAgentTools.swift */,
 				F96FADAE43E0C471F20DF068 /* EditDecisionListExporter.swift */,
 				5CD58760C13FD3A67CAA0014 /* EditGrammarDirector.swift */,
@@ -789,6 +794,7 @@
 			isa = PBXGroup;
 			children = (
 				67CE1BDE736A8F3EB54AA09A /* CreatorEffectsTests.swift */,
+				08A3467F7D93CF94A1B24D8F /* EditAgentStage1Tests.swift */,
 				2487691E3A520CDD89C03160 /* VideoLingoCoreTests.swift */,
 			);
 			path = VideoLingoCoreTests;
@@ -996,6 +1002,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				57D177863DEC95E1B98D4638 /* CreatorEffectsTests.swift in Sources */,
+				37EBC917B2068B66F9C8AB91 /* EditAgentStage1Tests.swift in Sources */,
 				E2BCBBE7D201D4443F063E55 /* VideoLingoCoreTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -1015,6 +1022,7 @@
 				A71BBC66B27EFF2A8CD0F5AA /* BroadcastQC.swift in Sources */,
 				76FFD6D34B668DD57A853849 /* ClipIntroSubtitleEngine.swift in Sources */,
 				9CB41A7CF31031866F701827 /* CreatorEffects.swift in Sources */,
+				74D8081E75CC220D8EAB6500 /* EditAgentCatalog.swift in Sources */,
 				23107C6E2357ECA364062066 /* EditAgentTools.swift in Sources */,
 				288F7FDA9B5C66E3BBA3C23B /* EditDecisionListExporter.swift in Sources */,
 				FE13E7FCBF6FC8F61E896B96 /* EditGrammarDirector.swift in Sources */,

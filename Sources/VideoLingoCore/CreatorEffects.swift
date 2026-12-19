@@ -313,6 +313,17 @@ public enum StickerLibrary {
         return out
     }
 
+    /// 화면 위치 이름 → 정규화 좌표.
+    public static func spot(_ id: String) -> (x: Double, y: Double) {
+        switch id {
+        case "topLeft": (0.22, 0.28)
+        case "center": (0.5, 0.45)
+        case "bottomRight": (0.78, 0.66)
+        case "bottomLeft": (0.22, 0.66)
+        default: (0.78, 0.28)
+        }
+    }
+
     public static func attachment(_ preset: Preset, animation: Animation? = nil, start: TimeInterval, duration: TimeInterval,
                                   x: Double = 0.78, y: Double = 0.3, scale: Double = 1) -> MotionTrackedAttachment {
         MotionTrackedAttachment(

@@ -239,7 +239,12 @@ import VideoLingoCore
                     userRequest: text,
                     editor: e,
                     appModel: app,
-                    recentHistory: recent
+                    recentHistory: recent,
+                    onLookup: { [weak self] tools in
+                        guard let self, self.requestID == id else { return }
+                        let names = tools.map { ["search_transcript": "대사", "find_shots": "샷", "list_clips": "클립 목록"][$0] ?? $0 }
+                        self.statusText = "\(Set(names).sorted().joined(separator: "·")) 찾아보는 중…"
+                    }
                 )
                 guard self.requestID == id else { return }
                 self.busy = false
@@ -259,6 +264,9 @@ import VideoLingoCore
     }
 
     private func handleAgentResponse(_ response: EditAgentResponse, on editor: VideoEditorModel, app: AppModel) {
+        if !response.lookups.isEmpty {
+            say("🔎 찾아본 내용\n" + response.lookups.map { String($0.prefix(400)) }.joined(separator: "\n"))
+        }
         if response.actions.isEmpty {
             say(response.reply)
             return

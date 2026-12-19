@@ -1,0 +1,74 @@
+import Foundation
+import Testing
+@testable import VideoLingoCore
+
+@Test func editAgentCatalogDrivesPromptSchemaAndDecoder() throws {
+    let names = EditAgentCatalog.tools.map(\.name)
+    #expect(Set(names).count == names.count)
+    for tool in EditAgentCatalog.tools {
+        let args = try JSONSerialization.jsonObject(with: Data(tool.example.utf8)) as! [String: Any]
+        if tool.group == .read {
+            #expect(EditAgentCatalog.readToolNames.contains(tool.name))
+        } else {
+            // 모든 편집·제어 도구의 예시가 해석돼야 합니다(목록과 해석기가 어긋나지 않게).
+            #expect(EditAgentPromptBuilder.decodeForTesting(tool: tool.name, args: args, duration: 60, playhead: 5) != nil, "\(tool.name)")
+        }
+        #expect(EditAgentCatalog.systemPrompt(allowReads: true).contains("- \(tool.name) "))
+    }
+    #expect(!EditAgentCatalog.systemPrompt(allowReads: false).contains("search_transcript"))
+    for allow in [true, false] {
+        let schema = EditAgentCatalog.responseSchema(allowReads: allow)
+        let obj = try JSONSerialization.jsonObject(with: Data(schema.schemaJSON.utf8)) as! [String: Any]
+        let items = ((obj["properties"] as! [String: Any])["actions"] as! [String: Any])["items"] as! [String: Any]
+        #expect((items["anyOf"] as! [Any]).count == EditAgentCatalog.tools.count - (allow ? 0 : EditAgentCatalog.readToolNames.count))
+    }
+    // 새 도구들
+    let sticker = EditAgentPromptBuilder.decodeForTesting(tool: "add_sticker", args: ["sticker": "lol", "time": 4], duration: 60, playhead: 0)
+    #expect(sticker?.kind == .addSticker(id: "lol", time: 4, duration: 2, position: "topRight"))
+    #expect(EditAgentPromptBuilder.decodeForTesting(tool: "add_sticker", args: ["sticker": "nope"], duration: 60, playhead: 0) == nil)
+    #expect(EditAgentPromptBuilder.decodeForTesting(tool: "add_subtitle", args: ["text": "hi", "time": 7], duration: 60, playhead: 0)?.kind
+        == .addSubtitleAt(time: 7, text: "hi"))
+}
+
+@Test func editAgentReadCallsAndGrounding() {
+    let raw = #"{"reply":"찾아볼게요","actions":[{"tool":"search_transcript","args":{"query":"인공지능"}},{"tool":"cut_range","args":{"start":0,"end":2}}]}"#
+    let reads = EditAgentPromptBuilder.parseReadCalls(raw)
+    #expect(reads.count == 1 && reads[0].tool == "search_transcript")
+
+    var cues = [
+        EditableSubtitleCue(startTime: 0, endTime: 2, text: "반갑습니다 오늘 이야기"),
+        EditableSubtitleCue(startTime: 2.3, endTime: 5.6, text: "인공지능이 방송 편집을\n어떻게 바꾸는지"),
+        EditableSubtitleCue(startTime: 5.7, endTime: 7.3, text: "현장의 목소리를 들어 보겠습니다"),
+    ]
+    cues[0].speaker = "김하늘"
+    let project = VideoEditProject(clips: [VideoClipSegment(sourcePath: "/tmp/a.mp4", sourceDuration: 30, sourceStart: 0, sourceEnd: 8)],
+                                   subtitleTracks: [EditableSubtitleTrack(name: "ko", language: "ko", cues: cues)])
+    let hits = EditAgentGrounding.searchTranscript(project, query: "인공지능 얘기하는 부분")
+    #expect(hits.map(\.start) == [2.3])
+    #expect(EditAgentGrounding.searchTranscript(project, query: "김하늘").map(\.start) == [0])
+    let text = EditAgentGrounding.runRead(tool: "search_transcript", args: ["query": "현장"], project: project)
+    #expect(text.contains("[5.7~7.3초]"))
+    #expect(EditAgentGrounding.runRead(tool: "list_clips", args: [:], project: project).contains("#1 0.0~8.0초 a.mp4"))
+    #expect(EditAgentGrounding.runRead(tool: "find_shots", args: ["query": "x"], project: project).contains("영상 색인이 없습니다"))
+    let block = EditAgentGrounding.contextBlock(for: "아무거나", project: project, playhead: 0)
+    #expect(block.contains("전체 3줄") && block.contains("김하늘: 반갑습니다"))
+    let prompt = EditAgentPromptBuilder.buildUserPrompt(userRequest: "q", project: project, currentTime: 0, selectedClipIDs: [], recentHistory: [],
+                                                        readResults: ["search_transcript(\"x\"): 일치하는 대사 없음"])
+    #expect(prompt.contains("[조회 결과]") && prompt.contains("[대사"))
+}
+
+/// 같은 요청 안의 구간 편집은 모두 원래 시각 기준으로 한 번에 적용됩니다(에이전트 실행이 이렇게 묶어 보냄).
+@Test func editAgentRangeOpsUseRequestTimeline() {
+    let project = VideoEditProject(clips: [VideoClipSegment(sourcePath: "/tmp/a.mp4", sourceDuration: 30, sourceStart: 0, sourceEnd: 20)])
+    let plan = AIEditPlan(summary: "t", operations: [
+        AIEditOperation(kind: .cutRange(start: 0, end: 3), reason: ""),
+        AIEditOperation(kind: .setSpeed(start: 10, end: 12, rate: 2), reason: ""),
+    ])
+    let conform = AIEditConform(plan, project: project)
+    #expect(conform.issue == nil)
+    let out = AIEditPlanExecutor.apply(plan, to: project).project
+    let fast = out.clips.first { abs($0.playbackRate - 2) < 1e-9 }
+    #expect(fast.map { abs($0.sourceStart - 10) < 1e-6 && abs($0.sourceEnd - 12) < 1e-6 } == true)
+    #expect(abs(out.totalDuration - 16) < 1e-6)          // 20 − 3 − 1
+    #expect(abs(conform.outputTime(for: 13) - 9) < 1e-6) // 12초 이후는 3초 자르기 + 1초 단축만큼 당겨짐
+}

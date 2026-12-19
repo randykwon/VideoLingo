@@ -238,15 +238,14 @@ public enum EditAgentGrounding {
         let q = tokens(query)
         guard !q.isEmpty else { return [] }
         let lines = transcript(of: project)
-        return lines.enumerated()
-            .map { (i, line) -> (Int, Int) in
-                (i, score((line.speaker ?? "") + " " + line.text, q))
-            }
-            .filter { $0.1 > 0 }
-            .sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.0 < $1.0 }
-            .prefix(limit)
-            .map { lines[$0.0] }
-            .sorted { $0.start < $1.start }
+        var scored: [(index: Int, score: Int)] = []
+        for (i, line) in lines.enumerated() {
+            let s = score((line.speaker ?? "") + " " + line.text, q)
+            if s > 0 { scored.append((i, s)) }
+        }
+        scored.sort { a, b in a.score != b.score ? a.score > b.score : a.index < b.index }
+        let picked: [Line] = scored.prefix(limit).map { lines[$0.index] }
+        return picked.sorted { $0.start < $1.start }
     }
 
     /// 원본 시각 → 타임라인 시각(그 원본 구간을 쓰는 클립 기준, 첫 번째).

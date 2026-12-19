@@ -179,6 +179,8 @@ public struct EditAgentResponse: Sendable, Equatable {
     public let reply: String
     public var actions: [EditAgentAction]
     public let source: Source
+    /// 답을 만들기 전에 조회한 결과(채팅에 근거로 보여 줌).
+    public var lookups: [String] = []
 
     public init(reply: String, actions: [EditAgentAction], source: Source) {
         self.reply = reply

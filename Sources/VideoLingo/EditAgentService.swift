@@ -11,7 +11,8 @@ enum EditAgentService {
         userRequest: String,
         editor: VideoEditorModel,
         appModel: AppModel,
-        recentHistory: [(user: Bool, text: String)]
+        recentHistory: [(user: Bool, text: String)],
+        onLookup: (@MainActor ([String]) -> Void)? = nil
     ) async throws -> EditAgentResponse {
         let llm = try await AIEditPlannerService.resolveLLM(
             preference: editor.aiEditPreference,
@@ -19,31 +20,47 @@ enum EditAgentService {
         )
         try Task.checkCancellation()
 
-        let system = EditAgentPromptBuilder.systemPrompt
-        let rawUserPrompt = EditAgentPromptBuilder.buildUserPrompt(
-            userRequest: userRequest,
-            project: editor.project,
-            currentTime: editor.currentTime,
-            selectedClipIDs: editor.selectedClipIDs,
-            recentHistory: recentHistory
-        )
-        let fitted = try await llm.fittedPrompt(system: system, user: rawUserPrompt)
-        try Task.checkCancellation()
-
+        // 조회 → 편집: 모델이 내용 조회 도구를 부르면 결과를 붙여 다시 묻습니다(최대 2번 조회 후 마지막은 편집만).
         let client = ExternalLLMClient(configuration: llm.configuration, timeout: 120, maxAttempts: 2)
-        let raw = try await client.complete(
-            instructions: system,
-            prompt: fitted,
-            maximumTokens: min(1024, llm.maxOutputTokens)
-        )
-        try Task.checkCancellation()
+        var readResults: [String] = []
+        var raw = ""
+        let maxRounds = 3
+        for round in 1...maxRounds {
+            let allowReads = round < maxRounds
+            let system = EditAgentCatalog.systemPrompt(allowReads: allowReads)
+            let rawUserPrompt = EditAgentPromptBuilder.buildUserPrompt(
+                userRequest: userRequest,
+                project: editor.project,
+                currentTime: editor.currentTime,
+                selectedClipIDs: editor.selectedClipIDs,
+                recentHistory: recentHistory,
+                readResults: readResults
+            )
+            let fitted = try await llm.fittedPrompt(system: system, user: rawUserPrompt)
+            try Task.checkCancellation()
+            raw = try await client.complete(
+                instructions: system,
+                prompt: fitted,
+                maximumTokens: min(1024, llm.maxOutputTokens),
+                schema: EditAgentCatalog.responseSchema(allowReads: allowReads)
+            )
+            try Task.checkCancellation()
+            let reads = EditAgentPromptBuilder.parseReadCalls(raw)
+            guard allowReads, !reads.isEmpty else { break }
+            let fresh = reads.prefix(4).map { EditAgentGrounding.runRead(tool: $0.tool, args: $0.args, project: editor.project) }
+                .filter { !readResults.contains($0) }
+            guard !fresh.isEmpty else { break }
+            readResults.append(contentsOf: fresh)
+            onLookup?(reads.map(\.tool))
+        }
 
-        if let parsed = EditAgentPromptBuilder.parseLLMResponse(
+        if var parsed = EditAgentPromptBuilder.parseLLMResponse(
             raw,
             engineLabel: llm.displayLabel,
             duration: editor.project.totalDuration,
             playhead: editor.currentTime
         ) {
+            parsed.lookups = readResults
             return parsed
         }
 
@@ -75,6 +92,10 @@ enum EditAgentService {
 
         // 비동기/후행 실행할 작업 큐
         var postActions: [EditAgentAction] = []
+        // 구간 편집(자르기·남기기·배속)은 끝에 한 번에, 그 뒤 시각이 필요한 작업은 바뀐 시각으로 옮겨 실행합니다.
+        var rangeOps: [(op: AIEditOperation, summary: String)] = []
+        var lateActions: [EditAgentAction] = []
+        var mapTime: (Double) -> Double = { $0 }
 
         func targetClipIndex(in proj: VideoEditProject) -> Int? {
             if let sel = editor.selectedClipID, let idx = proj.clips.firstIndex(where: { $0.id == sel }) {
@@ -233,55 +254,104 @@ enum EditAgentService {
                 }
 
             case .cutRange(let start, let end):
-                let plan = AIEditPlan(
-                    summary: action.summary,
-                    operations: [AIEditOperation(kind: .cutRange(start: start, end: end), reason: action.summary)],
-                    engineLabel: "편집 에이전트"
-                )
-                if let issue = AIEditConform(plan, project: draft).issue {
-                    steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: false, detail: issue))
-                } else {
-                    let applied = AIEditPlanExecutor.apply(plan, to: draft, rippleSubtitles: true)
-                    draft = applied.project
-                    didMutateDraft = true
-                    needsRebuild = true
-                    steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: true))
-                }
+                // 같은 요청의 구간 편집은 모두 요청 시점 타임라인 기준이라, 모아서 한 번에 적용합니다.
+                rangeOps.append((AIEditOperation(kind: .cutRange(start: start, end: end), reason: action.summary), action.summary))
 
             case .keepRange(let start, let end):
-                let plan = AIEditPlan(
-                    summary: action.summary,
-                    operations: [AIEditOperation(kind: .keepRanges([AITimeRange(start: start, end: end)]), reason: action.summary)],
-                    engineLabel: "편집 에이전트"
-                )
-                if let issue = AIEditConform(plan, project: draft).issue {
-                    steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: false, detail: issue))
-                } else {
-                    let applied = AIEditPlanExecutor.apply(plan, to: draft, rippleSubtitles: true)
-                    draft = applied.project
-                    didMutateDraft = true
-                    needsRebuild = true
-                    steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: true))
-                }
+                // 같은 요청의 구간 편집은 모두 요청 시점 타임라인 기준이라, 모아서 한 번에 적용합니다.
+                rangeOps.append((AIEditOperation(kind: .keepRanges([AITimeRange(start: start, end: end)]), reason: action.summary), action.summary))
 
             case .setSpeedRange(let start, let end, let rate):
-                let plan = AIEditPlan(
-                    summary: action.summary,
-                    operations: [AIEditOperation(kind: .setSpeed(start: start, end: end, rate: rate), reason: action.summary)],
-                    engineLabel: "편집 에이전트"
-                )
-                if let issue = AIEditConform(plan, project: draft).issue {
-                    steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: false, detail: issue))
-                } else {
-                    let applied = AIEditPlanExecutor.apply(plan, to: draft, rippleSubtitles: true)
-                    draft = applied.project
+                // 같은 요청의 구간 편집은 모두 요청 시점 타임라인 기준이라, 모아서 한 번에 적용합니다.
+                rangeOps.append((AIEditOperation(kind: .setSpeed(start: start, end: end, rate: rate), reason: action.summary), action.summary))
+
+            case .addSubtitleAt(let time, let text):
+                let track = editor.selectedTrack ?? draft.subtitleTracks.first ?? EditableSubtitleTrack(name: "편집 도우미")
+                if !draft.subtitleTracks.contains(where: { $0.id == track.id }) { draft.subtitleTracks.append(track) }
+                let res = EditTimelineEngine.addCue(in: draft, trackID: track.id, startTime: time, text: text)
+                if let cueID = res.cueID {
+                    draft = res.project
+                    selectedTrackAndCueToSet = (track.id, cueID)
                     didMutateDraft = true
-                    needsRebuild = true
                     steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: true))
+                } else {
+                    steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: false, detail: "그 위치에 자막을 넣지 못했습니다."))
                 }
+
+            case .editSubtitle(let time, let text):
+                let order = draft.subtitleTracks.indices.sorted { a, b in
+                    (draft.subtitleTracks[a].isVisible ? 0 : 1, a) < (draft.subtitleTracks[b].isVisible ? 0 : 1, b)
+                }
+                var done = false
+                for ti in order {
+                    let cues = draft.subtitleTracks[ti].cues
+                    let hit = cues.firstIndex { $0.startTime <= time + 0.05 && $0.endTime >= time - 0.05 }
+                        ?? cues.indices.min { abs(cues[$0].startTime - time) < abs(cues[$1].startTime - time) }.flatMap { abs(cues[$0].startTime - time) < 1.5 ? $0 : nil }
+                    if let ci = hit {
+                        draft.subtitleTracks[ti].cues[ci].text = text
+                        selectedTrackAndCueToSet = (draft.subtitleTracks[ti].id, draft.subtitleTracks[ti].cues[ci].id)
+                        done = true
+                        break
+                    }
+                }
+                if done {
+                    didMutateDraft = true
+                    steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: true))
+                } else {
+                    steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: false, detail: "그 시각에 자막이 없습니다."))
+                }
+
+            case .autoZoom, .addSticker:
+                lateActions.append(action)
 
             case .runDynamicReframe, .insertSFX, .insertFreezeFrame, .removeSilences, .seek, .play, .pause, .undo:
                 postActions.append(action)
+            }
+        }
+
+        if !rangeOps.isEmpty {
+            let plan = AIEditPlan(summary: "편집 에이전트 구간 편집", operations: rangeOps.map(\.op), engineLabel: "편집 에이전트")
+            let conform = AIEditConform(plan, project: draft)
+            if let issue = conform.issue {
+                for item in rangeOps { steps.append(EditAgentExecutionStep(summary: item.summary, succeeded: false, detail: issue)) }
+            } else {
+                draft = AIEditPlanExecutor.apply(plan, to: draft, rippleSubtitles: true).project
+                mapTime = { conform.outputTime(for: $0) }
+                didMutateDraft = true
+                needsRebuild = true
+                for item in rangeOps { steps.append(EditAgentExecutionStep(summary: item.summary, succeeded: true)) }
+            }
+        }
+
+        var stickerSounds: [(sound: String, time: Double, title: String, attachmentID: UUID)] = []
+        for action in lateActions {
+            switch action.kind {
+            case .autoZoom(let raw):
+                let style = AutoZoomPlanner.Style(rawValue: raw) ?? .punch
+                let result = AutoZoomPlanner.plan(project: draft, options: .init(style: style))
+                if result.zoomIns.isEmpty && result.zoomOuts.isEmpty {
+                    let detail = AutoZoomPlanner.moments(in: draft).isEmpty
+                        ? "자막에서 강조할 곳을 찾지 못했습니다." : "키프레임이 이미 있는 클립뿐입니다."
+                    steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: false, detail: detail))
+                } else {
+                    draft = result.project
+                    didMutateDraft = true
+                    needsRebuild = true
+                    steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: true,
+                                                        detail: "줌인 \(result.zoomIns.count)곳 · 줌아웃 \(result.zoomOuts.count)곳"))
+                }
+            case .addSticker(let id, let time, let duration, let position):
+                guard let preset = StickerLibrary.catalog.first(where: { $0.id == id }) else { continue }
+                let start = min(max(0, time.map(mapTime) ?? editor.currentTime), max(0, draft.totalDuration - 0.4))
+                let spot = StickerLibrary.spot(position)
+                let attachment = StickerLibrary.attachment(preset, start: start, duration: min(duration, max(0.4, draft.totalDuration - start)),
+                                                           x: spot.x, y: spot.y)
+                draft.trackedAttachments.append(attachment)
+                didMutateDraft = true
+                if let sound = preset.sound { stickerSounds.append((sound, start, preset.title, attachment.id)) }
+                steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: true))
+            default:
+                break
             }
         }
 
@@ -307,7 +377,7 @@ enum EditAgentService {
                 steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: true))
             case .seek(let t):
                 editor.pause()
-                editor.seek(to: t)
+                editor.seek(to: min(max(0, mapTime(t)), editor.project.totalDuration))
                 steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: true))
             case .undo:
                 if editor.canUndo {
@@ -352,6 +422,19 @@ enum EditAgentService {
                 steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: true, detail: "무음 구간 분석 시작됨"))
             default:
                 break
+            }
+        }
+
+        // 스티커 효과음(스티커가 남아 있을 때만).
+        for item in stickerSounds {
+            guard let sfx = OnlineStockMediaService.builtInSFXCatalog.first(where: { $0.id == "sfx-" + item.sound }),
+                  let url = try? await OnlineStockMediaService.materializeSFX(sfx),
+                  editor.project.trackedAttachments.contains(where: { $0.id == item.attachmentID }) else { continue }
+            editor.mutateProject(rebuildComposition: true) { project in
+                project.audioTracks.append(AudioBGMTrack(
+                    sourcePath: url.path, displayName: "\(item.title) 효과음", sourceDuration: sfx.duration,
+                    timelineStart: item.time, volume: 0.65, isLooping: false, fadeInDuration: 0,
+                    fadeOutDuration: 0.05, duckDuringSubtitles: false))
             }
         }
 
