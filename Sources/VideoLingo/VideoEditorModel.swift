@@ -347,6 +347,9 @@ final class VideoEditorModel {
     var sceneCutMinGapSeconds: Double = 1.2
     var sceneCutAutoTransition: VideoTransitionType = .none
     var isShowingSceneCutSheet = false
+    /// 여러 영상 합치기 창과, 창을 열 때 미리 넣어 둘 파일들.
+    var isShowingMergeSheet = false
+    var pendingMergeURLs: [URL] = []
     @ObservationIgnored private var sceneCutTask: Task<Void, Never>?
 
     // MARK: - 멀티 영상 편집 상태 (Phase A: 미디어 빈·프록시 / Phase B: V2 오버레이 / Phase C: 멀티캠 / Phase D: AI 스토리 조립)
