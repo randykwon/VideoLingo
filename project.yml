@@ -102,8 +102,8 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSApplicationCategoryType: public.app-category.video
         NSLocalNetworkUsageDescription: 같은 네트워크의 PC와 스마트폰에서 선택한 영상과 번역 자막을 재생합니다.
-        NSMicrophoneUsageDescription: 음성 인식 기능에 필요합니다.
-        NSSpeechRecognitionUsageDescription: 영상의 음성을 Apple 온디바이스 음성 인식으로 텍스트화하는 데 필요합니다.
+        NSMicrophoneUsageDescription: 편집 도우미에서 마이크 버튼을 누르면 말로 편집 요청을 입력할 수 있습니다.
+        NSSpeechRecognitionUsageDescription: 편집 요청과 영상 음성을 이 Mac에서 텍스트로 변환합니다.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
         CFBundleDocumentTypes:
@@ -123,6 +123,7 @@ targets:
       path: Sources/VideoLingo/VideoLingo.entitlements
       properties:
         com.apple.security.app-sandbox: false
+        com.apple.security.device.audio-input: true
     settings:
       base:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
