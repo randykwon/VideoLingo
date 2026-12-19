@@ -685,6 +685,7 @@ struct VideoEditorWorkspaceView: View {
     @ViewBuilder private var inspectorPanel: some View {
         switch editor.desk {
         case .ai: AIEditAssistantSidebarView()
+        case .chat: EditChatPane(editor:editor)
         case .effects: EffectShelf(editor:editor)
         case .audio: DeskMixer(editor:editor)
         default: EditorInspectorPane(editor:editor, appModel:model, selectedTab:$inspectorTab)
@@ -5311,7 +5312,7 @@ struct EditingLLMSettingsTab: View {
     }
 }
 
-private struct AIEditLLMSettingsPopover: View {
+struct AIEditLLMSettingsPopover: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {

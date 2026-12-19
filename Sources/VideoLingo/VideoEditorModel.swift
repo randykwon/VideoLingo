@@ -22,6 +22,7 @@ final class VideoEditorModel {
     var timelineOnly = false
     var showKeys = false
     let deskMedia = DeskMedia()
+    let editChat = EditChat()
 
 
     var project = VideoEditProject() {
@@ -29,6 +30,7 @@ final class VideoEditorModel {
             if oldValue.id != project.id {
                 lockedLanes.removeAll()
                 deskMedia.reset()
+                editChat.reset()
                 canvasMode = .off
                 sweepMode = false
             }
@@ -1066,6 +1068,7 @@ final class VideoEditorModel {
 
     func teardown() {
         proxyBatchTask?.cancel()
+        editChat.reset()
         deskMedia.reset()
         skimmer.stop()
         detachTask?.cancel()

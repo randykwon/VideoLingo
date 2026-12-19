@@ -10,6 +10,7 @@ enum EditWorkspace: String, CaseIterable {
     case effects = "효과 라이브러리"
     case audio = "오디오 믹서"
     case ai = "AI 편집"
+    case chat = "편집 도우미"
     case export = "내보내기"
 }
 
@@ -69,6 +70,9 @@ struct DeskMenu: View {
             } label: {
                 Label(editor.desk.rawValue, systemImage: "rectangle.3.group")
             }.fixedSize().help("작업 공간과 패널")
+            Button("편집 도우미",systemImage:"bubble.left.and.text.bubble.right.fill"){
+                choose(editor.desk == .chat && editor.showInspector ? .basic:.chat)
+            }.labelStyle(.iconOnly).help("말로 편집하기 · 편집 도우미 열기/닫기").keyboardShortcut("j",modifiers:[.command,.option])
             if editor.timelineOnly {
                 Button("화면 복원", systemImage: "rectangle.split.2x1") { editor.timelineOnly = false }.labelStyle(
                     .iconOnly)
