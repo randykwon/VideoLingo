@@ -1,0 +1,108 @@
+import Foundation
+
+public enum GraphicInk:String, Codable, Sendable, CaseIterable {
+case yellow="노랑",red="빨강",blue="파랑",mint="민트",white="흰색",pink="분홍",purple="보라",black="검정"
+public var hex:String { switch self {
+case .yellow:"#FFE037"
+case .red:"#FF424E"
+case .blue:"#388AFF"
+case .mint:"#42E6BB"
+case .white:"#FFFFFF"
+case .pink:"#FF76C7"
+case .purple:"#B689FF"
+case .black:"#14151D"
+} }
+}
+public enum GraphicKind:String, Codable, Sendable, CaseIterable {
+case title="제목",pop="예능 자막",bubble="말풍선",callout="설명선",arrow="화살표",box="사각형",circle="동그라미",pen="손그림",lens="돋보기",spot="스포트라이트",adjust="조정 레이어",behind="인물 뒤 제목",mono="흑백 배경",blur="배경 흐림",person="인물 보정",lower="이름표",news="뉴스 속보",ticker="흐르는 자막",particles="파티클",pulse="비트 강조"
+public var usesText:Bool{[Self.title,.pop,.bubble,.callout,.behind,.lower,.news,.ticker].contains(self)}
+public var usesPerson:Bool{[Self.behind,.mono,.blur,.person].contains(self)}
+public var filter:Bool{usesPerson || self == .adjust || self == .lens}
+public var category:String{
+switch self {
+case .title,.pop,.bubble: "자막"
+case .callout,.arrow,.box,.circle,.pen,.lens,.spot:"강조"
+case .adjust,.behind,.mono,.blur,.person:"보정·인물"
+default:"방송·음악"
+}}
+}
+public struct GraphicLayer: Codable,Sendable,Equatable,Identifiable {
+public var id=UUID()
+public var kind:GraphicKind
+public var text:String
+public var ink=GraphicInk.yellow
+public var start:Double
+public var duration:Double
+public var end:Double{start+duration}
+public var x=0.5,y=0.5,scale=1.0,angle=0.0,opacity=1.0
+public var brightness=0.08,saturation=1.18,blur=0.0
+public var hidden=false,locked=false
+public var path:[MotionTrackPoint]=[]
+public var tracking:[MotionTrackPoint]=[]
+public var beats:[Double]=[]
+public init(_ kind:GraphicKind,start:Double,duration:Double,text:String=""){
+self.kind=kind;self.start=start;self.duration=duration
+self.text=text.isEmpty ? kind.rawValue:text
+switch kind{
+case .lower,.news,.ticker:y=0.82;x=kind == .lower ? 0.26:0.5;ink = .blue
+case .behind:y=0.31;scale=1.7
+case .circle,.arrow,.box,.pen:ink = .red
+default:break
+}
+}
+public func active(_ t:Double)->Bool{!hidden && start<=t && t<end}
+public func center(_ t:Double)->MotionTrackPoint{
+var p=MotionTrackPoint(time:t,x:x,y:y)
+if let first=tracking.first,let point=MotionTrackedAttachment(startTime:0,endTime:duration,points:tracking).position(at:t-start){
+p.x += point.x-first.x;p.y += point.y-first.y;p.scale=point.scale
+}
+return p
+}
+}
+
+extension EditableSubtitleCue {
+public func styled(_ base:SubtitleRenderStyle)->SubtitleRenderStyle{
+var style=base
+if let ink {style.textColorHex=ink.hex}
+if wordStarts != nil {style.animation = .karaokeWord}
+return style
+}
+public func wordIndex(_ fraction:Double,count:Int)->Int?{
+guard let m=wordStarts,m.count==count,m.first==0,m.last ?? 1 < 1,zip(m,m.dropFirst()).allSatisfy({$0<$1}) else{return nil}
+return m.lastIndex(where:{$0<=fraction})
+}
+}
+extension VideoEditProject {
+public func graphicSignals(_ profile:VideoEditSignalProfile?,beats:Bool)->[Double]{
+guard let profile else{return []}
+let marks=beats ? profile.audioBeats : profile.sceneCuts.map(\.time)
+var times:[Double]=[]
+for p in EditTimelineEngine.clipPlacements(in:clips) where p.clip.sourcePath==profile.sourcePath{
+let c=p.clip
+for t in marks where t>=c.sourceStart && t<c.sourceEnd{
+times.append(p.timelineStart+(t-c.sourceStart)/c.playbackRate)
+}}
+return times.sorted()
+}
+public func recommendations(profile:VideoEditSignalProfile?,laughsOnly:Bool=false)->[GraphicLayer]{
+var result:[GraphicLayer]=[]
+let cues=subtitleTracks.filter(\.isVisible).flatMap(\.cues).sorted{$0.startTime<$1.startTime}
+for cue in cues {
+let laugh=["ㅋㅋ","하하","웃음","🤣","ㅎㅎ"].contains(where:cue.text.contains)
+guard laugh || (!laughsOnly && !cue.highlightedKeywords.isEmpty) else{continue}
+var g=GraphicLayer(laugh ? .pop:.bubble,start:cue.startTime,duration:min(2,cue.duration),text:laugh ? "ㅋㅋㅋ":cue.highlightedKeywords.joined(separator:" "))
+g.y=0.24;result.append(g)
+if result.count>=40{break}
+}
+if !laughsOnly {
+let starts=Set(graphicSignals(profile,beats:false)+EditTimelineEngine.clipPlacements(in:clips).map(\.timelineStart))
+for t in starts.sorted() where result.count<40 && t+0.5<totalDuration {
+guard !result.contains(where:{abs($0.start-t)<2}) else{continue}
+let speaker=cues.first(where:{$0.startTime>=t && $0.startTime<t+1.5})?.speaker
+var g=GraphicLayer(speaker == nil ? .particles:.lower,start:t,duration:min(speaker == nil ? 0.8:2,totalDuration-t),text:speaker ?? "")
+if speaker==nil{g.opacity=0.55}
+result.append(g)
+}}
+return result.filter{g in !graphicLayers.contains{$0.kind==g.kind && abs($0.start-g.start)<0.05}}.sorted{$0.start<$1.start}
+}
+}

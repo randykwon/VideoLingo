@@ -47,6 +47,7 @@ public struct VideoEditProject: Codable, Sendable, Equatable, Identifiable {
     /// 보강 B: 움직이는 인물을 실시간 추적하는 동적 리프레임 트랙.
     public var dynamicReframe: DynamicReframeTrack?
     /// 보강 B: 움직이는 물체에 부착된 추적 자막·스티커·이미지 목록.
+    public var graphicLayers: [GraphicLayer] = []
     public var trackedAttachments: [MotionTrackedAttachment] = []
     /// 원본을 샷 카드로 나눈 색인(단계별 AI 편집·화면 설명). 없으면 nil.
     public var footageIndex: FootageIndex?
@@ -97,7 +98,7 @@ public struct VideoEditProject: Codable, Sendable, Equatable, Identifiable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, clips, sourceMarks, mediaBin, overlayClips, multicamSession, useProxiesForPreview, subtitleTracks, audioTracks, bgmTrack, dubbingTrack, privacyBlur, colorEffect, aspectPreset, cropFocusX, resolutionPreset, exportOptions, dynamicReframe, trackedAttachments, footageIndex, mixedSourceFit, updatedAt
+        case id, title, clips, sourceMarks, mediaBin, overlayClips, multicamSession, useProxiesForPreview, subtitleTracks, audioTracks, bgmTrack, dubbingTrack, privacyBlur, colorEffect, aspectPreset, cropFocusX, resolutionPreset, exportOptions, dynamicReframe, graphicLayers, trackedAttachments, footageIndex, mixedSourceFit, updatedAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -122,6 +123,7 @@ public struct VideoEditProject: Codable, Sendable, Equatable, Identifiable {
         resolutionPreset = try c.decodeIfPresent(VideoEditResolutionPreset.self, forKey: .resolutionPreset) ?? .original
         exportOptions = try c.decodeIfPresent(VideoEditExportOptions.self, forKey: .exportOptions) ?? VideoEditExportOptions()
         dynamicReframe = try c.decodeIfPresent(DynamicReframeTrack.self, forKey: .dynamicReframe)
+        graphicLayers = try c.decodeIfPresent([GraphicLayer].self, forKey: .graphicLayers) ?? []
         trackedAttachments = try c.decodeIfPresent([MotionTrackedAttachment].self, forKey: .trackedAttachments) ?? []
         footageIndex = try? c.decodeIfPresent(FootageIndex.self, forKey: .footageIndex)
         mixedSourceFit = (try? c.decodeIfPresent(MixedSourceFit.self, forKey: .mixedSourceFit)) ?? .blurFill
@@ -145,6 +147,7 @@ public struct VideoEditProject: Codable, Sendable, Equatable, Identifiable {
             || (colorEffect.isEnabled && !colorEffect.isIdentity)
             || (privacyBlur.isEnabled && !privacyBlur.boxes.isEmpty)
             || (dynamicReframe?.isActive == true)
+            || !graphicLayers.isEmpty
             || !trackedAttachments.isEmpty
             || !overlayClips.isEmpty
             || clips.contains { $0.transitionIn.isActive || $0.hasActiveProEffects }
@@ -728,6 +731,8 @@ public struct EditableSubtitleCue: Codable, Sendable, Equatable, Identifiable, H
     /// 숏폼 다이내믹 자막에서 강조(볼드·하이라이트 컬러)할 핵심 키워드 목록입니다.
     public var highlightedKeywords: [String]
     /// 2분할 화면에서 자막을 놓을 쪽. nil이면 화면 가운데입니다.
+    public var wordStarts: [Double]?
+    public var ink: GraphicInk?
     public var zone: SubtitleZone?
 
     public init(
@@ -749,7 +754,7 @@ public struct EditableSubtitleCue: Codable, Sendable, Equatable, Identifiable, H
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, startTime, endTime, text, speaker, highlightedKeywords, zone
+        case id, startTime, endTime, text, speaker, highlightedKeywords, zone, wordStarts, ink
     }
 
     public init(from decoder: Decoder) throws {
@@ -762,6 +767,8 @@ public struct EditableSubtitleCue: Codable, Sendable, Equatable, Identifiable, H
         text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
         speaker = try c.decodeIfPresent(String.self, forKey: .speaker)
         highlightedKeywords = try c.decodeIfPresent([String].self, forKey: .highlightedKeywords) ?? []
+        wordStarts = try c.decodeIfPresent([Double].self, forKey: .wordStarts)
+        ink = try c.decodeIfPresent(GraphicInk.self, forKey: .ink)
         zone = try c.decodeIfPresent(SubtitleZone.self, forKey: .zone)
     }
 

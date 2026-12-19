@@ -401,7 +401,7 @@ public enum SubtitleEffectEvaluator {
                 activeIdx = nil
             } else {
                 let progress = min(0.999, elapsed / dur)
-                activeIdx = min(words.count - 1, max(0, Int(floor(progress * Double(words.count)))))
+                activeIdx = cue.wordIndex(progress, count: words.count) ?? min(words.count - 1, max(0, Int(floor(progress * Double(words.count)))))
             }
             let popIn = inT < 1.0 ? (0.92 + 0.08 * easeOutIn) : 1.0
             return SubtitleFrameState(
