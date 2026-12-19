@@ -777,19 +777,50 @@ private struct EditorMultiViewTileTransport: View {
             .foregroundStyle(.white)
             .disabled(isSyncedMode)
 
-            Slider(
-                value: Binding(
-                    get: { slot.currentTime },
-                    set: { slot.seek(to: $0, exact: false) }
-                ),
-                in: 0...max(0.5, slot.duration)
-            )
-            .controlSize(.mini)
-            .tint(.accentColor)
+            // AppKit 슬라이더는 값이 바뀔 때마다 무거운 갱신을 하므로 가벼운 막대로 그린다.
+            EditorMultiViewTileScrubber(slot: slot)
 
             Text("\(VideoEditorModel.formatTimestamp(slot.currentTime))")
                 .font(.system(size: 9).monospacedDigit())
                 .foregroundStyle(.white.opacity(0.8))
+        }
+    }
+}
+
+/// 타일용 얇은 재생 위치 막대. 클릭하거나 끌어서 위치를 옮긴다.
+private struct EditorMultiViewTileScrubber: View {
+    let slot: EditorMultiViewSlot
+
+    var body: some View {
+        GeometryReader { geo in
+            let total = max(0.5, slot.duration)
+            let progress = min(1, max(0, slot.currentTime / total))
+            ZStack(alignment: .leading) {
+                Capsule().fill(.white.opacity(0.18))
+                    .frame(height: 4)
+                Capsule().fill(Color.accentColor)
+                    .frame(width: max(4, geo.size.width * progress), height: 4)
+            }
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        let ratio = min(1, max(0, value.location.x / max(1, geo.size.width)))
+                        slot.seek(to: ratio * total, exact: false)
+                    }
+            )
+        }
+        .frame(height: 12)
+        .accessibilityElement()
+        .accessibilityLabel("재생 위치")
+        .accessibilityValue(VideoEditorModel.formatTimestamp(slot.currentTime))
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: slot.seek(to: slot.currentTime + 1)
+            case .decrement: slot.seek(to: slot.currentTime - 1)
+            @unknown default: break
+            }
         }
     }
 }
