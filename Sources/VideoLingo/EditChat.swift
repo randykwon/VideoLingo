@@ -29,6 +29,7 @@ import VideoLingoCore
     let voice = EditDictation()
     @ObservationIgnored private let speaker = EditAgentSpeechResponder()
 
+    var production: ProductionAssistant?
     var draft = ""
     var messages = [Message]()
     var local: Proposal?
@@ -70,6 +71,8 @@ import VideoLingoCore
     @ObservationIgnored private var agentTask: Task<Void, Never>?
 
     func reset() {
+        production?.stop()
+        production = nil
         voice.cancel()
         voice.error = nil
         speaker.stop()
@@ -224,6 +227,7 @@ import VideoLingoCore
         voice.error = nil
         speaker.stop()
         say(text, user: true)
+        if productionRequest(text, editor: e) { return }
 
         let selected = e.clipPlacements.filter { e.selectedClipIDs.contains($0.clip.id) }
         var span: Range<Double>?
@@ -405,6 +409,10 @@ struct EditChatPane: View {
     private var disabled: Bool { chat.busy || editor.isRunningAIEdit || editor.isExporting || chat.voice.state != .idle }
 
     private static let quickPresets: [(category: String, prompt: String)] = [
+        ("테마 제작", "뮤직비디오를 만들어줘"),
+        ("CF", "CF처럼 영상을 만들어줘"),
+        ("영화", "영화처럼 편집해 줘"),
+        ("시트콤", "시트콤처럼 만들어줘"),
         ("자막 편집", "현재 자막을 노란색으로 바꿔 줘"),
         ("그래픽", "여기에 빨간 동그라미 추가해 줘"),
         ("효과 수정", "방금 효과를 파란색으로 바꿔 줘"),
@@ -480,15 +488,22 @@ struct EditChatPane: View {
                         ForEach(chat.messages) { m in
                             messageBubble(m)
                         }
-                        if !editor.isRunningAIEdit && !chat.busy { proposal }
-                        if !chat.messages.isEmpty && showInsights { insightCard }
+                        if let production = chat.production {
+                            ProductionPanel(state: production, editor: editor).id("production")
+                        } else {
+                            if !editor.isRunningAIEdit && !chat.busy { proposal }
+                            if !chat.messages.isEmpty && showInsights { insightCard }
+                        }
                         Color.clear.frame(height: 1).id("end")
                     }
                     .padding(.vertical, 3)
                 }
-                .onChange(of: chat.messages.last?.id) { proxy.scrollTo("end", anchor: .bottom) }
+                .onChange(of: chat.messages.last?.id) {
+                    if chat.production != nil && chat.production?.cut == nil { proxy.scrollTo("production", anchor: .top) }
+                    else { proxy.scrollTo("end", anchor: .bottom) }
+                }
                 .onChange(of: chat.insights.map(\.id)) {
-                    if !chat.messages.isEmpty { proxy.scrollTo("end", anchor: .bottom) }
+                    if !chat.messages.isEmpty && chat.production == nil { proxy.scrollTo("end", anchor: .bottom) }
                 }
             }
 

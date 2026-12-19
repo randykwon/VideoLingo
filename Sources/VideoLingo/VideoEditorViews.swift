@@ -595,7 +595,9 @@ struct VideoEditorWorkspaceView: View {
             }
             Divider()
 
-            if editor.project.clips.isEmpty {
+            if editor.project.clips.isEmpty && editor.desk == .chat && editor.showInspector {
+                EditChatPane(editor: editor).frame(maxWidth: 560).frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if editor.project.clips.isEmpty {
                 emptyEditorState
                     .overlay(EditorDropZoneOverlay(isTargeted: isEmptyDropTargeted, label: "여기에 영상 파일을 놓아 편집 시작", accent: .accentColor))
                     .dropDestination(for: URL.self) { urls, _ in
