@@ -458,7 +458,9 @@ struct EditorMultiViewWorkspace: View {
                 let colCount = controller.forcedColumns > 0
                     ? controller.forcedColumns
                     : MultiViewPicking.gridColumns(count: slots.count, width: geo.size.width - 20, height: geo.size.height - 20)
-                let columns = Array(repeating: GridItem(.flexible(minimum: 0), spacing: 8), count: colCount)
+                // 타일 폭을 직접 정해 안쪽 요소의 최소 폭 때문에 그리드가 칸 밖으로 밀려나지 않게 합니다.
+                let tileWidth = max(120, (geo.size.width - 20 - Double(colCount - 1) * 8) / Double(colCount))
+                let columns = Array(repeating: GridItem(.fixed(tileWidth), spacing: 8), count: colCount)
 
                 ScrollView {
                     LazyVGrid(columns: columns, spacing: 8) {
@@ -483,6 +485,8 @@ struct EditorMultiViewWorkspace: View {
                                     controller.removeSlot(id: slot.id)
                                 }
                             )
+                            .frame(width: tileWidth)
+                            .clipped()
                         }
                     }
                     .padding(10)
