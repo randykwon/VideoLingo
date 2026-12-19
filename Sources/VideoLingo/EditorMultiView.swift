@@ -515,9 +515,8 @@ struct EditorMultiViewWorkspace: View {
                 Text("편집 결과 (Program)")
                     .font(.caption.weight(.semibold))
                 Spacer()
-                Text("\(VideoEditorModel.formatTimestamp(editor.currentTime)) / \(VideoEditorModel.formatTimestamp(editor.duration))")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                // 재생 시계는 따로 떼어 멀티 보기 전체가 초당 12번 다시 그려지지 않게 한다.
+                EditorProgramClockLabel(editor: editor)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
@@ -637,31 +636,8 @@ private struct EditorMultiViewTileCard: View {
             // 하단 미니 타임바 + IN/OUT + V1/V2 원클릭 편집 컨트롤
             VStack(spacing: 4) {
                 // 인/아웃 구간이 표시된 미니 스크러버
-                HStack(spacing: 5) {
-                    Button {
-                        slot.togglePlay()
-                    } label: {
-                        Image(systemName: slot.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: 10))
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.white)
-                    .disabled(isSyncedMode)
-
-                    Slider(
-                        value: Binding(
-                            get: { slot.currentTime },
-                            set: { slot.seek(to: $0, exact: false) }
-                        ),
-                        in: 0...max(0.5, slot.duration)
-                    )
-                    .controlSize(.mini)
-                    .tint(.accentColor)
-
-                    Text("\(VideoEditorModel.formatTimestamp(slot.currentTime))")
-                        .font(.system(size: 9).monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.8))
-                }
+                // 재생 위치는 이 작은 뷰만 읽는다 → 0.2초마다 타일 전체를 다시 그리지 않는다.
+                EditorMultiViewTileTransport(slot: slot, isSyncedMode: isSyncedMode)
 
                 // 고른 구간(IN~OUT)과 이미 타임라인에 쓴 구간을 한눈에.
                 rangeStrip
@@ -783,6 +759,51 @@ private struct EditorMultiViewTileCard: View {
     }
 }
 
+
+/// 타일의 재생 버튼·스크러버·시간. 재생 위치(currentTime)를 읽는 곳을 여기로 모은다.
+private struct EditorMultiViewTileTransport: View {
+    let slot: EditorMultiViewSlot
+    let isSyncedMode: Bool
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Button {
+                slot.togglePlay()
+            } label: {
+                Image(systemName: slot.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 10))
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.white)
+            .disabled(isSyncedMode)
+
+            Slider(
+                value: Binding(
+                    get: { slot.currentTime },
+                    set: { slot.seek(to: $0, exact: false) }
+                ),
+                in: 0...max(0.5, slot.duration)
+            )
+            .controlSize(.mini)
+            .tint(.accentColor)
+
+            Text("\(VideoEditorModel.formatTimestamp(slot.currentTime))")
+                .font(.system(size: 9).monospacedDigit())
+                .foregroundStyle(.white.opacity(0.8))
+        }
+    }
+}
+
+/// 편집 결과 모니터의 "현재 / 전체" 시계.
+private struct EditorProgramClockLabel: View {
+    let editor: VideoEditorModel
+
+    var body: some View {
+        Text("\(VideoEditorModel.formatTimestamp(editor.currentTime)) / \(VideoEditorModel.formatTimestamp(editor.duration))")
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(.secondary)
+    }
+}
 
 private struct MultiViewMontageSheet: View {
     let editor: VideoEditorModel
