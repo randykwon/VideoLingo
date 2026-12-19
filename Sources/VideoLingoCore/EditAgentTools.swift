@@ -204,7 +204,32 @@ public enum EditAgentLocalParser {
         let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
-        // 먼저 전체 문장을 단일 명령으로 시도
+        // 1) 접속사/쉼표/"~고 "로 복합 절을 먼저 분할해 모든 절이 로컬 도구로 해석되면 일괄 반환
+        let clauses = splitClauses(trimmed)
+        if clauses.count >= 2 {
+            var allActions: [EditAgentAction] = []
+            var allMatched = true
+            for clause in clauses {
+                if let parsed = parseSingleClause(clause, duration: duration, playhead: playhead, selection: selection) {
+                    allActions.append(contentsOf: parsed)
+                } else {
+                    allMatched = false
+                    break
+                }
+            }
+            if allMatched && !allActions.isEmpty {
+                let summaryText = allActions.map(\.summary).joined(separator: ", ")
+                return EditAgentResponse(
+                    reply: "\(allActions.count)개 편집 작업을 실행합니다: \(summaryText)",
+                    actions: allActions,
+                    source: .localFastParser
+                )
+            }
+            // 복합 문장인데 일부 절을 로컬로 해석하지 못하면 LLM 에이전트로 넘김
+            return nil
+        }
+
+        // 2) 단일 절 명령 처리
         if let single = parseSingleClause(trimmed, duration: duration, playhead: playhead, selection: selection) {
             return EditAgentResponse(
                 reply: single.count == 1 ? single[0].summary : "\(single.count)개 작업을 준비했습니다.",
@@ -212,25 +237,7 @@ public enum EditAgentLocalParser {
                 source: .localFastParser
             )
         }
-
-        // 접속사/쉼표로 절을 분할해 모든 절이 로컬 도구로 해석되는 경우만 복합 액션으로 묶음
-        let clauses = splitClauses(trimmed)
-        guard clauses.count >= 2 else { return nil }
-
-        var allActions: [EditAgentAction] = []
-        for clause in clauses {
-            guard let parsed = parseSingleClause(clause, duration: duration, playhead: playhead, selection: selection) else {
-                return nil
-            }
-            allActions.append(contentsOf: parsed)
-        }
-        guard !allActions.isEmpty else { return nil }
-        let summaryText = allActions.map(\.summary).joined(separator: ", ")
-        return EditAgentResponse(
-            reply: "\(allActions.count)개 편집 작업을 실행합니다: \(summaryText)",
-            actions: allActions,
-            source: .localFastParser
-        )
+        return nil
     }
 
     private static func splitClauses(_ text: String) -> [String] {
