@@ -227,7 +227,7 @@ import VideoLingoCore
         voice.error = nil
         speaker.stop()
         say(text, user: true)
-        if productionRequest(text, editor: e) { return }
+        if productionRequest(text, editor: e, app: app) { return }
 
         let selected = e.clipPlacements.filter { e.selectedClipIDs.contains($0.clip.id) }
         var span: Range<Double>?

@@ -470,8 +470,7 @@ struct EditorSidebarView: View {
                 } description: {
                     Text("영상을 열거나 '클립 추가…'로 타임라인에 추가하세요.")
                 } actions: {
-                    CreationMenu(editor: editor)
-                Button("영상 클립 추가…") { editor.addClipsWithPanel() }
+                    Button("영상 클립 추가…") { editor.addClipsWithPanel() }
                         .buttonStyle(.borderedProminent)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1001,6 +1000,7 @@ struct VideoEditorWorkspaceView: View {
             Text("영상을 놓아 편집하거나 테마를 선택해 기획부터 시작하세요.")
         } actions: {
             HStack(spacing: 10) {
+                CreationMenu(editor: editor)
                 Button("영상 클립 추가…") {
                     editor.addClipsWithPanel()
                 }

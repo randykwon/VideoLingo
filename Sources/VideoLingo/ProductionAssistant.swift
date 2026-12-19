@@ -15,6 +15,9 @@ import VideoLingoCore
     var status = ""
     var busy = false
     var query = ""
+    var idea = ""
+    var soundIdea = ""
+    var outline: CreativeOutline?
     var links = false
     var guidance: String {
         let musicHint = brief.theme == .music && music == nil ? " 음악 파일을 넣거나 Suno·YouTube·무료 음악 메뉴를 여세요." : ""
@@ -22,7 +25,7 @@ import VideoLingoCore
     }
     var player: AVPlayer?
     var previewing = false
-    @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored var task: Task<Void, Never>?
     init(_ theme: ProductionTheme, editor: VideoEditorModel) {
         brief = .init(theme)
         if let bgm = editor.project.bgmTrack, !bgm.isMuted, bgm.volume > 0 {
@@ -48,6 +51,8 @@ import VideoLingoCore
         status = ""
     }
     func change(_ theme: ProductionTheme) {
+        outline = nil
+        soundIdea = ""
         let old = brief
         var b = ProductionBrief(theme)
         b.title = old.title
@@ -69,7 +74,7 @@ import VideoLingoCore
     }
     func prompt() -> String {
         let length = brief.length > 0 ? brief.length : (music?.effectiveDuration ?? 0)
-        return brief.theme.prompt
+        return (soundIdea.isEmpty ? brief.theme.prompt : soundIdea)
             + (length.isFinite && length > 0 ? ". Target duration \(String(format: "%.1f", length)) seconds." : "")
             + (brief.title.isEmpty ? "" : " Theme: " + brief.title)
     }
@@ -257,7 +262,7 @@ import VideoLingoCore
 }
 
 extension EditChat {
-    func productionRequest(_ text: String, editor e: VideoEditorModel) -> Bool {
+    func productionRequest(_ text: String, editor e: VideoEditorModel, app eApp: AppModel) -> Bool {
         let s = text.lowercased().filter { $0.isLetter || $0.isNumber }
         let musicSites = ["suno", "수노", "슈노", "유튜브", "youtube", "무료음악", "무료음원", "픽사베이", "믹스킷"]
         let asksForMusic = musicSites.contains(where: s.contains)
@@ -266,6 +271,7 @@ extension EditChat {
             if state.brief.theme != theme { state.change(theme) }
             production = state
             if asksForMusic { state.links = true }
+            state.idea = text
             _ = state.brief.configure(text)
             say("\(theme.rawValue) 제작을 시작합니다. " + state.guidance + " 원본 타임라인을 유지한 채 별도 초안을 만듭니다.")
             state.build(e)
@@ -304,6 +310,11 @@ extension EditChat {
         }
         if state.busy {
             say("파일과 박자를 확인 중입니다. 중지는 제작 패널에서 선택하세요.")
+            return true
+        }
+        if s.contains("기획안") || s.contains("촬영목록") {
+            if text.count > 15 || state.idea.isEmpty { state.idea = text }
+            state.generateIdea(eApp)
             return true
         }
         if ["음악추가", "음악선택", "음악가져와", "노래선택"].contains(s) {
@@ -375,6 +386,7 @@ struct ProductionPanel: View {
                 }.help("제작 패널 닫기")
             }
             Text(state.brief.theme.guide).font(.callout).foregroundStyle(.secondary)
+            IdeaControls(state: state)
             inputs
             Divider()
             soundtrack
