@@ -38,6 +38,11 @@
 		2C895B1C33055016000F390A /* BroadcastFinishing.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1907D232A2A2F83302D0A624 /* BroadcastFinishing.swift */; };
 		2D1A6BF45D9BCC6C8AEC741D /* ClipIntroSubtitleSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87E249CBCFCC900431600293 /* ClipIntroSubtitleSheetView.swift */; };
 		2D7D2D866794BB6400F33680 /* AVFoundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = DCEB4D1A3FF1AF17DFE806A7 /* AVFoundation.framework */; };
+		257683129A5C40F58DAC480D /* ChannelProcessing.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF8C1BFF383342189740FDDE /* ChannelProcessing.swift */; };
+		872FD222638E4C2A88BC5334 /* StudioVisuals.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5E6930DF01249E9B10AD1F6 /* StudioVisuals.swift */; };
+		24151DE1D8924380A54C25B4 /* StudioPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 647FBC7C2AEC4325AD9D3997 /* StudioPanel.swift */; };
+		488DF6B0FDAD4713BAAF88CF /* StudioDirection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 399CC5B6E76642A7A9373C84 /* StudioDirection.swift */; };
+		B19AE285877940578E945AE4 /* TrackedExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1348EAFF3AE843849F84F9D6 /* TrackedExport.swift */; };
 		2F0B77BF85026020A6282769 /* VideoEditorViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51647EF08C0AC89FBA7FFC71 /* VideoEditorViews.swift */; };
 		2FCBE5EC766797589C3B1BF7 /* SpeakerLabelRewriter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62775C242691BCD4B3C8EDBD /* SpeakerLabelRewriter.swift */; };
 		330022C7F9EF6FC2C18BA1C8 /* BroadcastDelivery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F56D60E4610156B9432EF71 /* BroadcastDelivery.swift */; };
@@ -306,6 +311,11 @@
 		4B5CA03129456DF44AEC88F4 /* FoundationModels.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = FoundationModels.framework; path = System/Library/Frameworks/FoundationModels.framework; sourceTree = SDKROOT; };
 		4BDA74B723878786FDC3CE72 /* ViewingMultiView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ViewingMultiView.swift; sourceTree = "<group>"; };
 		4F3E0197969AB000FA537B82 /* VideoEditorModel+Director.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "VideoEditorModel+Director.swift"; sourceTree = "<group>"; };
+		BF8C1BFF383342189740FDDE /* ChannelProcessing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChannelProcessing.swift; sourceTree = "<group>"; };
+		C5E6930DF01249E9B10AD1F6 /* StudioVisuals.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudioVisuals.swift; sourceTree = "<group>"; };
+		647FBC7C2AEC4325AD9D3997 /* StudioPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudioPanel.swift; sourceTree = "<group>"; };
+		399CC5B6E76642A7A9373C84 /* StudioDirection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudioDirection.swift; sourceTree = "<group>"; };
+		1348EAFF3AE843849F84F9D6 /* TrackedExport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrackedExport.swift; sourceTree = "<group>"; };
 		51647EF08C0AC89FBA7FFC71 /* VideoEditorViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoEditorViews.swift; sourceTree = "<group>"; };
 		52E7758D782FF4A15625B1C3 /* SavedClipStoryManagerSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedClipStoryManagerSheetView.swift; sourceTree = "<group>"; };
 		54B54F4154D01B8021186B65 /* EditorMultiView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorMultiView.swift; sourceTree = "<group>"; };
@@ -564,6 +574,11 @@
 				035E596BAE60D7ACCBEE11AF /* VideoEditorModel+ProEditing.swift */,
 				D60D7EC12D1E91B9FE9ED1DC /* VideoEditorModel+Story.swift */,
 				3CBEB8FF775673A17A8F2D40 /* VideoEditorModel+VLM.swift */,
+				BF8C1BFF383342189740FDDE /* ChannelProcessing.swift */,
+				C5E6930DF01249E9B10AD1F6 /* StudioVisuals.swift */,
+				647FBC7C2AEC4325AD9D3997 /* StudioPanel.swift */,
+				399CC5B6E76642A7A9373C84 /* StudioDirection.swift */,
+				1348EAFF3AE843849F84F9D6 /* TrackedExport.swift */,
 				51647EF08C0AC89FBA7FFC71 /* VideoEditorViews.swift */,
 				A621AD1148967FF9AFA69679 /* VideoEnhancerSetupManager.swift */,
 				B8A754DEF19785CF7FB77826 /* VideoFormatConverterService.swift */,
@@ -1091,6 +1106,11 @@
 				3B3BF982281D67ABEC4D2C6C /* VideoEditorModel+Story.swift in Sources */,
 				6AB29CAD881B30A6420C8BF8 /* VideoEditorModel+VLM.swift in Sources */,
 				80EFE3521A63F0636E4DA8E7 /* VideoEditorModel.swift in Sources */,
+				257683129A5C40F58DAC480D /* ChannelProcessing.swift in Sources */,
+				872FD222638E4C2A88BC5334 /* StudioVisuals.swift in Sources */,
+				24151DE1D8924380A54C25B4 /* StudioPanel.swift in Sources */,
+				488DF6B0FDAD4713BAAF88CF /* StudioDirection.swift in Sources */,
+				B19AE285877940578E945AE4 /* TrackedExport.swift in Sources */,
 				2F0B77BF85026020A6282769 /* VideoEditorViews.swift in Sources */,
 				F331E69AC775238E04520ECB /* VideoEnhancerSetupManager.swift in Sources */,
 				886C8D63B19499356D52D2F7 /* VideoFormatConvertSheet.swift in Sources */,
