@@ -1745,7 +1745,7 @@ actor VideoEditExporter {
             if let mixURL { finalArgs += ["-i", mixURL.path] }
             let graph = workDir.appending(path: "layers.ffgraph")
             try complexParts.joined(separator: ";").write(to: graph, atomically: true, encoding: .utf8)
-            finalArgs += ["-filter_complex_script", graph.path, "-map", "[\(finalVideoLabel)]"]
+            finalArgs += ["-/filter_complex", graph.path, "-map", "[\(finalVideoLabel)]"]
             finalArgs += outputCodec
         } else {
             if let mixURL { finalArgs += ["-i", mixURL.path] }
@@ -1882,7 +1882,7 @@ actor VideoEditExporter {
         }
     }
 
-    private func runFFmpeg(executable: URL, arguments: [String]) async throws {
+    func runFFmpeg(executable: URL, arguments: [String]) async throws {
         final class Box: @unchecked Sendable {
             let proc = Process()
             let errPipe = Pipe()
