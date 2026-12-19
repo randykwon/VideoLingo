@@ -522,7 +522,18 @@ public enum MultimodalReportBuilder {
         let shotCount = max(cards.count, project.clips.count)
         let cutCount = signals?.sceneCuts.count ?? max(0, shotCount - 1)
         let cutsPerMin = (Double(cutCount) / max(1, totalDur)) * 60.0
-        let avgQuality = cards.isEmpty ? 0.72 : cards.map(\.quality).reduce(0, +) / Double(cards.count)
+        let avgQuality: Double = {
+            guard !cards.isEmpty else { return 0.78 }
+            let scores: [Double] = cards.map { card in
+                switch card.quality.lowercased() {
+                case "ok", "good", "": return 0.90
+                case "dark", "blurry", "shaky": return 0.55
+                case "black": return 0.20
+                default: return 0.75
+                }
+            }
+            return scores.reduce(0, +) / Double(scores.count)
+        }()
         var tagCounts: [String: Int] = [:]
         for card in cards {
             for tag in card.tags where !tag.isEmpty {
@@ -605,7 +616,7 @@ public enum MultimodalReportBuilder {
                     : person.appearances.map(\.averageFaceFocusX).reduce(0, +) / Double(person.appearances.count)
                 return ParticipantBrief(
                     id: person.id,
-                    name: person.displayName,
+                    name: person.name,
                     appearanceSeconds: totalSec,
                     appearanceRatio: min(1, totalSec / max(0.1, totalDuration)),
                     segmentCount: person.appearances.count,
@@ -681,7 +692,7 @@ public enum MultimodalReportBuilder {
     }
 
     private static func buildBackgroundSummary(cards: [ShotCard], visualTags: [String]) -> BackgroundAnalysisSummary {
-        let joinedText = (cards.map(\.visual) + visualTags).joined(separator: " ").lowercased()
+        let joinedText = (cards.map(\.visual) + cards.map(\.quality) + visualTags).joined(separator: " ").lowercased()
 
         let hasNight = ["night", "dark", "어두", "야간", "밤", "neon", "저조도"].contains { joinedText.contains($0) }
         let hasNature = ["nature", "tree", "sky", "beach", "ocean", "mountain", "forest", "park", "outdoor", "자연", "야외", "하늘", "바다", "산"].contains { joinedText.contains($0) }

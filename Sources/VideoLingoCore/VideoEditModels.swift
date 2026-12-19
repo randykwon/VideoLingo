@@ -50,6 +50,8 @@ public struct VideoEditProject: Codable, Sendable, Equatable, Identifiable {
     public var trackedAttachments: [MotionTrackedAttachment] = []
     /// 원본을 샷 카드로 나눈 색인(단계별 AI 편집·화면 설명). 없으면 nil.
     public var footageIndex: FootageIndex?
+    /// 크기·방향이 다른 영상을 한 화면에 맞추는 방법(여러 영상 합치기).
+    public var mixedSourceFit: MixedSourceFit = .blurFill
     public var updatedAt: Date
 
     public init(
@@ -95,7 +97,7 @@ public struct VideoEditProject: Codable, Sendable, Equatable, Identifiable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, clips, sourceMarks, mediaBin, overlayClips, multicamSession, useProxiesForPreview, subtitleTracks, audioTracks, bgmTrack, dubbingTrack, privacyBlur, colorEffect, aspectPreset, cropFocusX, resolutionPreset, exportOptions, dynamicReframe, trackedAttachments, footageIndex, updatedAt
+        case id, title, clips, sourceMarks, mediaBin, overlayClips, multicamSession, useProxiesForPreview, subtitleTracks, audioTracks, bgmTrack, dubbingTrack, privacyBlur, colorEffect, aspectPreset, cropFocusX, resolutionPreset, exportOptions, dynamicReframe, trackedAttachments, footageIndex, mixedSourceFit, updatedAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -122,6 +124,7 @@ public struct VideoEditProject: Codable, Sendable, Equatable, Identifiable {
         dynamicReframe = try c.decodeIfPresent(DynamicReframeTrack.self, forKey: .dynamicReframe)
         trackedAttachments = try c.decodeIfPresent([MotionTrackedAttachment].self, forKey: .trackedAttachments) ?? []
         footageIndex = try? c.decodeIfPresent(FootageIndex.self, forKey: .footageIndex)
+        mixedSourceFit = (try? c.decodeIfPresent(MixedSourceFit.self, forKey: .mixedSourceFit)) ?? .blurFill
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? .now
     }
 

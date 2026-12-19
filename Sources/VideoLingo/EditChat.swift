@@ -270,6 +270,18 @@ import VideoLingoCore
             break
         }
 
+        // 1.5) 멀티모달 5축 분석 및 다중 테마 생성 자연어 요청 즉시 연결
+        let compact = text.components(separatedBy: .whitespacesAndNewlines).joined().lowercased()
+        if (compact.contains("분석") && (compact.contains("테마") || compact.contains("제안") || compact.contains("멀티모달")))
+            || compact.contains("여러테마") || compact.contains("다중테마") {
+            e.isShowingMultimodalAgentSheet = true
+            if e.multimodalReport == nil {
+                e.runMultimodalAnalysis(appModel: app)
+            }
+            say("5축 멀티모달 분석 · 다중 테마 스튜디오를 열었습니다. 영상·얼굴/참여자·배경·음성/BGM·텍스트를 분석해 맞춤 제안과 여러 테마 결과물을 생성합니다.")
+            return
+        }
+
         // 2) 고속 한국어 로컬 에이전트 파서 (24종 도구 + 복합 명령 즉시 해석)
         if let localResponse = EditAgentLocalParser.parse(text, duration: p.totalDuration, playhead: t, selection: span) {
             handleAgentResponse(localResponse, on: e, app: app)
@@ -408,6 +420,10 @@ struct EditChatPane: View {
                 Label("말로 편집 에이전트", systemImage: "sparkles.rectangle.stack.fill")
                     .font(.headline)
                 Spacer()
+                Button("5축 분석 · 테마", systemImage: "wand.and.rays") {
+                    editor.isShowingMultimodalAgentSheet = true
+                }
+                .help("영상·얼굴/참여자·배경·음성/BGM·텍스트 5축 분석 및 다중 테마 결과물 생성")
                 Menu {
                     ForEach(Self.quickPresets, id: \.prompt) { item in
                         Button("\(item.category): \(item.prompt)") {
@@ -526,6 +542,12 @@ struct EditChatPane: View {
             if let plan = editor.pendingAIPlan {
                 AIEditReviewSheet(editor: editor, plan: plan)
             }
+        }
+        .sheet(isPresented: Binding(
+            get: { editor.isShowingMultimodalAgentSheet },
+            set: { editor.isShowingMultimodalAgentSheet = $0 }
+        )) {
+            MultimodalThemeAgentSheetView(editor: editor)
         }
     }
 

@@ -4897,3 +4897,102 @@ private func storySourceProject() -> VideoEditProject {
     #expect(parsed?.actions[2].kind == .applyTransitionToAllClips(type: .zoomIn, duration: 0.4))
     #expect(parsed?.actions[3].kind == .setExportPreset(resolution: .p2160, frameRate: .fps60))
 }
+
+@Test func multimodalFiveAxisReportSuggestionsAndMultiThemeGeneration() {
+    let clip = VideoClipSegment(sourcePath: "/tmp/sample.mp4", sourceDuration: 90)
+    let cues = [
+        EditableSubtitleCue(startTime: 2, endTime: 6, text: "오늘 가장 중요한 핵심 비밀을 공개합니다!"),
+        EditableSubtitleCue(startTime: 18, endTime: 24, text: "이 방법을 쓰면 편집 시간이 절반으로 줄어듭니다?"),
+        EditableSubtitleCue(startTime: 45, endTime: 52, text: "실제 야간 촬영에서도 선명하게 보입니다.")
+    ]
+    let project = VideoEditProject(
+        clips: [clip],
+        subtitleTracks: [EditableSubtitleTrack(name: "ko", language: "ko", isVisible: true, cues: cues)]
+    )
+    let signals = VideoEditSignalProfile(
+        sourcePath: "/tmp/sample.mp4",
+        duration: 90,
+        silences: [
+            DetectedSilenceRange(start: 6.5, end: 11.5),
+            DetectedSilenceRange(start: 25.0, end: 32.0)
+        ],
+        sceneCuts: [DetectedSceneCut(time: 15, score: 0.6), DetectedSceneCut(time: 40, score: 0.7)],
+        detectedFaceFocusX: 0.38,
+        audioBeats: [3.0, 12.0, 22.0, 35.0, 50.0]
+    )
+    let cards = [
+        ShotCard(id: 1, sourcePath: "/tmp/sample.mp4", start: 0, end: 30, visual: "night city neon street", shot: "medium", people: 2, quality: "dark", tags: ["night", "city", "neon"]),
+        ShotCard(id: 2, sourcePath: "/tmp/sample.mp4", start: 30, end: 90, visual: "dark night street", shot: "closeup", people: 1, quality: "ok", tags: ["night", "street"])
+    ]
+    let footage = FootageIndex(cards: cards, visionLabel: "Apple Vision", sourceDurations: ["/tmp/sample.mp4": 90])
+
+    let personA = RecognizedPerson(
+        name: "민수",
+        colorHex: "#3B82F6",
+        appearances: [
+            PersonAppearanceSegment(sourcePath: "/tmp/sample.mp4", sourceDuration: 90, startTime: 0, endTime: 40, averageFaceFocusX: 0.35, peakQuality: 0.9),
+            PersonAppearanceSegment(sourcePath: "/tmp/sample.mp4", sourceDuration: 90, startTime: 50, endTime: 75, averageFaceFocusX: 0.40, peakQuality: 0.85)
+        ]
+    )
+    let personB = RecognizedPerson(
+        name: "지은",
+        colorHex: "#EC4899",
+        appearances: [
+            PersonAppearanceSegment(sourcePath: "/tmp/sample.mp4", sourceDuration: 90, startTime: 10, endTime: 28, averageFaceFocusX: 0.65, peakQuality: 0.88)
+        ]
+    )
+    let bgmItem = EditorBankItem(
+        kind: .bgm,
+        sourcePath: "/tmp/bgm_cinema.mp3",
+        displayName: "시네마 감성 피아노",
+        categoryRaw: "cinematic",
+        tags: ["cinema", "upbeat", "lofi"],
+        duration: 120
+    )
+
+    let report = MultimodalReportBuilder.build(
+        project: project,
+        signals: signals,
+        footageIndex: footage,
+        recognizedPeople: [personA, personB],
+        bgmBankItems: [bgmItem]
+    )
+    #expect(report.participants.uniqueCount == 2)
+    #expect(report.participants.composition == .duoDialogue)
+    #expect(report.participants.leadParticipant?.name == "민수")
+    #expect(!report.participants.multiPersonRanges.isEmpty)
+    #expect(report.background.primaryCategory == .nightLowLight)
+    #expect(report.background.lightingMood == .lowLight)
+    #expect(report.audio.matchedBGMBankName == "시네마 감성 피아노")
+    #expect(!report.text.hookCandidates.isEmpty)
+
+    let suggestions = MultimodalSuggestionEngine.generateSuggestions(from: report, project: project)
+    #expect(suggestions.count >= 5)
+    #expect(suggestions.contains { $0.category == .peopleAndFraming })
+    #expect(suggestions.contains { $0.category == .backgroundAndColor })
+    #expect(suggestions.contains { $0.attachBGMPath == "/tmp/bgm_cinema.mp3" })
+
+    let options = ThemedGenerationOptions(
+        selectedThemes: [.viralShorts, .varietyHighlight, .cinematicVlog],
+        targetDuration: 35,
+        focusParticipantID: personA.id,
+        autoMatchBGM: true
+    )
+    let shorts = MultimodalThemeBuilder.buildVariant(
+        theme: .viralShorts, report: report, baseProject: project, options: options, bgmBankItems: [bgmItem]
+    )
+    let vlog = MultimodalThemeBuilder.buildVariant(
+        theme: .cinematicVlog, report: report, baseProject: project, options: options, bgmBankItems: [bgmItem]
+    )
+    #expect(shorts.project.aspectPreset == .shortForm9x16)
+    #expect(shorts.project.bgmTrack?.sourcePath == "/tmp/bgm_cinema.mp3")
+    #expect(shorts.focusParticipantName == "민수")
+    #expect(vlog.project.colorEffect.advanced?.lutPreset == .tealOrange)
+
+    let llmJSON = """
+    {"themes":[{"theme":"viralShorts","title":"야간 핵심 쇼츠","rationale":"훅 오프닝 배치","ranges":[{"start":2.0,"end":12.0},{"start":18.0,"end":28.0}]}]}
+    """
+    let parsedLLM = MultimodalThemePromptBuilder.parseLLMResponse(llmJSON, totalDuration: 90)
+    #expect(parsedLLM[.viralShorts]?.title == "야간 핵심 쇼츠")
+    #expect(parsedLLM[.viralShorts]?.keepRanges.count == 2)
+}

@@ -15,6 +15,8 @@ enum VideoEditCompositionBuilder {
         let outputRenderSize: CGSize
         let cropGeometry: VideoCropGeometry
         let nominalFrameRate: Float
+        /// 크기·회전이 다른 영상이 섞였을 때만 있습니다(프레임마다 방향을 세우고 캔버스에 맞춤).
+        var normalizer: MixedFrameNormalizer? = nil
     }
 
     static func insertAudio(
@@ -178,6 +180,9 @@ enum VideoEditCompositionBuilder {
         var sourceSize = CGSize(width: 1920, height: 1080)
         var capturedVideoProps = false
         var nominalFPS: Float = 30
+        // 여러 영상 합치기: 클립마다 보이는 크기·회전과 타임라인 구간을 모아 섞였는지 판단합니다.
+        var geometryByURL: [URL: (info: MergeSourceInfo, orientation: CGImagePropertyOrientation)] = [:]
+        var frameSegments: [(start: Double, end: Double, url: URL)] = []
         var hasAnyAudio = false
         var audioParams = compAudioTrack.map { AVMutableAudioMixInputParameters(track: $0) }
         // 방송 마감(J/L컷·크로스페이드): 소리가 겹치도록 클립을 A/B 두 오디오 트랙에 번갈아 놓습니다.
@@ -225,6 +230,18 @@ enum VideoEditCompositionBuilder {
                                               toDuration: CMTime(seconds: freeze.duration, preferredTimescale: 600))
             } else {
                 try compVideoTrack.insertTimeRange(timeRange, of: srcVideo, at: cursor)
+            }
+            if geometryByURL[effectiveURL] == nil {
+                let natSize = (try? await srcVideo.load(.naturalSize)) ?? CGSize(width: 1920, height: 1080)
+                let transform = (try? await srcVideo.load(.preferredTransform)) ?? .identity
+                let oriented = natSize.applying(transform)
+                let fps = (try? await srcVideo.load(.nominalFrameRate)) ?? 30
+                geometryByURL[effectiveURL] = (
+                    MergeSourceInfo(path: effectiveURL.path, width: Int(abs(oriented.width).rounded()),
+                                    height: Int(abs(oriented.height).rounded()),
+                                    rotation: MergeSourceProbe.rotation(of: transform), fps: Double(fps), duration: 0),
+                    MergeSourceProbe.orientation(for: transform)
+                )
             }
             if !capturedVideoProps {
                 let natSize = (try? await srcVideo.load(.naturalSize)) ?? CGSize(width: 1920, height: 1080)
@@ -327,7 +344,25 @@ enum VideoEditCompositionBuilder {
                 }
             }
 
+            frameSegments.append((cursor.seconds, CMTimeAdd(cursor, targetDuration).seconds, effectiveURL))
             cursor = CMTimeAdd(cursor, targetDuration)
+        }
+
+        // 크기나 회전이 다른 영상이 섞이면 트랙 하나의 변환으로는 맞출 수 없습니다.
+        // 트랙 변환을 풀고 프레임마다 그 구간 원본의 방향을 세워 공통 캔버스에 맞춥니다.
+        var normalizer: MixedFrameNormalizer?
+        let usedSources = frameSegments.compactMap { geometryByURL[$0.url]?.info }
+        if !VideoMergePlanner.isUniform(usedSources) {
+            let canvas = VideoMergePlanner.canvas(for: usedSources, aspect: project.aspectPreset)
+            sourceSize = CGSize(width: canvas.width, height: canvas.height)
+            compVideoTrack.preferredTransform = .identity
+            normalizer = MixedFrameNormalizer(
+                segments: frameSegments.map {
+                    .init(start: $0.start, end: $0.end, orientation: geometryByURL[$0.url]?.orientation ?? .up)
+                },
+                canvas: sourceSize,
+                fit: project.mixedSourceFit
+            )
         }
 
         if !hasAnyAudio, let compAudioTrack {
@@ -446,7 +481,8 @@ enum VideoEditCompositionBuilder {
             sourceSize: sourceSize,
             outputRenderSize: outputRenderSize,
             cropGeometry: crop,
-            nominalFrameRate: nominalFPS
+            nominalFrameRate: nominalFPS,
+            normalizer: normalizer
         )
     }
 
@@ -474,7 +510,8 @@ enum VideoEditCompositionBuilder {
         let needsPunchIn = !punchIns.isEmpty
         // 1단계 전문 편집(키프레임·마스크·흔들림 보정 확대)을 미리보기에도 그립니다.
         let proRenderer = ProEditingRenderer(project: project)
-        guard hasVisibleCues || needsColor || needsCropOrScale || needsDynamicReframe || needsPrivacyBlur || needsPunchIn || proRenderer != nil else { return nil }
+        let normalizer = built.normalizer
+        guard normalizer != nil || hasVisibleCues || needsColor || needsCropOrScale || needsDynamicReframe || needsPrivacyBlur || needsPunchIn || proRenderer != nil else { return nil }
 
         let sourceSize = built.sourceSize
         let crop = built.cropGeometry
@@ -491,6 +528,10 @@ enum VideoEditCompositionBuilder {
 
         let videoComp = AVMutableVideoComposition(asset: built.composition, applyingCIFiltersWithHandler: { request in
             var image = request.sourceImage
+
+            if let normalizer {
+                image = normalizer.apply(to: image, at: request.compositionTime.seconds)
+            }
 
             if let proRenderer {
                 image = proRenderer.apply(to: image, at: request.compositionTime.seconds)
@@ -1228,7 +1269,9 @@ actor VideoEditExporter {
                         && !$0.isMuted
                         && !$0.hasAudioEnvelope
                 }
-            if canStreamCopy {
+            // 코덱·크기·방향·fps가 다른 영상은 스트림 복사로 이을 수 없습니다(깨진 화면). 그때는 다시 인코딩합니다.
+            let uniformSources = VideoMergePlanner.isUniform(await MergeSourceProbe.infos(for: project.clips), compareFrameRate: true)
+            if canStreamCopy && uniformSources {
                 try await exportLosslessCopyWithFFmpeg(project: project, to: destinationURL, onProgress: onProgress)
             } else {
                 try await exportWithAVFoundation(
@@ -1494,6 +1537,24 @@ actor VideoEditExporter {
         case .h264: ["-c:v", videoCodec, "-q:v", "80"]
         }
 
+        // 여러 영상 합치기: 크기·방향·fps가 다르면 클립마다 같은 캔버스로 맞춰야 이어 붙이기·전환이 깨지지 않습니다.
+        let mergeInfos = await MergeSourceProbe.infos(for: project.clips)
+        let mergeNormalize: String? = VideoMergePlanner.isUniform(mergeInfos, compareFrameRate: true) ? nil : {
+            let canvas = VideoMergePlanner.canvas(for: mergeInfos, aspect: project.aspectPreset)
+            return VideoMergePlanner.ffmpegNormalizeFilter(width: canvas.width, height: canvas.height,
+                                                           fps: mergeInfos.first?.fps ?? 30, fit: project.mixedSourceFit)
+        }()
+        func normalizePartIfNeeded(_ part: URL) async throws {
+            guard let mergeNormalize else { return }
+            let fitted = part.deletingPathExtension().appendingPathExtension("fit.mp4")
+            var fitArgs = ["-y", "-v", "error", "-i", part.path, "-vf", mergeNormalize, "-c:a", "copy", "-c:v", videoCodec, "-q:v", "80"]
+            if useHEVC { fitArgs += ["-tag:v", "hvc1"] }
+            fitArgs += ["-movflags", "+faststart", fitted.path]
+            try await runFFmpeg(executable: ffmpeg, arguments: fitArgs)
+            try? FileManager.default.removeItem(at: part)
+            try FileManager.default.moveItem(at: fitted, to: part)
+        }
+
         // 1) 클립별 정확한 트리밍 · 배속 · 음량 처리 후 임시 MP4(VideoToolbox 고화질) 생성
         var partURLs: [URL] = []
         var actualPartDurations: [TimeInterval] = []
@@ -1538,6 +1599,7 @@ actor VideoEditExporter {
                 if useHEVC { freezeArgs += ["-tag:v", "hvc1"] }
                 freezeArgs += ["-movflags", "+faststart", partURL.path]
                 try await runFFmpeg(executable: ffmpeg, arguments: freezeArgs)
+                try await normalizePartIfNeeded(partURL)
                 partURLs.append(partURL)
                 actualPartDurations.append(freeze.duration)
                 continue
@@ -1585,8 +1647,10 @@ actor VideoEditExporter {
                 postV.append(contentsOf: ProEditingFFmpegBuilder.keyframeVideoFilters(
                     keyframes: clip.keyframes, clipDuration: clip.effectiveDuration,
                     width: curveInfo.width, height: curveInfo.height, fps: curveInfo.fps))
+                let curveMasked = clip.mask?.isActive == true
+                if !curveMasked, let mergeNormalize { postV.append(mergeNormalize) }
                 let vOutLabel: String
-                if clip.mask?.isActive == true {
+                if curveMasked {
                     complexParts.append(try Self.proMaskedGraph(clip: clip, chain: postV, input: "[cv0]", output: "[cvout]", index: idx,
                                                                 workDir: workDir, width: curveInfo.width, height: curveInfo.height, fps: curveInfo.fps))
                     vOutLabel = "cvout"
@@ -1614,6 +1678,7 @@ actor VideoEditExporter {
                 if useHEVC { curveArgs += ["-tag:v", "hvc1"] }
                 curveArgs += ["-movflags", "+faststart", partURL.path]
                 try await runFFmpeg(executable: ffmpeg, arguments: curveArgs)
+                if curveMasked { try await normalizePartIfNeeded(partURL) }
                 partURLs.append(partURL)
                 let probedDur = (try? await AVURLAsset(url: partURL).load(.duration).seconds) ?? clip.effectiveDuration
                 actualPartDurations.append(probedDur.isFinite && probedDur > 0.1 ? probedDur : clip.effectiveDuration)
@@ -1662,6 +1727,8 @@ actor VideoEditExporter {
                     videoFilters = []
                 }
             }
+            let plainMasked = clip.mask?.isActive == true
+            if !plainMasked, let mergeNormalize { videoFilters.append(mergeNormalize) }
             if !videoFilters.isEmpty {
                 args += ["-vf", videoFilters.joined(separator: ",")]
             }
@@ -1688,6 +1755,7 @@ actor VideoEditExporter {
             }
             args += ["-movflags", "+faststart", partURL.path]
             try await runFFmpeg(executable: ffmpeg, arguments: args)
+            if plainMasked { try await normalizePartIfNeeded(partURL) }
             partURLs.append(partURL)
             let probedDur = (try? await AVURLAsset(url: partURL).load(.duration).seconds) ?? clip.effectiveDuration
             actualPartDurations.append(probedDur.isFinite && probedDur > 0.1 ? probedDur : clip.effectiveDuration)
