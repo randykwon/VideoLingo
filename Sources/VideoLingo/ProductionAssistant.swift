@@ -15,12 +15,22 @@ import VideoLingoCore
     var status = ""
     var busy = false
     var query = ""
+    var links = false
+    var guidance: String {
+        let musicHint = brief.theme == .music && music == nil ? " 음악 파일을 넣거나 Suno·YouTube·무료 음악 메뉴를 여세요." : ""
+        return brief.theme.guide + "." + musicHint
+    }
     var player: AVPlayer?
     var previewing = false
     @ObservationIgnored private var task: Task<Void, Never>?
     init(_ theme: ProductionTheme, editor: VideoEditorModel) {
         brief = .init(theme)
-        music = editor.project.mixTracks.first { !$0.isMuted && $0.volume > 0 && $0.linkedVideoID == nil }
+        if let bgm = editor.project.bgmTrack, !bgm.isMuted, bgm.volume > 0 {
+            music = bgm
+        } else if theme == .music {
+            music = editor.project.audioTracks.first { !$0.isMuted && $0.volume > 0 && $0.linkedVideoID == nil }
+        }
+        links = theme == .music && music == nil
         useOverlay = theme.montage && editor.project.overlayClips.contains { !$0.isImage }
     }
     func stop() {
@@ -59,7 +69,8 @@ import VideoLingoCore
     }
     func prompt() -> String {
         let length = brief.length > 0 ? brief.length : (music?.effectiveDuration ?? 0)
-        return brief.theme.prompt + (length > 0 ? ". Target duration \(Int(length)) seconds." : "")
+        return brief.theme.prompt
+            + (length.isFinite && length > 0 ? ". Target duration \(String(format: "%.1f", length)) seconds." : "")
             + (brief.title.isEmpty ? "" : " Theme: " + brief.title)
     }
     func copyPrompt() {
@@ -132,12 +143,17 @@ import VideoLingoCore
         }
     }
     func build(_ e: VideoEditorModel) {
+        e.pause()
         let original = e.project
         let work = inputs(original)
         let settings = brief
         let song = music
         let cues = lyrics
         invalidate()
+        guard settings.length.isFinite, settings.length >= 0, settings.length <= 7200 else {
+            status = "길이는 0~7200초로 지정하세요."
+            return
+        }
         guard !work.clips.isEmpty else {
             status = "먼저 영상 파일을 담아 주세요."
             return
@@ -243,13 +259,40 @@ import VideoLingoCore
 extension EditChat {
     func productionRequest(_ text: String, editor e: VideoEditorModel) -> Bool {
         let s = text.lowercased().filter { $0.isLetter || $0.isNumber }
+        let musicSites = ["suno", "수노", "슈노", "유튜브", "youtube", "무료음악", "무료음원", "픽사베이", "믹스킷"]
+        let asksForMusic = musicSites.contains(where: s.contains)
         if let theme = ProductionTheme.detect(text) {
             let state = production ?? ProductionAssistant(theme, editor: e)
             if state.brief.theme != theme { state.change(theme) }
             production = state
+            if asksForMusic { state.links = true }
             _ = state.brief.configure(text)
-            say("\(theme.rawValue) 제작을 시작합니다. " + theme.guide + ". 원본 타임라인을 유지한 채 별도 초안을 만듭니다.")
+            say("\(theme.rawValue) 제작을 시작합니다. " + state.guidance + " 원본 타임라인을 유지한 채 별도 초안을 만듭니다.")
             state.build(e)
+            return true
+        }
+        if asksForMusic && (production != nil || s.contains("음악") || s.contains("음원") || s.contains("프롬프트")) {
+            let state = production ?? ProductionAssistant(.music, editor: e)
+            production = state
+            state.links = true
+            if s.contains("프롬프트") {
+                say(state.prompt())
+                return true
+            }
+            if s.contains("열어") || s.contains("띄워") {
+                let site: String
+                if s.contains("유튜브") || s.contains("youtube") {
+                    site = "https://www.youtube.com/audiolibrary"
+                } else if s.contains("믹스킷") {
+                    site = "https://mixkit.co/free-stock-music/"
+                } else if s.contains("수노") || s.contains("슈노") || s.contains("suno") {
+                    site = "https://suno.com/create"
+                } else {
+                    site = "https://pixabay.com/music/"
+                }
+                if let url = URL(string: site) { NSWorkspace.shared.open(url) }
+            }
+            say("음악 메뉴를 펼쳤습니다. 곡을 고른 뒤 파일을 음악 영역에 놓으세요. 기존 다운로드도 선택할 수 있습니다.")
             return true
         }
         guard let state = production else { return false }
@@ -311,7 +354,7 @@ struct ProductionPanel: View {
     @Bindable var state: ProductionAssistant
     let editor: VideoEditorModel
     @State private var confirm = false
-    @State private var links = false
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
@@ -334,6 +377,9 @@ struct ProductionPanel: View {
             Divider()
             settings
             if !state.status.isEmpty { Text(state.status).foregroundStyle(.orange).textSelection(.enabled) }
+            if state.cut == nil && !state.busy {
+                Text("말로 설정하기 · ‘제목은 여름 여행’, ‘세로 30초’, ‘빠르게’").font(.caption).foregroundStyle(.secondary)
+            }
             if state.busy {
                 HStack {
                     ProgressView().controlSize(.small)
@@ -442,7 +488,9 @@ struct ProductionPanel: View {
             Menu("프로젝트·다운로드에서 선택") {
                 ForEach(editor.project.mixTracks) { item in Button(item.displayName) { state.music = item } }
                 ForEach(state.inputs(editor.project).clips) { item in
-                    Button("원음 · " + item.displayName) { state.load([URL(fileURLWithPath: item.sourcePath)], .audio) }
+                    Button("원본 전체 음원 · " + item.displayName) {
+                        state.load([URL(fileURLWithPath: item.sourcePath)], .audio)
+                    }
                 }
                 Divider()
                 ForEach(YouTubeDownloadManager.shared.items.filter { $0.outputFilePath != nil }.prefix(50)) { item in
@@ -451,7 +499,7 @@ struct ProductionPanel: View {
                     }
                 }
             }
-            DisclosureGroup("Suno · YouTube · 무료 음악", isExpanded: $links) {
+            DisclosureGroup("Suno · YouTube · 무료 음악", isExpanded: $state.links) {
                 VStack(alignment: .leading, spacing: 7) {
                     Text(state.prompt()).textSelection(.enabled).font(.caption)
                     HStack {

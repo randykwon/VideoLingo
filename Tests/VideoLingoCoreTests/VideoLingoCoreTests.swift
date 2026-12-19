@@ -5109,7 +5109,8 @@ private func storySourceProject() -> VideoEditProject {
     #expect(ProductionTheme.detect("다큐처럼 만들어줘") == .documentary)
     #expect(ProductionTheme.detect("자막 추가 영화처럼") == nil)
     var brief = ProductionBrief(.ad)
-    #expect(brief.configure("세로 30초 빠르게"))
+    let configured = brief.configure("세로 30초 빠르게")
+    #expect(configured)
     #expect(brief.aspect == .shortForm9x16 && brief.length == 30 && brief.rhythm < 1)
 }
 

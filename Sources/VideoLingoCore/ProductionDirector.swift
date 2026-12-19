@@ -101,6 +101,9 @@ public struct ProductionCut: Sendable {
         lyrics: [EditableSubtitleCue] = []
     ) throws -> Self {
         guard !source.clips.isEmpty else { throw Failure("영상 파일을 추가하세요.") }
+        guard b.length.isFinite, b.length >= 0, b.rhythm.isFinite, b.rhythm > 0, b.variant >= 0 else {
+            throw Failure("길이와 속도를 확인하세요.")
+        }
         let theme = b.theme
         if theme == .music && music == nil { throw Failure("뮤직비디오에 사용할 음악을 선택하세요.") }
         let available = theme == .music ? (music?.effectiveDuration ?? 0) : source.totalDuration
@@ -142,11 +145,15 @@ public struct ProductionCut: Sendable {
                     end = marks[beat]
                 }
                 if duration - end < 0.45 {
-                    if duration - cursor <= longest + 0.00001 { end = duration } else { end = duration - 0.45 }
+                    if duration - cursor <= longest + 0.00001 {
+                        end = duration
+                    } else {
+                        end = duration - min(0.45, (duration - cursor) / 2)
+                    }
                 }
                 let span = end - cursor
                 guard span >= 0.1 else { throw Failure("영상 구간이 너무 짧습니다.") }
-                let start = (shots.count + b.variant) % pool.count
+                let start = (shots.count + b.variant % pool.count) % pool.count
                 let order = (0..<pool.count).map { (start + $0) % pool.count }
                 let candidates = order.filter { pool[$0].trimmedSourceDuration + 0.00001 >= span }
                 guard let index = candidates.first(where: { $0 != previous }) ?? candidates.first else {
@@ -186,6 +193,7 @@ public struct ProductionCut: Sendable {
         p.exportOptions.broadcast = .init()
         p.bgmTrack = nil
         if var song = music {
+            p.audioTracks.removeAll { $0.id == song.id }
             song.id = UUID()
             song.timelineStart = 0
             song.volume = theme.montage ? 0.95 : 0.18
