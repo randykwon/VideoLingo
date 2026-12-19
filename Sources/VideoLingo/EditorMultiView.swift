@@ -235,6 +235,8 @@ struct EditorMultiViewWorkspace: View {
 
     @State private var montageOpen = false
     @State private var isDropTargeted = false
+    /// 유리 사이드바가 덮는 폭. HSplitView(AppKit)는 SwiftUI 안전 영역을 모르므로 직접 비웁니다.
+    @State private var coveredLeading: CGFloat = 0
 
     private var controller: EditorMultiViewController { editor.multiViewController }
 
@@ -406,7 +408,9 @@ struct EditorMultiViewWorkspace: View {
                         .frame(minWidth: 240, idealWidth: 320, maxWidth: 480, maxHeight: .infinity)
                 }
             }
+            .padding(.leading, coveredLeading)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.leading } action: { coveredLeading = $0 }
         }
         .overlay(
             RoundedRectangle(cornerRadius: 8)
@@ -454,12 +458,13 @@ struct EditorMultiViewWorkspace: View {
                 .background(Color.black.opacity(0.9))
             } else {
                 GeometryReader { geo in
+                                let usableWidth = geo.size.width - 20
                 // 열 수는 공간에 맞춰 모든 타일이 스크롤 없이 가장 크게 보이도록 고릅니다.
                 let colCount = controller.forcedColumns > 0
                     ? controller.forcedColumns
-                    : MultiViewPicking.gridColumns(count: slots.count, width: geo.size.width - 20, height: geo.size.height - 20)
+                    : MultiViewPicking.gridColumns(count: slots.count, width: usableWidth, height: geo.size.height - 20)
                 // 타일 폭을 직접 정해 안쪽 요소의 최소 폭 때문에 그리드가 칸 밖으로 밀려나지 않게 합니다.
-                let tileWidth = max(120, (geo.size.width - 20 - Double(colCount - 1) * 8) / Double(colCount))
+                let tileWidth = max(120, (usableWidth - Double(colCount - 1) * 8) / Double(colCount))
                 let columns = Array(repeating: GridItem(.fixed(tileWidth), spacing: 8), count: colCount)
 
                 ScrollView {
