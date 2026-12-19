@@ -19,7 +19,7 @@ enum VideoEditCompositionBuilder {
 
     static func insertAudio(
         _ tracks: [AudioBGMTrack], into composition: AVMutableComposition,
-        duration totalDurationSec: Double, subtitles: [EditableSubtitleTrack]
+        duration totalDurationSec: Double, subtitles: [EditableSubtitleTrack], bus: ChannelBus? = nil
     ) async throws -> [AVMutableAudioMixInputParameters] {
         var allInputParameters: [AVMutableAudioMixInputParameters] = []
         for bgm in tracks where !bgm.isMuted && bgm.volume > 0.001 && bgm.timelineStart < totalDurationSec {
@@ -65,6 +65,7 @@ enum VideoEditCompositionBuilder {
                     let bgmSpan = bgmEnd - bgmStart
                     let baseVol = Float(min(1.0, max(0.0, bgm.volume)))
                     let bgmParams = AVMutableAudioMixInputParameters(track: compBGMTrack)
+                    try ChannelProcessing.install(bgm, on: bgmParams, bus: bus)
                     if bgm.playbackRate != 1 { bgmParams.audioTimePitchAlgorithm = .timeDomain }
 
                     let fadeIn = min(bgm.fadeInDuration, bgmSpan * (bgm.segment == nil ? 0.4 : 0.45))
@@ -149,7 +150,7 @@ enum VideoEditCompositionBuilder {
         }
     }
 
-    static func build(project: VideoEditProject, useProxies: Bool = false) async throws -> BuiltComposition {
+    static func build(project: VideoEditProject, useProxies: Bool = false, bus: ChannelBus? = nil) async throws -> BuiltComposition {
         // 단순 분할은 한 번에 읽어 경계마다 디코딩·오디오 패딩을 반복하지 않습니다.
         let clips = EditTimelineEngine.joining(project.clips, scope: .continuous)
         let proxyMap: [String: String] = (useProxies && project.useProxiesForPreview)
@@ -348,7 +349,7 @@ enum VideoEditCompositionBuilder {
         // BGM 오디오 트랙 삽입 + 루프 + 페이드 + 자막 구간 자동 덕킹
         let totalDurationSec = cursor.seconds.isFinite ? max(0, cursor.seconds) : project.totalDuration
         let mixed = try await insertAudio(project.mixTracks, into: composition, duration: totalDurationSec,
-                                          subtitles: project.subtitleTracks)
+                                          subtitles: project.subtitleTracks, bus: bus)
         allInputParameters.append(contentsOf: mixed)
 
         // 기능 #1: AI 다국어 더빙 오디오 트랙 삽입 + 원본 대사 자동 덕킹/음소거

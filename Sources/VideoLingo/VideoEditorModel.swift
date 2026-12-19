@@ -10,6 +10,7 @@ import VideoLingoCore
 @Observable
 final class VideoEditorModel {
     let player = AVPlayer()
+    let channelBus = ChannelBus()
 
     var project = VideoEditProject() {
         didSet {
@@ -34,6 +35,9 @@ final class VideoEditorModel {
                 cachedAudioLanes = project.audioLanes
             }
             if oldValue.audioTracks != project.audioTracks || oldValue.bgmTrack != project.bgmTrack {
+                for track in project.audioTracks + [project.bgmTrack].compactMap({ $0 }) {
+                    channelBus.set(track.id, track.channelEQ ?? .init())
+                }
                 syncAudioLayers(playing: isPlaying, at: currentTime, forceSeek: true)
             }
             if oldValue.overlayClips != project.overlayClips {
@@ -3262,7 +3266,7 @@ final class VideoEditorModel {
             // 2) 네이티브 AVMutableComposition 프리뷰 (프록시 모드 활성화 시 720p 경량 프록시 우선 사용)
             self.deactivateMPVPreview()
             do {
-                let built = try await VideoEditCompositionBuilder.build(project: snapshotProject, useProxies: true)
+                let built = try await VideoEditCompositionBuilder.build(project: snapshotProject, useProxies: true, bus: self.channelBus)
                 guard !Task.isCancelled else { return }
                 let item = AVPlayerItem(asset: built.composition)
                 item.audioMix = built.audioMix
