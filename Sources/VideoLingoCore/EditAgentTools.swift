@@ -36,6 +36,10 @@ public struct EditAgentAction: Sendable, Equatable, Identifiable {
         case setSpeedRange(start: Double, end: Double, rate: Double)
         case splitAt(time: Double)
         case addSubtitleAtPlayhead(text: String)
+        case addSubtitleAt(time: Double, text: String)
+        case editSubtitle(time: Double, text: String)
+        case autoZoom(style: String)
+        case addSticker(id: String, time: Double?, duration: Double, position: String)
         case removeSilences
         case seek(time: Double)
         case play
@@ -145,6 +149,16 @@ public struct EditAgentAction: Sendable, Equatable, Identifiable {
             return "타임라인 일시 정지"
         case .undo:
             return "직전 편집 실행 취소"
+        case .addSubtitleAt(let time, let text):
+            return "\(formatSec(time))에 자막 '\(text.prefix(20))' 추가"
+        case .editSubtitle(let time, let text):
+            return "\(formatSec(time)) 자막을 '\(text.prefix(20))'(으)로 수정"
+        case .autoZoom(let style):
+            let title = AutoZoomPlanner.Style(rawValue: style)?.title ?? style
+            return "자막 강조 지점에 자동 줌(\(title))"
+        case .addSticker(let id, let time, let duration, _):
+            let title = StickerLibrary.catalog.first { $0.id == id }?.title ?? id
+            return "\(time.map { formatSec($0) } ?? "재생 위치")에 스티커 '\(title)' \(String(format: "%.1f", duration))초"
         }
     }
 
@@ -526,49 +540,16 @@ public enum EditAgentLocalParser {
 
 public enum EditAgentPromptBuilder {
 
-    public static let systemPrompt: String = """
-    /no_think
-    당신은 macOS 영상 편집 앱 VAutoLang의 '대신 해주는 AI 편집 에이전트'입니다.
-    사용자의 자연어 요청과 현재 프로젝트 상태를 분석해 반드시 아래 JSON 형식으로만 응답하세요. 마크다운 코드블록 외 다른 설명을 쓰지 마세요.
-
-    {"reply":"사용자에게 보여줄 친절하고 간결한 한국어 안내","actions":[{"tool":"도구이름","args":{...}}]}
-
-    사용 가능한 tool 목록:
-    - set_aspect_ratio: {"preset":"original|landscape16x9|shortForm9x16|square1x1"}
-    - run_dynamic_reframe: {} (움직이는 인물 실시간 추적)
-    - clear_dynamic_reframe: {}
-    - apply_design_template: {"template":"shortsViral|varietyPop|cinematicVlog|techReview|documentaryFilm|retroVHS"}
-    - apply_lut: {"preset":"none|tealOrange|kodakFilm|monoNoir|vividShorts|pastelVlog"}
-    - adjust_color: {"brightness":0.08,"contrast":0.1,"saturation":0.2,"warmth":0.2,"reset":false} (변경할 값만 전달, 델타 기준)
-    - configure_voice: {"noiseReduction":true,"voiceRestoration":true,"dereverb":false,"strength":0.7,"reset":false}
-    - insert_sfx: {"sfxId":"sfx-whoosh|sfx-pop|sfx-ding|sfx-boom|sfx-shutter|sfx-glitch|sfx-beep|sfx-riser"}
-    - apply_transitions: {"type":"none|crossDissolve|fadeToBlack|fadeToWhite|zoomIn|slideLeft|wipeLeft","duration":0.45}
-    - toggle_reverse: {"enable":true}
-    - set_stabilization: {"enabled":true,"strength":"subtle|medium|strong"}
-    - apply_speed_curve: {"preset":"none|montage|heroMoment|bulletTime|jumpIn|jumpOut"}
-    - insert_freeze_frame: {"duration":2.0}
-    - set_export_preset: {"resolution":"original|p720|p1080|p2160","frameRate":"original|fps24|fps30|fps60"}
-    - cut_range: {"start":0.0,"end":3.0}
-    - keep_range: {"start":10.0,"end":40.0}
-    - set_speed_range: {"start":2.0,"end":6.0,"rate":2.0}
-    - split_at: {"time":5.0}
-    - add_subtitle: {"text":"자막 내용"}
-    - remove_silences: {}
-    - seek: {"time":10.0}
-    - undo: {}
-
-    규칙:
-    1) 복합 요청이면 필요한 tool을 실행 순서대로 actions 배열에 모두 넣으세요.
-    2) 질문이거나 실행할 편집이 없으면 actions를 []로 두고 reply에만 답하세요.
-    3) 시간 값은 반드시 0 이상, 전체 영상 길이 이하로 지정하세요.
-    """
+    /// 도구 설명은 EditAgentCatalog 한곳에서 만듭니다.
+    public static var systemPrompt: String { EditAgentCatalog.systemPrompt(allowReads: true) }
 
     public static func buildUserPrompt(
         userRequest: String,
         project: VideoEditProject,
         currentTime: Double,
         selectedClipIDs: Set<UUID>,
-        recentHistory: [(user: Bool, text: String)]
+        recentHistory: [(user: Bool, text: String)],
+        readResults: [String] = []
     ) -> String {
         let adv = project.colorEffect.advanced
         let voice = project.exportOptions.voiceEnhancement
@@ -585,6 +566,12 @@ public enum EditAgentPromptBuilder {
             "- AI 음성 보정: 잡음제거=\(voice.enableNoiseReduction), 대사복원=\(voice.enableVoiceRestoration), 잔향제거=\(voice.enableDereverb)",
             "- 자막 큐 수: \(subtitleCount)개, BGM/오디오 트랙: \(project.mixTracks.count)개"
         ]
+
+        lines.append(EditAgentGrounding.contextBlock(for: userRequest, project: project, playhead: currentTime))
+        if !readResults.isEmpty {
+            lines.append("[조회 결과]")
+            lines.append(contentsOf: readResults)
+        }
 
         if !recentHistory.isEmpty {
             lines.append("[최근 대화]")
@@ -629,6 +616,23 @@ public enum EditAgentPromptBuilder {
             ? (actions.isEmpty ? "요청을 이해했지만 실행할 편집 도구를 찾지 못했습니다." : "\(actions.count)개의 편집 작업을 준비했습니다.")
             : reply
         return EditAgentResponse(reply: finalReply, actions: actions, source: .llmAgent(engineLabel))
+    }
+
+    /// 응답에 들어 있는 조회 도구 호출(search_transcript 등)을 꺼냅니다.
+    public static func parseReadCalls(_ raw: String) -> [(tool: String, args: [String: Any])] {
+        guard let json = extractJSONObject(from: raw), let data = json.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let items = obj["actions"] as? [[String: Any]] else { return [] }
+        let reads = EditAgentCatalog.readToolNames
+        return items.compactMap { item in
+            guard let tool = (item["tool"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), reads.contains(tool) else { return nil }
+            return (tool, item["args"] as? [String: Any] ?? [:])
+        }
+    }
+
+    /// 테스트용: 도구 하나를 해석합니다.
+    public static func decodeForTesting(tool: String, args: [String: Any], duration: Double, playhead: Double) -> EditAgentAction? {
+        decodeAction(tool: tool, args: args, duration: duration, playhead: playhead)
     }
 
     private static func decodeAction(
@@ -732,7 +736,22 @@ public enum EditAgentPromptBuilder {
             return EditAgentAction(kind: .splitAt(time: t))
         case "add_subtitle":
             guard let text = strVal("text"), !text.isEmpty else { return nil }
+            if let t = doubleVal("time") {
+                return EditAgentAction(kind: .addSubtitleAt(time: min(max(0, t), max(0, duration - 0.3)), text: text))
+            }
             return EditAgentAction(kind: .addSubtitleAtPlayhead(text: text))
+        case "edit_subtitle":
+            guard let t = doubleVal("time"), let text = strVal("text"), !text.isEmpty else { return nil }
+            return EditAgentAction(kind: .editSubtitle(time: min(max(0, t), duration), text: text))
+        case "auto_zoom":
+            let style = AutoZoomPlanner.Style(rawValue: strVal("style") ?? "punch") ?? .punch
+            return EditAgentAction(kind: .autoZoom(style: style.rawValue))
+        case "add_sticker":
+            guard let id = strVal("sticker"), StickerLibrary.catalog.contains(where: { $0.id == id }) else { return nil }
+            let pos = strVal("position").flatMap { EditAgentCatalog.positions.contains($0) ? $0 : nil } ?? "topRight"
+            let d = min(8, max(0.6, doubleVal("duration") ?? 2))
+            return EditAgentAction(kind: .addSticker(id: id, time: doubleVal("time").map { min(max(0, $0), max(0, duration - 0.4)) },
+                                                     duration: d, position: pos))
         case "remove_silences":
             return EditAgentAction(kind: .removeSilences)
         case "seek":
