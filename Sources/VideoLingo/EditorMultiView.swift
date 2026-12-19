@@ -235,8 +235,6 @@ struct EditorMultiViewWorkspace: View {
 
     @State private var montageOpen = false
     @State private var isDropTargeted = false
-    /// 유리 사이드바가 덮는 폭. HSplitView(AppKit)는 SwiftUI 안전 영역을 모르므로 직접 비웁니다.
-    @State private var coveredLeading: CGFloat = 0
 
     private var controller: EditorMultiViewController { editor.multiViewController }
 
@@ -399,18 +397,22 @@ struct EditorMultiViewWorkspace: View {
             Divider()
 
             // 본문: 멀티 영상 그리드 + (옵션) 오른쪽 실시간 편집 결과 Program 모니터
-            HSplitView {
-                multiGridPane
-                    .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
-
-                if controller.showProgramMonitor {
-                    programMonitorPane
-                        .frame(minWidth: 240, idealWidth: 320, maxWidth: 480, maxHeight: .infinity)
+            // HSplitView(AppKit)는 자식에게 실제 폭을 알려주지 않아 그리드가 화면보다 넓게 배치되고 잘렸습니다.
+            // 폭을 직접 나눠 그리드가 언제나 보이는 영역 안에서 열 수와 타일 크기를 정하게 합니다.
+            GeometryReader { body in
+                let monitorWidth = controller.showProgramMonitor ? min(440, max(240, body.size.width * 0.34)) : 0
+                HStack(spacing: 0) {
+                    multiGridPane
+                        .frame(width: body.size.width - monitorWidth - (controller.showProgramMonitor ? 1 : 0))
+                    if controller.showProgramMonitor {
+                        Divider()
+                        programMonitorPane
+                            .frame(width: monitorWidth)
+                    }
                 }
+                .frame(maxHeight: .infinity)
             }
-            .padding(.leading, coveredLeading)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.leading } action: { coveredLeading = $0 }
         }
         .overlay(
             RoundedRectangle(cornerRadius: 8)
