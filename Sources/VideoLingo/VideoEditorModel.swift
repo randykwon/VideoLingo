@@ -14,6 +14,9 @@ final class VideoEditorModel {
     var lockedLanes: Set<EditorFocusedTrack> = []
     var sweepMode = false
     var canvasMode = CanvasTool.off
+    var canvasOffset = CGSize.zero
+    var canvasScale = 1.0
+    var canvasRotation = 0.0
     var desk = EditWorkspace.basic
     var showInspector = true
     var timelineOnly = false

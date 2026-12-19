@@ -889,11 +889,11 @@ struct VideoEditorWorkspaceView: View {
                                 PlayerVideoSurface(player: editor.player)
                             }
                         }
-                        .scaleEffect(kfTransform.scale)
-                        .rotationEffect(.degrees(kfTransform.rotationDegrees))
+                        .scaleEffect(kfTransform.scale * editor.canvasScale)
+                        .rotationEffect(.degrees(kfTransform.rotationDegrees + editor.canvasRotation))
                         .offset(
-                            x: previewGeo.size.width * kfTransform.offsetX,
-                            y: previewGeo.size.height * kfTransform.offsetY
+                            x: previewGeo.size.width ** kfTransform.offsetX + editor.canvasOffset.width,
+                            y: previewGeo.size.height ** kfTransform.offsetY + editor.canvasOffset.height
                         )
                         .opacity(kfTransform.opacity)
                     }
