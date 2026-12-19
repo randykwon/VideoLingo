@@ -39,6 +39,7 @@ public struct EditAgentAction: Sendable, Equatable, Identifiable {
         case addSubtitleAt(time: Double, text: String)
         case editSubtitle(time: Double, text: String)
         case autoZoom(style: String)
+        case graphic(GraphicCommand)
         case addSticker(id: String, time: Double?, duration: Double, position: String)
         case removeSilences
         case seek(time: Double)
@@ -156,6 +157,7 @@ public struct EditAgentAction: Sendable, Equatable, Identifiable {
         case .autoZoom(let style):
             let title = AutoZoomPlanner.Style(rawValue: style)?.title ?? style
             return "자막 강조 지점에 자동 줌(\(title))"
+        case .graphic(let command): return command.summary
         case .addSticker(let id, let time, let duration, _):
             let title = StickerLibrary.catalog.first { $0.id == id }?.title ?? id
             return "\(time.map { formatSec($0) } ?? "재생 위치")에 스티커 '\(title)' \(String(format: "%.1f", duration))초"
@@ -305,6 +307,7 @@ public enum EditAgentLocalParser {
             .lowercased()
             .trimmingCharacters(in: CharacterSet(charactersIn: ".?!。"))
 
+        if let kind = GraphicCommand.parse(clause, playhead: playhead) { return [.init(kind: kind)] }
         // 1) 기존 EditUtterance 기본 명령 호환
         let basic = EditUtterance.parse(clause, duration: duration, playhead: playhead, selection: selection)
         switch basic {
@@ -750,6 +753,20 @@ public enum EditAgentPromptBuilder {
         case "auto_zoom":
             let style = AutoZoomPlanner.Style(rawValue: strVal("style") ?? "punch") ?? .punch
             return EditAgentAction(kind: .autoZoom(style: style.rawValue))
+        case "graphic":
+            guard let mode = strVal("mode").flatMap(GraphicCommand.Mode.init(rawValue:)) else {return nil}
+            var command = GraphicCommand(mode, kind: strVal("kind").flatMap(GraphicKind.init(rawValue:)))
+            if mode == .add && command.kind == nil {return nil}
+            command.ink = strVal("color").flatMap(GraphicInk.init(rawValue:))
+            command.time = doubleVal("time")
+            command.duration = doubleVal("duration")
+            command.text = strVal("text")
+            command.x = doubleVal("x")
+            command.y = doubleVal("y")
+            command.opacity = doubleVal("opacity")
+            command.scale = doubleVal("scale")
+            command.track = boolVal("track") ?? false
+            return .init(kind: .graphic(command))
         case "add_sticker":
             guard let id = strVal("sticker"), StickerLibrary.catalog.contains(where: { $0.id == id }) else { return nil }
             let pos = strVal("position").flatMap { EditAgentCatalog.positions.contains($0) ? $0 : nil } ?? "topRight"

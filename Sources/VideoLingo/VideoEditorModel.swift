@@ -724,6 +724,75 @@ final class VideoEditorModel {
         cachedAudioLanes
     }
 
+    /// 타임라인에 항상 V2·A2 이상 멀티트랙을 올려두고 드래그&드롭·편집할 수 있도록 유지하는 빈 트랙 ID 목록입니다.
+    var extraVideoLaneIDs: [UUID] = [UUID()]
+    var extraAudioLaneIDs: [UUID] = [UUID()]
+
+    /// 실제 클립이 있는 영상 트랙(V2, V3…) + 빈 대기 트랙을 합쳐 타임라인에 표시할 전체 멀티 비디오 레인입니다.
+    var displayedVideoLanes: [TimelineLane<VideoOverlayClip>] {
+        var result = cachedVideoLanes
+        let existingIDs = Set(result.map(\.id))
+        for extraID in extraVideoLaneIDs where !existingIDs.contains(extraID) {
+            result.append(TimelineLane(id: extraID, items: []))
+        }
+        return result
+    }
+
+    /// 실제 클립이 있는 오디오 트랙(A2, A3…) + 빈 대기 트랙을 합쳐 타임라인에 표시할 전체 멀티 오디오 레인입니다.
+    var displayedAudioLanes: [TimelineLane<AudioBGMTrack>] {
+        var result = cachedAudioLanes
+        let existingIDs = Set(result.map(\.id))
+        for extraID in extraAudioLaneIDs where !existingIDs.contains(extraID) {
+            result.append(TimelineLane(id: extraID, items: []))
+        }
+        return result
+    }
+
+    func addEmptyVideoLane() {
+        let newID = UUID()
+        extraVideoLaneIDs.append(newID)
+        focusedTrack = .videoOverlay(newID)
+        let num = displayedVideoLanes.count + 1
+        statusMessage = "영상 트랙 V\(num)을(를) 타임라인에 추가했습니다. 영상·이미지를 드래그하거나 더블클릭해 올리세요."
+    }
+
+    func addEmptyAudioLane() {
+        let newID = UUID()
+        extraAudioLaneIDs.append(newID)
+        focusedTrack = .audioLane(newID)
+        let num = displayedAudioLanes.count + 1
+        statusMessage = "오디오 트랙 A\(num)을(를) 타임라인에 추가했습니다. 오디오·효과음을 드래그하거나 더블클릭해 올리세요."
+    }
+
+    func removeVideoLaneIncludingEmpty(_ laneID: UUID) {
+        extraVideoLaneIDs.removeAll { $0 == laneID }
+        if cachedVideoLanes.contains(where: { $0.id == laneID }) {
+            deleteVideoLane(laneID)
+        } else {
+            statusMessage = "빈 영상 트랙을 제거했습니다."
+        }
+    }
+
+    func removeAudioLaneIncludingEmpty(_ laneID: UUID) {
+        extraAudioLaneIDs.removeAll { $0 == laneID }
+        if cachedAudioLanes.contains(where: { $0.id == laneID }) {
+            deleteAudioLane(laneID)
+        } else {
+            statusMessage = "빈 오디오 트랙을 제거했습니다."
+        }
+    }
+
+    func duplicateOverlayClip(id: UUID) {
+        guard let original = project.overlayClips.first(where: { $0.id == id }) else { return }
+        var copy = original
+        copy.id = UUID()
+        copy.detachedAudioID = nil
+        copy.timelineStart = min(max(0, project.totalDuration - 0.5), original.timelineStart + original.duration + 0.1)
+        commitProject(EditTimelineEngine.addOverlay(copy, to: original.lane, in: project), rebuildComposition: false)
+        selectedOverlayID = copy.id
+        statusMessage = "V2 오버레이 클립 '\(original.displayName)'을(를) 복제했습니다."
+    }
+
     /// 사이드바 클립 목록에서 드래그 앤 드롭으로 V1 클립 순서를 재배치합니다 (⌘Z 복구 지원).
     func moveClips(fromOffsets source: IndexSet, toOffset destination: Int) {
         var next = project.clips
