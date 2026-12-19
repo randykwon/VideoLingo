@@ -272,8 +272,11 @@ public enum StickerLibrary {
         let step = d > 12 ? 0.1 : 0.05
         let popIn = 0.16, settle = 0.12, popOut = 0.15
         var out: [MotionTrackPoint] = []
-        var t = 0.0
-        while t <= d + 1e-9 {
+        // 튀어나오는 정점(popIn)을 꼭 샘플해 1.25배가 빠지지 않게 합니다.
+        var times = Array(stride(from: 0.0, through: d + 1e-9, by: step))
+        if popIn < d { times.append(popIn) }
+        times.sort()
+        for t in times {
             var px = x, py = y, s = scale
             // 공통: 끝날 때 작아지며 사라집니다.
             let exit = t > d - popOut ? max(0.2, (d - t) / popOut) : 1
@@ -303,7 +306,6 @@ public enum StickerLibrary {
                 px = 1.0 + (x - 1.0) * eased
             }
             out.append(MotionTrackPoint(time: start + t, x: px, y: py, scale: s * exit))
-            t += step
         }
         if let last = out.last, last.time < start + d - 1e-6 {
             out.append(MotionTrackPoint(time: start + d, x: x, y: y, scale: 0.2))
