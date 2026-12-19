@@ -43,6 +43,11 @@
 		24151DE1D8924380A54C25B4 /* StudioPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 647FBC7C2AEC4325AD9D3997 /* StudioPanel.swift */; };
 		488DF6B0FDAD4713BAAF88CF /* StudioDirection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 399CC5B6E76642A7A9373C84 /* StudioDirection.swift */; };
 		B19AE285877940578E945AE4 /* TrackedExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1348EAFF3AE843849F84F9D6 /* TrackedExport.swift */; };
+		3BBF9D587CBE4D8F8BBAD685 /* EditDesk.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1CA45E83C80A4144828FA3F0 /* EditDesk.swift */; };
+		F73C6F15166546D2BB888AC2 /* TimelinePointer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D50D658A5534A77BDAD8119 /* TimelinePointer.swift */; };
+		A8C0590DB0E04A969EE41B8C /* CanvasEditing.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8BCB1F9B0FC4A1983C6F539 /* CanvasEditing.swift */; };
+		2990276D029045A690BE66AD /* DeskMedia.swift in Sources */ = {isa = PBXBuildFile; fileRef = 408E05F9777145FA883AA0EB /* DeskMedia.swift */; };
+		9DCA663F0BD94D079589A8A0 /* PlanAudition.swift in Sources */ = {isa = PBXBuildFile; fileRef = EDE57FEBCFC040E5A886CC74 /* PlanAudition.swift */; };
 		2F0B77BF85026020A6282769 /* VideoEditorViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51647EF08C0AC89FBA7FFC71 /* VideoEditorViews.swift */; };
 		2FCBE5EC766797589C3B1BF7 /* SpeakerLabelRewriter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62775C242691BCD4B3C8EDBD /* SpeakerLabelRewriter.swift */; };
 		330022C7F9EF6FC2C18BA1C8 /* BroadcastDelivery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F56D60E4610156B9432EF71 /* BroadcastDelivery.swift */; };
@@ -316,6 +321,11 @@
 		647FBC7C2AEC4325AD9D3997 /* StudioPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudioPanel.swift; sourceTree = "<group>"; };
 		399CC5B6E76642A7A9373C84 /* StudioDirection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudioDirection.swift; sourceTree = "<group>"; };
 		1348EAFF3AE843849F84F9D6 /* TrackedExport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrackedExport.swift; sourceTree = "<group>"; };
+		1CA45E83C80A4144828FA3F0 /* EditDesk.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditDesk.swift; sourceTree = "<group>"; };
+		6D50D658A5534A77BDAD8119 /* TimelinePointer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimelinePointer.swift; sourceTree = "<group>"; };
+		F8BCB1F9B0FC4A1983C6F539 /* CanvasEditing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanvasEditing.swift; sourceTree = "<group>"; };
+		408E05F9777145FA883AA0EB /* DeskMedia.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeskMedia.swift; sourceTree = "<group>"; };
+		EDE57FEBCFC040E5A886CC74 /* PlanAudition.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlanAudition.swift; sourceTree = "<group>"; };
 		51647EF08C0AC89FBA7FFC71 /* VideoEditorViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoEditorViews.swift; sourceTree = "<group>"; };
 		52E7758D782FF4A15625B1C3 /* SavedClipStoryManagerSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedClipStoryManagerSheetView.swift; sourceTree = "<group>"; };
 		54B54F4154D01B8021186B65 /* EditorMultiView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorMultiView.swift; sourceTree = "<group>"; };
@@ -579,6 +589,11 @@
 				647FBC7C2AEC4325AD9D3997 /* StudioPanel.swift */,
 				399CC5B6E76642A7A9373C84 /* StudioDirection.swift */,
 				1348EAFF3AE843849F84F9D6 /* TrackedExport.swift */,
+				1CA45E83C80A4144828FA3F0 /* EditDesk.swift */,
+				6D50D658A5534A77BDAD8119 /* TimelinePointer.swift */,
+				F8BCB1F9B0FC4A1983C6F539 /* CanvasEditing.swift */,
+				408E05F9777145FA883AA0EB /* DeskMedia.swift */,
+				EDE57FEBCFC040E5A886CC74 /* PlanAudition.swift */,
 				51647EF08C0AC89FBA7FFC71 /* VideoEditorViews.swift */,
 				A621AD1148967FF9AFA69679 /* VideoEnhancerSetupManager.swift */,
 				B8A754DEF19785CF7FB77826 /* VideoFormatConverterService.swift */,
@@ -1111,6 +1126,11 @@
 				24151DE1D8924380A54C25B4 /* StudioPanel.swift in Sources */,
 				488DF6B0FDAD4713BAAF88CF /* StudioDirection.swift in Sources */,
 				B19AE285877940578E945AE4 /* TrackedExport.swift in Sources */,
+				3BBF9D587CBE4D8F8BBAD685 /* EditDesk.swift in Sources */,
+				F73C6F15166546D2BB888AC2 /* TimelinePointer.swift in Sources */,
+				A8C0590DB0E04A969EE41B8C /* CanvasEditing.swift in Sources */,
+				2990276D029045A690BE66AD /* DeskMedia.swift in Sources */,
+				9DCA663F0BD94D079589A8A0 /* PlanAudition.swift in Sources */,
 				2F0B77BF85026020A6282769 /* VideoEditorViews.swift in Sources */,
 				F331E69AC775238E04520ECB /* VideoEnhancerSetupManager.swift in Sources */,
 				886C8D63B19499356D52D2F7 /* VideoFormatConvertSheet.swift in Sources */,

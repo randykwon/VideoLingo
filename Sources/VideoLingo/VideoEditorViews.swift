@@ -598,7 +598,8 @@ struct VideoEditorWorkspaceView: View {
                     }
             } else {
                 VSplitView {
-                    HStack(spacing: 0) {
+                    if !editor.timelineOnly {
+                    HSplitView {
                         editorPreviewArea
                             .overlay(EditorDropZoneOverlay(isTargeted: isPreviewDropTargeted, label: "여기에 놓아 V2 오버레이 · 자막 · 오디오 추가", accent: .teal))
                             .dropDestination(for: URL.self) { urls, _ in
@@ -607,12 +608,12 @@ struct VideoEditorWorkspaceView: View {
                             } isTargeted: { targeted in
                                 isPreviewDropTargeted = targeted
                             }
-                        Divider()
-                        EditorInspectorPane(editor: editor, appModel: model, selectedTab: $inspectorTab)
-                            .frame(width: 316)
-                            .clipped()
+                        if editor.showInspector {
+                            inspectorPanel.frame(minWidth:285, idealWidth:340, maxWidth:640).clipped()
+                        }
                     }
-                    .frame(minHeight: 280)
+                    .frame(minHeight: 220)
+                    }
 
                     EditorTimelineView(editor: editor, onSelectCue: {
                         inspectorTab = .subtitle
@@ -621,7 +622,7 @@ struct VideoEditorWorkspaceView: View {
                     }, onSelectBGM: {
                         inspectorTab = .effects
                     })
-                    .frame(minHeight: 190, idealHeight: 230, maxHeight: 340)
+                    .frame(minHeight: 190, idealHeight: 275, maxHeight: .infinity)
                 }
             }
         }
@@ -674,11 +675,19 @@ struct VideoEditorWorkspaceView: View {
         }
     }
 
+    @ViewBuilder private var inspectorPanel: some View {
+        switch editor.desk {
+        case .ai: AIEditAssistantSidebarView()
+        case .effects: EffectShelf(editor:editor)
+        case .audio: DeskMixer(editor:editor)
+        default: EditorInspectorPane(editor:editor, appModel:model, selectedTab:$inspectorTab)
+        }
+    }
+
     private var editorTopToolbar: some View {
         @Bindable var editor = editor
         return HStack(spacing: 8) {
-            Label("편집 모드", systemImage: "scissors")
-                .font(.headline)
+            DeskMenu(editor:editor, tab:$inspectorTab)
 
             Divider().frame(height: 18)
 
@@ -2856,7 +2865,7 @@ private struct SourceReviewPanel: View {
     }
 }
 
-private struct TimelineClipTools: View {
+struct TimelineClipTools: View {
     @State private var review = false
     @State private var showAITransitions = false
     let editor: VideoEditorModel
@@ -2975,7 +2984,8 @@ private struct EditorTimelineView: View {
     @State private var targetedSubtitleTrackID: UUID?
     private let trackHeaderWidth: CGFloat = 110
     private let rulerHeight: CGFloat = 24
-    private let videoLaneHeight: CGFloat = 46
+    @AppStorage("desk.v1Height") private var rowHeight = 56.0
+    private var videoLaneHeight: CGFloat { rowHeight }
     private let subtitleLaneHeight: CGFloat = 34
     private let bgmLaneHeight: CGFloat = 30
 
@@ -3025,7 +3035,18 @@ private struct EditorTimelineView: View {
                 .help("클립 경계·플레이헤드·인접 자막에 자석 정렬")
 
                 Divider().frame(height: 14)
-                TimelineClipTools(editor: editor, onSelectCue: onSelectCue)
+                LaneLocks(editor:editor)
+                Toggle("범위 선택",systemImage:"rectangle.dashed",isOn:$editor.sweepMode).toggleStyle(.button).labelStyle(.iconOnly).help("V1 위를 드래그해 여러 클립 선택 · ⇧로 추가")
+                ContextTools(editor:editor,onSelectCue:onSelectCue)
+                Menu {
+                    Toggle("키프레임 표시",isOn:$editor.showKeys)
+                    ForEach([46,72,106],id:\.self){ h in Button("V1 높이 · "+String(h)) {rowHeight=Double(h)} }
+                    Divider()
+                    Text("핀치 / ⌥ 휠 · 포인터 중심 확대")
+                    Text("⇧ 휠 / 가운데 버튼 드래그 · 이동")
+                    Text("⌥ 드래그 · V1 복제")
+                    Text("⌘ 클릭 · 개별 선택")
+                } label:{Image(systemName:"computermouse")}.fixedSize().help("타임라인 표시와 제스처")
                 Divider().frame(height: 14)
                 Spacer()
                 HStack(spacing: 4) {
@@ -3375,6 +3396,7 @@ private struct EditorTimelineView: View {
                             // 플레이헤드만 격리 렌더링
                             EditorPlayheadOverlay(editor: editor, pps: effectivePPS)
                         }
+                        .background(TimelinePointer(editor:editor,pps:effectivePPS,maximum:min(140,maxSafePPS)))
                     }
                     .onScrollGeometryChange(for: ClosedRange<CGFloat>.self) { geometry in
                         // Prefetch adjacent clips and update only when crossing a 256 pt boundary.
@@ -3445,6 +3467,8 @@ private struct EditorTimelineView: View {
             }
         }
         .frame(width: width, height: videoLaneHeight, alignment: .leading)
+        .overlay { PlanGhost(editor:editor,pps:pps) }
+        .overlay { if editor.sweepMode {RangeSweep(editor:editor,pps:pps)} }
         .overlay(alignment: .leading) { ReviewRangeOverlay(editor: editor, pps: pps) }
         .onContinuousHover { phase in
             guard editor.skimmer.enabled else { return }
@@ -3922,6 +3946,9 @@ private struct VideoClipBlockView: View {
                 }
             }
         }
+        .overlay(alignment:.bottomLeading) {
+            if editor.showKeys { KeyStrip(editor:editor,clip:clip,width:w) }
+        }
         .offset(x: x)
         .modifier(LinkedClipDragPreview(editor: editor, owner: clip.id, video: clip.id,
             dx: dragOffsetX, group: isSelected && editor.selectedClipIDs.count > 1))
@@ -3930,7 +3957,9 @@ private struct VideoClipBlockView: View {
                 .updating($dragOffsetX) { value, state, _ in state = value.translation.width }
                 .onEnded { value in
                     let start = placement.timelineStart + value.translation.width / pps
-                    if isSelected && editor.selectedClipIDs.count > 1 {
+                    if NSEvent.modifierFlags.contains(.option) {
+                        editor.duplicateMain(clip.id, at:start + clip.effectiveDuration/2)
+                    } else if isSelected && editor.selectedClipIDs.count > 1 {
                         let target = editor.insertionIndex(at: start + clip.effectiveDuration / 2)
                         let indices = editor.project.clips.indices.filter { editor.selectedClipIDs.contains(editor.project.clips[$0].id) }
                         editor.moveClips(fromOffsets: IndexSet(indices), toOffset: target)
@@ -3940,6 +3969,12 @@ private struct VideoClipBlockView: View {
                 }
         )
         .dropDestination(for: String.self) { payloads, _ in
+            for payload in payloads where payload.hasPrefix("desk:key:") {
+                if let preset = ClipKeyframePreset(rawValue:String(payload.dropFirst(9))) {
+                    editor.applyKeyframePreset(preset,to:clip.id)
+                    return true
+                }
+            }
             for payload in payloads where payload.hasPrefix("vautolang:transition:") {
                 let raw = String(payload.dropFirst("vautolang:transition:".count))
                 if let tType = VideoTransitionType(rawValue: raw) {
@@ -3954,10 +3989,13 @@ private struct VideoClipBlockView: View {
             isTransitionDropTargeted = targeted
         }
         .onTapGesture {
-            editor.selectClip(clip.id, extending: NSEvent.modifierFlags.contains(.shift))
+            if NSEvent.modifierFlags.contains(.command) {
+                editor.selectClipRows(editor.selectedClipIDs.symmetricDifference([clip.id]))
+            } else { editor.selectClip(clip.id, extending: NSEvent.modifierFlags.contains(.shift)) }
             onSelectClip()
         }
         .contextMenu {
+            Button("복제") { editor.duplicateMain(clip.id,at:placement.timelineEnd) }
             ClipSelectionActions(editor: editor, id: clip.id)
             CutJoinActions(editor: editor, index: placement.clipIndex)
             if placement.clipIndex > 0 {
@@ -4178,6 +4216,7 @@ private struct AIEditAssistantSidebarView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 headerSection
+                PlanAudition(editor:editor)
                 styleProfileSection
                 DisclosureGroup("편집 브리프 · 기준 대본", isExpanded: $briefExpanded) {
                     VStack(alignment: .leading, spacing: 8) {

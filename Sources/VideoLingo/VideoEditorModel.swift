@@ -11,9 +11,19 @@ import VideoLingoCore
 final class VideoEditorModel {
     let player = AVPlayer()
     let channelBus = ChannelBus()
+    var lockedLanes: Set<EditorFocusedTrack> = []
+    var sweepMode = false
+    var canvasMode = CanvasTool.off
+    var desk = EditWorkspace.basic
+    var showInspector = true
+    var timelineOnly = false
+    var showKeys = false
+    let deskMedia = DeskMedia()
+
 
     var project = VideoEditProject() {
         didSet {
+            if oldValue.id != project.id { lockedLanes.removeAll(); deskMedia.reset() }
             if oldValue.id != project.id || oldValue.clips != project.clips {
                 skimmer.stop()
                 selectionIn = nil
@@ -1032,6 +1042,7 @@ final class VideoEditorModel {
     }
 
     func teardown() {
+        deskMedia.reset()
         skimmer.stop()
         detachTask?.cancel()
         pause()
@@ -2816,6 +2827,7 @@ final class VideoEditorModel {
             var copy = project
             transform(&copy.subtitleTracks[idx])
             copy.updatedAt = .now
+            guard permitsEdit(copy) else { return }
             project = copy
             scheduleAutoSave()
         }
@@ -2856,6 +2868,7 @@ final class VideoEditorModel {
         if recordUndo {
             commitProject(updated, rebuildComposition: false)
         } else {
+            guard permitsEdit(updated) else { return }
             project = updated
             scheduleAutoSave()
         }
@@ -3062,6 +3075,7 @@ final class VideoEditorModel {
     // MARK: - Undo / Redo
 
     func undo() {
+        if let candidate = undoStack.last, !permitsEdit(candidate) { return }
         guard let previous = undoStack.popLast() else { return }
         let needsRebuild = needsPreviewRebuild(from: project, to: previous)
         redoStack.append(project)
@@ -3076,6 +3090,7 @@ final class VideoEditorModel {
     }
 
     func redo() {
+        if let candidate = redoStack.last, !permitsEdit(candidate) { return }
         guard let next = redoStack.popLast() else { return }
         let needsRebuild = needsPreviewRebuild(from: project, to: next)
         undoStack.append(project)
@@ -3220,6 +3235,7 @@ final class VideoEditorModel {
             errorMessage = "연결 음성의 원본 범위를 벗어납니다. 연결을 해제한 뒤 다시 편집하세요."
             return
         }
+        guard permitsEdit(next) else { return }
         let audioChanged = next.audioTracks != project.audioTracks
         undoStack.append(project)
         if undoStack.count > maxUndoCount {
