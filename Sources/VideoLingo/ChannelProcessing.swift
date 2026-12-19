@@ -119,8 +119,10 @@ final class ChannelProcessing {
             let count = min(frames * n, Int(buffer.mDataByteSize) / 4)
             for c in 0..<n {
                 var filter = strips[channel + c]
+                let pan=Float(max(-1,min(1,setting.stereoBalance ?? 0)))
+                let balance:Float=strips.count==2 ? (channel+c==0 ? min(1,1-pan):min(1,1+pan)):1
                 for i in stride(from:c,to:count,by:n) {
-                    if !bypass {data[i]=filter.apply(data[i])}
+                    if !bypass {data[i]=filter.apply(data[i])*balance}
                     peak=max(peak,abs(data[i]))
                 }
                 strips[channel + c] = filter

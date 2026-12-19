@@ -8,6 +8,7 @@ struct EditorTransitionTimelineLane: View {
     let pps: CGFloat
     let width: CGFloat
     let height: CGFloat
+    let visiblePixels:ClosedRange<CGFloat>
     let onSelectClip: () -> Void
 
     @State private var draggingClipID: UUID?
@@ -16,7 +17,8 @@ struct EditorTransitionTimelineLane: View {
     @State private var dropTargetedClipID: UUID?
 
     var body: some View {
-        let placements = editor.clipPlacements
+        let placements = EditTimelineEngine.visiblePlacements(editor.clipPlacements,
+            in:(visiblePixels.lowerBound/pps-4)...(visiblePixels.upperBound/pps+4))
         ZStack(alignment: .leading) {
             Rectangle()
                 .fill(editor.focusedTrack == .transitionTrack ? Color.indigo.opacity(0.08) : Color.secondary.opacity(0.04))
@@ -39,7 +41,7 @@ struct EditorTransitionTimelineLane: View {
                 let boundaryX = CGFloat(placement.timelineStart) * pps
                 let isSelected = editor.selectedClipID == clip.id && editor.focusedTrack == .transitionTrack
 
-                if placement.clipIndex > 0 && ClipAudioTransition.current(placements[placement.clipIndex-1].clip, clip).type != .off {
+                if placement.clipIndex > 0 && ClipAudioTransition.current(editor.clipPlacements[placement.clipIndex-1].clip, clip).type != .off {
                     Capsule().fill(Color.teal).frame(width: 20, height: 3)
                         .offset(x: max(0, boundaryX - 10), y: height / 2 - 2).allowsHitTesting(false).zIndex(1)
                 }

@@ -588,7 +588,11 @@ struct VideoEditorWorkspaceView: View {
     var body: some View {
         @Bindable var editor = editor
         VStack(spacing: 0) {
-            editorTopToolbar
+            ViewThatFits(in:.horizontal){
+                editorTopToolbar
+                editorTopToolbar.labelStyle(.iconOnly)
+                ScrollView(.horizontal){editorTopToolbar.labelStyle(.iconOnly)}.scrollIndicators(.hidden).frame(height:42)
+            }
             Divider()
 
             if editor.project.clips.isEmpty {
@@ -603,7 +607,7 @@ struct VideoEditorWorkspaceView: View {
             } else {
                 VSplitView {
                     if !editor.timelineOnly {
-                    HSplitView {
+                    InspectorSplit(visible:editor.showInspector) {
                         editorPreviewArea
                             .overlay(EditorDropZoneOverlay(isTargeted: isPreviewDropTargeted, label: "여기에 놓아 V2 오버레이 · 자막 · 오디오 추가", accent: .teal))
                             .dropDestination(for: URL.self) { urls, _ in
@@ -612,11 +616,10 @@ struct VideoEditorWorkspaceView: View {
                             } isTargeted: { targeted in
                                 isPreviewDropTargeted = targeted
                             }
-                        if editor.showInspector {
-                            inspectorPanel.frame(minWidth:285, idealWidth:340, maxWidth:640).clipped()
-                        }
+                    } panel: {
+                        inspectorPanel
                     }
-                    .frame(minHeight: 220)
+                    .frame(minHeight: 220,idealHeight:440)
                     }
 
                     EditorTimelineView(editor: editor, onSelectCue: {
@@ -2991,7 +2994,7 @@ private struct EditorTimelineView: View {
     @AppStorage("desk.v1Height") private var rowHeight = 56.0
     private var videoLaneHeight: CGFloat { rowHeight }
     private let subtitleLaneHeight: CGFloat = 34
-    private let bgmLaneHeight: CGFloat = 30
+    @AppStorage("desk.audioHeight") private var bgmLaneHeight = 36.0
 
     var body: some View {
         @Bindable var editor = editor
@@ -3044,6 +3047,7 @@ private struct EditorTimelineView: View {
                 ContextTools(editor:editor,onSelectCue:onSelectCue)
                 Menu {
                     Toggle("키프레임 표시",isOn:$editor.showKeys)
+                    ForEach([30,48,76],id:\.self){ h in Button("오디오 높이 · "+String(h)) {bgmLaneHeight=Double(h)} }
                     ForEach([46,72,106],id:\.self){ h in Button("V1 높이 · "+String(h)) {rowHeight=Double(h)} }
                     Divider()
                     Text("핀치 / ⌥ 휠 · 포인터 중심 확대")
@@ -3070,7 +3074,7 @@ private struct EditorTimelineView: View {
                     .help("타임라인 축소 (⌘-)")
 
                     Slider(value: $editor.pixelsPerSecond, in: minPPS...max(minPPS + 0.1, min(140, maxSafePPS)))
-                        .frame(width: 110)
+                        .frame(minWidth:55,idealWidth:95,maxWidth:110)
                         .controlSize(.mini)
 
                     Button("확대", systemImage: "plus.magnifyingglass") {
@@ -3368,6 +3372,7 @@ private struct EditorTimelineView: View {
                                     pps: effectivePPS,
                                     width: contentWidth,
                                     height: 30,
+                                    visiblePixels:visiblePixels,
                                     onSelectClip: onSelectClip
                                 )
                                 Divider()

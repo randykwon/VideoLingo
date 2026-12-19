@@ -148,3 +148,30 @@ private struct SignalMeter:View {
         }
     }
 }
+
+struct InspectorSplit<Preview:View,Panel:View>:View {
+    let visible:Bool
+    @ViewBuilder var preview:()->Preview
+    @ViewBuilder var panel:()->Panel
+    @AppStorage("desk.inspectorWidth") private var width=356.0
+    @GestureState private var change=0.0
+    var body:some View{
+        GeometryReader { geo in
+            let limit=min(620,max(285,geo.size.width-330))
+            HStack(spacing:0){
+                preview().frame(maxWidth:.infinity,maxHeight:.infinity).clipped()
+                if visible{
+                    Divider().overlay{
+                        Color.clear.frame(width:8).contentShape(Rectangle())
+                            .onHover{if $0{NSCursor.resizeLeftRight.set()}else{NSCursor.arrow.set()}}
+                            .onTapGesture(count:2){width=356}
+                            .gesture(DragGesture(minimumDistance:1,coordinateSpace:.global)
+                                .updating($change){v,s,_ in s=v.translation.width}
+                                .onEnded{width=max(285,min(limit,min(width,limit)-$0.translation.width))})
+                    }.zIndex(2)
+                    panel().frame(width:max(285,min(limit,min(width,limit)-change)),height:geo.size.height).clipped()
+                }
+            }
+        }
+    }
+}

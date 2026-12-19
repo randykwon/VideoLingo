@@ -31,17 +31,13 @@ struct PlanGhost:View {
 
 struct PlanAudition:View {
     let editor:VideoEditorModel
-    @State private var prompt=""
-    @Environment(AppModel.self) private var app
     var body:some View {
         let media=editor.deskMedia
         GroupBox("AI 연출과 편집안 비교"){
             VStack(alignment:.leading,spacing:7){
-                TextField("예시 · 도입부를 짧게 편집해 줘",text:$prompt,axis:.vertical).lineLimit(1...4)
                 HStack {
-                    Button("계획 생성"){editor.runCustomAIEditPrompt(prompt,appModel:app)}
-                        .disabled(prompt.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || editor.isRunningAIEdit)
                     StudioButton(editor:editor)
+                    Text("배경 · 자막 · 효과음").font(.caption).foregroundStyle(.secondary)
                 }
                 if media.source?.matchesPreview(editor.project)==true && !media.plans.isEmpty {
                     ForEach(media.plans.indices,id:\.self){ i in
@@ -80,7 +76,7 @@ struct PlanAudition:View {
                         }
                     }
                     if AIEditConform(plan,project:editor.project).issue == nil {
-                        RenderControls(editor:editor,project:AIEditPlanExecutor.apply(plan,to:editor.project,rippleSubtitles:editor.rippleSubtitles).project)
+                        RenderControls(editor:editor,project:editor.project,plan:plan)
                     }
                 }
             }

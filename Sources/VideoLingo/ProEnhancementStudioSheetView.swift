@@ -650,6 +650,8 @@ struct RealtimeStripView: View {
                 }.frame(width: 180)
             }
             slider("게인 dB", -60...6, { $0.trimDB ?? 0 }) { $0.trimDB = $1 }
+            slider("좌우 균형", -100...100, { ($0.stereoBalance ?? 0)*100 }) { $0.stereoBalance = $1/100 }
+                .help("스테레오 원본 · 왼쪽 −100, 중앙 0, 오른쪽 +100")
             slider("저역 컷 Hz", 0...300, { Double($0.lowCutHz) }) { $0.lowCutHz = Int($1) }
             slider("저음 dB", -12...12, { $0.bassDB }) { $0.bassDB = $1 }
             slider("중음 dB", -12...12, { $0.midDB }) { $0.midDB = $1 }

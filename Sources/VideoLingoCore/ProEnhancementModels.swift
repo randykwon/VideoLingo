@@ -280,6 +280,7 @@ public enum AudioChannelEQPreset: String, Codable, Sendable, CaseIterable, Ident
 
 public struct AudioChannelEQConfig: Codable, Sendable, Equatable, Hashable {
     public var trimDB: Double?
+    public var stereoBalance: Double?
     public var preset: AudioChannelEQPreset
     /// 저음(120Hz) dB (-12 ~ +12).
     public var bassDB: Double
@@ -310,7 +311,7 @@ public struct AudioChannelEQConfig: Codable, Sendable, Equatable, Hashable {
     }
 
     public var isIdentity: Bool {
-        abs(trimDB ?? 0) < 0.01 && abs(bassDB) < 0.2 && abs(midDB) < 0.2 && abs(trebleDB) < 0.2 && lowCutHz <= 10
+        abs(stereoBalance ?? 0) < 0.01 && abs(trimDB ?? 0) < 0.01 && abs(bassDB) < 0.2 && abs(midDB) < 0.2 && abs(trebleDB) < 0.2 && lowCutHz <= 10
     }
 
     public func ffmpegAudioFilters() -> [String] {

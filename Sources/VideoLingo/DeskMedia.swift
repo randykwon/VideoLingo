@@ -8,6 +8,11 @@ import VideoLingoCore
     var status=""
     var result:URL?
     var rendered:VideoEditProject?
+    var renderPlan:AIEditPlan?
+    var renderRipple=false
+    func hasRender(_ project: VideoEditProject,plan:AIEditPlan?,ripple:Bool)->Bool {
+        result != nil && renderPlan==plan && (plan==nil || renderRipple==ripple) && rendered?.matchesPreview(project)==true
+    }
     var monitorWindow:NSWindow?
     var resultWindow:NSWindow?
     var task:Task<Void,Never>?
@@ -85,15 +90,15 @@ import VideoLingoCore
         monitorPlayer?.pause();monitorPlayer=nil
         resultWindow?.close();resultWindow=nil
         if let ownsDirectory {try? FileManager.default.removeItem(at:ownsDirectory)}
-        ownsDirectory=nil;rendered=nil;result=nil;status=""
+        ownsDirectory=nil;rendered=nil;renderPlan=nil;result=nil;status=""
     }
     func reset(){
         clear()
         monitorWindow?.close();monitorWindow=nil
         plans=[];source=nil;attempted=[]
     }
-    func render(_ snapshot:VideoEditProject) {
-        if result != nil,rendered?.matchesPreview(snapshot)==true {openResult();return}
+    func render(_ snapshot:VideoEditProject,plan:AIEditPlan?=nil,ripple:Bool=false) {
+        if hasRender(snapshot,plan:plan,ripple:ripple) {openResult();return}
         guard !busy,!snapshot.clips.isEmpty else{return}
         clear()
         let dir=FileManager.default.temporaryDirectory.appending(path:"desk-"+UUID().uuidString)
@@ -110,6 +115,11 @@ import VideoLingoCore
             do {
                 try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
                 var draft=snapshot
+                if let plan {
+                    let edited=AIEditPlanExecutor.apply(plan,to:snapshot,rippleSubtitles:ripple)
+                    guard edited.appliedCount>0 else {throw VideoLingoError.invalidPayload}
+                    draft=edited.project
+                }
                 draft.resolutionPreset = .p720
                 draft.exportOptions.mode = .burnInMP4
                 draft.exportOptions.codec = .h264
@@ -126,6 +136,8 @@ import VideoLingoCore
                 keep=true
                 self.ownsDirectory=dir
                 self.rendered=snapshot
+                self.renderPlan=plan
+                self.renderRipple=ripple
                 self.result=url
                 self.status="미리보기 준비 완료"
             } catch {if self?.generation==token {self?.status=error.localizedDescription}}
@@ -168,15 +180,16 @@ struct DeskPerformance:View {
 struct RenderControls:View {
     let editor:VideoEditorModel
     let project:VideoEditProject
+    var plan:AIEditPlan?=nil
     var body:some View {
         let media=editor.deskMedia
         VStack(alignment:.leading){
             HStack {
                 if media.busy {Button("렌더 취소"){media.stop()}}
-                else if media.result != nil && media.rendered?.matchesPreview(project)==true {
+                else if media.hasRender(project,plan:plan,ripple:editor.rippleSubtitles) {
                     Button("결과 재생",systemImage:"play.fill"){editor.pause();media.openResult()}
                 } else {
-                    Button("720p 백그라운드 렌더",systemImage:"film"){media.render(project)}.disabled(editor.isExporting)
+                    Button("720p 백그라운드 렌더",systemImage:"film"){media.render(project,plan:plan,ripple:editor.rippleSubtitles)}.disabled(editor.isExporting)
                 }
                 if media.result != nil { Button("렌더 캐시 삭제"){media.clear()} }
             }
