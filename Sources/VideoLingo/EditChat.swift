@@ -57,7 +57,7 @@ import VideoLingoCore
         var current = editor.project
         var restored = before
         current.updatedAt = after.updatedAt
-        if before.graphicLayers == after.graphicLayers && VideoEditorModel.sameTiming(before.clips, after.clips) {
+        if before.graphicLayers == after.graphicLayers && before.clips.map(\.id) == after.clips.map(\.id) && before.clips.map(\.effectiveDuration) == after.clips.map(\.effectiveDuration) {
             restored.graphicLayers = current.graphicLayers
             current.graphicLayers = after.graphicLayers
         }
@@ -170,7 +170,7 @@ import VideoLingoCore
 
     func say(_ text: String, user: Bool = false, steps: [EditAgentExecutionStep] = [], canUndoAction: Bool = false) {
         messages.append(Message(user: user, text: text, steps: steps, canUndoAction: canUndoAction))
-        if messages.count > 60 { messages.removeFirst() }
+        if messages.count > 60 { checkpoints[messages.removeFirst().id] = nil }
         if !user && speakReplies {
             speaker.speak(text)
         }
@@ -212,6 +212,7 @@ import VideoLingoCore
     func dismissProposal(_ editor: VideoEditorModel) {
         local = nil
         pendingAgent = nil
+        pendingTarget = nil
         editor.discardPendingAIPlan()
         context = []
         say("제안을 버렸습니다. 타임라인은 그대로입니다.")

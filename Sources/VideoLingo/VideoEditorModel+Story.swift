@@ -38,11 +38,15 @@ extension VideoEditorModel {
     }
 
     private func makeIndex(appModel: AppModel) async throws -> FootageIndex {
-        let vision = await resolveVision(appModel: appModel)
         let snapshot = project
+        let vision = await resolveVision(appModel: appModel)
+        try Task.checkCancellation()
         let index = try await FootageIndexService.build(project: snapshot, vision: vision) { [weak self] message in
             self?.aiEditStatusMessage = message
         }
+        try Task.checkCancellation()
+        guard project.id == snapshot.id, Self.sameTiming(snapshot.clips, project.clips),
+              snapshot.subtitleTracks == project.subtitleTracks else { throw CancellationError() }
         // 색인은 편집 내용이 아니라 분석 결과라 되돌리기 기록에 넣지 않습니다.
         mutateProject(rebuildComposition: false) { $0.footageIndex = index }
         return index
