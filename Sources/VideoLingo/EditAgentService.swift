@@ -30,6 +30,7 @@ enum EditAgentService {
         editor: VideoEditorModel,
         appModel: AppModel,
         recentHistory: [(user: Bool, text: String)],
+        extraBlocks: [String] = [],
         onLookup: (@MainActor ([String]) -> Void)? = nil
     ) async throws -> EditAgentResponse {
         let llm = try await AIEditPlannerService.resolveLLM(
@@ -52,7 +53,8 @@ enum EditAgentService {
                 currentTime: target.time,
                 selectedClipIDs: target.selection,
                 recentHistory: recentHistory,
-                readResults: readResults
+                readResults: readResults,
+                extraBlocks: extraBlocks
             )
             let fitted = try await llm.fittedPrompt(system: system, user: rawUserPrompt)
             try Task.checkCancellation()
@@ -72,6 +74,34 @@ enum EditAgentService {
             onLookup?(reads.map(\.tool))
         }
 
+        // 고치기: 잘못 부른 도구가 있으면 이유를 알려 주고 한 번만 다시 묻습니다(조회 없이 편집만).
+        var adjustments: [String] = []
+        let duration = target.project.totalDuration
+        let problems = EditAgentRepair.problems(in: raw, duration: duration, playhead: target.time, allowReads: false)
+        if !problems.isEmpty {
+            try Task.checkCancellation()
+            onLookup?(["repair"])
+            let system = EditAgentCatalog.systemPrompt(allowReads: false)
+            let user = EditAgentPromptBuilder.buildUserPrompt(
+                userRequest: userRequest, project: target.project, currentTime: target.time,
+                selectedClipIDs: target.selection, recentHistory: recentHistory, readResults: readResults,
+                extraBlocks: extraBlocks + [EditAgentRepair.repairBlock(problems: problems, previous: raw)]
+            )
+            let fitted = try await llm.fittedPrompt(system: system, user: user)
+            if let fixed = try? await client.complete(
+                instructions: system, prompt: fitted,
+                maximumTokens: min(1024, llm.maxOutputTokens),
+                schema: EditAgentCatalog.responseSchema(allowReads: false)
+            ) {
+                try Task.checkCancellation()
+                let left = EditAgentRepair.problems(in: fixed, duration: duration, playhead: target.time, allowReads: false)
+                if left.count < problems.count {
+                    raw = fixed
+                    adjustments.append("처음 답에서 잘못된 도구 \(problems.count - left.count)개를 스스로 고쳤어요.")
+                }
+            }
+        }
+
         if var parsed = EditAgentPromptBuilder.parseLLMResponse(
             raw,
             engineLabel: llm.displayLabel,
@@ -79,6 +109,7 @@ enum EditAgentService {
             playhead: target.time
         ) {
             parsed.lookups = readResults
+            parsed.adjustments = adjustments
             return parsed
         }
 

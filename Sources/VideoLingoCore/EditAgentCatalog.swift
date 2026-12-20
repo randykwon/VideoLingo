@@ -46,6 +46,8 @@ public struct EditAgentToolSpec: Sendable, Equatable {
         case read
         case edit
         case control
+        /// 프로젝트를 바꾸지 않고 사용자에게 고르게 묻습니다.
+        case ask
     }
 
     public var name: String
@@ -167,6 +169,10 @@ public enum EditAgentCatalog {
         .init("play", .control, "재생합니다."),
         .init("pause", .control, "멈춥니다."),
         .init("undo", .control, "직전 편집을 되돌립니다."),
+        // 되묻기
+        .init("ask_user", .ask, "가리키는 곳이 여러 군데이거나 무엇을 바꿀지 정할 수 없을 때 편집 대신 묻습니다. options는 '|'로 나눈 짧은 선택지 2~4개(시각 포함). 혼자 쓰세요.",
+              args: [.init("question", .text), .init("options", .text, required: false)],
+              example: #"{"question":"어느 '인공지능' 부분을 자를까요?","options":"12.3초 소개|48.0초 질문"}"#),
     ]
 
     public static func spec(_ name: String) -> EditAgentToolSpec? { tools.first { $0.name == name } }
@@ -188,14 +194,16 @@ public enum EditAgentCatalog {
         2) 복합 요청이면 필요한 도구를 모두 actions에 넣으세요.
         3) 질문이거나 할 편집이 없으면 actions를 []로 두고 reply로 답하세요.
         4) 시각은 0 이상, 전체 길이 이하. 같은 도구를 같은 값으로 두 번 넣지 마세요.
+        5) 가리키는 곳이 둘 이상이라 어느 것인지 모르겠거나, 자를지 줄일지처럼 뜻이 갈리면 추측하지 말고 ask_user 하나만 넣으세요. 분명하면 묻지 말고 바로 편집하세요.
+        6) [이 사용자가 전에 … 유지한 비슷한 요청]이 있으면 그 사용자의 취향(도구·강도·스타일)을 따르세요.
 
         예시 ([대사]에 "[5.7~7.3초] 현장의 목소리를 들어 보겠습니다"가 있을 때):
         - "현장 목소리 자막 짧게 바꿔줘" → {"reply":"5.7초 자막을 줄였어요","actions":[{"tool":"edit_subtitle","args":{"time":5.7,"text":"현장 목소리 듣기"}}]}
         - "앞 3초 자르고 10~12초 2배속" → {"reply":"앞 3초를 자르고 10~12초를 2배속했어요","actions":[{"tool":"cut_range","args":{"start":0,"end":3}},{"tool":"set_speed_range","args":{"start":10,"end":12,"rate":2}}]}
         - "현장 얘기 나올 때 박수 스티커" → {"reply":"5.7초에 박수 스티커를 넣었어요","actions":[{"tool":"add_sticker","args":{"sticker":"clap","time":5.7}}]}
         \(allowReads
-            ? "5) 내용으로 가리키는 지시인데 아래 [대사]에 근거가 없으면 search_transcript·find_shots·list_clips만, 무엇을 고칠지 정해 달라는 요청(알아서 다듬기)이면 review_edit만 넣어 보내세요. 결과를 받은 뒤 편집 도구를 고릅니다. 조회와 편집 도구를 섞지 마세요."
-            : "5) [조회 결과]를 근거로 바로 편집 도구를 고르세요. 찾지 못했으면 actions를 []로 두고 이유를 reply로 알려 주세요.")
+            ? "7) 내용으로 가리키는 지시인데 아래 [대사]에 근거가 없으면 search_transcript·find_shots·list_clips만, 무엇을 고칠지 정해 달라는 요청(알아서 다듬기)이면 review_edit만 넣어 보내세요. 결과를 받은 뒤 편집 도구를 고릅니다. 조회와 편집 도구를 섞지 마세요."
+            : "7) [조회 결과]를 근거로 바로 편집 도구를 고르세요. 찾지 못했으면 actions를 []로 두고 이유를 reply로 알려 주세요.")
         """
     }
 

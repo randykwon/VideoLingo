@@ -183,6 +183,12 @@ public struct EditAgentResponse: Sendable, Equatable {
     public let source: Source
     /// 답을 만들기 전에 조회한 결과(채팅에 근거로 보여 줌).
     public var lookups: [String] = []
+    /// 편집 대신 사용자에게 고르라고 묻는 질문.
+    public var question: EditAgentQuestion?
+    /// 모델 응답 원문(배운 예시로 남길 때 씀).
+    public var rawJSON: String?
+    /// 저절로 고친 내용(말 경계 맞춤, 응답 고치기).
+    public var adjustments: [String] = []
 
     public init(reply: String, actions: [EditAgentAction], source: Source) {
         self.reply = reply
@@ -599,7 +605,8 @@ public enum EditAgentPromptBuilder {
         currentTime: Double,
         selectedClipIDs: Set<UUID>,
         recentHistory: [(user: Bool, text: String)],
-        readResults: [String] = []
+        readResults: [String] = [],
+        extraBlocks: [String] = []
     ) -> String {
         let adv = project.colorEffect.advanced
         let voice = project.exportOptions.voiceEnhancement
@@ -621,6 +628,7 @@ public enum EditAgentPromptBuilder {
             lines.append("- 화면 그래픽 \(layer.kind.rawValue) · \(layer.ink.rawValue) · \(layer.locked ? "잠김" : "편집 가능") · \(layer.text.prefix(48))")
         }
         lines.append(EditAgentGrounding.contextBlock(for: userRequest, project: project, playhead: currentTime))
+        lines.append(contentsOf: extraBlocks)
         if !readResults.isEmpty {
             lines.append("[조회 결과]")
             lines.append(contentsOf: readResults)
@@ -655,11 +663,16 @@ public enum EditAgentPromptBuilder {
         let rawActions = obj["actions"] as? [[String: Any]] ?? []
 
         var actions: [EditAgentAction] = []
+        var question: EditAgentQuestion?
         for item in rawActions {
             guard let tool = (item["tool"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else {
                 continue
             }
             let args = item["args"] as? [String: Any] ?? [:]
+            if tool == "ask_user" {
+                question = question ?? EditAgentQuestion.decode(args)
+                continue
+            }
             // 작은 모델이 같은 도구를 되풀이하는 일이 있어 똑같은 작업은 한 번만 넣습니다.
             if let action = decodeAction(tool: tool, args: args, duration: duration, playhead: playhead),
                !actions.contains(where: { $0.kind == action.kind }) {
@@ -670,7 +683,16 @@ public enum EditAgentPromptBuilder {
         let finalReply = reply.isEmpty
             ? (actions.isEmpty ? "요청을 이해했지만 실행할 편집 도구를 찾지 못했습니다." : "\(actions.count)개의 편집 작업을 준비했습니다.")
             : reply
-        return EditAgentResponse(reply: finalReply, actions: actions, source: .llmAgent(engineLabel))
+        // 묻기로 했으면 편집은 하지 않고 질문만 돌려줍니다(추측해서 고치지 않게).
+        if let question {
+            var asked = EditAgentResponse(reply: reply.isEmpty ? question.question : reply, actions: [], source: .llmAgent(engineLabel))
+            asked.question = question
+            asked.rawJSON = raw
+            return asked
+        }
+        var response = EditAgentResponse(reply: finalReply, actions: actions, source: .llmAgent(engineLabel))
+        response.rawJSON = raw
+        return response
     }
 
     /// 응답에 들어 있는 조회 도구 호출(search_transcript 등)을 꺼냅니다.
@@ -841,7 +863,7 @@ public enum EditAgentPromptBuilder {
         }
     }
 
-    private static func extractJSONObject(from text: String) -> String? {
+    static func extractJSONObject(from text: String) -> String? {
         var cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if cleaned.hasPrefix("```") {
             if let firstNewline = cleaned.firstIndex(of: "\n") {

@@ -9,6 +9,8 @@ import Testing
         let args = try JSONSerialization.jsonObject(with: Data(tool.example.utf8)) as! [String: Any]
         if tool.group == .read {
             #expect(EditAgentCatalog.readToolNames.contains(tool.name))
+        } else if tool.group == .ask {
+            #expect(EditAgentQuestion.decode(args) != nil, "\(tool.name)")
         } else {
             // 모든 편집·제어 도구의 예시가 해석돼야 합니다(목록과 해석기가 어긋나지 않게).
             #expect(EditAgentPromptBuilder.decodeForTesting(tool: tool.name, args: args, duration: 60, playhead: 5) != nil, "\(tool.name)")

@@ -8,12 +8,15 @@ import VideoLingoCore
         let text: String
         let steps: [EditAgentExecutionStep]
         let canUndoAction: Bool
+        /// 에이전트가 되물을 때 고를 수 있는 선택지.
+        let options: [String]
 
-        init(user: Bool, text: String, steps: [EditAgentExecutionStep] = [], canUndoAction: Bool = false) {
+        init(user: Bool, text: String, steps: [EditAgentExecutionStep] = [], canUndoAction: Bool = false, options: [String] = []) {
             self.user = user
             self.text = text
             self.steps = steps
             self.canUndoAction = canUndoAction
+            self.options = options
         }
     }
 
@@ -34,6 +37,7 @@ import VideoLingoCore
     var messages = [Message]()
     var local: Proposal?
     var pendingAgent: EditAgentResponse?
+    @ObservationIgnored private var pendingLesson: (request: String, json: String)?
     private var directorRoles: [UUID:String] = [:]
     private var pendingTarget: EditRequestTarget?
     private struct Memory: Codable {
@@ -52,6 +56,27 @@ import VideoLingoCore
         UserDefaults.standard.set(try? JSONEncoder().encode(value), forKey: memoryKey(id))
     }
     @ObservationIgnored private var checkpoints: [UUID:(VideoEditProject,VideoEditProject,Memory)] = [:]
+    /// 되물은 질문의 원래 요청(답을 고르면 함께 보냅니다).
+    private var askedRequest: String?
+    /// 결과 메시지 → 배운 예시로 남긴 요청(되돌리면 지웁니다).
+    @ObservationIgnored private var learned: [UUID:String] = [:]
+
+    private var examples: [EditAgentExample] {
+        get {
+            guard let data = UserDefaults.standard.data(forKey: EditAgentExampleBank.storageKey) else { return [] }
+            return (try? JSONDecoder().decode([EditAgentExample].self, from: data)) ?? []
+        }
+        set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: EditAgentExampleBank.storageKey) }
+    }
+
+    /// 되물은 질문에 답합니다. 원래 요청에 고른 답을 붙여 다시 보냅니다.
+    func answer(_ option: String, editor: VideoEditorModel, app: AppModel) {
+        guard !busy else { return }
+        let base = askedRequest ?? ""
+        askedRequest = nil
+        draft = base.isEmpty ? option : "\(base) → \(option)"
+        submit(editor, app: app)
+    }
 
     func revert(_ id: UUID, editor: VideoEditorModel) {
         guard let (before,after,prior) = checkpoints[id] else { say("복원 기록이 만료되었습니다."); return }
@@ -71,6 +96,9 @@ import VideoLingoCore
         state.recent = prior.recent
         save(state, before.id)
         checkpoints[id] = nil
+        if let request = learned.removeValue(forKey: id) {
+            examples = EditAgentExampleBank.removing(request: request, from: examples)
+        }
         say("해당 요청으로 바뀐 내용을 복원했습니다.")
     }
     var review = false
@@ -171,8 +199,8 @@ import VideoLingoCore
         runAgentActions(actions, replyPrefix: "제안 \(picked.count)개를 적용했습니다.", on: editor, app: app)
     }
 
-    func say(_ text: String, user: Bool = false, steps: [EditAgentExecutionStep] = [], canUndoAction: Bool = false) {
-        messages.append(Message(user: user, text: text, steps: steps, canUndoAction: canUndoAction))
+    func say(_ text: String, user: Bool = false, steps: [EditAgentExecutionStep] = [], canUndoAction: Bool = false, options: [String] = []) {
+        messages.append(Message(user: user, text: text, steps: steps, canUndoAction: canUndoAction, options: options))
         if messages.count > 60 { checkpoints[messages.removeFirst().id] = nil }
         if !user && speakReplies {
             speaker.speak(text)
@@ -249,7 +277,10 @@ import VideoLingoCore
                 if let role = directorRoles[action.id] { votes[role, default: 0] += action.isEnabled ? 1 : -1 }
             }
             directorRoles.removeAll()
-            runAgentActions(enabled, replyPrefix: votes.isEmpty ? pending.reply : "선택한 감독 제안을 적용했습니다.", on: e, app: app, target: target, votes: votes)
+            // 하나라도 빼고 실행했으면 그대로 배우지 않습니다.
+            let lesson = enabled.count == pending.actions.count && pending.rawJSON != nil ? pendingLesson : nil
+            pendingLesson = nil
+            runAgentActions(enabled, replyPrefix: votes.isEmpty ? pending.reply : "선택한 감독 제안을 적용했습니다.", on: e, app: app, target: target, votes: votes, lesson: lesson)
             return
         }
         if let local {
@@ -362,6 +393,8 @@ import VideoLingoCore
         var state = memory(key)
         if text == "편집 기억 초기화" {
             UserDefaults.standard.removeObject(forKey: memoryKey(key))
+            UserDefaults.standard.removeObject(forKey: EditAgentExampleBank.storageKey)
+            learned.removeAll()
             checkpoints.removeAll()
             say("이 프로젝트의 편집 기억을 삭제했습니다."); return
         }
@@ -490,6 +523,7 @@ import VideoLingoCore
         busy = true
         statusText = "AI 편집 에이전트가 요청을 분석하고 있습니다…"
         let recent = messages.suffix(6).map { (user: $0.user, text: $0.text) }
+        let learnedBlock = EditAgentExampleBank.promptBlock(EditAgentExampleBank.relevant(to: text, in: examples))
 
         agentTask?.cancel()
         agentTask = Task { [weak self, weak e, weak app] in
@@ -500,9 +534,10 @@ import VideoLingoCore
                     editor: e,
                     appModel: app,
                     recentHistory: recent,
+                    extraBlocks: learnedBlock.map { [$0] } ?? [],
                     onLookup: { [weak self] tools in
                         guard let self, self.requestID == id else { return }
-                        let names = tools.map { ["search_transcript": "대사", "find_shots": "샷", "list_clips": "클립 목록", "review_edit": "편집 점검"][$0] ?? $0 }
+                        let names = tools.map { ["search_transcript": "대사", "find_shots": "샷", "list_clips": "클립 목록", "review_edit": "편집 점검", "repair": "답 고치기"][$0] ?? $0 }
                         self.statusText = "\(Set(names).sorted().joined(separator: "·")) 찾아보는 중…"
                     }
                 )
@@ -531,10 +566,25 @@ import VideoLingoCore
         if !response.lookups.isEmpty {
             say("🔎 찾아본 내용\n" + response.lookups.map { String($0.prefix(400)) }.joined(separator: "\n"))
         }
+        if let question = response.question {
+            askedRequest = request
+            say(question.options.isEmpty ? response.reply : response.reply + "\n아래에서 고르거나 직접 적어 주세요.", options: question.options)
+            return
+        }
+        askedRequest = nil
         if response.actions.isEmpty {
             say(response.reply)
             return
         }
+        // 모델이 내용으로 정한 자르기 경계는 말이 끊기지 않게 문장 경계로 맞춥니다(사용자가 숫자로 지정한 경우는 그대로).
+        var response = response
+        if case .llmAgent = response.source, !request.contains(where: \.isNumber) {
+            let snapped = EditAgentRepair.snapToSpeech(response.actions, project: target.project)
+            response.actions = snapped.actions
+            response.adjustments += snapped.notes
+        }
+        let lesson = response.rawJSON.flatMap(EditAgentExampleBank.actionsJSON(fromRaw:)).map { (request, $0) }
+        let replyText = ([response.reply] + response.adjustments.map { "✳︎ " + $0 }).joined(separator: "\n")
         // 단순 제어(재생/정지/이동/실행취소)만 있으면 모드와 무관하게 즉시 실행
         let controlOnly = response.actions.allSatisfy { !$0.mutatesProject }
         let warnings = EditAgentVerifier.preflight(response.actions, project: target.project)
@@ -542,14 +592,15 @@ import VideoLingoCore
         if (autoApply && !needsReview) || controlOnly {
             pendingAgent = nil
             local = nil
-            runAgentActions(response.actions, replyPrefix: response.reply, on: editor, app: app, target: target)
+            runAgentActions(response.actions, replyPrefix: replyText, on: editor, app: app, target: target, lesson: lesson)
         } else {
             local = nil
             editor.discardPendingAIPlan()
             directorRoles.removeAll()
             pendingTarget = target
             pendingAgent = response
-            say(([response.reply, "아래 체크리스트를 확인한 뒤 실행하세요."] + warnings).joined(separator: "\n"))
+            pendingLesson = lesson
+            say(([replyText, "아래 체크리스트를 확인한 뒤 실행하세요."] + warnings).joined(separator: "\n"))
         }
     }
 
@@ -557,7 +608,8 @@ import VideoLingoCore
         _ actions: [EditAgentAction],
         replyPrefix: String,
         on editor: VideoEditorModel,
-        app: AppModel, target: EditRequestTarget? = nil, votes: [String:Int] = [:]
+        app: AppModel, target: EditRequestTarget? = nil, votes: [String:Int] = [:],
+        lesson: (request: String, json: String)? = nil
     ) {
         let anchor = target ?? EditRequestTarget(editor)
         let id = UUID()
@@ -611,6 +663,11 @@ import VideoLingoCore
                     self.checkpoints[oldest.id] = nil
                 }
                 self.checkpoints[message.id] = (before,editor.project,state)
+                // 모두 성공한 LLM 편집은 비슷한 요청의 예시로 남깁니다(되돌리면 지움).
+                if failCount == 0, let lesson {
+                    self.examples = EditAgentExampleBank.adding(.init(request: lesson.request, actionsJSON: lesson.json), to: self.examples)
+                    self.learned[message.id] = lesson.request
+                }
                 if failCount == 0 {
                     for (role, vote) in votes where vote != 0 {
                         state.choices[role] = vote.signum()
@@ -840,6 +897,20 @@ struct EditChatPane: View {
                     .padding(7)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(.background.opacity(0.65), in: RoundedRectangle(cornerRadius: 8))
+                }
+
+                if !m.options.isEmpty && m.id == chat.messages.last(where: { !$0.user })?.id {
+                    // 에이전트가 되물은 선택지: 누르면 원래 요청에 붙여 다시 보냅니다.
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(m.options, id: \.self) { option in
+                            Button(option, systemImage: "arrow.turn.down.right") {
+                                chat.answer(option, editor: editor, app: app)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(chat.busy)
+                        }
+                    }
                 }
 
                 if m.canUndoAction && editor.canUndo {
