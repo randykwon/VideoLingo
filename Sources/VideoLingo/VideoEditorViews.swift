@@ -988,6 +988,17 @@ struct VideoEditorWorkspaceView: View {
                         editor.selectedOverlayID = overlayID
                         inspectorTab = .clip
                     }
+                    .overlay(alignment: .topTrailing) {
+                        if let name = editor.soloVideoTrackName {
+                            Button("\(name)만 보는 중 · 모두 보기", systemImage: "rectangle.stack") {
+                                editor.soloVideoTrack = nil
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .padding(10)
+                            .help("트랙 하나만 보기를 끄고 모든 영상 트랙을 함께 봅니다")
+                        }
+                    }
                     EditorTransitionPreviewOverlay(editor: editor)
                     EditorPrivacyBlurPreviewOverlay(editor: editor)
                     EditorMotionTrackingPreviewOverlay(editor: editor)
@@ -3145,6 +3156,19 @@ private struct EditorTimelineView: View {
     @State private var targetedAudioLaneID: UUID?
     @State private var targetedSubtitleTrackID: UUID?
     private let trackHeaderWidth: CGFloat = 110
+
+    /// 이 영상 트랙만 미리보기에 보이기(다시 누르면 모두 보기).
+    private func soloButton(_ track: EditorFocusedTrack, name: String) -> some View {
+        let on = editor.soloVideoTrack == track
+        return Button(on ? "\(name)만 보기 끄기" : "\(name)만 보기", systemImage: on ? "s.square.fill" : "s.square") {
+            editor.toggleSoloVideoTrack(track)
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.borderless)
+        .controlSize(.small)
+        .foregroundStyle(on ? Color.yellow : Color.secondary)
+        .help(on ? "\(name)만 보기 끄기 — 모든 영상 트랙 보기" : "미리보기에서 \(name)만 보기(솔로) · 내보내기에는 영향 없음")
+    }
     private let rulerHeight: CGFloat = 24
     @AppStorage("desk.v1Height") private var rowHeight = 56.0
     private var videoLaneHeight: CGFloat { rowHeight }
@@ -3312,6 +3336,7 @@ private struct EditorTimelineView: View {
                                 Text("V\(index + 2)")
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(.teal)
+                                soloButton(.videoOverlay(layer.id), name: "V\(index + 2)")
                                 Spacer(minLength: 0)
                                 Button("영상 추가", systemImage: "plus.circle") {
                                     editor.addOverlayClipWithPanel(lane: layer.id)
@@ -3409,6 +3434,7 @@ private struct EditorTimelineView: View {
                                 .foregroundStyle(editor.focusedTrack == .mainVideo ? Color.accentColor : .secondary)
                             Text("V1 · A1")
                                 .font(.caption.weight(editor.focusedTrack == .mainVideo ? .semibold : .medium))
+                            soloButton(.mainVideo, name: "V1")
                             Spacer(minLength: 2)
                             Button {
                                 editor.toggleAllV1Mute()

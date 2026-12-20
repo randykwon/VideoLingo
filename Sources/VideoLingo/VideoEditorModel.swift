@@ -12,6 +12,8 @@ final class VideoEditorModel {
     let player = AVPlayer()
     let channelBus = ChannelBus()
     var lockedLanes: Set<EditorFocusedTrack> = []
+    /// 미리보기에서 이 영상 트랙만 봅니다(.mainVideo = V1만, .videoOverlay = 그 V트랙만). 저장·내보내기에는 영향이 없습니다.
+    var soloVideoTrack: EditorFocusedTrack?
     var sweepMode = false
     var canvasMode = CanvasTool.off
     var canvasOffset = CGSize.zero

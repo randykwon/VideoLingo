@@ -94,7 +94,34 @@ extension VideoEditorModel {
     }
 
     var activeOverlaysAtPlayhead: [VideoOverlayClip] {
-        MultiVideoEngine.activeOverlays(in: project.overlayClips, at: currentTime)
+        let all = MultiVideoEngine.activeOverlays(in: project.overlayClips, at: currentTime)
+        switch soloVideoTrack {
+        case .mainVideo: return []
+        // 지운 트랙을 솔로로 두었으면 모두 보여 줍니다.
+        case .videoOverlay(let lane) where soloVideoTrackName != nil: return all.filter { $0.lane == lane }
+        default: return all
+        }
+    }
+
+    /// 트랙 하나만 보기를 켜고 끕니다(같은 트랙을 다시 누르면 모두 보기).
+    func toggleSoloVideoTrack(_ track: EditorFocusedTrack) {
+        soloVideoTrack = soloVideoTrack == track ? nil : track
+        if let name = soloVideoTrackName {
+            statusMessage = "미리보기에서 \(name)만 보는 중입니다. 내보내기에는 영향이 없습니다."
+        } else {
+            statusMessage = "모든 영상 트랙을 다시 보여 줍니다."
+        }
+    }
+
+    /// 지금 혼자 보는 트랙 이름(V1, V2…). 없으면 nil.
+    var soloVideoTrackName: String? {
+        switch soloVideoTrack {
+        case .mainVideo: return "V1"
+        case .videoOverlay(let lane):
+            guard let index = displayedVideoLanes.firstIndex(where: { $0.id == lane }) else { return nil }
+            return "V\(index + 2)"
+        default: return nil
+        }
     }
 
     var activeMulticamAngleIndex: Int {
