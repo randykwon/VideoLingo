@@ -301,3 +301,104 @@ public enum EditAgentVerifier {
         }
     }
 }
+
+
+/// A deterministic, reviewable plan. Each role proposes tools against the same timeline.
+public enum EditDirector {
+    public struct Plan: Sendable {
+        public var actions: [EditAgentAction] = []
+        public var roles: [UUID: String] = [:]
+        public var notes: [String] = []
+    }
+
+    public static func plan(_ p: VideoEditProject, brief: String, choices: [String:Int] = [:]) -> Plan {
+        var result = Plan()
+        guard !p.clips.isEmpty else { return result }
+        let style = brief.filter { !$0.isWhitespace }
+        let short = style.contains("숏폼") || style.contains("쇼츠")
+        let documentary = style.contains("다큐") || style.contains("인터뷰")
+        let comedy = style.contains("예능") || style.contains("시트콤")
+        let preserve = style.contains("길이유지") || style.contains("전체길이") || style.contains("무삭제")
+        let noAudio = style.contains("원음") || style.contains("오디오유지")
+        let speech = EditAgentGrounding.transcript(of: p)
+        func add(_ role: String, _ action: EditAgentAction) {
+            var item = action
+            item.summary = "〔\(role)〕 " + item.summary
+            item.isEnabled = (choices[role] ?? 0) >= 0
+            result.roles[item.id] = role
+            result.actions.append(item)
+        }
+        var cuts: [Range<Double>] = []
+        var removed = 0.0
+        let budget = p.totalDuration * (short ? 0.35 : documentary ? 0.10 : 0.20)
+        for suggestion in EditAgentAnalyst.scan(p) {
+            for action in suggestion.actions where action.mutatesProject {
+                switch action.kind {
+                case .cutRange(let a, let b):
+                    guard !preserve, b > a, removed + b - a <= budget, cuts.count < 6,
+                          !cuts.contains(where: { $0.overlaps(a..<b) }),
+                          EditAgentVerifier.preflight([action], project: p).isEmpty else { continue }
+                    if documentary && [.retake,.filler].contains(suggestion.category) { continue }
+                    cuts.append(a..<b)
+                    removed += b-a
+                    add("구성", action)
+                case .autoZoom:
+                    if short || comedy { add("카메라", action) }
+                case .addSticker:
+                    if comedy && !noAudio && result.roles.values.filter({$0 == "그래픽"}).count < 3 { add("그래픽", action) }
+                default: break
+                }
+            }
+        }
+        if short && p.aspectPreset != .shortForm9x16 { add("화면", .init(kind: .setAspectRatio(.shortForm9x16))) }
+        if !p.colorEffect.isEnabled && !style.contains("색감유지") {
+            if short || comedy { add("색감", .init(kind: .applyLUTPreset(.vividShorts))) }
+            else if style.contains("영화") { add("색감", .init(kind: .applyLUTPreset(.kodakFilm))) }
+        }
+        if !speech.isEmpty && !noAudio && !p.exportOptions.voiceEnhancement.enableNoiseReduction {
+            add("음성", .init(kind: .configureVoiceEnhancement(noiseReduction: true, voiceRestoration: nil, dereverb: nil, strength: 0.35, reset: false)))
+        }
+        if speech.isEmpty { result.notes.append("대사 자막이 없어 대화 기반 컷은 생략했습니다.") }
+        if preserve { result.notes.append("전체 길이를 유지합니다.") }
+        if noAudio { result.notes.append("음성 보정과 효과음 추가를 생략합니다.") }
+        if !cuts.isEmpty { result.notes.append(String(format: "구성 제안 전체 선택 시 약 %.1f초를 줄입니다.", removed)) }
+        result.notes += review(p).prefix(3)
+        return result
+    }
+
+    public static func review(_ p: VideoEditProject) -> [String] {
+        let rate = BroadcastFrameRate.nearestStandard(to: Double(p.exportOptions.frameRate.numericValue ?? 30))
+        var notes = BroadcastQC.reviewProject(p, rate: rate).filter { $0.severity >= .warning }.map {
+            ($0.start.map { String(format: "%.1f초 · ", $0) } ?? "") + $0.message
+        }
+        let end = p.totalDuration
+        let outside = p.subtitleTracks.flatMap(\.cues).filter { $0.endTime > end + 0.01 }.count
+        if outside > 0 { notes.insert("영상 끝을 넘는 자막 \(outside)개", at: 0) }
+        return notes
+    }
+
+    /// Never drop text, change timed words, or shorten a cue below the editor minimum.
+    public static func repair(_ p: VideoEditProject) -> VideoEditProject {
+        var output = p
+        let end = p.totalDuration
+        let rate = BroadcastFrameRate.nearestStandard(to: Double(p.exportOptions.frameRate.numericValue ?? 30))
+        for (i, track) in p.subtitleTracks.enumerated() {
+            guard !track.cues.isEmpty, track.cues.allSatisfy({ $0.wordStarts == nil }) else { continue }
+            var candidate = BroadcastCaptionRules.conform(track, rate: rate).track
+            let sourceText = track.cues.map(\.text).joined().filter { !$0.isWhitespace }
+            guard candidate.cues.map(\.text).joined().filter({ !$0.isWhitespace }) == sourceText,
+                  candidate.cues.count >= track.cues.count else { continue }
+            for j in candidate.cues.indices {
+                let next = j+1 < candidate.cues.count ? candidate.cues[j+1].startTime : end
+                candidate.cues[j].endTime = min(end, next, candidate.cues[j].endTime)
+            }
+            guard candidate.cues.allSatisfy({ $0.startTime >= 0 && $0.endTime - $0.startTime >= EditTimelineEngine.minimumCueDuration }) else { continue }
+            func count(_ t: EditableSubtitleTrack) -> Int {
+                BroadcastCaptionRules.review(t, rate: rate).filter { $0.severity >= .warning }.count +
+                    t.cues.filter { $0.endTime > end + 0.01 }.count
+            }
+            if count(candidate) < count(track) { output.subtitleTracks[i] = candidate }
+        }
+        return output
+    }
+}

@@ -104,3 +104,25 @@ import Testing
     #expect(matches.count == 2)
     #expect(matches.first?.contains("민지") == true)
 }
+
+@Test func directorPreservesConstraintsAndRemembersChoices() {
+    var p = VideoEditProject(clips: [.init(sourcePath: "/a", sourceDuration: 30)])
+    p.subtitleTracks = [.init(cues: [.init(startTime: 4, endTime: 6, text: "오늘의 인터뷰입니다")])]
+    let plan = EditDirector.plan(p, brief: "숏폼 전체 길이 유지 원음 유지", choices: ["색감":-1])
+    #expect(plan.actions.contains { plan.roles[$0.id] == "색감" && !$0.isEnabled })
+    #expect(plan.actions.contains { plan.roles[$0.id] == "화면" && $0.isEnabled })
+    #expect(!plan.actions.contains { $0.isDestructiveCut || plan.roles[$0.id] == "음성" })
+    let normal = EditDirector.plan(p, brief: "숏폼")
+    #expect(normal.actions.contains { $0.isDestructiveCut })
+}
+
+@Test func directorRepairKeepsTextAndProtectsTimedWords() {
+    var p = VideoEditProject(clips: [.init(sourcePath: "/a", sourceDuration: 10)])
+    p.subtitleTracks = [.init(cues: [.init(startTime: 6, endTime: 12, text: "끝입니다")])]
+    let result = EditDirector.repair(p)
+    #expect(result.subtitleTracks[0].cues[0].endTime <= 10)
+    #expect(result.subtitleTracks[0].cues[0].text == "끝입니다")
+    #expect(EditDirector.review(result).count < EditDirector.review(p).count)
+    p.subtitleTracks[0].cues[0].wordStarts = [6]
+    #expect(EditDirector.repair(p) == p)
+}
