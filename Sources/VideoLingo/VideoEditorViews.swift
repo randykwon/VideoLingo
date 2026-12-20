@@ -682,6 +682,13 @@ struct VideoEditorWorkspaceView: View {
         }
         .onAppear {
             editor.syncFromAppModel(model)
+            // 편집 화면은 멀티보기로 시작합니다(앱을 켠 뒤 처음 한 번만, 심플 퍼스펙티브는 단일 화면).
+            if !editor.didApplyDefaultLayout {
+                editor.didApplyDefaultLayout = true
+                if perspective.shows(.standard), editor.previewLayoutMode == .single, !editor.showsTrackMonitor {
+                    editor.setPreviewLayoutMode(.multiView)
+                }
+            }
         }
         .onChange(of: perspectiveRaw) {
             withAnimation(.snappy(duration: 0.2)) { applyPerspective(perspective) }

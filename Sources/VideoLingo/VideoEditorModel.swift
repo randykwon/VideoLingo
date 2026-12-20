@@ -16,6 +16,8 @@ final class VideoEditorModel {
     var soloVideoTrack: EditorFocusedTrack?
     /// 미리보기를 영상 트랙별 칸으로 나눠 동시에 봅니다(미리보기 전용).
     var showsTrackMonitor = false
+    /// 편집 화면을 처음 열 때 기본 레이아웃(멀티보기)을 한 번 적용했는지.
+    var didApplyDefaultLayout = false
     var sweepMode = false
     var canvasMode = CanvasTool.off
     var canvasOffset = CGSize.zero
