@@ -544,8 +544,19 @@ private struct LibraryCatalog: Codable, Sendable {
         var resultNames = Set<String>()
         var nearby = Set<String>()
         if let changes {
+            // FSEvents reports physical paths even after a file has vanished. Resolve the
+            // registered ancestor, not the deleted child (e.g. /private/tmp vs /tmp).
+            let aliases = (roots + [managed]).compactMap { root -> (String,String)? in
+                guard let physical = realpath(root.path, nil) else { return nil }
+                defer { free(physical) }
+                return (String(cString: physical), path(root))
+            }
             for event in changes {
-                let url = URL(filePath: event, directoryHint: .notDirectory).standardizedFileURL
+                var name = event
+                if let alias = aliases.first(where: { inside(event, $0.0) }) {
+                    name = alias.1 + event.dropFirst(alias.0.count)
+                }
+                let url = URL(filePath: name, directoryHint: .notDirectory)
                 let parts = url.pathComponents
                 if let index = parts.firstIndex(where: { $0.hasSuffix(".videolingo") }) {
                     let stem = String(parts[index].dropLast(".videolingo".count))
@@ -582,14 +593,14 @@ private struct LibraryCatalog: Codable, Sendable {
             guard let root = roots.last(where: { inside(target, path($0)) }) else { continue }
             let url = URL(filePath: target, directoryHint: .notDirectory)
             if changes != nil {
-                result[target] = nil
                 let relative = target.dropFirst(path(root).count).split(separator: "/")
                 guard !relative.contains(where: { $0.hasPrefix(".") }) else { continue }
             }
+            let existing = result.removeValue(forKey: target)
             let values = try? url.resourceValues(forKeys: keys)
             if values?.isDirectory != true || values?.isSymbolicLink == true {
                 if let values { index(url, values) }
-                if values == nil || values?.isSymbolicLink == true {
+                if existing == nil && (values == nil || values?.isSymbolicLink == true) {
                     result = result.filter { !inside($0.key, target) }
                 }
                 continue
