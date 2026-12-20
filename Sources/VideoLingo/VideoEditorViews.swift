@@ -1001,6 +1001,10 @@ struct VideoEditorWorkspaceView: View {
                         BroadcastQCReportView(editor: editor, report: report)
                     }
                 }
+                .overlay(alignment: .topLeading) {
+                    EditorSubtitleLanguageMenu(editor: editor)
+                        .padding(10)
+                }
                 .overlay(alignment: .topTrailing) {
                     if editor.isUsingMPVEngine {
                         Button {
@@ -1104,78 +1108,117 @@ struct EditorSubtitlePreviewOverlay: View {
                             .allowsHitTesting(false)
                     }
 
-                    ForEach(Array(active.enumerated()), id: \.element.cue.id) { idx, entry in
-                        let style = entry.cue.styled(entry.track.style)
-                        let frameState = SubtitleEffectEvaluator.evaluate(
-                            cue: entry.cue,
-                            style: style,
-                            at: editor.currentTime
-                        )
-                        let fgColor = Color(subtitleHex: style.textColorHex)
-                        let outColor = Color(subtitleHex: style.outlineColorHex)
-                        let bgColor = Color(subtitleHex: style.backgroundColorHex)
-                        let accentColor = Color(subtitleHex: style.accentColorHex)
-                        let fontSize = max(11, CGFloat(style.fontSize) * scaleFactor)
-                        let font: Font = {
-                            let base = Font.custom(style.fontName, size: fontSize)
-                            let weighted = style.isBold ? base.weight(.bold) : base.weight(.medium)
-                            return style.isItalic ? weighted.italic() : weighted
-                        }()
-                        let yOffset = CGFloat(idx) * (fontSize * 1.9)
-                        let animOffsetY = CGFloat(frameState.offsetYFraction) * geo.size.height
-                        let yPos = min(geo.size.height - 20, max(20, geo.size.height * CGFloat(style.positionY) - yOffset + animOffsetY))
-                        let isDraggingThis = draggingTrackID == entry.track.id
-                        let cornerRadius = CGFloat(style.cornerRadius) * min(1.3, max(0.6, scaleFactor))
-
-                        let textView = styledPreviewText(
-                            frameState: frameState,
-                            keywords: entry.cue.highlightedKeywords,
-                            baseColor: fgColor,
-                            accentColor: accentColor
-                        )
-                        .font(font)
-                        .kerning(CGFloat(style.letterSpacing) * scaleFactor)
-                        .multilineTextAlignment(.center)
-
-                        styledSubtitleContainer(
-                            textView: textView,
-                            style: style,
-                            outColor: outColor,
-                            bgColor: bgColor,
-                            accentColor: accentColor,
-                            fontSize: fontSize,
-                            cornerRadius: cornerRadius,
-                            isDragging: isDraggingThis
-                        )
-                        .scaleEffect(CGFloat(frameState.scale))
-                        .opacity(frameState.opacity)
-                        .frame(maxWidth: max(120, geo.size.width * (entry.cue.zone == nil ? 0.88 : 0.44)))
-                        .position(x: geo.size.width * (entry.cue.zone == .left ? 0.25 : (entry.cue.zone == .right ? 0.75 : 0.5)), y: yPos)
-                        .help("위아래로 드래그해 자막 세로 위치를 직접 조절할 수 있습니다")
-                        .gesture(
-                            DragGesture(minimumDistance: 2)
-                                .onChanged { value in
-                                    if draggingTrackID != entry.track.id {
-                                        draggingTrackID = entry.track.id
-                                        dragOriginPositionY = style.positionY
-                                        editor.selectedTrackID = entry.track.id
-                                        editor.selectedCueID = entry.cue.id
-                                        editor.pushUndoSnapshotBeforeDrag()
-                                    }
-                                    let baseY = dragOriginPositionY ?? style.positionY
-                                    let deltaNormalized = Double(value.translation.height / max(1, geo.size.height))
-                                    let nextY = min(0.94, max(0.12, baseY + deltaNormalized))
-                                    editor.updateTrack(id: entry.track.id, recordUndo: false) { $0.style.positionY = nextY }
-                                }
-                                .onEnded { _ in
-                                    draggingTrackID = nil
-                                    dragOriginPositionY = nil
-                                }
-                        )
+                    // 같은 쪽·비슷한 높이에 동시에 뜨는 자막(예: 번역 + 원문)은 실제 높이대로 쌓아 겹치지 않게 합니다.
+                    ForEach(Self.stackGroups(active)) { group in
+                        let anchor = group.entries[0]
+                        let anchorStyle = anchor.cue.styled(anchor.track.style)
+                        let anchorFont = max(11, CGFloat(anchorStyle.fontSize) * scaleFactor)
+                        let bottomY = min(geo.size.height - 8, geo.size.height * CGFloat(anchorStyle.positionY) + anchorFont * 0.9)
+                        let zone = anchor.cue.zone
+                        VStack(spacing: max(4, anchorFont * 0.3)) {
+                            ForEach(group.entries.reversed(), id: \.cue.id) { entry in
+                                cueView(entry: entry, geo: geo, scaleFactor: scaleFactor)
+                            }
+                        }
+                        .frame(maxWidth: max(120, geo.size.width * (zone == nil ? 0.88 : 0.44)))
+                        .frame(width: geo.size.width * (zone == nil ? 1 : 0.5), height: max(1, bottomY), alignment: .bottom)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity,
+                               alignment: zone == .left ? .topLeading : (zone == .right ? .topTrailing : .top))
                     }
                 }
             }
         }
+    }
+
+    private struct StackGroup: Identifiable {
+        let id: UUID
+        var entries: [(track: EditableSubtitleTrack, cue: EditableSubtitleCue)]
+    }
+
+    /// 같은 영역(zone)에 세로 위치가 12% 이내로 가까운 자막끼리 묶습니다. 묶음의 첫 항목이 가장 아래에 놓입니다.
+    private static func stackGroups(_ active: [(track: EditableSubtitleTrack, cue: EditableSubtitleCue)]) -> [StackGroup] {
+        var groups: [StackGroup] = []
+        for entry in active {
+            let y = entry.cue.styled(entry.track.style).positionY
+            if let i = groups.firstIndex(where: { g in
+                let first = g.entries[0]
+                return first.cue.zone == entry.cue.zone
+                    && abs(first.cue.styled(first.track.style).positionY - y) < 0.12
+            }) {
+                groups[i].entries.append(entry)
+            } else {
+                groups.append(StackGroup(id: entry.cue.id, entries: [entry]))
+            }
+        }
+        return groups
+    }
+
+    @ViewBuilder
+    private func cueView(entry: (track: EditableSubtitleTrack, cue: EditableSubtitleCue), geo: GeometryProxy, scaleFactor: CGFloat) -> some View {
+        let style = entry.cue.styled(entry.track.style)
+        let frameState = SubtitleEffectEvaluator.evaluate(
+            cue: entry.cue,
+            style: style,
+            at: editor.currentTime
+        )
+        let fgColor = Color(subtitleHex: style.textColorHex)
+        let outColor = Color(subtitleHex: style.outlineColorHex)
+        let bgColor = Color(subtitleHex: style.backgroundColorHex)
+        let accentColor = Color(subtitleHex: style.accentColorHex)
+        let fontSize = max(11, CGFloat(style.fontSize) * scaleFactor)
+        let font: Font = {
+            let base = Font.custom(style.fontName, size: fontSize)
+            let weighted = style.isBold ? base.weight(.bold) : base.weight(.medium)
+            return style.isItalic ? weighted.italic() : weighted
+        }()
+        let animOffsetY = CGFloat(frameState.offsetYFraction) * geo.size.height
+        let isDraggingThis = draggingTrackID == entry.track.id
+        let cornerRadius = CGFloat(style.cornerRadius) * min(1.3, max(0.6, scaleFactor))
+
+        let textView = styledPreviewText(
+            frameState: frameState,
+            keywords: entry.cue.highlightedKeywords,
+            baseColor: fgColor,
+            accentColor: accentColor
+        )
+        .font(font)
+        .kerning(CGFloat(style.letterSpacing) * scaleFactor)
+        .multilineTextAlignment(.center)
+
+        styledSubtitleContainer(
+            textView: textView,
+            style: style,
+            outColor: outColor,
+            bgColor: bgColor,
+            accentColor: accentColor,
+            fontSize: fontSize,
+            cornerRadius: cornerRadius,
+            isDragging: isDraggingThis
+        )
+        .scaleEffect(CGFloat(frameState.scale))
+        .opacity(frameState.opacity)
+        .offset(y: animOffsetY)
+        .help("위아래로 드래그해 자막 세로 위치를 직접 조절할 수 있습니다")
+        .gesture(
+            DragGesture(minimumDistance: 2)
+                .onChanged { value in
+                    if draggingTrackID != entry.track.id {
+                        draggingTrackID = entry.track.id
+                        dragOriginPositionY = style.positionY
+                        editor.selectedTrackID = entry.track.id
+                        editor.selectedCueID = entry.cue.id
+                        editor.pushUndoSnapshotBeforeDrag()
+                    }
+                    let baseY = dragOriginPositionY ?? style.positionY
+                    let deltaNormalized = Double(value.translation.height / max(1, geo.size.height))
+                    let nextY = min(0.94, max(0.12, baseY + deltaNormalized))
+                    editor.updateTrack(id: entry.track.id, recordUndo: false) { $0.style.positionY = nextY }
+                }
+                .onEnded { _ in
+                    draggingTrackID = nil
+                    dragOriginPositionY = nil
+                }
+        )
     }
 
     @ViewBuilder
@@ -6406,5 +6449,61 @@ struct AudioTrackActions: View {
             ClipAudioAction(editor: editor, clipID: track.id, detachedID: group)
         }
         Button(track.linkedVideoID == nil ? "클립 삭제" : "연결된 영상·음성 함께 삭제", role: .destructive) { editor.removeAudio(track.id) }
+    }
+}
+
+/// 미리보기 왼쪽 위의 "자막 언어" 메뉴. 트랙이 2개 이상일 때만 보이며, 어떤 언어 자막을 화면·내보내기에 쓸지 한 번에 고릅니다.
+struct EditorSubtitleLanguageMenu: View {
+    let editor: VideoEditorModel
+
+    var body: some View {
+        let tracks = editor.project.subtitleTracks.filter { !$0.cues.isEmpty }
+        if tracks.count > 1 {
+            let visible = tracks.filter(\.isVisible)
+            Menu {
+                Section("하나만 보기") {
+                    ForEach(tracks) { track in
+                        Button {
+                            for (i, other) in tracks.enumerated() {
+                                editor.updateTrack(id: other.id, recordUndo: i == 0) { $0.isVisible = other.id == track.id }
+                            }
+                        } label: {
+                            if visible.count == 1 && visible.first?.id == track.id {
+                                Label(Self.title(track), systemImage: "checkmark")
+                            } else {
+                                Text(Self.title(track))
+                            }
+                        }
+                    }
+                }
+                Section("함께 보기 (위아래로 쌓임)") {
+                    ForEach(tracks) { track in
+                        Toggle(Self.title(track), isOn: Binding(
+                            get: { track.isVisible },
+                            set: { on in editor.updateTrack(id: track.id) { $0.isVisible = on } }
+                        ))
+                    }
+                }
+            } label: {
+                Label(visible.isEmpty ? "자막 끔" : visible.map(Self.title).joined(separator: " + "),
+                      systemImage: "captions.bubble")
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(.regularMaterial, in: Capsule())
+            .fixedSize()
+            .help("화면과 내보내기에 쓸 자막 언어 선택 · 여러 개를 켜면 겹치지 않게 위아래로 쌓입니다")
+            .accessibilityLabel("자막 언어")
+        }
+    }
+
+    private static func title(_ track: EditableSubtitleTrack) -> String {
+        let lang = track.language.isEmpty ? "" : track.language.uppercased()
+        if track.name.localizedCaseInsensitiveContains("원문") { return lang.isEmpty ? "원문" : "원문 \(lang)" }
+        return lang.isEmpty ? track.name : lang
     }
 }

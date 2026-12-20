@@ -72,6 +72,7 @@ public enum ASSSubtitleExporter {
 
         struct EventRow {
             let layer: Int
+            let trackOrder: Int
             let start: TimeInterval
             let end: TimeInterval
             let styleName: String
@@ -93,8 +94,10 @@ public enum ASSSubtitleExporter {
                     playResX: safeW,
                     playResY: safeH
                 )
+                // 모든 대사 자막을 같은 레이어에 두어야 libass가 동시에 뜨는 자막(번역 + 원문)을 서로 비켜 쌓습니다.
                 events.append(EventRow(
-                    layer: layerIndex,
+                    layer: 0,
+                    trackOrder: layerIndex,
                     start: cue.startTime,
                     end: cue.endTime,
                     styleName: styleName,
@@ -106,7 +109,7 @@ public enum ASSSubtitleExporter {
         }
         events.sort { lhs, rhs in
             if lhs.start != rhs.start { return lhs.start < rhs.start }
-            return lhs.layer < rhs.layer
+            return lhs.trackOrder < rhs.trackOrder
         }
 
         for ev in events {

@@ -19,3 +19,16 @@ import Testing
 @Test func editorPerspectiveShortcutDigitsAreUnique() {
     #expect(Set(EditorPerspective.allCases.map(\.shortcutDigit)).count == EditorPerspective.allCases.count)
 }
+
+@Test func assExporterPutsSimultaneousTracksOnOneLayerSoTheyStack() {
+    let ko = EditableSubtitleTrack(name: "KO 번역 자막", language: "ko", isVisible: true,
+                                   cues: [EditableSubtitleCue(startTime: 1, endTime: 4, text: "안녕하세요")])
+    let ja = EditableSubtitleTrack(name: "원문 STT 자막", language: "ja", isVisible: true,
+                                   cues: [EditableSubtitleCue(startTime: 1, endTime: 4, text: "こんにちは")])
+    let ass = ASSSubtitleExporter.ass(tracks: [ko, ja])
+    let dialogues = ass.split(separator: "\n").filter { $0.hasPrefix("Dialogue:") }
+    #expect(dialogues.count == 2)
+    #expect(dialogues.allSatisfy { $0.hasPrefix("Dialogue: 0,") })
+    // 트랙 순서(번역 먼저)는 유지합니다.
+    #expect(dialogues.first?.contains("Track1") == true)
+}
