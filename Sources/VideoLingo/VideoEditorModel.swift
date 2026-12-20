@@ -1739,13 +1739,16 @@ final class VideoEditorModel {
         let ducking = project.dubbingTrack?.originalAudioDuckingFactor ?? 0.15
         let muteOrig = project.dubbingTrack?.muteOriginalDuringDub ?? false
 
+        let snapshot = project
+        let run = UUID()
+        jobRuns[.dubbing] = run
         dubbingTask?.cancel()
         isSynthesizingDubbing = true
         dubbingProgress = 0
         dubbingStatusMessage = "AI 다국어 더빙 준비 중…"
         errorMessage = nil
 
-        dubbingTask = Task { [weak self] in
+        dubbingTask = Task(priority: .utility) { [weak self] in
             do {
                 let dubTrack = try await AIDubbingSynthesizer.shared.synthesizeDubbingTrack(
                     from: track,
@@ -1755,24 +1758,31 @@ final class VideoEditorModel {
                     muteOriginalDuringDub: muteOrig
                 ) { [weak self] prog, msg in
                     Task { @MainActor [weak self] in
-                        self?.dubbingProgress = prog
-                        self?.dubbingStatusMessage = msg
+                        guard let self, self.jobRuns[.dubbing] == run, self.isSynthesizingDubbing else { return }
+                        self.dubbingProgress = prog
+                        self.dubbingStatusMessage = msg
                     }
                 }
-                guard let self, !Task.isCancelled else { return }
+                guard let self, self.jobRuns[.dubbing] == run, !Task.isCancelled else { return }
                 self.isSynthesizingDubbing = false
                 self.dubbingProgress = 1.0
                 self.dubbingStatusMessage = ""
+                guard self.project.id == snapshot.id, Self.sameTiming(snapshot.clips, self.project.clips),
+                      self.project.dubbingTrack == snapshot.dubbingTrack,
+                      self.project.subtitleTracks.first(where: { $0.id == track.id }) == track else {
+                    self.errorMessage = "영상 구간, 자막 또는 더빙 설정이 변경되어 더빙을 적용하지 않았습니다."
+                    return
+                }
                 self.mutateProject(rebuildComposition: true) { proj in
                     proj.dubbingTrack = dubTrack
                 }
                 self.statusMessage = "\(dubTrack.name) (\(dubTrack.segments.count)문장) 생성 완료"
             } catch is CancellationError {
-                guard let self else { return }
+                guard let self, self.jobRuns[.dubbing] == run, !Task.isCancelled else { return }
                 self.isSynthesizingDubbing = false
                 self.dubbingStatusMessage = ""
             } catch {
-                guard let self else { return }
+                guard let self, self.jobRuns[.dubbing] == run, !Task.isCancelled else { return }
                 self.isSynthesizingDubbing = false
                 self.dubbingStatusMessage = ""
                 self.errorMessage = error.localizedDescription
@@ -1781,6 +1791,7 @@ final class VideoEditorModel {
     }
 
     func cancelDubbingSynthesis() {
+        jobRuns[.dubbing] = nil
         dubbingTask?.cancel()
         dubbingTask = nil
         isSynthesizingDubbing = false
@@ -1824,13 +1835,15 @@ final class VideoEditorModel {
             return
         }
 
+        let run = UUID()
+        jobRuns[.privacy] = run
         privacyTask?.cancel()
         isTrackingPrivacy = true
         privacyProgress = 0
         privacyStatusMessage = "Apple Vision 프라이버시 추적 시작…"
         errorMessage = nil
 
-        privacyTask = Task { [weak self] in
+        privacyTask = Task(priority: .utility) { [weak self] in
             let boxes = await VisionPrivacyTracker.shared.trackPrivacyRegions(
                 project: snapshot,
                 blurFaces: blurFaces,
@@ -1838,14 +1851,20 @@ final class VideoEditorModel {
                 excludePrimarySpeaker: excludePrimary
             ) { [weak self] prog, msg in
                 Task { @MainActor [weak self] in
-                    self?.privacyProgress = prog
-                    self?.privacyStatusMessage = msg
+                    guard let self, self.jobRuns[.privacy] == run, self.isTrackingPrivacy else { return }
+                    self.privacyProgress = prog
+                    self.privacyStatusMessage = msg
                 }
             }
-            guard let self, !Task.isCancelled else { return }
+            guard let self, self.jobRuns[.privacy] == run, !Task.isCancelled else { return }
             self.isTrackingPrivacy = false
             self.privacyProgress = 1.0
             self.privacyStatusMessage = ""
+            guard self.project.id == snapshot.id, Self.sameTiming(snapshot.clips, self.project.clips),
+                  self.project.privacyBlur == snapshot.privacyBlur else {
+                self.errorMessage = "영상 구간 또는 가리기 설정이 변경되어 추적 결과를 적용하지 않았습니다."
+                return
+            }
             self.mutateProject(rebuildComposition: !self.isUsingMPVEngine) { proj in
                 proj.privacyBlur.isEnabled = !boxes.isEmpty
                 proj.privacyBlur.boxes = boxes
@@ -1857,6 +1876,7 @@ final class VideoEditorModel {
     }
 
     func cancelPrivacyTracking() {
+        jobRuns[.privacy] = nil
         privacyTask?.cancel()
         privacyTask = nil
         isTrackingPrivacy = false
@@ -2728,6 +2748,8 @@ final class VideoEditorModel {
     }
 
     private func stopBackgroundAnalysis() {
+        if isSynthesizingDubbing { cancelDubbingSynthesis() }
+        if isTrackingPrivacy { cancelPrivacyTracking() }
         if isDetectingSceneCuts { cancelSceneCutDetection() }
         if isGeneratingClipSTT { cancelClipSTTGeneration() }
         if isGeneratingClipIntroSubtitles { cancelClipIntroSubtitleGeneration() }

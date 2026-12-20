@@ -21,7 +21,7 @@ enum EditorJob: String, CaseIterable, Identifiable {
     case export = "내보내기"
     case proxies = "프록시 변환"
     var id: Self { self }
-    var hasSheet: Bool { [Self.cuts, .speech, .intro, .themes, .stems, .faces, .search].contains(self) }
+    var hasSheet: Bool { [Self.cuts, .speech, .intro, .themes, .stems, .faces, .search, .tracking].contains(self) }
     @MainActor func state(_ e: VideoEditorModel) -> JobInfo {
         switch self {
         case .cuts: .init(e.isDetectingSceneCuts, e.sceneCutProgress, e.sceneCutStatus, e.sceneCutError)
@@ -177,6 +177,9 @@ struct EditorJobsButton: View {
             }
             .sheet(item: $panel) { job in
                 switch job {
+                case .tracking:
+                    ProEnhancementStudioSheetView(editor: editor, initialTab: .tracking)
+                        .backgroundWhenStarted(editor.isRunningDynamicTracking)
                 case .speech: EditorClipSTTSheetView().backgroundWhenStarted(editor.isGeneratingClipSTT)
                 case .intro: ClipIntroSubtitleSheetView().backgroundWhenStarted(editor.isGeneratingClipIntroSubtitles)
                 case .stems:
