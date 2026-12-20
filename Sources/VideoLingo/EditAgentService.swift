@@ -77,7 +77,7 @@ enum EditAgentService {
         // 고치기: 잘못 부른 도구가 있으면 이유를 알려 주고 한 번만 다시 묻습니다(조회 없이 편집만).
         var adjustments: [String] = []
         let duration = target.project.totalDuration
-        let problems = EditAgentRepair.problems(in: raw, duration: duration, playhead: target.time, allowReads: false)
+        let problems = EditAgentRepair.problems(in: raw, duration: duration, playhead: target.time, allowReads: false, request: String(userRequest.split(separator: "\n").first ?? ""))
         if !problems.isEmpty {
             try Task.checkCancellation()
             onLookup?(["repair"])
@@ -94,7 +94,7 @@ enum EditAgentService {
                 schema: EditAgentCatalog.responseSchema(allowReads: false)
             ) {
                 try Task.checkCancellation()
-                let left = EditAgentRepair.problems(in: fixed, duration: duration, playhead: target.time, allowReads: false)
+                let left = EditAgentRepair.problems(in: fixed, duration: duration, playhead: target.time, allowReads: false, request: String(userRequest.split(separator: "\n").first ?? ""))
                 if left.count < problems.count {
                     raw = fixed
                     adjustments.append("처음 답에서 잘못된 도구 \(problems.count - left.count)개를 스스로 고쳤어요.")

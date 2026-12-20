@@ -52,3 +52,11 @@ private func projectWithLines() -> VideoEditProject {
     let json = try #require(EditAgentExampleBank.actionsJSON(fromRaw: raw))
     #expect(json.contains("cut_range") && !json.contains("search_transcript"))
 }
+
+@Test func editAgentRepairCatchesNoOpSpeedForCutRequest() {
+    let raw = #"{"reply":"세리나가 말하는 부분을 자르겠습니다","actions":[{"tool":"set_speed_range","args":{"start":2,"end":3.6,"rate":1}}]}"#
+    let notes = EditAgentRepair.problems(in: raw, duration: 60, playhead: 0, allowReads: false, request: "세리나가 말하는 부분 잘라줘")
+    #expect(notes.count == 2)
+    let ok = #"{"reply":"","actions":[{"tool":"cut_range","args":{"start":2,"end":3.6}}]}"#
+    #expect(EditAgentRepair.problems(in: ok, duration: 60, playhead: 0, allowReads: false, request: "세리나 부분 잘라줘").isEmpty)
+}

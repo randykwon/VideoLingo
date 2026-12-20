@@ -32,7 +32,7 @@ public struct EditAgentQuestion: Sendable, Equatable {
 public enum EditAgentRepair {
 
     /// 응답 JSON에서 해석하지 못한 도구 호출을 이유와 함께 돌려줍니다. JSON이 아니면 그 사실을 알려 줍니다.
-    public static func problems(in raw: String, duration: Double, playhead: Double, allowReads: Bool) -> [String] {
+    public static func problems(in raw: String, duration: Double, playhead: Double, allowReads: Bool, request: String = "") -> [String] {
         guard let json = EditAgentPromptBuilder.extractJSONObject(from: raw), let data = json.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return ["응답이 JSON 객체가 아닙니다. {\"reply\":...,\"actions\":[...]} 하나로만 답하세요."]
@@ -60,7 +60,18 @@ public enum EditAgentRepair {
                 for key in args.keys where !spec.args.contains(where: { $0.name == key }) {
                     notes.append("\(tool): '\(key)'라는 인자는 없습니다.")
                 }
+                if tool == "set_speed_range", let rate = (args["rate"] as? NSNumber)?.doubleValue, abs(rate - 1) < 0.01 {
+                    notes.append("set_speed_range rate 1은 아무것도 바꾸지 않습니다. 자르려면 cut_range를 쓰세요.")
+                }
             }
+        }
+        // 자르라고 했는데 자르는 도구가 하나도 없으면(묻기·조회도 아니면) 알려 줍니다.
+        let compact = request.replacingOccurrences(of: " ", with: "")
+        let wantsCut = ["잘라", "자르", "삭제", "빼줘", "없애"].contains { compact.contains($0) }
+        let tools = items.compactMap { ($0["tool"] as? String)?.lowercased() }
+        let cutTools: Set<String> = ["cut_range", "keep_range", "remove_silences", "split_at", "ask_user"]
+        if wantsCut, !tools.isEmpty, !tools.contains(where: { cutTools.contains($0) || EditAgentCatalog.readToolNames.contains($0) }) {
+            notes.append("요청은 자르기인데 자르는 도구가 없습니다. 구간을 자르려면 cut_range, 어느 곳인지 모르면 ask_user를 쓰세요.")
         }
         return notes
     }
