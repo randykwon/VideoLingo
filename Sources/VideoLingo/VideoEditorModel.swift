@@ -706,13 +706,19 @@ final class VideoEditorModel {
                 previewVolume = clamped
                 return
             }
+            // 앱을 다시 켜도 마지막 모니터링 볼륨을 이어 씁니다(매번 0%로 돌아가 소리가 안 나던 문제).
+            UserDefaults.standard.set(clamped, forKey: Self.previewVolumeKey)
             applyPreviewVolume()
         }
     }
 
     var isPreviewMuted: Bool { previewVolume <= 0.001 }
+    static let previewVolumeKey = "editor.previewVolume"
 
     init() {
+        if let saved = UserDefaults.standard.object(forKey: Self.previewVolumeKey) as? Double, saved.isFinite {
+            previewVolume = min(1, max(0, saved))
+        }
         loadSavedPersonSettingsDefaults()
         applyPreviewVolume()
         setupTimeObserver()

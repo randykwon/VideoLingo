@@ -4,9 +4,15 @@ import VideoLingoCore
 extension VideoEditorModel {
     /// 믹서 변경을 한 번의 되돌리기 단위로 반영합니다(미리보기·내보내기 모두).
     func applyVideoAudioMix(_ message: String, _ transform: (VideoEditProject) -> VideoEditProject) {
-        let next = transform(project)
+        var next = transform(project)
         guard next != project else { return }
-        mutateProject(rebuildComposition: true) { $0 = next }
+        next.updatedAt = .now
+        // V2 이상만 바뀌면 미리보기를 다시 짜지 않고 각 플레이어 볼륨만 바꿉니다(재생 위치·화면 그대로).
+        // V1 볼륨이 바뀌면 오디오 믹스를 다시 짜되 지금 위치·재생 상태에서 이어 갑니다.
+        let mainChanged = next.clips != project.clips
+        let time = currentTime
+        guard commitProject(next, rebuildComposition: mainChanged, targetTime: time) else { return }
+        if !mainChanged { applyPreviewVolume() }
         statusMessage = message
     }
 }
@@ -19,6 +25,15 @@ struct VideoAudioMixerPanel: View {
         let channels = VideoAudioMixer.channels(editor.project)
         let soloed = VideoAudioMixer.soloedChannel(editor.project)
         VStack(alignment: .leading, spacing: 12) {
+            if editor.isPreviewMuted {
+                HStack(spacing: 8) {
+                    Label("미리보기 소리가 0%라 아무것도 들리지 않습니다", systemImage: "speaker.slash.fill")
+                        .font(.caption).foregroundStyle(.orange)
+                    Spacer(minLength: 8)
+                    Button("소리 켜기 (80%)") { editor.previewVolume = 0.8 }
+                        .controlSize(.small)
+                }
+            }
             HStack {
                 Text("영상 오디오 믹서").font(.headline)
                 Spacer()

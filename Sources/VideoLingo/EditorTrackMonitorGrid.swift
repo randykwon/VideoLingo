@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 import VideoLingoCore
 
@@ -82,7 +83,7 @@ private struct TrackMonitorTile: View {
             if editor.isUsingMPVEngine {
                 placeholder("V1은 고급 코덱 재생 중이라 이 칸에 함께 그릴 수 없습니다. 칸을 눌러 크게 보세요.")
             } else {
-                PlayerVideoSurface(player: editor.player).allowsHitTesting(false)
+                TrackMonitorPlayerLayer(player: editor.player).allowsHitTesting(false)
             }
         } else if let ov = active {
             if ov.videoHidden == true {
@@ -91,7 +92,7 @@ private struct TrackMonitorTile: View {
                 Image(nsImage: img).resizable().aspectRatio(contentMode: .fit)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let player = editor.overlayPlayers[ov.id] {
-                PlayerVideoSurface(player: player).allowsHitTesting(false)
+                TrackMonitorPlayerLayer(player: player).allowsHitTesting(false)
             } else {
                 placeholder("불러오는 중…")
             }
@@ -110,5 +111,41 @@ private struct TrackMonitorTile: View {
     private func placeholder(_ text: String) -> some View {
         Text(text).font(.caption).foregroundStyle(.white.opacity(0.5)).multilineTextAlignment(.center).padding(8)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// 칸마다 쓰는 가벼운 영상 표시(AVPlayerView 대신 AVPlayerLayer만 씀).
+private struct TrackMonitorPlayerLayer: NSViewRepresentable {
+    let player: AVPlayer
+
+    func makeNSView(context: Context) -> LayerView {
+        let view = LayerView()
+        view.playerLayer.player = player
+        return view
+    }
+
+    func updateNSView(_ view: LayerView, context: Context) {
+        if view.playerLayer.player !== player { view.playerLayer.player = player }
+    }
+
+    final class LayerView: NSView {
+        let playerLayer = AVPlayerLayer()
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true
+            layer = CALayer()
+            layer?.backgroundColor = NSColor.black.cgColor
+            playerLayer.videoGravity = .resizeAspect
+            playerLayer.actions = ["bounds": NSNull(), "position": NSNull()]
+            layer?.addSublayer(playerLayer)
+        }
+        required init?(coder: NSCoder) { nil }
+        override func layout() {
+            super.layout()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            playerLayer.frame = bounds
+            CATransaction.commit()
+        }
     }
 }

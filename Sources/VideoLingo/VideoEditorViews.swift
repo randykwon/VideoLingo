@@ -682,11 +682,11 @@ struct VideoEditorWorkspaceView: View {
         }
         .onAppear {
             editor.syncFromAppModel(model)
-            // 편집 화면은 멀티보기로 시작합니다(앱을 켠 뒤 처음 한 번만, 심플 퍼스펙티브는 단일 화면).
+            // 편집 화면은 트랙 동시 보기로 시작합니다(앱을 켠 뒤 처음 한 번만, 심플 퍼스펙티브는 단일 화면).
             if !editor.didApplyDefaultLayout {
                 editor.didApplyDefaultLayout = true
                 if perspective.shows(.standard), editor.previewLayoutMode == .single, !editor.showsTrackMonitor {
-                    editor.setPreviewLayoutMode(.multiView)
+                    editor.showsTrackMonitor = true
                 }
             }
         }
@@ -973,6 +973,10 @@ struct VideoEditorWorkspaceView: View {
             case .single:
                 ZStack {
                     Color.black
+                    if editor.showsTrackMonitor {
+                        // 격자가 화면을 다 덮으므로 아래 미리보기 레이어는 그리지 않습니다(같은 영상을 두 번 그리던 부담 제거).
+                        EditorTrackMonitorGrid(editor: editor)
+                    } else {
                     let kfTransform = editor.activePreviewKeyframeTransform
                     GeometryReader { previewGeo in
                         Group {
@@ -1011,11 +1015,9 @@ struct VideoEditorWorkspaceView: View {
                     EditorMotionTrackingPreviewOverlay(editor: editor)
                     EditorSubtitlePreviewOverlay(editor: editor)
                     GraphicCanvas(editor: editor)
-                    SkimPreview(skimmer: editor.skimmer)
-                    if editor.showsTrackMonitor {
-                        EditorTrackMonitorGrid(editor: editor)
                     }
-                    if editor.showsSafeAreaGuides {
+                    SkimPreview(skimmer: editor.skimmer)
+                    if editor.showsSafeAreaGuides && !editor.showsTrackMonitor {
                         SafeAreaGuidesOverlay()
                     }
                     if editor.isBuildingPreview {
