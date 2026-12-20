@@ -1975,7 +1975,7 @@ private struct EditorInspectorPane: View {
                     }
                     .padding(.vertical, 4)
                 }
-                .editorPerspective(atLeast: .pro)
+                .editorPerspective(atLeast: .standard)
 
                 Divider()
                 EditorOverlayInspectorSection(editor: editor)
@@ -3065,6 +3065,9 @@ struct TimelineClipTools: View {
             .help("클립 하나를 선택해 롤링·슬립·슬라이드 편집")
             .editorPerspective(atLeast: .pro)
 
+            TimelineManualEditTools(editor: editor)
+                .editorPerspective(atLeast: .standard)
+
             Menu(editor.selectedClipIDs.count > 1 ? "\(editor.selectedClipIDs.count)개 선택" : "컷 붙이기", systemImage: "link") {
                 if let selected = editor.selectedClipID,
                    let index = editor.project.clips.firstIndex(where: { $0.id == selected }) {
@@ -3233,6 +3236,8 @@ private struct EditorTimelineView: View {
                     ContextTools(editor:editor,onSelectCue:onSelectCue)
                     ContextTools(editor:editor,onSelectCue:onSelectCue).labelStyle(.iconOnly)
                 }
+                // 오른쪽 빈칸(Spacer)보다 먼저 폭을 받아야 편집 아이콘이 '더 보기'로 접히지 않습니다.
+                .layoutPriority(1)
                 Menu {
                     Toggle("키프레임 표시",isOn:$editor.showKeys)
                     Toggle("구간 표시·분석한 박자에 스냅",isOn:$editor.snapToAnalysis)
@@ -6505,5 +6510,61 @@ struct EditorSubtitleLanguageMenu: View {
         let lang = track.language.isEmpty ? "" : track.language.uppercased()
         if track.name.localizedCaseInsensitiveContains("원문") { return lang.isEmpty ? "원문" : "원문 \(lang)" }
         return lang.isEmpty ? track.name : lang
+    }
+}
+
+/// 타임라인 위 막대의 수동 편집 아이콘: 키프레임 · 속도 곡선 · 마스크 · 역재생/안정화 · 프리즈.
+/// 선택한 V1 클립(없으면 재생 위치의 클립)에 적용합니다.
+struct TimelineManualEditTools: View {
+    let editor: VideoEditorModel
+    @State private var sheetTab: ProEditingInspectorSheetView.Tab?
+    @State private var sheetClipID: UUID?
+
+    private var targetClip: VideoClipSegment? {
+        if let clip = editor.selectedClip { return clip }
+        return EditTimelineEngine.locate(timelineTime: editor.currentTime, placements: editor.clipPlacements)?.placement.clip
+    }
+
+    var body: some View {
+        let clip = targetClip
+        HStack(spacing: 3) {
+            Divider().frame(height: 14)
+            sheetButton("키프레임", "diamond.fill", .keyframes, on: !(clip?.keyframes.isEmpty ?? true), clip)
+            sheetButton("속도 곡선", "waveform.path.ecg", .speedCurve, on: clip?.speedCurve?.isActive == true, clip)
+            sheetButton("마스크·블렌드", "circle.lefthalf.filled", .maskAndBlend,
+                        on: clip?.mask?.isActive == true || (clip.map { $0.blendMode != .normal } ?? false), clip)
+            Button("역재생", systemImage: "arrow.uturn.backward") {
+                if let clip { editor.toggleClipReverse(clipID: clip.id) }
+            }
+            .tint(clip?.isReversed == true ? Color.orange : nil)
+            .help(clip?.isReversed == true ? "역재생 끄기" : "선택한 클립 역재생")
+            Button("흔들림 보정", systemImage: "video.badge.checkmark") {
+                guard let clip else { return }
+                editor.updateClipStabilization(clipID: clip.id, isEnabled: !(clip.stabilization?.isActive == true),
+                                               strength: clip.stabilization?.strength ?? .medium)
+            }
+            .tint(clip?.stabilization?.isActive == true ? Color.green : nil)
+            .help(clip?.stabilization?.isActive == true ? "흔들림 보정 끄기" : "선택한 클립 흔들림 보정")
+            Button("프리즈 3초", systemImage: "snowflake") { editor.insertFreezeFrameAtPlayhead(duration: 3.0) }
+                .help("현재 재생 위치 화면을 3초 정지 클립으로 삽입")
+        }
+        .labelStyle(.iconOnly)
+        .disabled(clip == nil)
+        .sheet(item: $sheetTab) { tab in
+            if let id = sheetClipID {
+                ProEditingInspectorSheetView(editor: editor, clipID: id, initialTab: tab)
+            }
+        }
+    }
+
+    private func sheetButton(_ title: String, _ symbol: String, _ tab: ProEditingInspectorSheetView.Tab,
+                             on: Bool, _ clip: VideoClipSegment?) -> some View {
+        Button(title, systemImage: symbol) {
+            guard let clip else { return }
+            sheetClipID = clip.id
+            sheetTab = tab
+        }
+        .tint(on ? Color.accentColor : nil)
+        .help(on ? "\(title) 편집 (적용됨)" : "\(title) 편집")
     }
 }
