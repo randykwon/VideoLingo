@@ -200,7 +200,9 @@ enum VideoEditCompositionBuilder {
             try Task.checkCancellation()
             // 역재생: 미리 만든 역방향 영상(원본 구간만 담김)을 0초부터 씁니다.
             let reversedURL = clip.isReversed && clip.freezeFrame == nil ? ReversedPreviewCache.existing(for: clip) : nil
-            let effectiveURL = reversedURL ?? proxyMap[clip.sourcePath].map { URL(fileURLWithPath: $0) } ?? clip.sourceURL
+            // 느린 저장장치 원본은 SSD 읽기 캐시 사본이 있으면 그걸 읽습니다(같은 바이트).
+            let effectiveURL = reversedURL ?? proxyMap[clip.sourcePath].map { URL(fileURLWithPath: $0) }
+                ?? MediaReadCache.resolvedURL(for: clip.sourceURL)
             if sourceTracks[effectiveURL] == nil {
                 let asset = AVURLAsset(url: effectiveURL)
                 guard let video = try await asset.loadTracks(withMediaType: .video).first else {
@@ -434,7 +436,7 @@ enum VideoEditCompositionBuilder {
             for layer in project.overlayClips where !layer.isImage && !layer.isMuted && layer.volume > 0 {
                 let length = min(layer.duration, totalDurationSec - layer.timelineStart)
                 guard length > 0 else { continue }
-                let asset = AVURLAsset(url: layer.sourceURL)
+                let asset = AVURLAsset(url: MediaReadCache.resolvedURL(for: layer.sourceURL))
                 guard let source = try await asset.loadTracks(withMediaType: .audio).first,
                       let target = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
                 else { continue }

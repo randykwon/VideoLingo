@@ -3868,6 +3868,8 @@ struct SettingsView: View {
                 .tabItem { Label("편집·생성 LLM", systemImage: "film.stack") }
             ModelFilesSettingsView()
                 .tabItem { Label("모델 파일", systemImage: "square.and.arrow.down") }
+            MediaReadCacheSettingsView()
+                .tabItem { Label("읽기 캐시", systemImage: "internaldrive") }
             AdvancedFeatureSettingsView()
                 .tabItem { Label("고급", systemImage: "slider.horizontal.3") }
             KeyboardShortcutSettingsView()

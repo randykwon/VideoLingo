@@ -520,8 +520,10 @@ extension VideoEditorModel {
                     overlayImageCache[ov.sourcePath] = img
                 }
             } else if overlayPlayers[ov.id] == nil {
-                let targetURL = proxyMap[ov.sourcePath].map { URL(fileURLWithPath: $0) } ?? ov.sourceURL
+                let targetURL = proxyMap[ov.sourcePath].map { URL(fileURLWithPath: $0) }
+                    ?? MediaReadCache.resolvedURL(for: ov.sourceURL)
                 let p = AVPlayer(url: targetURL)
+                MediaReadCache.tuneForSlowSource(p.currentItem, sources: [targetURL])
                 p.isMuted = ov.isMuted || isPreviewMuted
                 p.volume = Float(ov.volume * previewVolume)
                 overlayPlayers[ov.id] = p

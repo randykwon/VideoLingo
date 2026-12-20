@@ -598,7 +598,7 @@ final class VideoEditorModel {
     private(set) var mpvEngine: MPVPlayerEngine?
     @ObservationIgnored private var mpvForcedPreference: Bool?
     @ObservationIgnored private var activeMPVClipIndex: Int = 0
-    @ObservationIgnored private var activeMPVLoadedPath: String?
+    @ObservationIgnored var activeMPVLoadedPath: String?
     @ObservationIgnored private var activeMPVAppliedVolume: Double = -1
     @ObservationIgnored private var activeMPVAppliedSpeed: Double = -1
     @ObservationIgnored private var activeMPVAppliedColor: VideoEditColorEffect?
@@ -3592,6 +3592,8 @@ final class VideoEditorModel {
     func rebuildPreviewComposition(resumeAt time: TimeInterval, autoPlay: Bool) {
         compositionBuildTask?.cancel()
         let snapshotProject = project
+        // 느린 저장장치의 원본을 SSD 캐시로 미리 복사해 둡니다(재생 위치 가까운 것부터).
+        MediaReadCache.shared.prepare(project: snapshotProject, playhead: time, editor: self)
         // 역재생 클립은 미리보기용 역방향 영상이 준비되면 다시 짭니다(없는 동안은 정방향으로 보임).
         if snapshotProject.clips.contains(where: \.isReversed) {
             for clip in snapshotProject.clips where clip.isReversed && ReversedPreviewCache.existing(for: clip) == nil {
@@ -3643,6 +3645,8 @@ final class VideoEditorModel {
                 // 속도를 바꾼 클립의 소리를 번역 플레이어와 같은 고품질 방식으로 늘이고 줄입니다.
                 item.audioTimePitchAlgorithm = .spectral
                 self.deskMedia.tune(item)
+                // 아직 사본이 없는 느린 원본이면 메모리에 더 길게 미리 읽어 둡니다.
+                MediaReadCache.tuneForSlowSource(item, sources: snapshotProject.clips.map(\.sourceURL))
                 item.audioMix = built.audioMix
                 self.previewNominalFPS = Double(built.nominalFrameRate)
                 item.videoComposition = VideoEditCompositionBuilder.makeVideoComposition(
@@ -3848,7 +3852,7 @@ final class VideoEditorModel {
             activeMPVAppliedVolume = clipVolume
             activeMPVAppliedSpeed = clipSpeed
             engine.load(
-                url: placement.clip.sourceURL,
+                url: MediaReadCache.resolvedURL(for: placement.clip.sourceURL),
                 startTime: sourceTime,
                 autoPlay: autoPlay,
                 volume: clipVolume,
