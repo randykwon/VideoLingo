@@ -81,6 +81,9 @@ struct SceneCutDetectionSheetView: View {
             }
 
             // 진행 상태 / 오류
+            if editor.sceneCutsAreStale {
+                Label("분석 이후 영상 구간이 바뀌었습니다. 다시 분석하세요.", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+            }
             if editor.isDetectingSceneCuts || !editor.sceneCutStatus.isEmpty {
                 VStack(alignment: .leading, spacing: 5) {
                     if editor.isDetectingSceneCuts {
@@ -173,7 +176,7 @@ struct SceneCutDetectionSheetView: View {
 
             HStack {
                 Spacer()
-                Button("닫기") {
+                Button(editor.isDetectingSceneCuts ? "백그라운드에서 계속" : "닫기") {
                     dismiss()
                 }
                 .keyboardShortcut(.cancelAction)
@@ -184,7 +187,7 @@ struct SceneCutDetectionSheetView: View {
                     Label("선택한 \(selectedCount)개 컷 타임라인에 분할 적용", systemImage: "scissors")
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(selectedCount == 0 || editor.isDetectingSceneCuts)
+                .disabled(selectedCount == 0 || editor.isDetectingSceneCuts || editor.sceneCutsAreStale)
                 .keyboardShortcut(.defaultAction)
             }
         }

@@ -31,6 +31,11 @@ final class VideoEditorModel {
     var project = VideoEditProject() {
         didSet {
             if oldValue.id != project.id {
+                stopBackgroundAnalysis()
+                detectedSceneCuts = []
+                sceneCutThumbnails = [:]
+                sceneCutStatus = ""
+                sceneCutError = nil
                 lockedLanes.removeAll()
                 deskMedia.reset()
                 editChat.reset()
@@ -340,6 +345,20 @@ final class VideoEditorModel {
     @ObservationIgnored private var clipSTTTask: Task<Void, Never>?
 
     /// 화면 분석 자동 컷 인식 상태.
+    @ObservationIgnored private var cutRun = UUID()
+    @ObservationIgnored private var speechRun = UUID()
+    @ObservationIgnored private var introRun = UUID()
+    @ObservationIgnored private var analyzedClips: [VideoClipSegment] = []
+    var sceneCutsAreStale: Bool {
+        !detectedSceneCuts.isEmpty && !Self.sameTiming(analyzedClips, project.clips)
+    }
+    static func sameTiming(_ left: [VideoClipSegment], _ right: [VideoClipSegment]) -> Bool {
+        left.elementsEqual(right) { a, b in
+            a.id == b.id && a.sourcePath == b.sourcePath && a.sourceStart == b.sourceStart &&
+            a.sourceEnd == b.sourceEnd && a.playbackRate == b.playbackRate && a.isReversed == b.isReversed &&
+            a.speedCurve == b.speedCurve && a.freezeFrame == b.freezeFrame
+        }
+    }
     var isDetectingSceneCuts = false
     var sceneCutProgress: Double = 0
     var sceneCutStatus = ""
@@ -1203,6 +1222,7 @@ final class VideoEditorModel {
     }
 
     func teardown() {
+        stopBackgroundAnalysis()
         proxyBatchTask?.cancel()
         editChat.reset()
         deskMedia.reset()
@@ -2374,6 +2394,7 @@ final class VideoEditorModel {
     // MARK: - AI 클립 소개 자막 (화면 분석 + 테마별 생성)
 
     func cancelClipIntroSubtitleGeneration() {
+        introRun = UUID()
         clipIntroTask?.cancel()
         clipIntroTask = nil
         isGeneratingClipIntroSubtitles = false
@@ -2388,6 +2409,7 @@ final class VideoEditorModel {
             clipIntroSubtitleError = "소개 자막을 생성할 타임라인 클립이 없습니다."
             return
         }
+        introRun = UUID()
         clipIntroTask?.cancel()
         isGeneratingClipIntroSubtitles = true
         clipIntroSubtitleError = nil
@@ -2400,8 +2422,10 @@ final class VideoEditorModel {
         let customNote = clipIntroCustomInstruction
         let lang = preferredSubtitleLanguage.isEmpty ? "ko" : preferredSubtitleLanguage
 
-        clipIntroTask = Task { [weak self] in
-            guard let self else { return }
+        let token = introRun
+        clipIntroTask = Task(priority: .utility) { [weak self] in
+            guard let self, self.introRun == token else { return }
+            defer { if self.introRun == token { self.clipIntroTask = nil; self.isGeneratingClipIntroSubtitles = false } }
             let llm = try? await AIEditPlannerService.resolveLLM(
                 preference: EditingLLMSettings.shared.preference,
                 appModel: appModel
@@ -2417,15 +2441,21 @@ final class VideoEditorModel {
                     llm: llm,
                     onProgress: { [weak self] msg in
                         Task { @MainActor [weak self] in
+                            guard self?.introRun == token, self?.isGeneratingClipIntroSubtitles == true else { return }
                             self?.clipIntroSubtitleStatus = msg
                         }
                     }
                 )
                 guard !Task.isCancelled else { return }
                 guard self.project.id == projectSnapshot.id else { return }
-
+                guard Self.sameTiming(projectSnapshot.clips, self.project.clips) else {
+                    self.clipIntroSubtitleError = "영상 구간이 바뀌어 소개 자막을 적용하지 않았습니다. 다시 생성하세요."
+                    return
+                }
+                let existing = self.project.subtitleTracks.filter { $0.name.hasPrefix(ClipIntroSubtitleEngine.trackNamePrefix) }
+                let previous = projectSnapshot.subtitleTracks.filter { $0.name.hasPrefix(ClipIntroSubtitleEngine.trackNamePrefix) }
                 self.mutateProject(rebuildComposition: false) { proj in
-                    if replaceExistingIntroTrack {
+                    if replaceExistingIntroTrack && existing == previous {
                         proj.subtitleTracks.removeAll { $0.name.hasPrefix(ClipIntroSubtitleEngine.trackNamePrefix) }
                     }
                     proj.subtitleTracks.insert(outcome.track, at: 0)
@@ -2441,8 +2471,10 @@ final class VideoEditorModel {
                 }
                 self.statusMessage = "✨ '\(theme.title)' 테마 클립 소개 자막 \(outcome.track.cues.count)개를 생성했습니다 (⌘Z 되돌리기)."
             } catch is CancellationError {
+                guard self.introRun == token else { return }
                 self.isGeneratingClipIntroSubtitles = false
             } catch {
+                guard self.introRun == token else { return }
                 self.isGeneratingClipIntroSubtitles = false
                 self.clipIntroSubtitleError = error.localizedDescription
                 self.clipIntroSubtitleStatus = ""
@@ -2453,6 +2485,7 @@ final class VideoEditorModel {
     // MARK: - 편집 클립용 새 STT 및 번역 자막 생성
 
     func cancelClipSTTGeneration() {
+        speechRun = UUID()
         clipSTTTask?.cancel()
         clipSTTTask = nil
         isGeneratingClipSTT = false
@@ -2489,6 +2522,7 @@ final class VideoEditorModel {
             targetPlacements = allPlacements
         }
 
+        speechRun = UUID()
         clipSTTTask?.cancel()
         isGeneratingClipSTT = true
         clipSTTProgress = 0.02
@@ -2500,12 +2534,16 @@ final class VideoEditorModel {
         let srcLang = clipSTTSourceLanguage
         let includeTrans = clipSTTIncludeTranslation
         let targetLang = clipSTTTargetLanguage.isEmpty ? (preferredSubtitleLanguage.isEmpty ? "ko" : preferredSubtitleLanguage) : clipSTTTargetLanguage
-        let replaceExisting = clipSTTReplaceExisting
+        let requestedReplace = clipSTTReplaceExisting
+        let inputTracks = project.subtitleTracks
+        let inputClips = project.clips
         let whisperModelID = appModel.sttModel
         let modelsURL = (try? AppPaths().models) ?? FileManager.default.temporaryDirectory
 
-        clipSTTTask = Task { [weak self] in
-            guard let self else { return }
+        let token = speechRun
+        clipSTTTask = Task(priority: .utility) { [weak self] in
+            guard let self, self.speechRun == token else { return }
+            defer { if self.speechRun == token { self.clipSTTTask = nil; self.isGeneratingClipSTT = false } }
 
             // 1) 자체 whisper.cpp 서버가 설치되어 있으면 우선 준비, 없으면 XPC WhisperKit 자동 폴백
             var managedSTTKey: String? = nil
@@ -2539,6 +2577,7 @@ final class VideoEditorModel {
                     translationLLM: translationLLM,
                     onProgress: { [weak self] prog, msg in
                         Task { @MainActor [weak self] in
+                            guard self?.speechRun == token, self?.isGeneratingClipSTT == true else { return }
                             self?.clipSTTProgress = prog
                             self?.clipSTTStatus = msg
                         }
@@ -2547,6 +2586,11 @@ final class VideoEditorModel {
                 guard !Task.isCancelled else { return }
                 guard self.project.id == projectID else { return }
 
+                guard Self.sameTiming(inputClips, self.project.clips) else {
+                    self.clipSTTError = "영상 구간이 바뀌어 자막을 적용하지 않았습니다. 다시 생성하세요."
+                    return
+                }
+                let replaceExisting = requestedReplace && inputTracks == self.project.subtitleTracks
                 let hasTranslation = !outcome.translatedCues.isEmpty
                 var primaryTrackID: UUID?
 
@@ -2660,12 +2704,14 @@ final class VideoEditorModel {
                 let summary = hasTranslation
                     ? "원문 STT \(outcome.originalCues.count)줄 + \(targetLang.uppercased()) 번역 \(outcome.translatedCues.count)줄 생성 완료 (\(outcome.sttEngineLabel))"
                     : "클립 STT 자막 \(outcome.originalCues.count)줄 생성 완료 (\(outcome.sttEngineLabel))"
-                self.clipSTTStatus = summary
+                self.clipSTTStatus = summary + (requestedReplace && !replaceExisting ? " · 수정한 자막을 보존하고 새 트랙에 추가했습니다." : "")
                 self.clipSTTError = outcome.translationWarning
                 self.statusMessage = "🎙️ \(summary) (⌘Z 되돌리기)"
             } catch is CancellationError {
+                guard self.speechRun == token else { return }
                 self.isGeneratingClipSTT = false
             } catch {
+                guard self.speechRun == token else { return }
                 self.isGeneratingClipSTT = false
                 self.clipSTTError = error.localizedDescription
                 self.clipSTTStatus = ""
@@ -2673,9 +2719,22 @@ final class VideoEditorModel {
         }
     }
 
+    private func stopBackgroundAnalysis() {
+        if isDetectingSceneCuts { cancelSceneCutDetection() }
+        if isGeneratingClipSTT { cancelClipSTTGeneration() }
+        if isGeneratingClipIntroSubtitles { cancelClipIntroSubtitleGeneration() }
+        if isRunningMultimodalAgent { cancelMultimodalAgent() }
+        if isRunningVLMVerification { cancelVLMVerification() }
+        if isRunningVLMSearch { cancelVLMSearch() }
+        if isSeparatingSpeakerAudio { cancelSpeakerAudioSeparation() }
+        if isRunningDynamicTracking { cancelDynamicTracking() }
+        if isScanningPeople { cancelPersonScan() }
+    }
+
     // MARK: - 화면 분석 자동 컷 인식 (Scene Cut Detection)
 
     func cancelSceneCutDetection() {
+        cutRun = UUID()
         sceneCutTask?.cancel()
         sceneCutTask = nil
         isDetectingSceneCuts = false
@@ -2688,6 +2747,7 @@ final class VideoEditorModel {
             sceneCutError = "화면을 분석할 클립이 타임라인에 없습니다."
             return
         }
+        cutRun = UUID()
         sceneCutTask?.cancel()
         isDetectingSceneCuts = true
         sceneCutProgress = 0.02
@@ -2697,11 +2757,14 @@ final class VideoEditorModel {
         sceneCutThumbnails = [:]
 
         let projectID = project.id
+        let inputClips = project.clips
         let sensitivity = sceneCutSensitivity
         let minGap = sceneCutMinGapSeconds
 
-        sceneCutTask = Task { [weak self] in
-            guard let self else { return }
+        let token = cutRun
+        sceneCutTask = Task(priority: .utility) { [weak self] in
+            guard let self, self.cutRun == token else { return }
+            defer { if self.cutRun == token { self.sceneCutTask = nil; self.isDetectingSceneCuts = false } }
             do {
                 let result = try await SceneCutDetectionService.shared.detectCuts(
                     placements: placements,
@@ -2709,12 +2772,19 @@ final class VideoEditorModel {
                     minCutGap: minGap,
                     onProgress: { [weak self] prog, msg in
                         Task { @MainActor [weak self] in
+                            guard self?.cutRun == token, self?.isDetectingSceneCuts == true else { return }
                             self?.sceneCutProgress = prog
                             self?.sceneCutStatus = msg
                         }
                     }
                 )
                 guard !Task.isCancelled, self.project.id == projectID else { return }
+                guard Self.sameTiming(inputClips, self.project.clips) else {
+                    self.sceneCutError = "분석 중 영상 구간이 변경되었습니다. 현재 타임라인을 다시 분석하세요."
+                    self.sceneCutStatus = ""
+                    return
+                }
+                self.analyzedClips = inputClips
                 self.detectedSceneCuts = result.cuts
                 var decodedThumbs: [UUID: NSImage] = [:]
                 for (id, data) in result.thumbnailJPEGByCutID {
@@ -2731,8 +2801,10 @@ final class VideoEditorModel {
                     self.sceneCutStatus = "\(result.cuts.count)개의 장면 전환 컷을 감지했습니다 (\(result.engineLabel))."
                 }
             } catch is CancellationError {
+                guard self.cutRun == token else { return }
                 self.isDetectingSceneCuts = false
             } catch {
+                guard self.cutRun == token else { return }
                 self.isDetectingSceneCuts = false
                 self.sceneCutError = error.localizedDescription
                 self.sceneCutStatus = ""
@@ -2753,6 +2825,10 @@ final class VideoEditorModel {
 
     /// 선택한 자동 컷 지점들로 V1 타임라인 클립을 한 번에 분할합니다 (`⌘Z` 되돌리기 지원).
     func applySelectedSceneCutsToTimeline() {
+        guard !isDetectingSceneCuts, !sceneCutsAreStale else {
+            sceneCutError = "현재 타임라인을 다시 분석하세요."
+            return
+        }
         let selectedCount = detectedSceneCuts.filter(\.isSelected).count
         guard selectedCount > 0 else {
             sceneCutError = "타임라인에 적용할 컷을 1개 이상 선택하세요."
@@ -2768,7 +2844,14 @@ final class VideoEditorModel {
             sceneCutError = "클립 양 끝과 너무 가까운 컷 외에 분할 가능한 지점이 없습니다."
             return
         }
-        commitProject(applied.project, rebuildComposition: true)
+        guard commitProject(applied.project, rebuildComposition: true) else {
+            sceneCutError = "트랙 잠금 및 연결 음성 범위를 확인하세요."
+            return
+        }
+        detectedSceneCuts = []
+        sceneCutThumbnails = [:]
+        analyzedClips = []
+        sceneCutError = nil
         let transNote = sceneCutAutoTransition != .none ? " · '\(sceneCutAutoTransition.shortTitle)' 전환 자동 적용" : ""
         statusMessage = "✂️ 화면 분석 자동 컷 \(applied.splitCount)곳을 타임라인에 일괄 분할했습니다\(transNote) (⌘Z 되돌리기)."
         sceneCutStatus = "\(applied.splitCount)개 컷 분할 적용 완료!"
