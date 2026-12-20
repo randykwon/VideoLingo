@@ -1,10 +1,12 @@
 import AppKit
+import CoreServices
+import Synchronization
 import Foundation
 import Observation
 import UniformTypeIdentifiers
 import VideoLingoCore
 
-struct MediaLibraryItem: Identifiable, Sendable {
+struct MediaLibraryItem: Identifiable, Sendable, Codable, Equatable {
     let id: String
     let videoURL: URL
     let rootURL: URL
@@ -49,9 +51,10 @@ final class MediaLibrary {
     private static let disabledFoldersKey = "mediaLibraryDisabledFolderPaths"
     var folders: [URL] = []
     private(set) var disabledFolderPaths: Set<String> = []
-    private(set) var items: [MediaLibraryItem] = [] {
-        didSet { rebuildIndexes() }
-    }
+    private(set) var items: [MediaLibraryItem] = []
+    private var unavailable: Set<String> = []
+    @ObservationIgnored private var feed = LibraryFeed()
+    private let cacheURL: URL
     /// canonicalFilenameKey별 고유 경로 목록 캐시 (멀티뷰·목록의 O(1) 중복 수 조회용)
     @ObservationIgnored private(set) var filenamePathsByKey: [String: Set<String>] = [:]
     @ObservationIgnored private(set) var itemCountByRootPath: [String: Int] = [:]
@@ -63,11 +66,12 @@ final class MediaLibrary {
     @ObservationIgnored private var scanTask: Task<Void, Never>?
 
     private init() {
+        cacheURL = URL.applicationSupportDirectory.appending(path: "VideoLingo/Library/catalog-v1.plist")
         folders = (UserDefaults.standard.stringArray(forKey: Self.foldersKey) ?? [])
             .map { URL(filePath: $0, directoryHint: .isDirectory).standardizedFileURL }
         disabledFolderPaths = Set(UserDefaults.standard.stringArray(forKey: Self.disabledFoldersKey) ?? [])
         persistFolders()
-        if !enabledFolders.isEmpty { refresh() }
+        if !folders.isEmpty { startIndex(force: false) }
     }
 
     func chooseFolders() {
@@ -115,8 +119,7 @@ final class MediaLibrary {
     }
 
     func isFolderAvailable(_ url: URL) -> Bool {
-        var isDirectory: ObjCBool = false
-        return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) && isDirectory.boolValue
+        !unavailable.contains(folderKey(url))
     }
 
     func setFolder(_ url: URL, enabled: Bool) {
@@ -142,49 +145,53 @@ final class MediaLibrary {
         itemCountByRootPath[folderKey(folder)] ?? 0
     }
 
-    private func rebuildIndexes() {
-        var byKey: [String: Set<String>] = [:]
-        byKey.reserveCapacity(items.count)
-        var byRoot: [String: Int] = [:]
-        for item in items {
-            byKey[item.canonicalFilenameKey, default: []].insert(item.id)
-            byRoot[item.rootPath, default: 0] += 1
+    func refresh() { startIndex(force: true) }
+
+    private func startIndex(force: Bool) {
+        scanTask?.cancel()
+        let changes = LibraryFeed()
+        feed = changes
+        let registered = folders
+        let roots = folders.filter(isFolderEnabled)
+        let file = cacheURL
+        isScanning = !registered.isEmpty
+        statusMessage = registered.isEmpty ? "관리할 폴더를 추가하세요." :
+            (force ? "영상과 번역 파일을 확인하는 중…" : "저장된 라이브러리 여는 중…")
+        if roots.isEmpty || force {
+            let active = Set(roots.map(folderKey))
+            if items.contains(where: { !active.contains($0.rootPath) }) {
+                install(LibraryListing(items.filter { active.contains($0.rootPath) }))
+            }
         }
-        filenamePathsByKey = byKey
-        itemCountByRootPath = byRoot
+        scanTask = Task.detached(priority: .utility) { [weak self] in
+            do {
+                try await LibraryCatalog.run(roots: roots, registered: registered, file: file, force: force, changes: changes) {
+                    [weak self] listing, missing, date, status in
+                    guard !Task.isCancelled else { return }
+                    await self?.publish(listing, missing: missing, date: date, status: status, source: changes)
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                await self?.publish(nil, missing: nil, date: nil, status: "라이브러리 갱신 실패 · \(error.localizedDescription)", source: changes)
+            }
+        }
+    }
+
+    private func install(_ listing: LibraryListing) {
+        filenamePathsByKey = listing.byName
+        itemCountByRootPath = listing.byRoot
+        items = listing.items
         itemsVersion &+= 1
     }
 
-    func refresh() {
-        scanTask?.cancel()
-        let roots = enabledFolders
-        guard !roots.isEmpty else {
-            items = []
-            isScanning = false
-            statusMessage = folders.isEmpty
-                ? "관리할 폴더를 추가하세요."
-                : "검색 가능한 활성 폴더가 없습니다. 폴더 상태를 확인하세요."
-            return
-        }
-        isScanning = true
-        statusMessage = String(localized: "등록된 \(roots.count)개 폴더에서 영상과 번역 파일을 찾는 중…")
-        scanTask = Task { [weak self] in
-            let worker = Task.detached(priority: .userInitiated) { try Self.discover(in: roots) }
-            do {
-                let discovered = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
-                guard let self, !Task.isCancelled else { return }
-                self.items = discovered
-                self.lastScannedAt = .now
-                let translated = discovered.filter(\.hasResults).count
-                self.statusMessage = String(localized: "영상 \(discovered.count)개 · STT/번역 결과 있음 \(translated)개")
-            } catch is CancellationError {
-                return // A replaced scan must not clear the newer scan's progress state.
-            } catch {
-                self?.statusMessage = String(localized: "라이브러리를 검색하지 못했습니다: \(error.localizedDescription)")
-            }
-            self?.isScanning = false
-            self?.scanTask = nil
-        }
+    private func publish(_ listing: LibraryListing?, missing: Set<String>?, date: Date?, status: String, source: LibraryFeed) {
+        guard source === feed, !Task.isCancelled else { return }
+        if let listing { install(listing) }
+        if let missing { unavailable = missing }
+        if let date { lastScannedAt = date }
+        statusMessage = status
+        isScanning = false
     }
 
     func cancelScan() {
@@ -200,17 +207,7 @@ final class MediaLibrary {
 
     /// 단일 영상의 STT·번역 사이드카 요약만 즉시 갱신합니다 (전체 폴더 재검색 없음).
     func refreshResultSummary(for url: URL) {
-        let targetID = url.standardizedFileURL.path(percentEncoded: false)
-        guard let index = items.firstIndex(where: { $0.id == targetID }) else { return }
-        let current = items[index]
-        let updatedSummary = MediaSidecarStore.resultSummary(for: current.videoURL)
-        items[index] = MediaLibraryItem(
-            videoURL: current.videoURL,
-            rootURL: current.rootURL,
-            size: current.size,
-            modifiedAt: current.modifiedAt,
-            resultSummary: updatedSummary
-        )
+        feed.enqueue(paths: [url.standardizedFileURL.path(percentEncoded: false)])
     }
 
     func revealVideos(_ items: [MediaLibraryItem]) {
@@ -326,8 +323,7 @@ final class MediaLibrary {
         }.value
 
         if !result.removedPaths.isEmpty {
-            self.items.removeAll { result.removedPaths.contains($0.id) }
-            refresh()
+            feed.enqueue(paths: result.removedPaths)
         }
         return VideoDeletionOutcome(
             deletedURLs: result.deletedURLs,
@@ -341,44 +337,7 @@ final class MediaLibrary {
         NSWorkspace.shared.activateFileViewerSelecting([directory])
     }
 
-    nonisolated private static func discover(in roots: [URL]) throws -> [MediaLibraryItem] {
-        let manager = FileManager.default
-        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .contentTypeKey, .fileSizeKey, .contentModificationDateKey]
-        let managedDirectories = ((try? manager.contentsOfDirectory(
-            at: MediaSidecarStore.managedResultsRootURL(),
-            includingPropertiesForKeys: [.isDirectoryKey],
-            options: [.skipsHiddenFiles]
-        )) ?? []).filter { $0.pathExtension == "videolingo" }
-        var found: [String: MediaLibraryItem] = [:]
-        for root in roots {
-            try Task.checkCancellation()
-            guard let enumerator = manager.enumerator(at: root, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles, .skipsPackageDescendants], errorHandler: { _, _ in true }) else { continue }
-            for case let url as URL in enumerator {
-                try Task.checkCancellation()
-                guard let values = try? url.resourceValues(forKeys: keys) else { continue }
-                if values.isSymbolicLink == true {
-                    if values.isDirectory == true { enumerator.skipDescendants() }
-                    continue
-                }
-                guard values.isRegularFile == true, isVideo(url, contentType: values.contentType) else { continue }
-                let standardized = url.standardizedFileURL
-                let item = MediaLibraryItem(
-                    videoURL: standardized,
-                    rootURL: root,
-                    size: Int64(values.fileSize ?? 0),
-                    modifiedAt: values.contentModificationDate,
-                    resultSummary: MediaSidecarStore.resultSummary(
-                        for: standardized,
-                        cachedManagedDirectories: managedDirectories
-                    )
-                )
-                found[item.id] = item
-            }
-        }
-        return found.values.sorted { $0.videoURL.path.localizedStandardCompare($1.videoURL.path) == .orderedAscending }
-    }
-
-    nonisolated private static func isVideo(_ url: URL, contentType: UTType?) -> Bool {
+    nonisolated fileprivate static func isVideo(_ url: URL, contentType: UTType?) -> Bool {
         if let contentType, contentType.conforms(to: .movie) || contentType.conforms(to: .audiovisualContent) { return true }
         return ["mp4", "mov", "m4v", "mkv", "avi", "webm"].contains(url.pathExtension.lowercased())
     }

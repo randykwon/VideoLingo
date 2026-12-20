@@ -9,7 +9,7 @@ public struct DiscoveredMediaSidecar: Sendable {
     public let translationModel: String?
 }
 
-public struct MediaSidecarSummary: Sendable, Equatable {
+public struct MediaSidecarSummary: Sendable, Equatable, Codable {
     public let hasTranscript: Bool
     public let transcriptSegmentCount: Int
     public let translationLanguages: [String]
