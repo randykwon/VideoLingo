@@ -236,7 +236,9 @@ public enum EditAgentLocalParser {
     }
 
     public static func scoped(_ text: String) -> Bool {
-        text.filter { !$0.isWhitespace }.range(of: #"장면|클립|구간|여기만|부분만|초부터|초까지|번째컷|첫컷|선택한"#, options: .regularExpression) != nil
+        let compact = text.filter { !$0.isWhitespace }
+        if compact.contains("모든클립") || compact.contains("전체클립") { return false }
+        return compact.range(of: #"장면|클립|구간|여기만|부분만|초부터|초까지|번째컷|첫컷|선택한"#, options: .regularExpression) != nil
     }
 
     public static func violatesScope(_ actions: [EditAgentAction], request: String) -> Bool {

@@ -34,6 +34,43 @@ import VideoLingoCore
     var messages = [Message]()
     var local: Proposal?
     var pendingAgent: EditAgentResponse?
+    private var pendingTarget: EditRequestTarget?
+    private struct Memory: Codable {
+        var brief = ""
+        var recent: [String] = []
+        var lastClip: UUID?
+        var choices: [String:Int] = [:]
+    }
+    private func memoryKey(_ id: UUID) -> String { "director.v1." + id.uuidString }
+    private func memory(_ id: UUID) -> Memory {
+        guard let data = UserDefaults.standard.data(forKey: memoryKey(id)),
+              let value = try? JSONDecoder().decode(Memory.self, from: data) else { return Memory() }
+        return value
+    }
+    private func save(_ value: Memory, _ id: UUID) {
+        UserDefaults.standard.set(try? JSONEncoder().encode(value), forKey: memoryKey(id))
+    }
+    @ObservationIgnored private var checkpoints: [UUID:(VideoEditProject,VideoEditProject,Memory)] = [:]
+
+    func revert(_ id: UUID, editor: VideoEditorModel) {
+        guard let (before,after,prior) = checkpoints[id] else { say("복원 기록이 만료되었습니다."); return }
+        var current = editor.project
+        var restored = before
+        current.updatedAt = after.updatedAt
+        if before.graphicLayers == after.graphicLayers && VideoEditorModel.sameTiming(before.clips, after.clips) {
+            restored.graphicLayers = current.graphicLayers
+            current.graphicLayers = after.graphicLayers
+        }
+        guard current == after, editor.commitProject(restored, rebuildComposition: true) else {
+            say("이후 편집과 충돌하여 복원하지 않았습니다."); return
+        }
+        var state = memory(before.id)
+        state.lastClip = prior.lastClip
+        state.recent = prior.recent
+        save(state, before.id)
+        checkpoints[id] = nil
+        say("해당 요청으로 바뀐 내용을 복원했습니다.")
+    }
     var review = false
     var busy = false
     var statusText = ""
@@ -80,6 +117,8 @@ import VideoLingoCore
         agentTask = nil
         draft = ""
         messages = []
+        pendingTarget = nil
+        checkpoints.removeAll()
         local = nil
         pendingAgent = nil
         review = false
@@ -188,13 +227,20 @@ import VideoLingoCore
     func apply(_ e: VideoEditorModel, app: AppModel) {
         guard !e.isRunningAIEdit, !e.isExporting, !busy else { return }
         if let pending = pendingAgent {
+            guard let target = pendingTarget, target.project == e.project else {
+                pendingAgent = nil
+                pendingTarget = nil
+                say("제안 후 타임라인이 바뀌었습니다. 현재 상태에서 다시 요청하세요.")
+                return
+            }
             let enabled = pending.actions.filter(\.isEnabled)
             guard !enabled.isEmpty else {
                 say("선택된 작업이 없습니다.")
                 return
             }
             pendingAgent = nil
-            runAgentActions(enabled, replyPrefix: pending.reply, on: e, app: app)
+            pendingTarget = nil
+            runAgentActions(enabled, replyPrefix: pending.reply, on: e, app: app, target: target)
             return
         }
         if let local {
@@ -220,6 +266,33 @@ import VideoLingoCore
         say("타임라인에 적용했습니다. ⌘Z로 되돌릴 수 있습니다.", canUndoAction: true)
     }
 
+    private func searchScenes(_ text: String, editor: VideoEditorModel, app: AppModel) {
+        let id = UUID()
+        requestID = id
+        let original = editor.project
+        busy = true
+        statusText = "화면과 대사를 함께 검색 중…"
+        agentTask = Task { [weak self, weak editor] in
+            guard let self, let editor else { return }
+            defer { if self.requestID == id { self.busy = false; self.statusText = "" } }
+            if !editor.footageIndexIsCurrent && !original.clips.isEmpty {
+                editor.buildFootageIndex(appModel: app)
+                await editor.aiEditTask?.value
+            }
+            guard self.requestID == id, !Task.isCancelled else { return }
+            let snapshot = editor.project
+            let hits = await Task.detached(priority: .userInitiated) {
+                EditAgentGrounding.sceneMatches(snapshot, query: text)
+            }.value
+            guard self.requestID == id, !Task.isCancelled else { return }
+            guard snapshot == editor.project, VideoEditorModel.sameTiming(original.clips,snapshot.clips) else {
+                self.say("검색 중 영상이 바뀌었습니다. 다시 검색하세요."); return
+            }
+            let note = editor.footageIndexIsCurrent ? "" : "영상 색인을 만들지 못해 대사 중심으로 검색했습니다.\n"
+            self.say(note + (hits.isEmpty ? "일치하는 장면이 없습니다." : hits.joined(separator: "\n")))
+        }
+    }
+
     func submit(_ e: VideoEditorModel, app: AppModel) {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, voice.state == .idle, !busy, !e.isRunningAIEdit, !e.isExporting else { return }
@@ -227,6 +300,59 @@ import VideoLingoCore
         voice.error = nil
         speaker.stop()
         say(text, user: true)
+        var target = EditRequestTarget(e)
+        let key = e.project.id
+        var state = memory(key)
+        if text == "편집 기억 초기화" {
+            UserDefaults.standard.removeObject(forKey: memoryKey(key))
+            checkpoints.removeAll()
+            say("이 프로젝트의 편집 기억을 삭제했습니다."); return
+        }
+        if text == "편집 기억 보기" {
+            say(([state.brief.isEmpty ? "저장한 편집 기준 없음" : state.brief] + state.recent).joined(separator: "\n")); return
+        }
+        if text.hasPrefix("편집 기준 기억 ") {
+            state.brief = String(text.dropFirst("편집 기준 기억 ".count).prefix(400))
+            save(state, key)
+            say("이 프로젝트의 AI 계획에 참고할 기준을 저장했습니다."); return
+        }
+        if let result = EditAgentLocalParser.intercept(text) {
+            handleAgentResponse(result, on: e, app: app, target: target, request: text); return
+        }
+        let compactRequest = text.filter { !$0.isWhitespace }
+        if compactRequest.contains("장면") && ["찾아줘","찾아","보여줘","검색"].contains(where: compactRequest.hasSuffix) {
+            searchScenes(text, editor: e, app: app)
+            return
+        }
+        if let match = compactRequest.firstMatch(of: /^(첫번째|첫|두번째|세번째|마지막|아까그|방금그|그|[0-9]+번째)(?:클립|컷|구간)(?:만|을|를|은|는)?/) {
+            let token = String(match.1)
+            let index: Int?
+            switch token {
+            case "첫", "첫번째": index = 0
+            case "두번째": index = 1
+            case "세번째": index = 2
+            case "마지막": index = e.project.clips.count - 1
+            case "방금그","그","아까그": index = e.project.clips.firstIndex { $0.id == state.lastClip }
+            default: index = Int(token.dropLast(2)).flatMap { $0 > 0 ? $0 - 1 : nil }
+            }
+            guard let index, e.clipPlacements.indices.contains(index) else { say("대상 클립을 다시 지정해 주세요."); return }
+            let place = e.clipPlacements[index]
+            target.clip = place.clip.id
+            target.time = place.timelineStart
+            let rest = String(compactRequest.dropFirst(match.output.0.count))
+            var action: EditAgentAction?
+            if let m = rest.firstMatch(of: /^([0-9]+(?:\.[0-9]+)?)배속/), let rate = Double(m.1), (0.25...4).contains(rate) {
+                action = .init(kind: .setSpeedRange(start: place.timelineStart, end: place.timelineEnd, rate: rate))
+            } else if let parsed = EditAgentLocalParser.parse(rest, duration: e.project.totalDuration, playhead: target.time), parsed.actions.count == 1, let candidate = parsed.actions.first {
+                switch candidate.kind {
+                case .toggleReverseSelectedClip, .setStabilizationSelectedClip, .applySpeedCurvePreset: action = candidate
+                default: break
+                }
+            }
+            guard let action else { say("클립 번호로는 배속·역재생·흔들림 보정을 지정할 수 있습니다."); return }
+            handleAgentResponse(.init(reply: "\(index + 1)번째 클립 · \(action.summary)", actions: [action], source: .localFastParser), on: e, app: app, target: target, request: text)
+            return
+        }
         if productionRequest(text, editor: e, app: app) { return }
 
         let selected = e.clipPlacements.filter { e.selectedClipIDs.contains($0.clip.id) }
@@ -288,7 +414,7 @@ import VideoLingoCore
 
         // 2) 고속 한국어 로컬 에이전트 파서 (24종 도구 + 복합 명령 즉시 해석)
         if let localResponse = EditAgentLocalParser.parse(text, duration: p.totalDuration, playhead: t, selection: span) {
-            handleAgentResponse(localResponse, on: e, app: app)
+            handleAgentResponse(localResponse, on: e, app: app, target: target, request: text)
             return
         }
 
@@ -304,7 +430,7 @@ import VideoLingoCore
             guard let self, let e, let app else { return }
             do {
                 let response = try await EditAgentService.planWithLLM(
-                    userRequest: text,
+                    userRequest: text + "\n프로젝트 편집 참고 기준: " + state.brief + "\n최근 확정 변경: " + state.recent.joined(separator: ", "), target: target,
                     editor: e,
                     appModel: app,
                     recentHistory: recent,
@@ -317,7 +443,7 @@ import VideoLingoCore
                 guard self.requestID == id else { return }
                 self.busy = false
                 self.statusText = ""
-                self.handleAgentResponse(response, on: e, app: app)
+                self.handleAgentResponse(response, on: e, app: app, target: target, request: text)
             } catch is CancellationError {
                 guard self.requestID == id else { return }
                 self.busy = false
@@ -331,7 +457,11 @@ import VideoLingoCore
         }
     }
 
-    private func handleAgentResponse(_ response: EditAgentResponse, on editor: VideoEditorModel, app: AppModel) {
+    private func handleAgentResponse(_ response: EditAgentResponse, on editor: VideoEditorModel, app: AppModel, target: EditRequestTarget, request: String) {
+        guard editor.project == target.project else { say("계획 중 프로젝트가 바뀌었습니다. 다시 요청하세요."); return }
+        guard !EditAgentLocalParser.violatesScope(response.actions, request: request) else {
+            say("지정 범위를 벗어나는 전체 편집을 보류했습니다."); return
+        }
         if !response.lookups.isEmpty {
             say("🔎 찾아본 내용\n" + response.lookups.map { String($0.prefix(400)) }.joined(separator: "\n"))
         }
@@ -344,10 +474,11 @@ import VideoLingoCore
         if autoApply || controlOnly {
             pendingAgent = nil
             local = nil
-            runAgentActions(response.actions, replyPrefix: response.reply, on: editor, app: app)
+            runAgentActions(response.actions, replyPrefix: response.reply, on: editor, app: app, target: target)
         } else {
             local = nil
             editor.discardPendingAIPlan()
+            pendingTarget = target
             pendingAgent = response
             say(response.reply + " 아래 체크리스트를 확인한 뒤 실행하세요.")
         }
@@ -357,8 +488,9 @@ import VideoLingoCore
         _ actions: [EditAgentAction],
         replyPrefix: String,
         on editor: VideoEditorModel,
-        app: AppModel
+        app: AppModel, target: EditRequestTarget? = nil
     ) {
+        let anchor = target ?? EditRequestTarget(editor)
         let id = UUID()
         requestID = id
         busy = true
@@ -371,7 +503,7 @@ import VideoLingoCore
             // 살펴보기 → 실행 → 확인
             let before = editor.project
             let warnings = EditAgentVerifier.preflight(actions, project: before)
-            var steps = await EditAgentService.execute(actions: actions, on: editor, appModel: app)
+            var steps = await EditAgentService.execute(actions: actions, on: editor, appModel: app, target: anchor)
             guard self.requestID == id else { return }
             self.busy = false
             self.statusText = ""
@@ -388,7 +520,18 @@ import VideoLingoCore
             } else {
                 headline = "\(okCount)개 완료, \(failCount)개 실패했습니다."
             }
-            self.say(headline, steps: steps, canUndoAction: didMutateAny && okCount > 0)
+            let changed = didMutateAny && okCount > 0 && before != editor.project && before.id == editor.project.id
+            self.say(headline, steps: steps, canUndoAction: changed)
+            if changed, let message = self.messages.last {
+                var state = self.memory(before.id)
+                if self.checkpoints.count >= 8, let oldest = self.messages.first(where: { self.checkpoints[$0.id] != nil }) {
+                    self.checkpoints[oldest.id] = nil
+                }
+                self.checkpoints[message.id] = (before,editor.project,state)
+                state.recent = Array((state.recent + steps.filter(\.succeeded).prefix(okCount).map { String($0.summary.prefix(100)) }).suffix(6))
+                state.lastClip = anchor.clip ?? EditTimelineEngine.locate(timelineTime: anchor.time, in: before.clips)?.placement.clip.id
+                self.save(state, before.id)
+            }
             if didMutateAny && self.proactive {
                 let known = Set(self.insights.map(\.id))
                 self.refreshInsights(editor)
@@ -602,9 +745,8 @@ struct EditChatPane: View {
                 if m.canUndoAction && editor.canUndo {
                     HStack {
                         Spacer()
-                        Button("방금 작업 되돌리기", systemImage: "arrow.uturn.backward") {
-                            editor.undo()
-                            chat.say("방금 실행한 작업을 되돌렸습니다.")
+                        Button("이 요청 되돌리기", systemImage: "arrow.uturn.backward") {
+                            chat.revert(m.id, editor: editor)
                         }
                         .controlSize(.mini)
                         .buttonStyle(.bordered)
