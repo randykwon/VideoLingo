@@ -120,6 +120,7 @@ import VideoLingoCore
         draft = ""
         messages = []
         pendingTarget = nil
+        directorRoles.removeAll()
         checkpoints.removeAll()
         local = nil
         pendingAgent = nil
@@ -365,7 +366,9 @@ import VideoLingoCore
             say("이 프로젝트의 편집 기억을 삭제했습니다."); return
         }
         if text == "편집 기억 보기" {
-            say(([state.brief.isEmpty ? "저장한 편집 기준 없음" : state.brief] + state.recent).joined(separator: "\n")); return
+            let disabled = state.choices.keys.filter { (state.choices[$0] ?? 0) < 0 }.sorted()
+            let preference = disabled.isEmpty ? [] : ["기본 선택 해제 · " + disabled.joined(separator: ", ")]
+            say(([state.brief.isEmpty ? "저장한 편집 기준 없음" : state.brief] + preference + state.recent).joined(separator: "\n")); return
         }
         if text.hasPrefix("편집 기준 기억 ") {
             state.brief = String(text.dropFirst("편집 기준 기억 ".count).prefix(400))
@@ -383,7 +386,7 @@ import VideoLingoCore
         if ["품질검수","영상검수","자동검수","자막자동교정"].contains(where: compactRequest.hasPrefix) {
             direct(text, target: target, editor: e, audit: true); return
         }
-        if compactRequest.contains("장면") && ["찾아줘","찾아","보여줘","검색"].contains(where: compactRequest.hasSuffix) {
+        if compactRequest.contains("장면") && ["찾아줘","찾아","보여줘","검색","검색해줘","찾아주세요"].contains(where: compactRequest.hasSuffix) {
             searchScenes(text, editor: e, app: app)
             return
         }
@@ -574,7 +577,13 @@ import VideoLingoCore
             defer { if self.requestID == id { self.busy = false; self.statusText = "" } }
             let okCount = steps.filter(\.succeeded).count
             let failCount = steps.count - okCount
-            if didMutateAny && okCount > 0 {
+            let background = actions.contains {
+                switch $0.kind {
+                case .runDynamicReframe, .removeSilences: return true
+                default: return false
+                }
+            }
+            if didMutateAny && okCount > 0 && !background {
                 var notes = warnings + EditAgentVerifier.check(before: before, after: editor.project, actions: actions, steps: steps)
                 if !votes.isEmpty {
                     let output = editor.project
@@ -587,12 +596,14 @@ import VideoLingoCore
                 if notes.isEmpty { steps.append(EditAgentExecutionStep(summary: "결과 확인: 길이·자막·클립 이상 없음", succeeded: true)) }
             }
             let headline: String
-            if failCount == 0 {
+            if background && failCount == 0 {
+                headline = "백그라운드 작업을 시작했습니다. 상단 작업 목록에서 결과를 확인하세요."
+            } else if failCount == 0 {
                 headline = replyPrefix.isEmpty ? "\(okCount)개 편집 작업을 완료했습니다." : replyPrefix
             } else {
                 headline = "\(okCount)개 완료, \(failCount)개 실패했습니다."
             }
-            let changed = didMutateAny && okCount > 0 && before != editor.project && before.id == editor.project.id
+            let changed = !background && didMutateAny && okCount > 0 && before != editor.project && before.id == editor.project.id
             self.say(headline, steps: steps, canUndoAction: changed)
             if changed, let message = self.messages.last {
                 var state = self.memory(before.id)
@@ -606,7 +617,15 @@ import VideoLingoCore
                     }
                 }
                 state.recent = Array((state.recent + steps.filter(\.succeeded).prefix(okCount).map { String($0.summary.prefix(100)) }).suffix(6))
-                state.lastClip = anchor.clip ?? EditTimelineEngine.locate(timelineTime: anchor.time, in: before.clips)?.placement.clip.id
+                if actions.count == 1 {
+                    switch actions[0].kind {
+                    case .toggleReverseSelectedClip, .setStabilizationSelectedClip, .applySpeedCurvePreset:
+                        state.lastClip = anchor.clip ?? EditTimelineEngine.locate(timelineTime: anchor.time, in: before.clips)?.placement.clip.id
+                    case .setSpeedRange(let start, _, _):
+                        state.lastClip = EditTimelineEngine.locate(timelineTime: start + 0.001, in: editor.project.clips)?.placement.clip.id
+                    default: break
+                    }
+                }
                 self.save(state, before.id)
             }
             if didMutateAny && self.proactive {

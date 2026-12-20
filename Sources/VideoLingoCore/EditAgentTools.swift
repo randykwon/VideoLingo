@@ -215,7 +215,7 @@ public enum EditAgentLocalParser {
             .init(reply: reply, actions: actions, source: .localFastParser)
         }
         let compact = text.filter { !$0.isWhitespace }
-        let negative = #"지(는)?(마|말|않)|하지마|금지|건드리지|제외|말고|빼고|안돼|안해|하지않"#
+        let negative = #"지(는)?(마|말|않)|하지마|금지|건드리지|제외|말고|빼고|안돼|안해|하지않|하지말|안(?:바꿔|넣어|지워|잘라|올려)|지말아"#
         if let match = text.firstMatch(of: /^(?:여기에\s*)?자막(?:에|으로)?\s*["“‘']?(.+?)["”’']?\s*(?:이?라고|라는\s*문구를)?\s*(?:써|적어|넣어|추가해|표시해)(?:줘|주세요)?[.!]?$/) {
             let literal = String(match.1).trimmingCharacters(in: .whitespaces)
             if !literal.isEmpty, !literal.contains("말고"), !literal.contains("하지 말"),
@@ -229,7 +229,7 @@ public enum EditAgentLocalParser {
             }
             return answer("금지하거나 제외한 부분은 변경하지 않았습니다. 추가로 실행할 작업이 있다면 따로 알려 주세요.")
         }
-        if scoped(text), compact.range(of: "밝|색감|보정|채도|대비|잡음|노이즈|화면비|전환|필터|LUT|루트|색상", options: .regularExpression) != nil {
+        if scoped(text), compact.range(of: "밝|색감|색보정|채도|대비|잡음|노이즈|화면비|전환|필터|LUT|루트|색상", options: .regularExpression) != nil {
             return answer("이 도구는 영상 전체에 적용됩니다. 지정한 구간 밖을 보호하기 위해 적용하지 않았습니다.")
         }
         return nil
