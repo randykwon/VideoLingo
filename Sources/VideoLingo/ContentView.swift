@@ -60,42 +60,39 @@ struct ContentView: View {
                             .help("핵심 버튼만 표시하는 심플 메뉴로 전환")
                     }
 
-                    HStack(spacing: 8) {
+                    HStack(spacing: 6) {
                         Button { model.openVideo() } label: {
                             Label("영상 열기", systemImage: "film")
                                 .frame(maxWidth: .infinity)
                         }
-                        Button {
-                                BatchProcessor.shared.configure(options: model.currentProcessingOptions())
-                                openWindow(id: "batch")
-                        } label: {
-                            Label("대량 번역", systemImage: "rectangle.stack.badge.play")
-                                .frame(maxWidth: .infinity)
-                        }
-                        .help("여러 영상을 새 창에서 동시에 STT·LLM 번역합니다")
-                    }
-                    .buttonStyle(.bordered)
-                    HStack(spacing: 8) {
+                        .help("번역할 영상 파일 하나를 엽니다")
                         Button { model.openVideoFolder() } label: {
                             Label("폴더 열기…", systemImage: "folder")
                                 .frame(maxWidth: .infinity)
                         }
                         .help("폴더 안의 영상 목록을 보고 선택해서 재생합니다")
-                        Button { openWindow(id: "youtube-download") } label: {
-                            Label("웹 영상 받기", systemImage: "arrow.down.circle")
-                                .frame(maxWidth: .infinity)
-                        }
-                        .help("YouTube 등 스트리밍 사이트에서 영상·음성을 다운로드합니다 (⇧⌘Y)")
-                        if FeatureVisibility.showDemosaicFeature {
-                            Button { model.isShowingDemosaicSheet = true } label: {
-                                Label("모자이크 제거…", systemImage: "wand.and.stars")
-                                    .frame(maxWidth: .infinity)
+                        Menu {
+                            Button("웹 영상 받기…", systemImage: "arrow.down.circle") { openWindow(id: "youtube-download") }
+                            Button("대량 번역…", systemImage: "rectangle.stack.badge.play") {
+                                BatchProcessor.shared.configure(options: model.currentProcessingOptions())
+                                openWindow(id: "batch")
                             }
-                            .disabled(!model.canOpenDemosaicSheet)
-                            .help(model.mediaURL == nil ? "먼저 영상을 열어 주세요" : (model.canMutateStorage ? "CoreML · MLX FlashVSR · ComfyUI/uv 3가지 엔진으로 모자이크 제거·영상 복원 테스트 (⌘⇧M)" : "현재 진행 중인 작업이 끝난 뒤 사용할 수 있습니다"))
+                            if FeatureVisibility.showDemosaicFeature {
+                                Divider()
+                                Button("모자이크 제거…", systemImage: "wand.and.stars") { model.isShowingDemosaicSheet = true }
+                                    .disabled(!model.canOpenDemosaicSheet)
+                            }
+                        } label: {
+                            Label("더 가져오기", systemImage: "ellipsis")
                         }
+                        .labelStyle(.iconOnly)
+                        .menuIndicator(.hidden)
+                        .fixedSize()
+                        .help("웹 영상 받기(⇧⌘Y) · 여러 영상 대량 번역(⇧⌘B)")
                     }
                     .buttonStyle(.bordered)
+
+                    TranslationLanguageStrip()
 
                     if isCurrentJobRunning {
                         Button(role: .destructive) {
@@ -130,6 +127,22 @@ struct ContentView: View {
                             .lineLimit(2)
                     }
 
+                    if !model.transcript.isEmpty {
+                        HStack(spacing: 6) {
+                            Button { model.exportSRT() } label: {
+                                Label("SRT 내보내기", systemImage: "square.and.arrow.up")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            Button { model.revealOutput() } label: {
+                                Label("결과 폴더", systemImage: "folder")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .help("영상 옆 결과 폴더를 Finder에서 엽니다")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.regular)
+                    }
+
                     SidebarModelQuickCard()
                 }
                 .controlSize(.large)
@@ -139,7 +152,7 @@ struct ContentView: View {
                 VSplitView {
                     PlayerMediaLibraryView()
                         .padding(12)
-                        .frame(minHeight: 240, idealHeight: 300)
+                        .frame(minHeight: 170, idealHeight: 240)
             Form {
                 Section("현재 영상") {
                     if let url = model.mediaURL {
@@ -155,42 +168,13 @@ struct ContentView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                Section("언어 및 자막") {
-                    Picker("STT 원어", selection: $model.sourceLanguage) {
-                        ForEach(model.sourceLanguages, id: \.self) { language in
-                            Text(model.sourceLanguageName(language)).tag(language)
-                        }
-                    }
-                    .disabled(!model.canMutateStorage)
-                    .help("자동 감지 또는 영상에서 말하는 원어를 직접 지정합니다")
-                    Text(model.sourceLanguage.isEmpty
-                         ? "초반에 음악·무음이 길면 원어를 직접 지정하는 것이 정확합니다."
-                         : "\(model.sourceLanguageName(model.sourceLanguage))로 고정해 인식합니다. 변경 후 시작하면 기존 결과를 보존한 새 STT 작업으로 처리합니다.")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    Menu {
-                        ForEach(model.languages, id: \.self) { language in
-                            Button {
-                                model.toggleTargetLanguage(language)
-                            } label: {
-                                Label(
-                                    language.uppercased(),
-                                    systemImage: model.targetLanguages.contains(language) ? "checkmark.circle.fill" : "circle"
-                                )
-                            }
-                        }
-                    } label: {
-                        Label("번역 언어 · \(model.targetLanguages.map { $0.uppercased() }.joined(separator: ", "))", systemImage: "globe")
-                    }
+                Section("자막 보기") {
                     Picker("화면에 볼 결과", selection: $model.selectedLanguage) {
                         ForEach(model.targetLanguages, id: \.self) { Text($0.uppercased()).tag($0) }
                     }
                     .onChange(of: model.selectedLanguage) { _, _ in model.refreshResults() }
                     Toggle("원문과 번역 자막 함께 보기", isOn: $model.showOriginalWithTranslation)
                         .help("번역 자막 아래에 같은 구간의 원문 STT를 함께 표시합니다")
-                    Text("언어를 추가한 뒤 시작/재개하면 기존 STT로 추가 번역만 생성합니다.")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
                 }
                 Section {
                     DisclosureGroup(isExpanded: $showAdvancedSettings) {
@@ -320,13 +304,13 @@ struct ContentView: View {
                         Button("번역만 재생성", systemImage: "character.book.closed") {
                             regenerationRequest = .translation
                         }
+                        Divider()
+                        Button("기존 결과 삭제 후 처음부터…", systemImage: "trash", role: .destructive) {
+                            regenerationRequest = .deleteAll
+                        }
+                        .help("현재 영상의 STT·번역 결과를 모두 삭제하고 처음부터 다시 생성합니다")
                     }
                     .disabled(!model.canRegenerate)
-                    Button("기존 결과 삭제 후 재생성", systemImage: "trash", role: .destructive) {
-                        regenerationRequest = .deleteAll
-                    }
-                    .disabled(!model.canRegenerate)
-                    .help("현재 영상의 STT·번역 결과를 모두 삭제하고 처음부터 다시 생성합니다")
                     Button("화자 이름 분석 적용", systemImage: "person.text.rectangle") {
                         model.startOrResume()
                     }
@@ -352,14 +336,12 @@ struct ContentView: View {
                             )
                         }
                     }
-                    Button("SRT 내보내기", systemImage: "square.and.arrow.up") { model.exportSRT() }
                     if FeatureVisibility.showMobileShareFeature {
                         Button("iPhone·iPad로 공유", systemImage: "iphone.and.arrow.forward") {
                             model.exportMobilePackage()
                         }
                         .disabled(model.isExportingMobilePackage || model.transcript.isEmpty)
                     }
-                    Button("영상 옆 결과 폴더 열기", systemImage: "folder") { model.revealOutput() }
                     if FeatureVisibility.showMobileShareFeature {
                         if model.isExportingMobilePackage {
                             ProgressView()
@@ -406,7 +388,7 @@ struct ContentView: View {
             }
             .formStyle(.grouped)
             .scrollContentBackground(theme.translucent ? .hidden : .automatic)
-            .frame(minHeight: 120)
+            .frame(minHeight: 200)
                 }
             }
             }
@@ -5034,5 +5016,54 @@ struct PlayerModePicker: View {
         .controlSize(.regular)
         .fixedSize()
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// 번역 사이드바의 "원어 → 번역 언어" 한 줄 설정. 시작 버튼 바로 위에 두어 시작 전에 확인하게 합니다.
+private struct TranslationLanguageStrip: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var model = model
+        HStack(spacing: 6) {
+            Menu {
+                Picker("STT 원어", selection: $model.sourceLanguage) {
+                    ForEach(model.sourceLanguages, id: \.self) { language in
+                        Text(model.sourceLanguageName(language)).tag(language)
+                    }
+                }
+                .pickerStyle(.inline)
+            } label: {
+                Text(model.sourceLanguage.isEmpty ? "원어 자동" : model.sourceLanguageName(model.sourceLanguage))
+                    .lineLimit(1)
+            }
+            .help(model.sourceLanguage.isEmpty
+                  ? "원어 자동 감지 중 · 초반에 음악·무음이 길면 직접 지정하는 것이 정확합니다"
+                  : "\(model.sourceLanguageName(model.sourceLanguage))로 고정해 인식합니다. 바꾼 뒤 시작하면 기존 결과를 보존한 새 STT 작업으로 처리합니다")
+
+            Image(systemName: "arrow.right")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+
+            Menu {
+                ForEach(model.languages, id: \.self) { language in
+                    Button {
+                        model.toggleTargetLanguage(language)
+                    } label: {
+                        Label(language.uppercased(),
+                              systemImage: model.targetLanguages.contains(language) ? "checkmark.circle.fill" : "circle")
+                    }
+                }
+            } label: {
+                Label(model.targetLanguages.map { $0.uppercased() }.joined(separator: ", "), systemImage: "globe")
+                    .lineLimit(1)
+            }
+            .help("번역 언어 · 언어를 추가한 뒤 시작/재개하면 기존 STT로 추가 번역만 생성합니다")
+        }
+        .controlSize(.regular)
+        .disabled(!model.canMutateStorage)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("원어와 번역 언어")
     }
 }
