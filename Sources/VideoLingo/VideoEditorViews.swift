@@ -6590,14 +6590,28 @@ struct TimelineManualEditTools: View {
 
 
 private let timelineSourceType = "com.vautolang.editor.source-range"
+/// 끌기 데이터가 드롭 쪽에 전해지지 않을 때를 대비한 표시(앱 안에서만 의미가 있음).
+private let timelineSourceMarker = "vautolang-source-range:"
+
+/// 지금 끌고 있는 타일 구간. 드래그 보드에서 전용 형식을 못 읽을 때 씁니다.
+@MainActor enum TimelineDragSession {
+    static var current: ClipBankEntry?
+}
 
 extension View {
     func timelineSource(_ entry: ClipBankEntry) -> some View {
         onDrag {
+            TimelineDragSession.current = entry
             let provider = NSItemProvider()
             let data = try? JSONEncoder().encode(entry)
-            provider.registerDataRepresentation(forTypeIdentifier: timelineSourceType, visibility: .ownProcess) { completion in
+            // .ownProcess로 두면 macOS 드래그 보드에 실리지 않아 트랙이 받지 못했습니다.
+            provider.registerDataRepresentation(forTypeIdentifier: timelineSourceType, visibility: .all) { completion in
                 completion(data, nil)
+                return nil
+            }
+            let marker = Data((timelineSourceMarker + entry.id.uuidString).utf8)
+            provider.registerDataRepresentation(forTypeIdentifier: UTType.utf8PlainText.identifier, visibility: .all) { completion in
+                completion(marker, nil)
                 return nil
             }
             return provider
@@ -6636,14 +6650,17 @@ private struct TimelineVideoDestination: ViewModifier {
 }
 
 private struct TimelineVideoDrop: DropDelegate {
-    static let types = [timelineSourceType, UTType.fileURL.identifier, UTType.url.identifier]
+    static let types = [timelineSourceType, UTType.fileURL.identifier, UTType.url.identifier, UTType.utf8PlainText.identifier]
     let editor: VideoEditorModel
     let lane: UUID?
     let pps: CGFloat
     @Binding var marker: CGFloat?
 
     func validateDrop(info: DropInfo) -> Bool {
-        info.hasItemsConforming(to: Self.types) && !editor.lockedLanes.contains(lane.map(EditorFocusedTrack.videoOverlay) ?? .mainVideo)
+        // 글자 끌기는 타일에서 시작한 끌기일 때만 받습니다(다른 앱에서 끈 글자는 무시).
+        let media = info.hasItemsConforming(to: [timelineSourceType, UTType.fileURL.identifier, UTType.url.identifier])
+        let marker = TimelineDragSession.current != nil && info.hasItemsConforming(to: [UTType.utf8PlainText.identifier])
+        return (media || marker) && !editor.lockedLanes.contains(lane.map(EditorFocusedTrack.videoOverlay) ?? .mainVideo)
     }
     func dropEntered(info: DropInfo) { marker = info.location.x }
     func dropExited(info: DropInfo) { marker = nil }
@@ -6657,14 +6674,30 @@ private struct TimelineVideoDrop: DropDelegate {
         let time = max(0, info.location.x / max(0.001, pps))
         let projectID = editor.project.id
         if let provider = info.itemProviders(for: [timelineSourceType]).first {
+            let fallback = TimelineDragSession.current
             provider.loadDataRepresentation(forTypeIdentifier: timelineSourceType) { data, _ in
-                guard let data, let entry = try? JSONDecoder().decode(ClipBankEntry.self, from: data) else { return }
+                let decoded = data.flatMap { try? JSONDecoder().decode(ClipBankEntry.self, from: $0) }
                 Task { @MainActor in
-                    guard editor.project.id == projectID else { return }
+                    guard editor.project.id == projectID, let entry = decoded ?? fallback else { return }
+                    TimelineDragSession.current = nil
                     editor.dropMultiViewVideo(entry, at: time, lane: lane)
                 }
             }
             return true
+        }
+        // 전용 형식이 빠지고 표시 글자만 온 경우: 지금 끌고 있는 타일 구간으로 놓습니다.
+        if info.hasItemsConforming(to: [UTType.utf8PlainText.identifier]), !info.hasItemsConforming(to: [UTType.fileURL.identifier]),
+           let entry = TimelineDragSession.current {
+            let provider = info.itemProviders(for: [UTType.utf8PlainText.identifier]).first
+            provider?.loadDataRepresentation(forTypeIdentifier: UTType.utf8PlainText.identifier) { data, _ in
+                let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+                Task { @MainActor in
+                    guard text == timelineSourceMarker + entry.id.uuidString, editor.project.id == projectID else { return }
+                    TimelineDragSession.current = nil
+                    editor.dropMultiViewVideo(entry, at: time, lane: lane)
+                }
+            }
+            return provider != nil
         }
         // Keep Finder and media-bin URL drops in the order supplied by the drag session.
         let providers = info.itemProviders(for: Self.types)

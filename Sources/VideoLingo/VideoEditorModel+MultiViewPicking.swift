@@ -66,6 +66,29 @@ extension VideoEditorModel {
         }
     }
 
+    /// 고른 구간(IN~OUT)을 재생 위치에, 고른 영상 트랙(V2 이상)에 전체 화면으로 올립니다.
+    /// lane이 nil이면 새 트랙을 만들어 올립니다. 끌어다 놓기 없이 V3·V4에 넣는 길입니다.
+    func multiViewPlace(slot: EditorMultiViewSlot, toLane lane: UUID?) {
+        guard let asset = project.mediaBin.first(where: { $0.id == slot.assetID }) else { return }
+        var target = lane
+        if target == nil {
+            let before = extraVideoLaneIDs.count
+            addEmptyVideoLane()
+            guard extraVideoLaneIDs.count > before else { return }
+            target = extraVideoLaneIDs.last
+        }
+        guard let target else { return }
+        let entry = ClipBankEntry(id: slot.assetID, sourcePath: slot.sourcePath, name: asset.displayName,
+                                  start: slot.inPoint, end: slot.outPoint, sourceDuration: slot.duration)
+        let usedOut = slot.outPoint
+        guard dropMultiViewVideo(entry, at: currentTime, lane: target) else { return }
+        if usedOut < slot.duration - 0.5 {
+            slot.inPoint = usedOut
+            slot.outPoint = slot.duration
+            slot.seek(to: usedOut, exact: true)
+        }
+    }
+
     func multiViewStep(by delta: Double) {
         if multiViewController.playbackMode == .synced {
             seek(to: max(0, min(duration, currentTime + delta)))

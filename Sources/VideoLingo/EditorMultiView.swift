@@ -493,6 +493,8 @@ struct EditorMultiViewWorkspace: View {
                                 onAppendV1: { editor.multiViewPlace(.append, slot: slot) },
                                 onInsertV1: { editor.multiViewPlace(.insert, slot: slot) },
                                 onAddV2: { layout in editor.multiViewPlace(.overlay(layout), slot: slot) },
+                                videoLanes: editor.displayedVideoLanes.enumerated().map { (number: $0.offset + 2, id: $0.element.id) },
+                                onAddToLane: { lane in editor.multiViewPlace(slot: slot, toLane: lane) },
                                 onRemove: {
                                     controller.removeSlot(id: slot.id)
                                 }
@@ -566,6 +568,10 @@ private struct EditorMultiViewTileCard: View {
     let onAppendV1: () -> Void
     let onInsertV1: () -> Void
     let onAddV2: (VideoOverlayLayout) -> Void
+    /// 영상 트랙 V2 이상(번호, 트랙 ID). 메뉴에서 골라 올릴 수 있게 합니다.
+    var videoLanes: [(number: Int, id: UUID)] = []
+    /// nil이면 새 트랙에 올립니다.
+    var onAddToLane: (UUID?) -> Void = { _ in }
     let onRemove: () -> Void
 
     var body: some View {
@@ -673,6 +679,16 @@ private struct EditorMultiViewTileCard: View {
         .onTapGesture(perform: onSelect)
     }
 
+    /// 재생 위치에 고른 영상 트랙(V2·V3·V4…)으로 전체 화면 덮기. 끌어다 놓기 없이 쓸 수 있습니다.
+    @ViewBuilder private var laneButtons: some View {
+        Section("재생 위치에 트랙 골라 덮기") {
+            ForEach(videoLanes, id: \.id) { lane in
+                Button("V\(lane.number)에 놓기", systemImage: "square.stack.3d.up") { onAddToLane(lane.id) }
+            }
+            Button("새 트랙 V\(videoLanes.count + 2)에 놓기", systemImage: "plus.square.on.square") { onAddToLane(nil) }
+        }
+    }
+
     private var rangeStrip: some View {
         GeometryReader { geo in
             let total = max(0.5, slot.duration)
@@ -711,6 +727,7 @@ private struct EditorMultiViewTileCard: View {
                 Button("V2 PiP 우하단") { onAddV2(.pipBottomRight) }
                 Button("V2 좌우 2분할") { onAddV2(.splitLeftRight) }
                 Divider()
+                laneButtons
                 Button("클립 뱅크에 담기", systemImage: "tray.and.arrow.down", action: onSaveToBank)
             } label: {
                 Image(systemName: "ellipsis")
@@ -756,6 +773,8 @@ private struct EditorMultiViewTileCard: View {
                 Button("좌우 2분할") { onAddV2(.splitLeftRight) }
                 Button("상하 2분할") { onAddV2(.splitTopBottom) }
                 Button("4분할 우하단") { onAddV2(.splitGridBottomRight) }
+                Divider()
+                laneButtons
                 Divider()
                 Button("IN~OUT을 클립 뱅크에 담기  B", systemImage: "tray.and.arrow.down", action: onSaveToBank)
             } label: {

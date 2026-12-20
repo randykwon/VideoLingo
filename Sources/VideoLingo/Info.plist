@@ -65,6 +65,16 @@
 				</array>
 			</dict>
 		</dict>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>VAutoLang Timeline Source Range</string>
+			<key>UTTypeIdentifier</key>
+			<string>com.vautolang.editor.source-range</string>
+		</dict>
 	</array>
 </dict>
 </plist>

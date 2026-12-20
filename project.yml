@@ -119,6 +119,10 @@ targets:
             UTTypeTagSpecification:
               public.filename-extension:
                 - videolingo
+          - UTTypeIdentifier: com.vautolang.editor.source-range
+            UTTypeDescription: VAutoLang Timeline Source Range
+            UTTypeConformsTo:
+              - public.data
     entitlements:
       path: Sources/VideoLingo/VideoLingo.entitlements
       properties:
