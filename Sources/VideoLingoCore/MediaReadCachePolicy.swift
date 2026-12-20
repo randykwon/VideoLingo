@@ -203,6 +203,10 @@ public enum MediaReadCachePriority {
         for overlay in project.overlayClips where !overlay.isImage {
             result.append(Use(path: overlay.sourcePath, start: overlay.timelineStart, end: overlay.timelineEnd))
         }
+        // 멀티캠 앵글은 V1과 같이 처음부터 끝까지 동시에 재생됩니다.
+        for angle in project.multicamSession?.angles ?? [] {
+            result.append(Use(path: angle.sourcePath, start: 0, end: max(angle.duration, 1)))
+        }
         return result
     }
 }

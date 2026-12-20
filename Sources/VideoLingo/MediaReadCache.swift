@@ -4,32 +4,148 @@ import Observation
 import os
 import VideoLingoCore
 
-/// 느린 저장장치(외장 HDD·NAS·네트워크·SD 카드)의 영상을 빠른 SSD 캐시로 복사해 두고, 재생할 때 그 사본을 읽습니다.
-/// 복사가 끝나기 전에는 플레이어가 메모리에 더 길게 미리 읽어 두도록(전방 버퍼) 해서 끊김을 줄입니다.
+/// 느린 저장장치의 영상을 3단계 캐시로 빠르게 읽습니다.
 ///
-/// - 원본은 절대 바꾸지 않습니다. 캐시는 원본 경로·크기·수정 시각이 같을 때만 씁니다.
-/// - 미리보기 조립·오버레이 플레이어·MPV 재생이 `resolvedURL(for:)`로 사본을 고릅니다(같은 바이트라 결과는 같음).
+/// - 1차 메모리: 재생 위치부터 곧 읽을 구간과 다음 컷의 머리를 미리 읽어 메모리(시스템 파일 캐시)에 올려 둡니다.
+/// - 2차 SSD: 재생 위치에 걸치거나 곧 나올 영상 몇 개를 내장 SSD에 둡니다.
+/// - 3차 USB: 원본과 다른 USB·외장 디스크에 프로젝트의 나머지 영상을 담습니다.
+///
+/// 재생 위치가 옮겨 가면 USB의 사본을 SSD로 올리고(원본을 다시 읽지 않음), SSD가 차면 오래 안 쓴 것을 내립니다.
+/// 원본은 절대 바꾸지 않으며, 원본 경로·크기·수정 시각이 같을 때만 사본을 씁니다.
 @MainActor
 @Observable
 final class MediaReadCache {
     static let shared = MediaReadCache()
 
+    // MARK: 계층
+
+    /// 디스크 계층(SSD·USB) 하나.
+    @MainActor
+    @Observable
+    final class DiskTier {
+        let tier: MediaCacheTier
+        var enabled: Bool { didSet { save() } }
+        var capacityGB: Double { didSet { save() } }
+        private(set) var folderPath: String?
+        private(set) var index = MediaReadCacheIndex()
+        /// 측정한 읽기 속도(MB/s).
+        fileprivate(set) var readMBps: Double?
+        fileprivate(set) var measuring = false
+        private(set) var volumePath: String?
+        private(set) var isInternalVolume = false
+
+        init(tier: MediaCacheTier, defaultCapacity: Double, defaultFolder: String?) {
+            self.tier = tier
+            let defaults = UserDefaults.standard
+            enabled = defaults.object(forKey: "mediaCache.\(tier.rawValue).enabled") as? Bool ?? true
+            let cap = defaults.double(forKey: "mediaCache.\(tier.rawValue).capacityGB")
+            capacityGB = cap > 0 ? cap : defaultCapacity
+            folderPath = defaults.string(forKey: "mediaCache.\(tier.rawValue).folder") ?? defaultFolder
+            load()
+        }
+
+        private func save() {
+            let defaults = UserDefaults.standard
+            defaults.set(enabled, forKey: "mediaCache.\(tier.rawValue).enabled")
+            defaults.set(capacityGB, forKey: "mediaCache.\(tier.rawValue).capacityGB")
+            defaults.set(folderPath, forKey: "mediaCache.\(tier.rawValue).folder")
+        }
+
+        var folderURL: URL? { folderPath.map { URL(fileURLWithPath: $0, isDirectory: true) } }
+        var isReady: Bool { enabled && folderURL != nil }
+        var capacityBytes: Int64 { Int64(capacityGB * 1_073_741_824) }
+        var usedBytes: Int64 { index.totalBytes }
+        var freeBytes: Int64? {
+            (try? folderURL?.resourceValues(forKeys: [.volumeAvailableCapacityKey]))?
+                .volumeAvailableCapacity.map(Int64.init)
+        }
+        var sortedEntries: [MediaReadCacheEntry] { index.entries.values.sorted { $0.lastUsed > $1.lastUsed } }
+
+        func fileURL(_ entry: MediaReadCacheEntry) -> URL? { folderURL?.appendingPathComponent(entry.fileName) }
+
+        func status() -> MediaCacheTierStatus {
+            MediaCacheTierStatus(tier: tier, enabled: isReady, capacity: capacityBytes, used: usedBytes,
+                                 free: freeBytes, readMBps: readMBps, volumeID: volumePath)
+        }
+
+        func setFolder(_ path: String?) {
+            folderPath = path
+            readMBps = nil
+            save()
+            load()
+        }
+
+        func load() {
+            index = MediaReadCacheIndex()
+            volumePath = nil
+            guard let folder = folderURL else { return }
+            let fm = FileManager.default
+            try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            let values = try? folder.resourceValues(forKeys: [.volumeURLKey, .volumeIsInternalKey])
+            volumePath = values?.volume?.standardizedFileURL.path
+            isInternalVolume = values?.volumeIsInternal ?? false
+            if let data = try? Data(contentsOf: folder.appendingPathComponent("index.json")),
+               let loaded = try? JSONDecoder().decode(MediaReadCacheIndex.self, from: data) {
+                index = loaded
+            }
+            // 파일이 사라졌거나 크기가 맞지 않는 항목은 버립니다.
+            for entry in index.entries.values {
+                let size = (try? fm.attributesOfItem(atPath: folder.appendingPathComponent(entry.fileName).path)[.size] as? Int64) ?? -1
+                if size != entry.sourceSize { index.entries[entry.key] = nil }
+            }
+            // 끊긴 복사의 조각 파일을 치웁니다(우리가 만든 이름만).
+            if let names = try? fm.contentsOfDirectory(atPath: folder.path) {
+                for name in names where name.hasSuffix(".part") && (name.hasPrefix(".speedtest-") || name.count >= 21) {
+                    try? fm.removeItem(at: folder.appendingPathComponent(name))
+                }
+            }
+            persist()
+        }
+
+        func persist() {
+            guard let folder = folderURL, let data = try? JSONEncoder().encode(index) else { return }
+            try? data.write(to: folder.appendingPathComponent("index.json"), options: .atomic)
+        }
+
+        func insert(_ entry: MediaReadCacheEntry) {
+            index.entries[entry.key] = entry
+            persist()
+        }
+
+        @discardableResult
+        func remove(_ key: String) -> MediaReadCacheEntry? {
+            guard let entry = index.entries[key] else { return nil }
+            if let url = fileURL(entry) { try? FileManager.default.removeItem(at: url) }
+            index.entries[key] = nil
+            persist()
+            return entry
+        }
+
+        func touch(path: String) {
+            for key in index.entries.values.filter({ $0.sourcePath == path }).map(\.key) {
+                index.entries[key]?.lastUsed = .now
+            }
+        }
+
+        func removeStale(path: String, currentKey: String) {
+            for key in index.staleKeys(path: path, currentKey: currentKey) { remove(key) }
+        }
+    }
+
     // MARK: 설정
 
     private static let modeKey = "mediaCache.mode"
-    private static let capacityKey = "mediaCache.capacityGB"
-    private static let folderKey = "mediaCache.folder"
     private static let thresholdKey = "mediaCache.thresholdMBps"
+    private static let memoryEnabledKey = "mediaCache.memory.enabled"
+    private static let memoryBudgetKey = "mediaCache.memory.budgetMB"
+    private static let hotLimitKey = "mediaCache.ssd.hotLimit"
 
     var mode: MediaReadCacheMode {
         didSet {
             UserDefaults.standard.set(mode.rawValue, forKey: Self.modeKey)
             probes.removeAll()
-            if mode == .off { cancelAll() }
+            if mode == .off { cancelCurrent() } else { resume() }
         }
-    }
-    var capacityGB: Double {
-        didSet { UserDefaults.standard.set(capacityGB, forKey: Self.capacityKey) }
     }
     var thresholdMBps: Double {
         didSet {
@@ -37,56 +153,95 @@ final class MediaReadCache {
             probes.removeAll()
         }
     }
-    /// 사용자가 고른 캐시 폴더(빠른 외장 SSD 등). nil이면 내장 디스크의 앱 캐시 폴더.
-    private(set) var customFolderPath: String?
+    var memoryEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(memoryEnabled, forKey: Self.memoryEnabledKey)
+            if !memoryEnabled { warmed.removeAll(); warmedBytes = 0 }
+        }
+    }
+    var memoryBudgetMB: Double {
+        didSet { UserDefaults.standard.set(memoryBudgetMB, forKey: Self.memoryBudgetKey) }
+    }
+    /// SSD에 둘 ‘지금 쓰는 영상’ 수.
+    var hotLimit: Int {
+        didSet { UserDefaults.standard.set(hotLimit, forKey: Self.hotLimitKey); kick() }
+    }
+
+    let ssd: DiskTier
+    let usb: DiskTier
 
     // MARK: 상태
 
-    private(set) var index = MediaReadCacheIndex()
-    /// 원본별 저장장치 판정과 측정 속도.
+    /// 원본별 판정.
     private(set) var probes: [String: Probe] = [:]
-    private(set) var queue: [String] = []
     private(set) var current: Job?
     private(set) var lastMessage = ""
-    /// 사용자가 복사를 멈췄으면 다시 시작할 때까지 새 복사를 하지 않습니다.
     private(set) var isPaused = false
+    /// 1차 메모리에 미리 읽어 둔 양(추정).
+    private(set) var warmedBytes: Int64 = 0
+    private(set) var lastWarmNote = ""
+    /// 지금 SSD에 두려는 원본(재생 위치 기준).
+    private(set) var hotPaths: Set<String> = []
 
-    struct Probe: Equatable {
+    struct Probe: Equatable, Sendable {
         var storage: MediaStorageClass
         var mbps: Double?
         var wantsCache: Bool
+        var size: Int64
+        var modified: Date
+        var key: String
+        var volumePath: String?
     }
 
     struct Job: Equatable {
-        var path: String
+        var move: MediaCacheMove
         var name: String
         var copied: Int64
         var total: Int64
         var mbps: Double
         var fraction: Double { total > 0 ? Double(copied) / Double(total) : 0 }
+        var routeText: String { "\(move.from.title) → \(move.to == .ssd ? "SSD" : "USB")" }
     }
 
     private weak var editor: VideoEditorModel?
     private var worker: Task<Void, Never>?
+    private var planner: Task<Void, Never>?
+    private var warmer: Task<Void, Never>?
     private var probing: Set<String> = []
     private var pendingSwap: Set<String> = []
     private var swapWatcher: Task<Void, Never>?
+    private var abortCurrent = false
+    private var warmed: [MediaMemoryWarmPolicy.Window] = []
+    private var warming = false
 
     private init() {
         let defaults = UserDefaults.standard
         mode = defaults.string(forKey: Self.modeKey).flatMap(MediaReadCacheMode.init(rawValue:)) ?? .automatic
-        let cap = defaults.double(forKey: Self.capacityKey)
-        capacityGB = cap > 0 ? cap : 100
         let threshold = defaults.double(forKey: Self.thresholdKey)
         thresholdMBps = threshold > 0 ? threshold : MediaReadCachePolicy.defaultSlowThresholdMBps
-        customFolderPath = defaults.string(forKey: Self.folderKey)
-        loadIndex()
+        memoryEnabled = defaults.object(forKey: Self.memoryEnabledKey) as? Bool ?? true
+        let budget = defaults.double(forKey: Self.memoryBudgetKey)
+        let physicalMB = Double(ProcessInfo.processInfo.physicalMemory) / 1_048_576
+        memoryBudgetMB = budget > 0 ? budget : min(2048, max(256, (physicalMB / 16).rounded()))
+        let hot = defaults.integer(forKey: Self.hotLimitKey)
+        hotLimit = hot > 0 ? hot : MediaTieredCachePolicy.defaultHotLimit
+
+        // 예전(1단계) 설정에서 옮겨 옵니다: 내장 디스크가 아닌 사용자 폴더는 3차 USB로.
+        if defaults.string(forKey: "mediaCache.usb.folder") == nil,
+           let legacy = defaults.string(forKey: "mediaCache.folder") {
+            let isInternal = (try? URL(fileURLWithPath: legacy).resourceValues(forKeys: [.volumeIsInternalKey]))?.volumeIsInternal ?? false
+            defaults.set(legacy, forKey: isInternal ? "mediaCache.ssd.folder" : "mediaCache.usb.folder")
+            let legacyCap = defaults.double(forKey: "mediaCache.capacityGB")
+            if !isInternal, legacyCap > 0 { defaults.set(legacyCap, forKey: "mediaCache.usb.capacityGB") }
+            defaults.removeObject(forKey: "mediaCache.folder")
+        }
+        ssd = DiskTier(tier: .ssd, defaultCapacity: 40, defaultFolder: Self.defaultSSDFolder().path)
+        usb = DiskTier(tier: .usb, defaultCapacity: 200, defaultFolder: nil)
+        publishLookup()
+        measureTierSpeed(usb)
     }
 
-    // MARK: 폴더·목록
-
-    var folderURL: URL {
-        if let path = customFolderPath { return URL(fileURLWithPath: path, isDirectory: true) }
+    static func defaultSSDFolder() -> URL {
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory())
         return base
@@ -94,131 +249,181 @@ final class MediaReadCache {
             .appendingPathComponent("MediaReadCache", isDirectory: true)
     }
 
-    private var indexURL: URL { folderURL.appendingPathComponent("index.json") }
-
-    func setFolder(_ url: URL?) {
-        cancelAll()
-        customFolderPath = url?.standardizedFileURL.path
-        UserDefaults.standard.set(customFolderPath, forKey: Self.folderKey)
-        loadIndex()
-        lastMessage = "캐시 위치: \(folderURL.path)"
-    }
-
-    private func loadIndex() {
-        try? FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
-        if let data = try? Data(contentsOf: indexURL),
-           let loaded = try? JSONDecoder().decode(MediaReadCacheIndex.self, from: data) {
-            index = loaded
-        } else {
-            index = MediaReadCacheIndex()
+    func tier(_ tier: MediaCacheTier) -> DiskTier? {
+        switch tier {
+        case .ssd: ssd
+        case .usb: usb
+        case .memory: nil
         }
-        // 파일이 사라졌거나 크기가 맞지 않는 항목은 버립니다.
-        for entry in index.entries.values {
-            let file = folderURL.appendingPathComponent(entry.fileName)
-            let size = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int64) ?? -1
-            if size != entry.sourceSize { index.entries[entry.key] = nil }
-        }
-        publishLookup()
-        saveIndex()
     }
-
-    private func saveIndex() {
-        guard let data = try? JSONEncoder().encode(index) else { return }
-        try? data.write(to: indexURL, options: .atomic)
-    }
-
-    /// 다른 스레드(미리보기 조립)가 읽는 원본→사본 표를 갱신합니다.
-    private func publishLookup() {
-        var map: [String: String] = [:]
-        for entry in index.entries.values {
-            map[entry.sourcePath] = folderURL.appendingPathComponent(entry.fileName).path
-        }
-        let snapshot = map
-        Self.lookup.withLock { $0 = snapshot }
-    }
-
-    var usedBytes: Int64 { index.totalBytes }
-    var freeBytes: Int64? {
-        (try? folderURL.resourceValues(forKeys: [.volumeAvailableCapacityKey]))?.volumeAvailableCapacity.map(Int64.init)
-    }
-    var capacityBytes: Int64 { Int64(capacityGB * 1_073_741_824) }
-    var sortedEntries: [MediaReadCacheEntry] { index.entries.values.sorted { $0.lastUsed > $1.lastUsed } }
 
     // MARK: 다른 스레드에서 쓰는 조회
 
-    nonisolated private static let lookup = OSAllocatedUnfairLock(initialState: [String: String]())
-    nonisolated private static let slowSources = OSAllocatedUnfairLock(initialState: Set<String>())
-
-    /// 원본 대신 읽을 SSD 사본(있으면). 원본이 바뀌었으면 원본을 그대로 돌려줍니다.
-    nonisolated static func resolvedURL(for url: URL) -> URL {
-        let path = url.standardizedFileURL.path
-        guard let cached = lookup.withLock({ $0[path] }) else { return url }
-        guard FileManager.default.fileExists(atPath: cached) else { return url }
-        return URL(fileURLWithPath: cached)
+    private struct Location: Sendable {
+        var ssd: String?
+        var usb: String?
     }
 
-    /// 아직 사본이 없는 느린 원본인지(메모리 전방 버퍼를 늘릴지 판단).
+    nonisolated private static let lookup = OSAllocatedUnfairLock(initialState: [String: Location]())
+    nonisolated private static let slowSources = OSAllocatedUnfairLock(initialState: Set<String>())
+
+    /// 원본 대신 읽을 가장 빠른 사본(SSD → USB → 원본).
+    nonisolated static func resolvedURL(for url: URL) -> URL {
+        let path = url.standardizedFileURL.path
+        guard let location = lookup.withLock({ $0[path] }) else { return url }
+        for candidate in [location.ssd, location.usb].compactMap({ $0 })
+        where FileManager.default.fileExists(atPath: candidate) {
+            return URL(fileURLWithPath: candidate)
+        }
+        return url
+    }
+
+    /// 느린 원본인데 SSD 사본이 아직 없는지(메모리 전방 버퍼를 늘릴지 판단).
     nonisolated static func isSlowUncached(_ url: URL) -> Bool {
         let path = url.standardizedFileURL.path
         guard slowSources.withLock({ $0.contains(path) }) else { return false }
-        return lookup.withLock { $0[path] } == nil
+        return lookup.withLock { $0[path]?.ssd } == nil
     }
 
-    /// 느린 원본을 읽는 플레이어 항목이 메모리에 더 길게 미리 읽어 두도록 합니다.
     nonisolated static func tuneForSlowSource(_ item: AVPlayerItem?, sources: [URL]) {
         guard let item, sources.contains(where: isSlowUncached) else { return }
         item.preferredForwardBufferDuration = MediaReadCachePolicy.slowSourceForwardBuffer
     }
 
+    private func publishLookup() {
+        var map: [String: Location] = [:]
+        for entry in ssd.index.entries.values {
+            map[entry.sourcePath, default: Location()].ssd = ssd.fileURL(entry)?.path
+        }
+        for entry in usb.index.entries.values {
+            map[entry.sourcePath, default: Location()].usb = usb.fileURL(entry)?.path
+        }
+        let snapshot = map
+        Self.lookup.withLock { $0 = snapshot }
+    }
+
+    /// 지금 이 원본을 어디서 읽는지.
+    func servingTier(for path: String) -> MediaCacheOrigin {
+        let location = Self.lookup.withLock { $0[path] }
+        if location?.ssd != nil { return .ssd }
+        if location?.usb != nil { return .usb }
+        return .source
+    }
+
     // MARK: 준비
 
-    /// 프로젝트가 쓰는 원본을 살펴 느린 것을 재생 위치 가까운 순서로 SSD에 복사합니다.
+    /// 프로젝트의 원본을 살펴 캐시 계획을 세우고, 재생 위치를 따라가는 감시를 켭니다.
     func prepare(project: VideoEditProject, playhead: TimeInterval, editor: VideoEditorModel) {
         self.editor = editor
+        startPlannerIfNeeded()
+        startWarmerIfNeeded()
         guard mode != .off else { return }
-        let order = MediaReadCachePriority.order(MediaReadCachePriority.uses(in: project), playhead: playhead)
-        for path in order {
-            let standardized = URL(fileURLWithPath: path).standardizedFileURL.path
-            touch(standardized)
-            if let probe = probes[standardized] {
-                if probe.wantsCache { enqueue(standardized) }
-                continue
-            }
-            guard !probing.contains(standardized) else { continue }
-            probing.insert(standardized)
+        for path in orderedPaths(project: project, playhead: playhead) {
+            ssd.touch(path: path)
+            usb.touch(path: path)
+            guard probes[path] == nil, !probing.contains(path) else { continue }
+            probing.insert(path)
             let mode = self.mode, threshold = thresholdMBps
             Task.detached(priority: .utility) {
-                let (storage, mbps) = Self.probe(path: standardized)
-                let wants = MediaReadCachePolicy.shouldCache(storage: storage, measuredMBps: mbps, mode: mode, thresholdMBps: threshold)
+                let probe = Self.probe(path: path, mode: mode, threshold: threshold)
                 await MainActor.run {
                     let cache = MediaReadCache.shared
-                    cache.probing.remove(standardized)
-                    cache.probes[standardized] = Probe(storage: storage, mbps: mbps, wantsCache: wants)
-                    if wants || storage == .network || (mbps ?? .infinity) < threshold {
-                        _ = Self.slowSources.withLock { $0.insert(standardized) }
+                    cache.probing.remove(path)
+                    guard let probe else { return }
+                    cache.probes[path] = probe
+                    if probe.wantsCache || probe.storage == .network || (probe.mbps ?? .infinity) < threshold {
+                        _ = Self.slowSources.withLock { $0.insert(path) }
                     }
-                    if wants { cache.enqueue(standardized) }
+                    cache.ssd.removeStale(path: path, currentKey: probe.key)
+                    cache.usb.removeStale(path: path, currentKey: probe.key)
+                    cache.publishLookup()
+                    cache.kick()
                 }
+            }
+        }
+        kick()
+    }
+
+    private func orderedPaths(project: VideoEditProject, playhead: TimeInterval) -> [String] {
+        MediaReadCachePriority.order(MediaReadCachePriority.uses(in: project), playhead: playhead)
+            .map { URL(fileURLWithPath: $0).standardizedFileURL.path }
+    }
+
+    /// 지금 재생 위치 기준으로 캐시할 원본 목록(우선순위 순서).
+    private func candidates() -> [MediaCacheCandidate] {
+        guard let editor, mode != .off else { return [] }
+        return orderedPaths(project: editor.project, playhead: editor.currentTime).compactMap { path in
+            guard let probe = probes[path], probe.wantsCache else { return nil }
+            return MediaCacheCandidate(
+                path: path, key: probe.key, size: probe.size, sourceMBps: probe.mbps, sourceVolumeID: probe.volumePath,
+                inSSD: ssd.index.entries[probe.key] != nil, inUSB: usb.index.entries[probe.key] != nil
+            )
+        }
+    }
+
+    private func nextMove() -> MediaCacheMove? {
+        let list = candidates()
+        let ssdStatus = ssd.status(), usbStatus = usb.status()
+        hotPaths = MediaTieredCachePolicy.hotSet(list, ssd: ssdStatus, hotLimit: hotLimit)
+        let projectKeys = Set(list.map(\.key))
+        let idle = !(editor?.isPlaying ?? false)
+        let ssdTier = ssd, usbTier = usb
+        return MediaTieredCachePolicy.nextMove(
+            candidates: list, ssd: ssdStatus, usb: usbStatus, hotLimit: hotLimit, idle: idle,
+            usbFits: { size in
+                usbTier.index.evictionPlan(incoming: size, capacity: usbTier.capacityBytes, freeBytes: usbStatus.free,
+                                           protecting: projectKeys) != nil
+            },
+            ssdFits: { size in
+                ssdTier.index.evictionPlan(incoming: size, capacity: ssdTier.capacityBytes, freeBytes: ssdStatus.free,
+                                           protecting: projectKeys) != nil
+            }
+        )
+    }
+
+    /// 할 일이 있으면 복사를 시작합니다.
+    func kick() {
+        guard worker == nil, !isPaused, mode != .off, editor != nil else { return }
+        worker = Task { [weak self] in
+            while let self, !Task.isCancelled, !self.isPaused, let move = self.nextMove() {
+                let done = await self.perform(move)
+                if self.abortCurrent {
+                    self.abortCurrent = false
+                    continue
+                }
+                if !done { break }
+            }
+            self?.worker = nil
+            self?.current = nil
+        }
+    }
+
+    /// 재생 위치가 옮겨 가면 SSD에 둘 영상이 바뀌므로 몇 초마다 계획을 다시 봅니다.
+    private func startPlannerIfNeeded() {
+        guard planner == nil else { return }
+        planner = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(3))
+                guard let self else { return }
+                guard self.editor != nil, self.mode != .off, !self.isPaused else { continue }
+                if let job = self.current, job.move.reason != .promote, !self.abortCurrent {
+                    // 더 급한 SSD 올리기가 생겼으면 덜 중요한 복사를 양보시킵니다.
+                    let list = self.candidates()
+                    let hot = MediaTieredCachePolicy.hotSet(list, ssd: self.ssd.status(), hotLimit: self.hotLimit)
+                    let urgent = list.contains { hot.contains($0.path) && !$0.inSSD }
+                    if urgent && (job.move.reason == .backup || job.fraction < 0.25) {
+                        self.abortCurrent = true
+                        self.lastMessage = "재생 위치가 바뀌어 그 영상부터 SSD에 올립니다."
+                    }
+                }
+                self.kick()
             }
         }
     }
 
-    private func touch(_ path: String) {
-        guard let key = index.entries.values.first(where: { $0.sourcePath == path })?.key else { return }
-        index.entries[key]?.lastUsed = .now
-    }
-
-    private func enqueue(_ path: String) {
-        guard !isPaused, Self.lookup.withLock({ $0[path] }) == nil,
-              current?.path != path, !queue.contains(path) else { return }
-        queue.append(path)
-        startWorkerIfNeeded()
-    }
-
-    /// 복사를 멈추고, 다시 시작할 때까지 새로 복사하지 않습니다.
     func pause() {
         isPaused = true
-        cancelAll()
+        cancelCurrent()
         lastMessage = "복사를 멈췄습니다. ‘다시 시작’을 누르기 전까지 새로 복사하지 않습니다."
     }
 
@@ -228,122 +433,150 @@ final class MediaReadCache {
         if let editor { prepare(project: editor.project, playhead: editor.currentTime, editor: editor) }
     }
 
-    func cancelAll() {
-        queue.removeAll()
+    func cancelCurrent() {
         worker?.cancel()
         worker = nil
         current = nil
     }
 
-    /// 캐시 파일을 모두 지웁니다(원본은 그대로).
-    func clearAll() {
-        cancelAll()
-        for entry in index.entries.values {
-            try? FileManager.default.removeItem(at: folderURL.appendingPathComponent(entry.fileName))
-        }
-        index = MediaReadCacheIndex()
-        probes.removeAll()
+    func setFolder(_ url: URL?, for tier: DiskTier) {
+        cancelCurrent()
+        tier.setFolder(url?.standardizedFileURL.path ?? (tier.tier == .ssd ? Self.defaultSSDFolder().path : nil))
         publishLookup()
-        saveIndex()
-        lastMessage = "읽기 캐시를 비웠습니다. 원본 파일은 그대로입니다."
-        editor.map { requestSwap(for: Set($0.project.clips.map(\.sourcePath))) }
+        measureTierSpeed(tier)
+        lastMessage = "\(tier.tier.title) 위치: \(tier.folderPath ?? "없음")"
+        kick()
     }
 
-    func remove(_ key: String) {
-        guard let entry = index.entries[key] else { return }
-        try? FileManager.default.removeItem(at: folderURL.appendingPathComponent(entry.fileName))
-        index.entries[key] = nil
-        probes[entry.sourcePath] = nil
+    func clear(_ tier: DiskTier) {
+        cancelCurrent()
+        let paths = Set(tier.index.entries.values.map(\.sourcePath))
+        for key in Array(tier.index.entries.keys) { tier.remove(key) }
         publishLookup()
-        saveIndex()
+        lastMessage = "\(tier.tier.title) 캐시를 비웠습니다. 원본 파일은 그대로입니다."
+        requestSwap(for: paths)
+    }
+
+    func remove(_ key: String, from tier: DiskTier) {
+        guard let entry = tier.remove(key) else { return }
+        publishLookup()
         requestSwap(for: [entry.sourcePath])
     }
 
     // MARK: 복사
 
-    private func startWorkerIfNeeded() {
-        guard worker == nil, !queue.isEmpty else { return }
-        worker = Task { [weak self] in
-            while let self, !Task.isCancelled, !self.queue.isEmpty {
-                let path = self.queue.removeFirst()
-                await self.copy(path)
-            }
-            self?.worker = nil
-            self?.current = nil
-        }
-    }
+    /// 복사 한 건을 합니다. 진행할 수 없으면 false.
+    private func perform(_ move: MediaCacheMove) async -> Bool {
+        guard let target = tier(move.to), let folder = target.folderURL, let probe = probes[move.path] else { return false }
+        let name = URL(fileURLWithPath: move.path).lastPathComponent
 
-    private func copy(_ path: String) async {
-        let fm = FileManager.default
-        guard let attrs = try? fm.attributesOfItem(atPath: path),
-              let size = attrs[.size] as? Int64, size > 0,
-              let modified = attrs[.modificationDate] as? Date else { return }
-        let key = MediaReadCachePolicy.cacheKey(path: path, size: size, modified: modified)
-        // 원본이 바뀐 옛 사본은 지웁니다.
-        for stale in index.staleKeys(path: path, currentKey: key) {
-            if let entry = index.entries[stale] { try? fm.removeItem(at: folderURL.appendingPathComponent(entry.fileName)) }
-            index.entries[stale] = nil
+        // 읽어 올 곳.
+        let sourceFile: String
+        switch move.from {
+        case .source: sourceFile = move.path
+        case .ssd, .usb:
+            guard let origin = tier(move.from == .ssd ? .ssd : .usb),
+                  let entry = origin.index.entries[move.key], let url = origin.fileURL(entry) else { return false }
+            sourceFile = url.path
         }
-        if index.entries[key] != nil { publishLookup(); return }
 
-        let protecting = Set(index.entries.values.filter { probes[$0.sourcePath] != nil }.map(\.key))
-        // 실제로 비어 있는 공간만 셉니다(지울 수 있는 공간까지 세는 값은 쓰지 않음).
-        let free = (try? folderURL.resourceValues(forKeys: [.volumeAvailableCapacityKey]))?
-            .volumeAvailableCapacity.map(Int64.init)
-        guard let victims = index.evictionPlan(incoming: size, capacity: capacityBytes, freeBytes: free, protecting: protecting) else {
-            lastMessage = "캐시 공간이 모자라 복사하지 않았습니다: \(URL(fileURLWithPath: path).lastPathComponent) · 설정에서 용량을 늘리세요."
-            return
+        // 자리 만들기. SSD에서 내리는 사본이 USB에 없으면 먼저 USB에 남깁니다.
+        let list = candidates()
+        let projectKeys = Set(list.map(\.key))
+        let hotKeys = Set(list.filter { hotPaths.contains($0.path) }.map(\.key))
+        let protecting = move.to == .ssd && move.reason == .promote ? hotKeys : projectKeys
+        guard let victims = target.index.evictionPlan(incoming: probe.size, capacity: target.capacityBytes,
+                                                      freeBytes: target.freeBytes, protecting: protecting) else {
+            lastMessage = "\(target.tier.title)에 자리가 모자라 건너뜁니다: \(name)"
+            return false
         }
+        var swapped: Set<String> = []
         for victim in victims {
-            if let entry = index.entries[victim] { try? fm.removeItem(at: folderURL.appendingPathComponent(entry.fileName)) }
-            index.entries[victim] = nil
+            guard let entry = target.index.entries[victim] else { continue }
+            if target.tier == .ssd, usb.index.entries[victim] == nil, usb.isReady,
+               let from = ssd.fileURL(entry), let usbFolder = usb.folderURL,
+               usb.index.evictionPlan(incoming: entry.sourceSize, capacity: usb.capacityBytes,
+                                      freeBytes: usb.freeBytes, protecting: projectKeys) == [] {
+                let victimName = URL(fileURLWithPath: entry.sourcePath).lastPathComponent
+                lastMessage = "SSD에서 내리는 사본을 USB에 남기는 중: \(victimName)"
+                let backup = MediaCacheMove(path: entry.sourcePath, key: entry.key, from: .ssd, to: .usb, reason: .backup)
+                if await copyTracked(from: from.path, to: usbFolder.appendingPathComponent(entry.fileName),
+                                     total: entry.sourceSize,
+                                     job: Job(move: backup, name: victimName, copied: 0, total: entry.sourceSize, mbps: 0)) {
+                    var demoted = entry
+                    demoted.lastUsed = .now
+                    usb.insert(demoted)
+                }
+            }
+            target.remove(victim)
+            swapped.insert(entry.sourcePath)
         }
         publishLookup()
 
-        let ext = URL(fileURLWithPath: path).pathExtension
-        let fileName = ext.isEmpty ? key : "\(key).\(ext)"
-        let dest = folderURL.appendingPathComponent(fileName)
-        let partial = folderURL.appendingPathComponent(fileName + ".part")
-        let name = URL(fileURLWithPath: path).lastPathComponent
-        current = Job(path: path, name: name, copied: 0, total: size, mbps: 0)
-        lastMessage = "SSD 캐시로 복사 중: \(name)"
+        let ext = URL(fileURLWithPath: move.path).pathExtension
+        let fileName = ext.isEmpty ? move.key : "\(move.key).\(ext)"
+        let job = Job(move: move, name: name, copied: 0, total: probe.size, mbps: 0)
+        lastMessage = "\(job.routeText) 복사 중: \(name)"
+        guard await copyTracked(from: sourceFile, to: folder.appendingPathComponent(fileName), total: probe.size, job: job) else {
+            if !Task.isCancelled && !abortCurrent { lastMessage = "복사하지 못했습니다: \(name)" }
+            requestSwap(for: swapped)
+            return false
+        }
+        target.insert(MediaReadCacheEntry(
+            key: move.key, sourcePath: move.path, sourceSize: probe.size, sourceModified: probe.modified,
+            fileName: fileName, lastUsed: .now, storage: probe.storage, measuredMBps: probe.mbps
+        ))
+        publishLookup()
+        if target.readMBps == nil { measureTierSpeed(target) }
+        switch move.reason {
+        case .promote: lastMessage = "SSD에 올림: \(name) — 이제 SSD 사본으로 읽습니다."
+        case .fill: lastMessage = "\(target.tier.title)에 담음: \(name)"
+        case .backup: lastMessage = "USB에도 남김: \(name)"
+        }
+        if move.reason != .backup {
+            editor?.statusMessage = lastMessage
+            swapped.insert(move.path)
+        }
+        requestSwap(for: swapped)
+        return true
+    }
 
+    /// 진행률을 보여 주며 복사합니다. 실패하면 조각 파일을 지웁니다.
+    private func copyTracked(from source: String, to dest: URL, total: Int64, job: Job) async -> Bool {
+        let fm = FileManager.default
+        let partial = dest.appendingPathExtension("part")
+        current = job
         let started = Date()
-        let ok = await Self.copyFile(from: path, to: partial.path, total: size) { [weak self] copied in
-            guard let self else { return false }
+        // 원본·USB를 읽는 복사는 재생 중에 쉬엄쉬엄(같은 디스크를 재생이 읽을 수 있음).
+        let throttle = job.move.from != .ssd || job.move.to == .usb
+        let ok = await Self.copyFile(from: source, to: partial.path, total: total) { [weak self] copied in
+            guard let self else { return .abort }
+            if self.abortCurrent { return .abort }
             let elapsed = max(0.001, Date().timeIntervalSince(started))
             self.current?.copied = copied
             self.current?.mbps = Double(copied) / 1_048_576 / elapsed
-            return self.editor?.isPlaying ?? false
+            return throttle && (self.editor?.isPlaying ?? false) ? .throttle : .go
         }
+        current = nil
         guard ok, !Task.isCancelled,
-              (try? fm.attributesOfItem(atPath: partial.path)[.size] as? Int64) == size else {
+              (try? fm.attributesOfItem(atPath: partial.path)[.size] as? Int64) == total else {
             try? fm.removeItem(at: partial)
-            if !Task.isCancelled { lastMessage = "복사하지 못했습니다: \(name)" }
-            return
+            return false
         }
         try? fm.removeItem(at: dest)
         do { try fm.moveItem(at: partial, to: dest) } catch {
             try? fm.removeItem(at: partial)
-            return
+            return false
         }
-        let probe = probes[path]
-        index.entries[key] = MediaReadCacheEntry(
-            key: key, sourcePath: path, sourceSize: size, sourceModified: modified,
-            fileName: fileName, lastUsed: .now, storage: probe?.storage ?? .unknown, measuredMBps: probe?.mbps
-        )
-        saveIndex()
-        publishLookup()
-        lastMessage = "SSD 캐시 준비됨: \(name) — 이제 이 사본으로 읽습니다."
-        editor?.statusMessage = lastMessage
-        requestSwap(for: [path])
+        return true
     }
 
-    /// 8MB씩 읽어 복사합니다. 원본 읽기는 페이지 캐시를 더럽히지 않고(F_NOCACHE),
-    /// 재생 중에는 조각 사이에 쉬어 재생이 같은 저장장치를 읽을 틈을 줍니다.
+    enum CopyControl: Sendable { case go, throttle, abort }
+
+    /// 8MB씩 복사합니다. 읽기는 파일 캐시를 더럽히지 않고(F_NOCACHE), 재생 중엔 조각 사이에 쉬어 재생에 길을 내줍니다.
     nonisolated private static func copyFile(
         from source: String, to dest: String, total: Int64,
-        progress: @escaping @MainActor (Int64) -> Bool
+        progress: @escaping @MainActor (Int64) -> CopyControl
     ) async -> Bool {
         let input = open(source, O_RDONLY)
         guard input >= 0 else { return false }
@@ -353,15 +586,16 @@ final class MediaReadCache {
         let output = open(dest, O_WRONLY | O_TRUNC)
         guard output >= 0 else { return false }
         defer { close(output) }
+        _ = fcntl(output, F_NOCACHE, 1)
 
         let chunk = 8 * 1024 * 1024
         let buffer = UnsafeMutableRawPointer.allocate(byteCount: chunk, alignment: 16)
         defer { buffer.deallocate() }
         var copied: Int64 = 0
         var lastReport = Date.distantPast
-        var playing = false
+        var control = CopyControl.go
         while copied < total {
-            if Task.isCancelled { return false }
+            if Task.isCancelled || control == .abort { return false }
             let n = read(input, buffer, chunk)
             if n < 0 { return false }
             if n == 0 { break }
@@ -374,47 +608,132 @@ final class MediaReadCache {
             copied += Int64(n)
             if Date().timeIntervalSince(lastReport) > 0.4 {
                 lastReport = Date()
-                playing = await progress(copied)
+                control = await progress(copied)
             }
-            if playing { try? await Task.sleep(for: .milliseconds(120)) } else { await Task.yield() }
+            if control == .throttle { try? await Task.sleep(for: .milliseconds(120)) } else { await Task.yield() }
         }
         _ = await progress(copied)
         return copied == total
     }
 
-    // MARK: 저장장치 판정
+    // MARK: 1차 메모리: 미리 읽기
 
-    /// 볼륨 속성으로 종류를 고르고, 내장 디스크가 아니면 원본 일부(16MB)를 캐시 없이 읽어 속도를 잽니다.
-    nonisolated static func probe(path: String) -> (MediaStorageClass, Double?) {
+    private func startWarmerIfNeeded() {
+        guard warmer == nil else { return }
+        warmer = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard let self else { return }
+                self.warmTick()
+            }
+        }
+    }
+
+    /// 곧 읽을 구간을 골라, 실제로 읽게 될 파일(USB 사본이나 원본)에서 미리 읽어 메모리에 올립니다.
+    /// SSD 사본은 이미 빠르므로 건너뜁니다.
+    private func warmTick() {
+        guard memoryEnabled, mode != .off, !warming, let editor else { return }
+        let budget = Int64(memoryBudgetMB * 1_048_576)
+        let sizes = probes.mapValues(\.size)
+        let segments = MediaMemoryWarmPolicy.segments(in: editor.project) { path in
+            sizes[URL(fileURLWithPath: path).standardizedFileURL.path] ?? 0
+        }.map { segment -> MediaMemoryWarmPolicy.Segment in
+            var copy = segment
+            copy.path = URL(fileURLWithPath: segment.path).standardizedFileURL.path
+            return copy
+        }.filter { probes[$0.path]?.wantsCache == true && servingTier(for: $0.path) != .ssd }
+        guard !segments.isEmpty else { return }
+        // 재생 중이면 앞 20초, 멈춰 있으면 재생을 시작할 곳 앞 8초만.
+        let lookahead: TimeInterval = editor.isPlaying ? 20 : 8
+        let wanted = MediaMemoryWarmPolicy.windows(segments: segments, playhead: editor.currentTime,
+                                                   lookahead: lookahead, budget: budget)
+        // 사본으로 바꿔 읽는 파일이면 그 경로로.
+        let resolved = wanted.map { window -> MediaMemoryWarmPolicy.Window in
+            var copy = window
+            copy.path = Self.resolvedURL(for: URL(fileURLWithPath: window.path)).path
+            return copy
+        }
+        let todo = MediaMemoryWarmPolicy.subtract(resolved, warmed: warmed)
+        guard todo.reduce(0, { $0 + $1.length }) >= 256 * 1024 else { return }
+        warming = true
+        Task.detached(priority: .userInitiated) {
+            let started = Date()
+            let read = Self.warm(todo)
+            await MainActor.run {
+                let cache = MediaReadCache.shared
+                cache.warming = false
+                cache.warmed.append(contentsOf: todo)
+                // 예산을 넘으면 오래된 기록부터 버립니다(시스템도 그만큼 비운다고 봄).
+                var total = cache.warmed.reduce(Int64(0)) { $0 + $1.length }
+                while total > budget, !cache.warmed.isEmpty {
+                    total -= cache.warmed.removeFirst().length
+                }
+                cache.warmedBytes = total
+                let seconds = max(0.001, Date().timeIntervalSince(started))
+                cache.lastWarmNote = "방금 \(ByteCountFormatter.string(fromByteCount: read, countStyle: .file)) 미리 읽음 · \(Int(Double(read) / 1_048_576 / seconds)) MB/s"
+            }
+        }
+    }
+
+    /// 구간을 읽어 시스템 파일 캐시(메모리)에 올립니다. 먼저 미리 읽기 힌트를 주고 1MB씩 읽습니다.
+    nonisolated private static func warm(_ windows: [MediaMemoryWarmPolicy.Window]) -> Int64 {
+        let chunk = 1024 * 1024
+        let buffer = UnsafeMutableRawPointer.allocate(byteCount: chunk, alignment: 16)
+        defer { buffer.deallocate() }
+        var total: Int64 = 0
+        for window in windows {
+            let fd = open(window.path, O_RDONLY)
+            guard fd >= 0 else { continue }
+            defer { close(fd) }
+            var advice = radvisory(ra_offset: off_t(window.offset), ra_count: Int32(clamping: window.length))
+            _ = fcntl(fd, F_RDADVISE, &advice)
+            var offset = window.offset
+            while offset < window.end {
+                let n = pread(fd, buffer, min(chunk, Int(window.end - offset)), off_t(offset))
+                if n <= 0 { break }
+                offset += Int64(n)
+                total += Int64(n)
+            }
+        }
+        return total
+    }
+
+    // MARK: 속도·저장장치 판정
+
+    nonisolated static func probe(path: String, mode: MediaReadCacheMode, threshold: Double) -> Probe? {
         let url = URL(fileURLWithPath: path)
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+              let size = attrs[.size] as? Int64, size > 0,
+              let modified = attrs[.modificationDate] as? Date else { return nil }
         let values = try? url.resourceValues(forKeys: [
-            .volumeIsLocalKey, .volumeIsInternalKey, .volumeIsRemovableKey, .volumeIsEjectableKey,
+            .volumeIsLocalKey, .volumeIsInternalKey, .volumeIsRemovableKey, .volumeIsEjectableKey, .volumeURLKey,
         ])
         let storage = MediaStorageClass.classify(
             isLocal: values?.volumeIsLocal, isInternal: values?.volumeIsInternal,
             isRemovable: values?.volumeIsRemovable, isEjectable: values?.volumeIsEjectable
         )
-        guard storage != .internalDisk else { return (storage, nil) }
-        return (storage, measureReadSpeed(path: path))
+        let mbps = storage == .internalDisk ? nil : measureReadSpeed(path: path)
+        let wants = MediaReadCachePolicy.shouldCache(storage: storage, measuredMBps: mbps, mode: mode, thresholdMBps: threshold)
+        return Probe(storage: storage, mbps: mbps, wantsCache: wants, size: size, modified: modified,
+                     key: MediaReadCachePolicy.cacheKey(path: path, size: size, modified: modified),
+                     volumePath: values?.volume?.standardizedFileURL.path)
     }
 
-    nonisolated static func measureReadSpeed(path: String) -> Double? {
+    nonisolated static func measureReadSpeed(path: String, sampleBytes: Int = 16 * 1024 * 1024) -> Double? {
         let fd = open(path, O_RDONLY)
         guard fd >= 0 else { return nil }
         defer { close(fd) }
         _ = fcntl(fd, F_NOCACHE, 1)
         let size = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int64) ?? 0
-        let sample = 16 * 1024 * 1024
-        guard size > Int64(sample) else { return nil }
+        guard size > Int64(sampleBytes) else { return nil }
         // 앞부분은 이미 읽혀 있을 수 있어 가운데쯤을 잽니다.
         let offset = (size / 3) & ~Int64(4095)
-        guard lseek(fd, off_t(offset), SEEK_SET) >= 0 else { return nil }
-        let buffer = UnsafeMutableRawPointer.allocate(byteCount: sample, alignment: 16)
+        let buffer = UnsafeMutableRawPointer.allocate(byteCount: sampleBytes, alignment: 16)
         defer { buffer.deallocate() }
         let start = DispatchTime.now().uptimeNanoseconds
         var total = 0
-        while total < sample {
-            let n = read(fd, buffer + total, sample - total)
+        while total < sampleBytes {
+            let n = pread(fd, buffer + total, sampleBytes - total, off_t(offset) + off_t(total))
             if n <= 0 { break }
             total += n
         }
@@ -423,10 +742,44 @@ final class MediaReadCache {
         return Double(total) / 1_048_576 / seconds
     }
 
+    /// 캐시 디스크의 읽기 속도를 잽니다. 담긴 사본이 있으면 그것을, 없으면 64MB 시험 파일을 써서 읽습니다.
+    func measureTierSpeed(_ tier: DiskTier) {
+        guard let folder = tier.folderURL, !tier.measuring else { return }
+        tier.measuring = true
+        let existing = tier.index.entries.values.first { $0.sourceSize > 64 * 1_048_576 }.flatMap { tier.fileURL($0)?.path }
+        Task.detached(priority: .utility) {
+            let measured = Self.measureFolder(folder, existing: existing)
+            await MainActor.run {
+                tier.readMBps = measured
+                tier.measuring = false
+                MediaReadCache.shared.kick()
+            }
+        }
+    }
+
+    nonisolated private static func measureFolder(_ folder: URL, existing: String?) -> Double? {
+        if let existing { return measureReadSpeed(path: existing, sampleBytes: 32 * 1024 * 1024) }
+        let probe = folder.appendingPathComponent(".speedtest-\(UUID().uuidString).part")
+        defer { try? FileManager.default.removeItem(at: probe) }
+        let size = 64 * 1024 * 1024
+        let buffer = UnsafeMutableRawPointer.allocate(byteCount: size, alignment: 16)
+        defer { buffer.deallocate() }
+        memset(buffer, 0x5A, size)
+        FileManager.default.createFile(atPath: probe.path, contents: nil)
+        let fd = open(probe.path, O_WRONLY | O_TRUNC)
+        guard fd >= 0 else { return nil }
+        _ = fcntl(fd, F_NOCACHE, 1)
+        _ = write(fd, buffer, size)
+        _ = fsync(fd)
+        close(fd)
+        return measureReadSpeed(path: probe.path, sampleBytes: 32 * 1024 * 1024)
+    }
+
     // MARK: 사본으로 바꿔 끼우기
 
-    /// 사본이 준비되면 미리보기가 사본을 읽도록 다시 엮습니다. 재생 중이면 멈출 때까지 기다립니다.
+    /// 더 빠른 사본이 생기거나 사본이 지워지면, 멈춰 있을 때 미리보기를 다시 엮습니다.
     private func requestSwap(for paths: Set<String>) {
+        guard !paths.isEmpty else { return }
         pendingSwap.formUnion(paths)
         guard swapWatcher == nil else { return }
         swapWatcher = Task { [weak self] in
@@ -450,15 +803,20 @@ extension VideoEditorModel {
     func adoptMediaReadCache(for paths: Set<String>) {
         let standardized = Set(paths.map { URL(fileURLWithPath: $0).standardizedFileURL.path })
         func uses(_ path: String) -> Bool { standardized.contains(URL(fileURLWithPath: path).standardizedFileURL.path) }
-        // 오버레이 플레이어는 지우면 다음 동기화 때 사본으로 새로 만들어집니다.
         for overlay in project.overlayClips where uses(overlay.sourcePath) {
             overlayPlayers[overlay.id]?.pause()
             overlayPlayers[overlay.id] = nil
         }
+        // 멀티캠 앵글 플레이어도 비우면 다음 동기화 때 사본으로 다시 만들어집니다.
+        let anglesChanged = project.multicamSession?.angles.contains { uses($0.sourcePath) } ?? false
+        if anglesChanged {
+            for player in multicamPlayers { player.pause() }
+            multicamPlayers = []
+        }
         if project.clips.contains(where: { uses($0.sourcePath) }) {
             activeMPVLoadedPath = nil
             rebuildPreviewComposition(resumeAt: currentTime, autoPlay: false)
-        } else {
+        } else if anglesChanged || project.overlayClips.contains(where: { uses($0.sourcePath) }) {
             syncSecondaryPlayers(playing: isPlaying, at: currentTime, forceSeek: true)
         }
     }

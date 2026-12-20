@@ -63,10 +63,11 @@ final class EditorMultiViewSlot: Identifiable {
             effectiveURL = proxy
             self.isUsingProxy = true
         } else {
-            effectiveURL = asset.sourceURL
+            effectiveURL = MediaReadCache.resolvedURL(for: asset.sourceURL)
             self.isUsingProxy = false
         }
         let p = AVPlayer(url: effectiveURL)
+        MediaReadCache.tuneForSlowSource(p.currentItem, sources: [asset.sourceURL])
         p.isMuted = true
         self.player = p
         self.inPoint = asset.inPoint

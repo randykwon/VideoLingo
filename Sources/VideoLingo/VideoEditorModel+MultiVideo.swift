@@ -827,8 +827,10 @@ extension VideoEditorModel {
             : [:]
 
         multicamPlayers = session.angles.map { angle in
-            let url = proxyMap[angle.sourcePath].map { URL(fileURLWithPath: $0) } ?? angle.sourceURL
+            let url = proxyMap[angle.sourcePath].map { URL(fileURLWithPath: $0) }
+                ?? MediaReadCache.resolvedURL(for: angle.sourceURL)
             let p = AVPlayer(url: url)
+            MediaReadCache.tuneForSlowSource(p.currentItem, sources: [angle.sourceURL])
             p.isMuted = true
             return p
         }
