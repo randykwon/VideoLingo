@@ -262,6 +262,8 @@ struct EditorMultiViewWorkspace: View {
                     .controlSize(.small)
                     .help("여러 영상 파일 또는 폴더를 열어 동시에 비교·편집")
 
+                    EditorFolderImportButton(editor: editor).controlSize(.small)
+
                     Button("AI 자동 편집", systemImage: "wand.and.stars") {
                         editor.pause()
                         controller.stopPollingAndPauseAll()

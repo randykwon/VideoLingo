@@ -32,24 +32,39 @@ struct PlayerMediaLibraryView: View {
         model.playerMode == .translation
     }
 
+    @State private var filterTask: Task<Void,Never>?
     private func recomputeVisibleItems() {
-        let folderPath = model.playerFolderPath
-        let folderPrefix = folderPath.hasSuffix("/") ? folderPath : folderPath + "/"
+        filterTask?.cancel()
+        let folder = model.playerFolderPath
+        let prefix = folder.hasSuffix("/") ? folder : folder + "/"
         let query = searchText
-        let matched = library.items.filter { item in
-            let folderMatches = folderPath.isEmpty || item.id.hasPrefix(folderPrefix)
-            guard folderMatches else { return false }
-            if query.isEmpty { return true }
-            return item.title.localizedCaseInsensitiveContains(query)
-                || item.id.localizedCaseInsensitiveContains(query)
-                || item.resultSummary.translationLanguages.contains { $0.localizedCaseInsensitiveContains(query) }
+        let items = library.items
+        let selected = model.mediaURL?.standardizedFileURL.path(percentEncoded: false)
+        filterTask = Task {
+            let work = Task.detached(priority: .userInitiated) { () -> ([MediaLibraryItem], Int) in
+                var positions: [String:Int] = [:]
+                var rows: [MediaLibraryItem] = []
+                var count = 0
+                for item in items {
+                    if Task.isCancelled { break }
+                    guard folder.isEmpty || item.id.hasPrefix(prefix) else { continue }
+                    guard query.isEmpty || item.id.localizedCaseInsensitiveContains(query) ||
+                        item.resultSummary.translationLanguages.contains(where: { $0.localizedCaseInsensitiveContains(query) }) else { continue }
+                    count += 1
+                    if let index = positions[item.canonicalFilenameKey] {
+                        if item.id == selected { rows[index] = item }
+                    } else {
+                        positions[item.canonicalFilenameKey] = rows.count
+                        rows.append(item)
+                    }
+                }
+                return (rows,count)
+            }
+            let output = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+            guard !Task.isCancelled else { return }
+            cachedVisibleItems = output.0
+            cachedMatchingCount = output.1
         }
-        cachedMatchingCount = matched.count
-        let indices = MediaFilenameDeduplicator.representativeIndices(
-            for: matched.map(\.videoURL),
-            preferredURL: model.mediaURL
-        )
-        cachedVisibleItems = indices.map { matched[$0] }
     }
 
     private var isViewingMultiView: Bool {
@@ -649,7 +664,7 @@ struct BatchMediaLibraryView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 HStack {
                     Button("새로 고침", systemImage: "arrow.clockwise") { library.refresh() }
-                        .disabled(library.isScanning || library.enabledFolders.isEmpty)
+                        .disabled(library.isScanning || library.folders.isEmpty)
                     Spacer()
                     if let selectedFolder {
                         Button("제거", systemImage: "minus.circle", role: .destructive) {
@@ -935,7 +950,7 @@ private struct LibraryFolderManagerView: View {
                         .controlSize(.small)
                 } else {
                     Button("전체 다시 검색", systemImage: "arrow.clockwise") { library.refresh() }
-                        .disabled(library.enabledFolders.isEmpty)
+                        .disabled(library.folders.isEmpty)
                 }
             }
             .padding(.horizontal, 16)
@@ -1254,5 +1269,134 @@ private struct LibraryMultiViewTile: View {
         player?.pause()
         player?.replaceCurrentItem(with: nil)
         player = nil
+    }
+}
+
+
+struct EditorFolderImportButton: View {
+    let editor: VideoEditorModel
+    var toTimeline = false
+    @State private var presented = false
+    var body: some View {
+        Button("폴더 탐색", systemImage: "folder") { presented = true }
+            .help("라이브러리 폴더에서 영상 한 개 또는 여러 개 선택")
+            .sheet(isPresented: $presented) {
+                EditorFolderBrowser(editor: editor, toTimeline: toTimeline)
+            }
+    }
+}
+
+private struct EditorFolderBrowser: View {
+    let editor: VideoEditorModel
+    @State var toTimeline: Bool
+    @Environment(\.dismiss) private var dismiss
+    @State private var library = MediaLibrary.shared
+    @State private var folder: String? = ""
+    @State private var query = ""
+    @State private var selected = Set<String>()
+    @State private var rows: [MediaLibraryItem] = []
+    @State private var directories: [String] = []
+    @State private var visibleIDs = Set<String>()
+    @State private var videos: [MediaLibraryItem] = []
+    @State private var filtering = false
+    private struct Filter: Hashable {
+        let version: Int
+        let folder: String
+        let text: String
+    }
+
+    var body: some View {
+        VStack(spacing: 12) {
+            HStack {
+                Text("폴더에서 영상 가져오기").font(.headline)
+                if library.isScanning || filtering { ProgressView().controlSize(.small) }
+                Spacer()
+                Button("라이브러리 폴더 추가…", systemImage: "folder.badge.plus") { library.chooseFolders() }
+                Button("새로 고침", systemImage: "arrow.clockwise") { library.refresh() }
+                    .labelStyle(.iconOnly).disabled(library.isScanning || library.folders.isEmpty)
+            }
+            HSplitView {
+                List(selection: $folder) {
+                    Label("모든 영상", systemImage: "film.stack").tag("")
+                    ForEach(directories, id: \.self) { path in
+                        VStack(alignment: .leading) {
+                            Label((path as NSString).lastPathComponent, systemImage: "folder")
+                            Text(path).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                        }.tag(path).help(path)
+                    }
+                }.frame(minWidth: 170, idealWidth: 210, maxWidth: 330)
+                VStack(alignment: .leading, spacing: 6) {
+                    TextField("영상 이름 또는 경로 검색", text: $query).textFieldStyle(.roundedBorder)
+                    Table(rows, selection: Binding(get: { selected.intersection(visibleIDs) },
+                        set: { selected.subtract(visibleIDs); selected.formUnion($0) })) {
+                        TableColumn("파일 이름") { item in
+                            Text(item.videoURL.lastPathComponent).lineLimit(1).truncationMode(.middle).help(item.id)
+                        }
+                        TableColumn("폴더") { item in Text(item.directoryName).help(item.id) }.width(min: 70, ideal: 110)
+                        TableColumn("크기") { item in
+                            Text(ByteCountFormatter.string(fromByteCount: item.size, countStyle: .file))
+                        }.width(85)
+                    }
+                    .overlay {
+                        if rows.isEmpty && !filtering && !library.isScanning {
+                            ContentUnavailableView("영상이 없습니다", systemImage: "film",
+                                description: Text("검색어를 바꾸거나 영상 폴더를 라이브러리에 추가하세요."))
+                        }
+                    }
+                    HStack {
+                        Button("표시된 \(rows.count)개 선택") { selected.formUnion(visibleIDs) }.disabled(rows.isEmpty)
+                        Button("선택 해제") { selected.removeAll() }.disabled(selected.isEmpty)
+                        Spacer()
+                        Text("⌘ 개별 선택 · ⇧ 범위 선택").font(.caption).foregroundStyle(.secondary)
+                    }
+                }.padding(.leading, 10).frame(minWidth: 420)
+            }
+            Divider()
+            HStack {
+                Picker("가져올 위치", selection: $toTimeline) {
+                    Text("미디어 빈").tag(false)
+                    Text("V1 끝에 추가").tag(true)
+                }.fixedSize()
+                Spacer()
+                Button("취소") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("\(selected.count)개 가져오기") {
+                    let urls = videos.filter { selected.contains($0.id) }.map(\.videoURL)
+                    if toTimeline { editor.addClips(urls) }
+                    else { editor.importURLsToMediaBin(urls) }
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction).disabled(selected.isEmpty || filtering)
+            }
+        }
+        .padding(18).frame(minWidth: 750, idealWidth: 850, minHeight: 470, idealHeight: 540)
+        .task(id: Filter(version: library.itemsVersion, folder: folder ?? "", text: query)) {
+            filtering = true
+            let input = library.items, key = folder ?? "", text = query
+            let roots = library.folders.filter { library.isFolderEnabled($0) }.map { $0.path(percentEncoded: false) }
+            let work = Task.detached(priority: .userInitiated) {
+                var all: [MediaLibraryItem] = [], filtered: [MediaLibraryItem] = []
+                var folders = Set(roots)
+                for item in input {
+                    if Task.isCancelled { break }
+                    guard !["wav","aac","mp3","flac","m4a","ogg","opus","aiff"].contains(item.videoURL.pathExtension.lowercased()) else { continue }
+                    all.append(item)
+                    let parent = (item.id as NSString).deletingLastPathComponent
+                    folders.insert(parent)
+                    if (key.isEmpty || parent == key || parent.hasPrefix(key + "/")) &&
+                        (text.isEmpty || item.id.localizedCaseInsensitiveContains(text)) { filtered.append(item) }
+                }
+                return (all, filtered, folders.sorted { $0.localizedStandardCompare($1) == .orderedAscending },
+                        Set(filtered.map(\.id)), Set(all.map(\.id)))
+            }
+            let result = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+            guard !Task.isCancelled else { return }
+            videos = result.0
+            rows = result.1
+            directories = result.2
+            visibleIDs = result.3
+            selected.formIntersection(result.4)
+            if !key.isEmpty && !directories.contains(key) { folder = "" }
+            filtering = false
+        }
     }
 }

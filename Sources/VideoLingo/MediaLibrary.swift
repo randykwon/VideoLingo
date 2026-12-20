@@ -74,6 +74,12 @@ final class MediaLibrary {
         if !folders.isEmpty { startIndex(force: false) }
     }
 
+    init(indexing roots: [URL], cacheFile: URL) {
+        folders = roots
+        cacheURL = cacheFile
+        startIndex(force: false)
+    }
+
     func chooseFolders() {
         let panel = NSOpenPanel()
         panel.title = String(localized: "영상 라이브러리에 추가할 폴더를 선택하세요")

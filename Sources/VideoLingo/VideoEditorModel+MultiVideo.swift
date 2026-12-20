@@ -153,43 +153,45 @@ extension VideoEditorModel {
 
     /// 드래그 앤 드롭 또는 패널에서 받은 URL(폴더 포함)을 스캔해 미디어 빈에 추가합니다.
     func importURLsToMediaBin(_ rawURLs: [URL], preferredRole: MediaBinAssetRole? = nil) {
-        let supportedExts: Set<String> = [
-            "mp4", "mov", "m4v", "mkv", "webm", "avi", "ts", "m2ts", "wmv",
-            "png", "jpg", "jpeg", "webp", "heic"
-        ]
-        var expanded: [URL] = []
-        let fm = FileManager.default
-        for url in rawURLs {
-            var isDir: ObjCBool = false
-            if fm.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
-                if let items = try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
-                    let mediaItems = items
-                        .filter { supportedExts.contains($0.pathExtension.lowercased()) }
-                        .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
-                    expanded.append(contentsOf: mediaItems)
-                }
-            } else if supportedExts.contains(url.pathExtension.lowercased()) {
-                expanded.append(url)
-            }
-        }
-        guard !expanded.isEmpty else { return }
-
+        let projectID = project.id
         let existingPaths = Set(project.mediaBin.map(\.sourcePath))
-        var queued = existingPaths
-        let newURLs = expanded.map(\.standardizedFileURL).filter { queued.insert($0.path(percentEncoded: false)).inserted }
-        guard !newURLs.isEmpty else {
-            mediaBinStatusMessage = "이미 미디어 빈에 등록된 파일입니다."
-            return
-        }
-
-        mediaBinStatusMessage = "미디어 \(newURLs.count)개 분석 중…"
+        mediaBinStatusMessage = "미디어 목록 확인 중…"
         Task { [weak self] in
+            let newURLs = await Task.detached(priority: .utility) {
+                let supportedExts: Set<String> = [
+                    "mp4", "mov", "m4v", "mkv", "webm", "avi", "ts", "m2ts", "wmv",
+                    "png", "jpg", "jpeg", "webp", "heic"
+                ]
+                var expanded: [URL] = []
+                let fm = FileManager.default
+                for url in rawURLs {
+                    var isDir: ObjCBool = false
+                    if fm.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
+                        if let items = try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
+                            let mediaItems = items
+                                .filter { supportedExts.contains($0.pathExtension.lowercased()) }
+                                .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+                            expanded.append(contentsOf: mediaItems)
+                        }
+                    } else if fm.fileExists(atPath: url.path), supportedExts.contains(url.pathExtension.lowercased()) || UTType(filenameExtension: url.pathExtension)?.conforms(to: .movie) == true {
+                        expanded.append(url)
+                    }
+                }
+                var queued = existingPaths
+                return expanded.map(\.standardizedFileURL).filter { queued.insert($0.path(percentEncoded: false)).inserted }
+            }.value
+            guard self?.project.id == projectID else { return }
+            guard !newURLs.isEmpty else {
+                self?.mediaBinStatusMessage = "이미 등록됐거나 가져올 수 있는 파일이 없습니다."
+                return
+            }
+            self?.mediaBinStatusMessage = "미디어 \(newURLs.count)개 분석 중…"
             var inspectedAssets: [MediaBinAsset] = []
             for url in newURLs {
                 let asset = await MediaBinIndexerService.inspectAsset(url: url, preferredRole: preferredRole)
                 inspectedAssets.append(asset)
             }
-            guard let self, !inspectedAssets.isEmpty else { return }
+            guard let self, self.project.id == projectID, !inspectedAssets.isEmpty else { return }
             // 분석하는 동안 같은 파일을 또 가져왔을 수 있으므로, 넣는 순간 다시 한 번 중복을 거른다.
             var seen = Set(self.project.mediaBin.map(\.sourcePath))
             let fresh = inspectedAssets.filter { seen.insert($0.sourcePath).inserted }

@@ -26,6 +26,8 @@ struct MediaBinSidebarView: View {
                     .controlSize(.small)
                     .help("여러 영상·이미지 또는 폴더 전체를 미디어 빈으로 가져오기")
 
+                    EditorFolderImportButton(editor: editor).controlSize(.small)
+
                     Button("Vision 태깅", systemImage: "eye") {
                         editor.indexMediaBinWithVision()
                     }

@@ -769,6 +769,8 @@ struct VideoEditorWorkspaceView: View {
                 }
                 .help("타임라인 끝에 새 영상 클립 추가")
 
+                EditorFolderImportButton(editor: editor, toTimeline: true)
+
                 Button("영상 합치기", systemImage: "rectangle.stack.badge.plus") {
                     editor.openMergeSheet()
                 }
