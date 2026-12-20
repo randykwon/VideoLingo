@@ -305,6 +305,7 @@ private struct VideoLingoCommands: Commands {
             }
             .keyboardShortcut("e", modifiers: [.command, .shift])
             .disabled(model == nil)
+            EditorPerspectiveMenu()
             Divider()
             Button(model?.isSimpleMode == true ? "전체 보기" : "심플 보기") { model?.isSimpleMode.toggle() }
                 .keyboardShortcut(shortcuts[.toggleSimpleMode].keyEquivalent, modifiers: shortcuts[.toggleSimpleMode].modifiers)

@@ -36,6 +36,10 @@ struct EditorSidebarView: View {
     @State private var isClipListDropTargeted = false
     @State private var showClipIntroSheet = false
     @State private var showClipSTTSheet = false
+    @AppStorage(EditorPerspective.storageKey) private var perspectiveRaw = EditorPerspective.defaultValue.rawValue
+
+    private var perspective: EditorPerspective { EditorPerspective(storedValue: perspectiveRaw) }
+    private var visibleSidebarTabs: [SidebarTab] { SidebarTab.allCases.filter { perspective.shows($0.minimumPerspective) } }
 
     private enum SidebarTab: String, CaseIterable, Identifiable {
         case subtitles = "자막"
@@ -56,6 +60,15 @@ struct EditorSidebarView: View {
             case .aiEdit: "sparkles"
             }
         }
+
+        /// 이 탭이 보이기 시작하는 퍼스펙티브.
+        var minimumPerspective: EditorPerspective {
+            switch self {
+            case .subtitles, .clips, .aiEdit: .simple
+            case .mediaBin, .assetBank: .standard
+            case .people: .pro
+            }
+        }
     }
 
     private var editor: VideoEditorModel { model.editor }
@@ -67,7 +80,7 @@ struct EditorSidebarView: View {
                 PlayerModePicker(selection: $model.playerMode)
 
                 HStack(spacing: 2) {
-                    ForEach(SidebarTab.allCases) { tab in
+                    ForEach(visibleSidebarTabs) { tab in
                         let isSelected = sidebarTab == tab
                         Button {
                             withAnimation(.snappy(duration: 0.16)) {
@@ -121,6 +134,9 @@ struct EditorSidebarView: View {
         .onAppear {
             editor.syncFromAppModel(model)
             if editor.deskMedia.autoProxy {editor.ensurePrimaryClipInMediaBin();editor.deskMedia.requestProxy(editor)}
+        }
+        .onChange(of: perspectiveRaw) {
+            if !visibleSidebarTabs.contains(sidebarTab) { sidebarTab = .subtitles }
         }
         .onChange(of:editor.project.mediaBin){editor.deskMedia.requestProxy(editor)}
         .onChange(of:editor.proxyProgressByAssetID.count){editor.deskMedia.requestProxy(editor)}
@@ -559,6 +575,35 @@ struct VideoEditorWorkspaceView: View {
     @State private var appleTranslationConfig: TranslationSession.Configuration?
     @State private var isEmptyDropTargeted = false
     @State private var isPreviewDropTargeted = false
+    @AppStorage(EditorPerspective.storageKey) private var perspectiveRaw = EditorPerspective.defaultValue.rawValue
+
+    private var perspective: EditorPerspective { EditorPerspective(storedValue: perspectiveRaw) }
+
+    /// 퍼스펙티브에 맞는 프리뷰 배치. 지금 쓰고 있는 배치는 숨기지 않습니다.
+    private var visibleLayoutModes: [EditorPreviewLayoutMode] {
+        EditorPreviewLayoutMode.allCases.filter { mode in
+            mode == editor.previewLayoutMode || {
+                switch mode {
+                case .single: true
+                case .multiView: perspective.shows(.standard)
+                case .multicam: perspective.shows(.pro)
+                }
+            }()
+        }
+    }
+
+    /// 퍼스펙티브를 바꿀 때 화면을 그 역할에 맞는 상태로 정리합니다.
+    private func applyPerspective(_ next: EditorPerspective) {
+        if next == .simple {
+            editor.desk = .basic
+            editor.timelineOnly = false
+            editor.showInspector = true
+            if editor.previewLayoutMode != .single { editor.setPreviewLayoutMode(.single) }
+        } else if next == .standard, editor.previewLayoutMode == .multicam {
+            editor.setPreviewLayoutMode(.single)
+        }
+        editor.statusMessage = "\(next.title) 퍼스펙티브 · \(next.summary)"
+    }
 
     enum InspectorTab: String, CaseIterable, Identifiable {
         case subtitle = "자막"
@@ -634,6 +679,9 @@ struct VideoEditorWorkspaceView: View {
         .onAppear {
             editor.syncFromAppModel(model)
         }
+        .onChange(of: perspectiveRaw) {
+            withAnimation(.snappy(duration: 0.2)) { applyPerspective(perspective) }
+        }
         .onChange(of: model.mediaURL) { _, _ in
             if model.playerMode == .editing {
                 editor.syncFromAppModel(model)
@@ -700,7 +748,9 @@ struct VideoEditorWorkspaceView: View {
     private var editorTopToolbar: some View {
         @Bindable var editor = editor
         return HStack(spacing: 8) {
+            EditorPerspectivePicker()
             DeskMenu(editor:editor, tab:$inspectorTab)
+                .editorPerspective(atLeast: .standard)
             CreationMenu(editor: editor)
 
             Divider().frame(height: 18)
@@ -715,6 +765,7 @@ struct VideoEditorWorkspaceView: View {
                     editor.openMergeSheet()
                 }
                 .help("여러 영상을 골라 순서를 정하고 한 편으로 이어 붙이기 (크기·방향이 달라도 한 화면에 맞춤)")
+                .editorPerspective(atLeast: .standard)
 
                 Menu("V2 추가", systemImage: "square.on.square") {
                     Button("B-Roll 전체 덮기…", systemImage: "rectangle.inset.filled") {
@@ -735,6 +786,7 @@ struct VideoEditorWorkspaceView: View {
                     }
                 }
                 .help("현재 위치에 V2 오버레이(B-Roll · PiP · 분할 화면) 추가")
+                .editorPerspective(atLeast: .standard)
 
                 Button {
                     editor.generateFullSubtitlesForAllClips(appModel: model)
@@ -752,8 +804,9 @@ struct VideoEditorWorkspaceView: View {
                 .disabled(editor.project.clips.isEmpty || editor.isGeneratingClipSTT)
                 .help("타임라인에 생성된 모든 클립 전체에 대해 새 STT · 번역 자막을 원클릭으로 생성합니다")
 
+                if visibleLayoutModes.count > 1 {
                 HStack(spacing: 2) {
-                    ForEach(EditorPreviewLayoutMode.allCases) { mode in
+                    ForEach(visibleLayoutModes) { mode in
                         let selected = editor.previewLayoutMode == mode
                         Button {
                             withAnimation(.snappy(duration: 0.16)) {
@@ -782,6 +835,7 @@ struct VideoEditorWorkspaceView: View {
                 .padding(2)
                 .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .help("단일 프리뷰 / 멀티 보기(최대 8영상 동시 보며 편집) / 멀티캠(2~4대 오디오 싱크·라이브 스위칭)")
+                }
 
                 Button("단축키 안내", systemImage: "keyboard") {
                     editor.isShowingEditorShortcutsPopover.toggle()
@@ -791,6 +845,7 @@ struct VideoEditorWorkspaceView: View {
                 .popover(isPresented: $editor.isShowingEditorShortcutsPopover, arrowEdge: .bottom) {
                     EditorShortcutsCheatSheetView()
                 }
+                .editorPerspective(atLeast: .standard)
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
@@ -821,6 +876,7 @@ struct VideoEditorWorkspaceView: View {
                 .toggleStyle(.checkbox)
                 .font(.caption)
                 .help("켜면 클립을 트림·삭제할 때 뒤쪽 자막 타임코드도 자동으로 함께 당겨집니다")
+                .editorPerspective(atLeast: .standard)
 
             Spacer(minLength: 8)
 
@@ -870,6 +926,7 @@ struct VideoEditorWorkspaceView: View {
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .help("영상을 MP4·MOV·MKV·WebM·GIF·오디오로 변환하거나 hev1→hvc1 무손실 리먹스")
+                    .editorPerspective(atLeast: .standard)
                 }
 
                 Button("내보내기…", systemImage: "square.and.arrow.up") {
@@ -1403,6 +1460,9 @@ private struct EditorInspectorPane: View {
                     case .export:
                         exportInspector
                     }
+                    EditorPerspectiveMoreToolsHint()
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.top, 4)
                 }
                 .padding(12)
             }
@@ -1794,6 +1854,7 @@ private struct EditorInspectorPane: View {
                     }
                     .padding(.vertical, 4)
                 }
+                .editorPerspective(atLeast: .standard)
 
                 GroupBox("전문 수동 편집 (키프레임 · 속도 · 마스크 · 안정화)") {
                     VStack(alignment: .leading, spacing: 8) {
@@ -1871,6 +1932,7 @@ private struct EditorInspectorPane: View {
                     }
                     .padding(.vertical, 4)
                 }
+                .editorPerspective(atLeast: .pro)
 
                 Divider()
                 EditorOverlayInspectorSection(editor: editor)
@@ -1914,6 +1976,7 @@ private struct EditorInspectorPane: View {
                 .controlSize(.small)
                 .padding(.top, 4)
             }
+            .editorPerspective(atLeast: .pro)
 
             GroupBox("화면 비율 · 숏폼 크롭") {
                 VStack(alignment: .leading, spacing: 8) {
@@ -1969,6 +2032,7 @@ private struct EditorInspectorPane: View {
                 }
                 .padding(.vertical, 4)
             }
+            .editorPerspective(atLeast: .standard)
 
             MasterAudioButton(editor: editor)
             StudioButton(editor: editor)
@@ -2030,6 +2094,7 @@ private struct EditorInspectorPane: View {
                 .disabled(!editor.project.colorEffect.isEnabled)
                 .padding(.vertical, 4)
             }
+            .editorPerspective(atLeast: .standard)
 
             GroupBox("배경 음악 (BGM)") {
                 VStack(alignment: .leading, spacing: 8) {
@@ -2287,6 +2352,7 @@ private struct EditorInspectorPane: View {
                     }
                     .padding(.vertical, 4)
                 }
+                .editorPerspective(atLeast: .standard)
 
                 // 3) 비주얼 스타일 & 장식 효과
                 GroupBox("비주얼 스타일 · 장식") {
@@ -2332,6 +2398,7 @@ private struct EditorInspectorPane: View {
                     }
                     .padding(.vertical, 4)
                 }
+                .editorPerspective(atLeast: .standard)
 
                 // 4) 폰트 · 크기 · 위치
                 GroupBox("폰트 · 크기 · 위치") {
@@ -2477,12 +2544,18 @@ private struct EditorInspectorPane: View {
                         .help("유튜브 기준(-16 LUFS, True Peak -1.5 dBTP)으로 대사 음량을 일정하게 맞춥니다. 방송 규격은 아래 '방송 납품 마스터'를 쓰세요.")
                         .controlSize(.small)
                 }
-                Divider()
-                BroadcastDeliverySection(editor: editor)
+                Group {
+                    Divider()
+                    BroadcastDeliverySection(editor: editor)
+                }
+                .editorPerspective(atLeast: .pro)
             }
 
-            Divider()
-            BroadcastToolsSection(editor: editor)
+            Group {
+                Divider()
+                BroadcastToolsSection(editor: editor)
+            }
+            .editorPerspective(atLeast: .pro)
 
             Text(exportModeDescription(editor.project.exportOptions.mode))
                 .font(.caption)
@@ -2925,23 +2998,29 @@ struct TimelineClipTools: View {
             }
             .disabled(editor.project.clips.isEmpty)
             .help("영상 화면의 장면 전환을 자동 분석해 컷 지점 일괄 분할")
+            .editorPerspective(atLeast: .standard)
 
             Button("구간 선별", systemImage: "star.square") { review.toggle() }
                 .popover(isPresented: $review) { SourceReviewPanel(editor: editor) }
                 .help("⌥I·⌥O로 구간 지정 · F 즐겨찾기 · X 제외 후보 · U 표시 해제")
+                .editorPerspective(atLeast: .pro)
             MasterAudioButton(editor: editor)
+                .editorPerspective(atLeast: .standard)
             StudioButton(editor: editor)
+                .editorPerspective(atLeast: .pro)
             Button("AI 전환", systemImage: "wand.and.stars") { showAITransitions.toggle() }
                 .help("편집용 LLM으로 영상 FX와 음향 전환 자동 적용")
                 .popover(isPresented: $showAITransitions) {
                     AITransitionControls(editor: editor, compact: true).padding().frame(width: 310)
                 }
+                .editorPerspective(atLeast: .standard)
 
             Menu("정밀 편집", systemImage: "slider.horizontal.3") {
                 if let id = editor.selectedClipID { PrecisionEditControls(editor: editor, id: id) }
             }
             .disabled(editor.selectedClipIDs.count != 1)
             .help("클립 하나를 선택해 롤링·슬립·슬라이드 편집")
+            .editorPerspective(atLeast: .pro)
 
             Menu(editor.selectedClipIDs.count > 1 ? "\(editor.selectedClipIDs.count)개 선택" : "컷 붙이기", systemImage: "link") {
                 if let selected = editor.selectedClipID,
@@ -2956,6 +3035,7 @@ struct TimelineClipTools: View {
             .fixedSize()
             .disabled(editor.project.clips.count < 2)
             .help("Shift+클릭으로 범위를 선택한 뒤 우클릭해 병합할 수 있습니다. 자동 컷을 붙이면 함께 생성한 전환도 제거됩니다.")
+            .editorPerspective(atLeast: .standard)
 
             Button("앞 자르기", systemImage: "arrow.right.to.line") {
                 editor.trimStartToPlayhead()
