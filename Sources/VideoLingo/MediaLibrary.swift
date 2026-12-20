@@ -125,7 +125,7 @@ final class MediaLibrary {
     }
 
     func isFolderAvailable(_ url: URL) -> Bool {
-        !unavailable.contains(folderKey(url))
+        !unavailable.contains(url.standardizedFileURL.path)
     }
 
     func setFolder(_ url: URL, enabled: Bool) {
@@ -445,7 +445,7 @@ private struct LibraryCatalog: Codable, Sendable {
     private static let keys: Set<URLResourceKey> = [.isSymbolicLinkKey, .isRegularFileKey, .isDirectoryKey,
         .isPackageKey, .isHiddenKey, .contentTypeKey, .fileSizeKey, .contentModificationDateKey]
 
-    private static func path(_ url: URL) -> String { url.path(percentEncoded: false) }
+    private static func path(_ url: URL) -> String { url.standardizedFileURL.path }
     private static func inside(_ path: String, _ root: String) -> Bool {
         path == root || path.hasPrefix(root == "/" ? "/" : root + "/")
     }
@@ -549,12 +549,12 @@ private struct LibraryCatalog: Codable, Sendable {
                 let parts = url.pathComponents
                 if let index = parts.firstIndex(where: { $0.hasSuffix(".videolingo") }) {
                     let stem = String(parts[index].dropLast(".videolingo".count))
-                    if inside(event, managedPath) {
+                    if inside(path(url), managedPath) {
                         resultNames.insert(String(stem.split(separator: "-").dropLast().joined(separator: "-")))
                     } else {
                         nearby.insert(NSString.path(withComponents: Array(parts.prefix(index)) + [stem]))
                     }
-                } else if roots.contains(where: { inside(event, path($0)) }) {
+                } else if roots.contains(where: { inside(path(url), path($0)) }) {
                     targets.insert(path(url))
                 }
             }

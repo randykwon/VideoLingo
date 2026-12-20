@@ -1372,7 +1372,7 @@ private struct EditorFolderBrowser: View {
         .task(id: Filter(version: library.itemsVersion, folder: folder ?? "", text: query)) {
             filtering = true
             let input = library.items, key = folder ?? "", text = query
-            let roots = library.folders.filter { library.isFolderEnabled($0) }.map { $0.path(percentEncoded: false) }
+            let roots = library.folders.filter { library.isFolderEnabled($0) }.map { $0.path }
             let work = Task.detached(priority: .userInitiated) {
                 var all: [MediaLibraryItem] = [], filtered: [MediaLibraryItem] = []
                 var folders = Set(roots)
