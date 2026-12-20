@@ -3593,6 +3593,16 @@ private struct EditorTimelineView: View {
                                         visiblePixels: visiblePixels,
                                         lane: layer
                                     )
+                                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+                                        editor.videoRowFrames[layer.id] = frame
+                                    }
+                                    .onDisappear { editor.videoRowFrames[layer.id] = nil }
+                                    .overlay {
+                                        if editor.hoveredVideoRow == layer.id {
+                                            Rectangle().strokeBorder(Color.accentColor, lineWidth: 2)
+                                                .background(Color.accentColor.opacity(0.18)).allowsHitTesting(false)
+                                        }
+                                    }
                                     .modifier(TimelineVideoDestination(editor: editor, lane: layer.id, number: index + 2, pps: effectivePPS))
                                     Divider()
                                 }
@@ -4060,6 +4070,7 @@ private struct VideoClipBlockView: View {
     let onSelectClip: () -> Void
 
     @GestureState private var dragOffsetX: CGFloat = 0
+    @GestureState private var rowDrag: CGPoint?
     @State private var isTransitionDropTargeted = false
 
     var body: some View {
@@ -4189,10 +4200,16 @@ private struct VideoClipBlockView: View {
         .modifier(LinkedClipDragPreview(editor: editor, owner: clip.id, video: clip.id,
             dx: dragOffsetX, group: isSelected && editor.selectedClipIDs.count > 1))
         .gesture(
-            DragGesture(minimumDistance: 4)
+            DragGesture(minimumDistance: 4, coordinateSpace: .global)
+                .updating($rowDrag) { value, state, _ in state = value.location }
                 .updating($dragOffsetX) { value, state, _ in state = value.translation.width }
                 .onEnded { value in
                     let start = placement.timelineStart + value.translation.width / pps
+                    if let lane = editor.videoRow(at: value.location) {
+                        let t = abs(value.translation.width) < 4 ? placement.timelineStart : editor.layerStart(start)
+                        editor.placeTimelineVideo(clip.id, at: t, in: lane)
+                        return
+                    }
                     if NSEvent.modifierFlags.contains(.option) {
                         editor.duplicateMain(clip.id, at:start + clip.effectiveDuration/2)
                     } else if isSelected && editor.selectedClipIDs.count > 1 {
@@ -4204,6 +4221,10 @@ private struct VideoClipBlockView: View {
                     }
                 }
         )
+        .onChange(of: rowDrag) { _, point in
+            let target = point.flatMap { editor.videoRow(at: $0) }
+            if target != editor.hoveredVideoRow { editor.hoveredVideoRow = target }
+        }
         .dropDestination(for: String.self) { payloads, _ in
             if payloads.contains("desk:motion") {
                 return MotionSlot.apply(editor,to:clip.id)

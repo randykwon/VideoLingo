@@ -27,30 +27,55 @@ extension VideoEditorModel {
             focusedTrack = focus
             return true
         }
+        let layer = VideoOverlayClip(sourcePath: entry.sourcePath, displayName: entry.name,
+            sourceDuration: entry.sourceDuration, sourceStart: entry.start, sourceEnd: entry.end,
+            timelineStart: time, layout: .fullCutaway, cornerRadius: 0, isMuted: true)
+        return placeLayer(layer, in: lane, moving: false)
+    }
+
+    @discardableResult
+    func placeTimelineVideo(_ id: UUID, at time: Double, in lane: UUID) -> Bool {
+        guard time.isFinite else { return false }
+        if var layer = project.overlayClips.first(where: { $0.id == id }) {
+            layer.timelineStart = max(0, time)
+            return placeLayer(layer, in: lane, moving: true)
+        }
+        guard let clip = project.clips.first(where: { $0.id == id }) else { return false }
+        guard canAddMoreTimelineVideos() else { statusMessage = "영상 추가 한도에 도달했습니다."; return false }
+        let layer = VideoOverlayClip(sourcePath: clip.sourcePath, displayName: clip.displayName,
+            sourceDuration: clip.sourceDuration, sourceStart: clip.sourceStart, sourceEnd: clip.sourceEnd,
+            timelineStart: max(0, time), layout: .fullCutaway, cornerRadius: 0, isMuted: true)
+        let applied = placeLayer(layer, in: lane, moving: false)
+        if applied { statusMessage += " · V1 원본 유지, 원본 구간 영상만 복사" }
+        return applied
+    }
+
+    private func placeLayer(_ source: VideoOverlayClip, in lane: UUID, moving: Bool) -> Bool {
         let rows = displayedVideoLanes
         guard let index = rows.firstIndex(where: { $0.id == lane }) else { return false }
+        let time = source.timelineStart, end = source.timelineEnd
         guard time < project.totalDuration else {
             statusMessage = "먼저 V1을 채우고 영상 길이 안에 놓아 주세요."; return false
         }
-        let end = time + entry.duration
-        guard !rows[index].items.contains(where: { $0.timelineStart < end - 0.001 && $0.timelineEnd > time + 0.001 }) else {
+        guard !rows[index].items.contains(where: { $0.id != source.id && $0.timelineStart < end - 0.001 && $0.timelineEnd > time + 0.001 }) else {
             statusMessage = "V\(index + 2)에 겹치는 영상이 있습니다. 빈 구간이나 +V로 추가한 트랙에 놓으세요."; return false
         }
         var next = project
         let orders = Dictionary(uniqueKeysWithValues: rows.enumerated().map { ($0.element.id, $0.offset) })
+        if moving { next.overlayClips.removeAll { $0.id == source.id } }
         for i in next.overlayClips.indices {
             if let order = orders[next.overlayClips[i].lane] { next.overlayClips[i].layerOrder = order }
         }
-        var layer = VideoOverlayClip(sourcePath: entry.sourcePath, displayName: entry.name,
-            sourceDuration: entry.sourceDuration, sourceStart: entry.start, sourceEnd: entry.end,
-            timelineStart: time, layout: .fullCutaway, cornerRadius: 0, isMuted: true, layerOrder: index)
+        var layer = source
         layer.laneID = lane
+        layer.layerOrder = index
         layer.videoHidden = rows[index].items.first?.videoHidden
         next.overlayClips.append(layer)
         guard commitProject(next, rebuildComposition: false) else { return false }
-        focusedTrack = focus
+        if moving { extraVideoLaneIDs = rows.map(\.id) }
+        focusedTrack = .videoOverlay(lane)
         selectedOverlayID = layer.id
-        statusMessage = "V\(index + 2) · \(Self.formatTimestamp(time))에 \(entry.name) 배치" +
+        statusMessage = "V\(index + 2) · \(Self.formatTimestamp(time))에 \(source.displayName) 배치" +
             (end > project.totalDuration ? " · V1이 끝나는 지점까지만 출력됩니다." : " · ⌘Z로 되돌리기")
         return true
     }

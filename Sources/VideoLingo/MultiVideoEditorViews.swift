@@ -665,17 +665,26 @@ struct EditorOverlayTimelineLane: View {
                     VideoChannelCuts(editor: editor, layer: ov)
                     Button("클립 삭제", role: .destructive) { editor.deleteOverlay(id: ov.id) }
                 }
-                .gesture(DragGesture(minimumDistance: 3)
+                .gesture(DragGesture(minimumDistance: 3, coordinateSpace: .global)
+                    .onChanged { value in
+                        let target = editor.videoRow(at: value.location)
+                        if editor.hoveredVideoRow != target { editor.hoveredVideoRow = target }
+                    }
                     .updating($dragging) { value, state, _ in state = (ov.id, value.translation) }
                     .onEnded { value in
                         let start = abs(value.translation.width) < 3 ? ov.timelineStart : editor.layerStart(ov.timelineStart + value.translation.width / pixelsPerSecond)
-                        let delta = -Int((value.translation.height / 35).rounded())
-                        editor.moveLayer(ov.id, to: start, by: delta)
+                        editor.hoveredVideoRow = nil
+                        if let target = editor.videoRow(at: value.location), target != lane.id {
+                            editor.placeTimelineVideo(ov.id, at: start, in: target)
+                            return
+                        }
+                        editor.moveLayer(ov.id, to: start, by: 0)
                         editor.selectedOverlayID = ov.id
                     })
             }
         }
         .frame(width: contentWidth, height: 34, alignment: .leading)
+        .onChange(of: dragging?.id) { _, id in if id == nil { editor.hoveredVideoRow = nil } }
         .contentShape(Rectangle())
         .onTapGesture(count: 2) {
             if lane.items.isEmpty {

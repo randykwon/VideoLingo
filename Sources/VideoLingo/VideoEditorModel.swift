@@ -758,6 +758,12 @@ final class VideoEditorModel {
 
     /// 타임라인에 항상 V2·A2 이상 멀티트랙을 올려두고 드래그&드롭·편집할 수 있도록 유지하는 빈 트랙 ID 목록입니다.
     var extraVideoLaneIDs: [UUID] = [UUID()]
+    @ObservationIgnored var videoRowFrames: [UUID: CGRect] = [:]
+    var hoveredVideoRow: UUID?
+
+    func videoRow(at location: CGPoint) -> UUID? {
+        videoRowFrames.first { $0.value.insetBy(dx: 0, dy: -0.5).contains(location) }?.key
+    }
     var extraAudioLaneIDs: [UUID] = [UUID()]
 
     /// 실제 클립이 있는 영상 트랙(V2, V3…) + 빈 대기 트랙을 합쳐 타임라인에 표시할 전체 멀티 비디오 레인입니다.
