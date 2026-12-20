@@ -1024,6 +1024,8 @@ struct MulticamMonitorView: View {
                         .onTapGesture {
                             editor.switchMulticamAngle(to: idx)
                         }
+                        .timelineSource(ClipBankEntry(id: angle.id, sourcePath: angle.sourcePath, name: angle.label,
+                                                      start: 0, end: angle.duration, sourceDuration: angle.duration))
                     }
                 }
                     .padding(10)

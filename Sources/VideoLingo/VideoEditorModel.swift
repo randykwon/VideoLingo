@@ -764,8 +764,14 @@ final class VideoEditorModel {
     var displayedVideoLanes: [TimelineLane<VideoOverlayClip>] {
         var result = cachedVideoLanes
         let existingIDs = Set(result.map(\.id))
-        for extraID in extraVideoLaneIDs where !existingIDs.contains(extraID) {
-            result.append(TimelineLane(id: extraID, items: []))
+        // Keep an empty V2 below V3 even if the user fills V3 first.
+        var nextIndex = result.count
+        for id in extraVideoLaneIDs.reversed() {
+            if existingIDs.contains(id), let row = result.firstIndex(where: { $0.id == id }) {
+                nextIndex = row
+            } else {
+                result.insert(TimelineLane(id: id, items: []), at: nextIndex)
+            }
         }
         return result
     }

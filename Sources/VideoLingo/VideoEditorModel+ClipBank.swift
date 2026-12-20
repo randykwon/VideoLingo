@@ -83,7 +83,7 @@ extension VideoEditorModel {
     // MARK: - 꺼내 쓰기
 
     /// 클립들을 보이는 순서대로 타임라인에 올립니다. 한 번의 ⌘Z로 모두 되돌립니다.
-    func placeClipBankEntries(_ entries: [ClipBankEntry], _ placement: ClipBankPlacement) {
+    func placeClipBankEntries(_ entries: [ClipBankEntry], _ placement: ClipBankPlacement, at dropTime: Double? = nil) {
         let usable = entries.filter { FileManager.default.fileExists(atPath: $0.sourcePath) }
         let missing = entries.count - usable.count
         guard !usable.isEmpty else {
@@ -101,11 +101,16 @@ extension VideoEditorModel {
             landedAt = EditTimelineEngine.clipPlacements(in: next.clips).last?.timelineEnd ?? 0
             next.clips.append(contentsOf: segments)
         case .insert:
-            let at = currentTime
+            let at = dropTime ?? currentTime
             let placements = EditTimelineEngine.clipPlacements(in: next.clips)
             var index: Int
             if let hit = placements.first(where: { at > $0.timelineStart + 0.15 && at < $0.timelineEnd - 0.15 }) {
-                next = EditTimelineEngine.splitClip(in: next, at: at).project
+                let split = EditTimelineEngine.splitClip(in: next, at: at)
+                guard split.rightClipID != nil else {
+                    statusMessage = "클립 경계에 더 가깝게 놓거나 분할 가능한 위치를 선택하세요."
+                    return
+                }
+                next = split.project
                 index = min(next.clips.count, hit.clipIndex + 1)
                 landedAt = at
             } else {

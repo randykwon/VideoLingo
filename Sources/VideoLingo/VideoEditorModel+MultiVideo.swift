@@ -7,6 +7,54 @@ import VideoLingoCore
 // MARK: - 멀티 영상 편집 기능 (Phase A: 미디어 빈·프록시 / Phase B: V2 오버레이 / Phase C: 멀티캠 / Phase D: AI 스토리 조립)
 
 extension VideoEditorModel {
+    @discardableResult
+    func dropMultiViewVideo(_ entry: ClipBankEntry, at seconds: Double, lane: UUID?) -> Bool {
+        let focus: EditorFocusedTrack = lane.map(EditorFocusedTrack.videoOverlay) ?? .mainVideo
+        guard !lockedLanes.contains(focus) else { statusMessage = "잠긴 영상 트랙입니다."; return false }
+        guard canAddMoreTimelineVideos() else { statusMessage = "타임라인 영상 추가 한도에 도달했습니다."; return false }
+        let known = project.mediaBin.contains { $0.id == entry.id && $0.sourcePath == entry.sourcePath }
+            || project.multicamSession?.angles.contains { $0.id == entry.id && $0.sourcePath == entry.sourcePath } == true
+        guard known, seconds.isFinite, entry.start >= 0, entry.end > entry.start,
+              entry.end <= entry.sourceDuration, FileManager.default.fileExists(atPath: entry.sourcePath) else {
+            statusMessage = "영상 원본과 선택 구간을 확인하세요."; return false
+        }
+        let time = min(max(0, seconds), project.totalDuration)
+        guard let lane else {
+            let count = project.clips.count
+            placeClipBankEntries([entry], .insert, at: time)
+            guard project.clips.count > count else { return false }
+            if primarySourceURL == nil { primarySourceURL = entry.sourceURL }
+            focusedTrack = focus
+            return true
+        }
+        let rows = displayedVideoLanes
+        guard let index = rows.firstIndex(where: { $0.id == lane }) else { return false }
+        guard time < project.totalDuration else {
+            statusMessage = "먼저 V1을 채우고 영상 길이 안에 놓아 주세요."; return false
+        }
+        let end = time + entry.duration
+        guard !rows[index].items.contains(where: { $0.timelineStart < end - 0.001 && $0.timelineEnd > time + 0.001 }) else {
+            statusMessage = "V\(index + 2)에 겹치는 영상이 있습니다. 빈 구간이나 +V로 추가한 트랙에 놓으세요."; return false
+        }
+        var next = project
+        let orders = Dictionary(uniqueKeysWithValues: rows.enumerated().map { ($0.element.id, $0.offset) })
+        for i in next.overlayClips.indices {
+            if let order = orders[next.overlayClips[i].lane] { next.overlayClips[i].layerOrder = order }
+        }
+        var layer = VideoOverlayClip(sourcePath: entry.sourcePath, displayName: entry.name,
+            sourceDuration: entry.sourceDuration, sourceStart: entry.start, sourceEnd: entry.end,
+            timelineStart: time, layout: .fullCutaway, cornerRadius: 0, isMuted: true, layerOrder: index)
+        layer.laneID = lane
+        layer.videoHidden = rows[index].items.first?.videoHidden
+        next.overlayClips.append(layer)
+        guard commitProject(next, rebuildComposition: false) else { return false }
+        focusedTrack = focus
+        selectedOverlayID = layer.id
+        statusMessage = "V\(index + 2) · \(Self.formatTimestamp(time))에 \(entry.name) 배치" +
+            (end > project.totalDuration ? " · V1이 끝나는 지점까지만 출력됩니다." : " · ⌘Z로 되돌리기")
+        return true
+    }
+
 
     // MARK: - 파생 속성
 

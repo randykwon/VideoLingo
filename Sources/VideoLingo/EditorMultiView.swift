@@ -589,6 +589,7 @@ private struct EditorMultiViewTileCard: View {
                         .background(isSelected ? Color.accentColor : Color.black.opacity(0.75), in: Capsule())
                         .foregroundStyle(.white)
 
+                    Image(systemName: "hand.draw").foregroundStyle(.white.opacity(0.8)).font(.caption2)
                     Text(slot.displayName)
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.white)
@@ -634,6 +635,10 @@ private struct EditorMultiViewTileCard: View {
                 .background(.black.opacity(0.55))
             }
             .aspectRatio(16.0 / 9.0, contentMode: .fit)
+
+            .contentShape(Rectangle())
+            .timelineSource(ClipBankEntry(id: slot.assetID, sourcePath: slot.sourcePath, name: slot.displayName,
+                                          start: slot.inPoint, end: slot.outPoint, sourceDuration: slot.duration))
 
             // 하단 미니 타임바 + IN/OUT + V1/V2 원클릭 편집 컨트롤
             VStack(spacing: 4) {

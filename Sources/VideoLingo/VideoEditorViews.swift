@@ -3139,9 +3139,7 @@ private struct EditorTimelineView: View {
 
     @State private var showChannels = false
     @State private var visiblePixels: ClosedRange<CGFloat> = 0...2048
-    @State private var isV1DropTargeted = false
     @State private var isBGMDropTargeted = false
-    @State private var targetedOverlayLaneID: UUID?
     @State private var targetedAudioLaneID: UUID?
     @State private var targetedSubtitleTrackID: UUID?
     private let trackHeaderWidth: CGFloat = 110
@@ -3586,7 +3584,7 @@ private struct EditorTimelineView: View {
                                         editor.acceptFiles(urls, at: point.x / effectivePPS, lane: .overlay)
                                     }
                                 Divider()
-                                ForEach(layers, id: \.element.id) { _, layer in
+                                ForEach(layers, id: \.element.id) { index, layer in
                                     EditorOverlayTimelineLane(
                                         editor: editor,
                                         pixelsPerSecond: Double(effectivePPS),
@@ -3595,12 +3593,7 @@ private struct EditorTimelineView: View {
                                         visiblePixels: visiblePixels,
                                         lane: layer
                                     )
-                                    .overlay(EditorDropZoneOverlay(isTargeted: targetedOverlayLaneID == layer.id, label: "V2 트랙에 배치", accent: .teal, compact: true))
-                                    .dropDestination(for: URL.self) { urls, point in
-                                        editor.acceptFiles(urls, at: point.x / effectivePPS, lane: .overlay, track: layer.id)
-                                    } isTargeted: { targeted in
-                                        targetedOverlayLaneID = targeted ? layer.id : (targetedOverlayLaneID == layer.id ? nil : targetedOverlayLaneID)
-                                    }
+                                    .modifier(TimelineVideoDestination(editor: editor, lane: layer.id, number: index + 2, pps: effectivePPS))
                                     Divider()
                                 }
                                 if !editor.project.graphicLayers.isEmpty || editor.desk == .graphics {
@@ -3729,12 +3722,7 @@ private struct EditorTimelineView: View {
             } else { editor.skimmer.stop() }
         }
         .onDisappear { editor.skimmer.stop() }
-        .overlay(EditorDropZoneOverlay(isTargeted: isV1DropTargeted, label: "V1 타임라인에 클립 삽입", accent: .accentColor, compact: true))
-        .dropDestination(for: URL.self) { urls, point in
-            editor.acceptFiles(urls, at: point.x / pps, lane: .main)
-        } isTargeted: { targeted in
-            isV1DropTargeted = targeted
-        }
+        .modifier(TimelineVideoDestination(editor: editor, lane: nil, number: 1, pps: pps))
     }
 
     private func subtitleLane(track: EditableSubtitleTrack, pps: CGFloat, width: CGFloat) -> some View {
@@ -6574,5 +6562,103 @@ struct TimelineManualEditTools: View {
         }
         .tint(on ? Color.accentColor : nil)
         .help(on ? "\(title) 편집 (적용됨)" : "\(title) 편집")
+    }
+}
+
+
+private let timelineSourceType = "com.vautolang.editor.source-range"
+
+extension View {
+    func timelineSource(_ entry: ClipBankEntry) -> some View {
+        onDrag {
+            let provider = NSItemProvider()
+            let data = try? JSONEncoder().encode(entry)
+            provider.registerDataRepresentation(forTypeIdentifier: timelineSourceType, visibility: .ownProcess) { completion in
+                completion(data, nil)
+                return nil
+            }
+            return provider
+        } preview: {
+            Label("\(entry.name) · \(VideoEditorModel.formatTimestamp(entry.duration))", systemImage: "film")
+                .font(.caption).lineLimit(1).padding(8).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 7))
+        }
+        .help("영상 화면을 V1으로 드래그해 삽입하거나 V2 이상에 놓아 전체 화면으로 겹칩니다.")
+    }
+}
+
+private struct TimelineVideoDestination: ViewModifier {
+    let editor: VideoEditorModel
+    let lane: UUID?
+    let number: Int
+    let pps: CGFloat
+    @State private var marker: CGFloat?
+
+    func body(content: Content) -> some View {
+        content.contentShape(Rectangle())
+            .overlay(alignment: .leading) {
+                if let marker {
+                    let accent = lane == nil ? Color.accentColor : Color.teal
+                    ZStack(alignment: .leading) {
+                        accent.opacity(0.16)
+                        Rectangle().fill(accent).frame(width: 2).offset(x: marker)
+                        Text("V\(number) · \(VideoEditorModel.formatTimestamp(marker / max(0.001, pps)))")
+                            .font(.caption.monospacedDigit().bold()).padding(4)
+                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 4))
+                            .offset(x: marker > 130 ? marker - 114 : marker + 5)
+                    }.allowsHitTesting(false)
+                }
+            }
+            .onDrop(of: TimelineVideoDrop.types, delegate: TimelineVideoDrop(editor: editor, lane: lane, pps: pps, marker: $marker))
+    }
+}
+
+private struct TimelineVideoDrop: DropDelegate {
+    static let types = [timelineSourceType, UTType.fileURL.identifier, UTType.url.identifier]
+    let editor: VideoEditorModel
+    let lane: UUID?
+    let pps: CGFloat
+    @Binding var marker: CGFloat?
+
+    func validateDrop(info: DropInfo) -> Bool {
+        info.hasItemsConforming(to: Self.types) && !editor.lockedLanes.contains(lane.map(EditorFocusedTrack.videoOverlay) ?? .mainVideo)
+    }
+    func dropEntered(info: DropInfo) { marker = info.location.x }
+    func dropExited(info: DropInfo) { marker = nil }
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        marker = info.location.x
+        return DropProposal(operation: .copy)
+    }
+    func performDrop(info: DropInfo) -> Bool {
+        marker = nil
+        guard validateDrop(info: info) else { return false }
+        let time = max(0, info.location.x / max(0.001, pps))
+        let projectID = editor.project.id
+        if let provider = info.itemProviders(for: [timelineSourceType]).first {
+            provider.loadDataRepresentation(forTypeIdentifier: timelineSourceType) { data, _ in
+                guard let data, let entry = try? JSONDecoder().decode(ClipBankEntry.self, from: data) else { return }
+                Task { @MainActor in
+                    guard editor.project.id == projectID else { return }
+                    editor.dropMultiViewVideo(entry, at: time, lane: lane)
+                }
+            }
+            return true
+        }
+        // Keep Finder and media-bin URL drops in the order supplied by the drag session.
+        let providers = info.itemProviders(for: Self.types)
+        guard !providers.isEmpty else { return false }
+        Task { @MainActor in
+            var urls: [URL] = []
+            for provider in providers {
+                let url: URL? = await withCheckedContinuation { continuation in
+                    provider.loadObject(ofClass: NSURL.self) { value, _ in
+                        continuation.resume(returning: value as? URL)
+                    }
+                }
+                if let url, url.isFileURL { urls.append(url) }
+            }
+            guard editor.project.id == projectID else { return }
+            _ = editor.acceptFiles(urls, at: time, lane: lane == nil ? .main : .overlay, track: lane)
+        }
+        return true
     }
 }
