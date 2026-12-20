@@ -3151,6 +3151,7 @@ private struct EditorTimelineView: View {
     let onSelectBGM: () -> Void
 
     @State private var showChannels = false
+    @State private var showAudioMixer = false
     @State private var visiblePixels: ClosedRange<CGFloat> = 0...2048
     @State private var isBGMDropTargeted = false
     @State private var targetedAudioLaneID: UUID?
@@ -3190,6 +3191,9 @@ private struct EditorTimelineView: View {
             // 트랙과 함께 스크롤되지 않는 편집 도구 및 확대·축소 바
             HStack(spacing: 10) {
                 Button("채널 관리", systemImage: "slider.horizontal.3") { showChannels = true }
+                Button("오디오 믹서", systemImage: "slider.vertical.3") { showAudioMixer.toggle() }
+                    .help("여러 영상(V1·V2·V3…) 소리를 트랙별로 섞기 — 볼륨·음소거·솔로·프리셋")
+                    .popover(isPresented: $showAudioMixer, arrowEdge: .bottom) { VideoAudioMixerPanel(editor: editor) }
                     .controlSize(.small)
                     .help("영상 V2 이상과 오디오 A2 이상 채널을 추가하고 개별 조절합니다.")
                     .sheet(isPresented: $showChannels) { EditorChannelManager(editor: editor) }
