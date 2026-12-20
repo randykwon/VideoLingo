@@ -68,7 +68,7 @@ final class MediaLibrary {
     private init() {
         cacheURL = URL.applicationSupportDirectory.appending(path: "VideoLingo/Library/catalog-v1.plist")
         folders = (UserDefaults.standard.stringArray(forKey: Self.foldersKey) ?? [])
-            .map { URL(filePath: $0, directoryHint: .isDirectory).standardizedFileURL }
+            .map { URL(filePath: $0, directoryHint: .isDirectory) }
         disabledFolderPaths = Set(UserDefaults.standard.stringArray(forKey: Self.disabledFoldersKey) ?? [])
         persistFolders()
         if !folders.isEmpty { startIndex(force: false) }
@@ -125,7 +125,7 @@ final class MediaLibrary {
     }
 
     func isFolderAvailable(_ url: URL) -> Bool {
-        !unavailable.contains(url.standardizedFileURL.path)
+        !unavailable.contains(url.path)
     }
 
     func setFolder(_ url: URL, enabled: Bool) {
@@ -213,6 +213,7 @@ final class MediaLibrary {
 
     /// 단일 영상의 STT·번역 사이드카 요약만 즉시 갱신합니다 (전체 폴더 재검색 없음).
     func refreshResultSummary(for url: URL) {
+        if scanTask == nil { startIndex(force: false) }
         feed.enqueue(paths: [url.standardizedFileURL.path(percentEncoded: false)])
     }
 
@@ -329,6 +330,7 @@ final class MediaLibrary {
         }.value
 
         if !result.removedPaths.isEmpty {
+            if scanTask == nil { startIndex(force: false) }
             feed.enqueue(paths: result.removedPaths)
         }
         return VideoDeletionOutcome(
@@ -355,7 +357,7 @@ final class MediaLibrary {
     }
 
     private func folderKey(_ url: URL) -> String {
-        url.standardizedFileURL.path(percentEncoded: false)
+        url.path(percentEncoded: false)
     }
 }
 
@@ -468,7 +470,8 @@ private struct LibraryCatalog: Codable, Sendable {
         let now = FSEventsGetCurrentEventId()
         let saved = try? PropertyListDecoder().decode(Self.self, from: Data(contentsOf: file))
         let canRestore = saved?.roots == paths && !force
-        var catalog = canRestore ? saved! : Self(roots: paths, cursor: now, items: [])
+        var catalog = Self(roots: paths, cursor: now, items: [])
+        if canRestore, let saved { catalog = saved }
         if canRestore {
             let listing = LibraryListing(catalog.items)
             await publish(listing, nil, catalog.date, "저장된 목록 · " + listing.summary)

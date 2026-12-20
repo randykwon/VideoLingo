@@ -1,5 +1,6 @@
 import AppKit
 import AVKit
+import UniformTypeIdentifiers
 import SwiftUI
 import VideoLingoCore
 
@@ -1299,6 +1300,9 @@ private struct EditorFolderBrowser: View {
     @State private var visibleIDs = Set<String>()
     @State private var videos: [MediaLibraryItem] = []
     @State private var filtering = false
+    private var exceedsLimit: Bool {
+        toTimeline && selected.count > (editor.remainingTimelineVideoSlots ?? Int.max)
+    }
     private struct Filter: Hashable {
         let version: Int
         let folder: String
@@ -1349,6 +1353,13 @@ private struct EditorFolderBrowser: View {
                         Spacer()
                         Text("⌘ 개별 선택 · ⇧ 범위 선택").font(.caption).foregroundStyle(.secondary)
                     }
+                    if exceedsLimit {
+                        Text("V1에 추가할 수 있는 영상은 최대 \(editor.remainingTimelineVideoSlots ?? 0)개입니다. 선택을 줄이거나 미디어 빈으로 가져오세요.")
+                            .font(.caption).foregroundStyle(.orange)
+                    } else if !selected.isSubset(of: visibleIDs) {
+                        Text("다른 폴더와 이전 검색에서 선택한 영상 \(selected.subtracting(visibleIDs).count)개도 함께 가져옵니다.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }.padding(.leading, 10).frame(minWidth: 420)
             }
             Divider()
@@ -1365,7 +1376,7 @@ private struct EditorFolderBrowser: View {
                     else { editor.importURLsToMediaBin(urls) }
                     dismiss()
                 }
-                .keyboardShortcut(.defaultAction).disabled(selected.isEmpty || filtering)
+                .keyboardShortcut(.defaultAction).disabled(selected.isEmpty || filtering || exceedsLimit)
             }
         }
         .padding(18).frame(minWidth: 750, idealWidth: 850, minHeight: 470, idealHeight: 540)
@@ -1378,11 +1389,15 @@ private struct EditorFolderBrowser: View {
                 var folders = Set(roots)
                 for item in input {
                     if Task.isCancelled { break }
-                    guard !["wav","aac","mp3","flac","m4a","ogg","opus","aiff"].contains(item.videoURL.pathExtension.lowercased()) else { continue }
+                    guard UTType(filenameExtension: item.videoURL.pathExtension)?.conforms(to: .audio) != true else { continue }
                     all.append(item)
                     let parent = (item.id as NSString).deletingLastPathComponent
-                    folders.insert(parent)
-                    if (key.isEmpty || parent == key || parent.hasPrefix(key + "/")) &&
+                    var directory = parent
+                    while directory != "/", !directory.isEmpty, folders.insert(directory).inserted {
+                        if directory == item.rootURL.path { break }
+                        directory = (directory as NSString).deletingLastPathComponent
+                    }
+                    if (key.isEmpty || key == "/" || parent == key || parent.hasPrefix(key + "/")) &&
                         (text.isEmpty || item.id.localizedCaseInsensitiveContains(text)) { filtered.append(item) }
                 }
                 return (all, filtered, folders.sorted { $0.localizedStandardCompare($1) == .orderedAscending },

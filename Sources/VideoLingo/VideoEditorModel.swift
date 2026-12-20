@@ -43,6 +43,8 @@ final class VideoEditorModel {
                 sceneCutStatus = ""
                 sceneCutError = nil
                 lockedLanes.removeAll()
+                extraVideoLaneIDs = [UUID()]
+                hoveredVideoRow = nil
                 deskMedia.reset()
                 editChat.reset()
                 canvasMode = .off
