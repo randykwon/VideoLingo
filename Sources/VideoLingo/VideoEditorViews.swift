@@ -3155,6 +3155,7 @@ private struct EditorTimelineView: View {
 
     @State private var showChannels = false
     @State private var showAudioMixer = false
+    @AppStorage(TimelinePlayheadFollower.storageKey) private var followPlayhead = true
     @State private var visiblePixels: ClosedRange<CGFloat> = 0...2048
     @State private var isBGMDropTargeted = false
     @State private var targetedAudioLaneID: UUID?
@@ -3297,6 +3298,13 @@ private struct EditorTimelineView: View {
                 Divider().frame(height: 14)
                 Spacer()
                 HStack(spacing: 4) {
+                    Toggle(isOn: $followPlayhead) {
+                        Label("재생 따라가기", systemImage: "arrow.right.to.line.compact")
+                    }
+                    .toggleStyle(.button)
+                    .labelStyle(.iconOnly)
+                    .controlSize(.mini)
+                    .help(followPlayhead ? "재생 중 빨간 선을 화면 가운데쯤에 유지(켜짐)" : "재생 중 타임라인 자동 스크롤 끔")
                     Button("전체 맞춤") {
                         editor.fitTimelineToView()
                     }
@@ -3689,6 +3697,8 @@ private struct EditorTimelineView: View {
 
                             // 플레이헤드만 격리 렌더링
                             EditorPlayheadOverlay(editor: editor, pps: effectivePPS)
+                            // 재생 중 빨간 선을 화면 가운데쯤에 두도록 스크롤(재생 위치만 읽는 작은 뷰)
+                            TimelinePlayheadFollower(editor: editor, pps: effectivePPS)
                         }
                         .background(TimelinePointer(editor:editor,pps:effectivePPS,maximum:min(140,maxSafePPS)))
                     }

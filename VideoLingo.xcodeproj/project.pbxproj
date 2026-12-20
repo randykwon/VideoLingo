@@ -44,6 +44,7 @@
 		20D1B17675709105B8B436FA /* SubtitleEffects.swift in Sources */ = {isa = PBXBuildFile; fileRef = 767998612EF703658AECAC21 /* SubtitleEffects.swift */; };
 		23107C6E2357ECA364062066 /* EditAgentTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAD70429CEDAC7B2063E0A11 /* EditAgentTools.swift */; };
 		23E5CD996FD30633F227714D /* EditorMultiView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 54B54F4154D01B8021186B65 /* EditorMultiView.swift */; };
+		255AE86F7B43CA287AD3EE40 /* TimelinePlayheadFollower.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F0873BDEEA40A2B22E5B8B8 /* TimelinePlayheadFollower.swift */; };
 		2597B068294440EC67F64215 /* StudioDirection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BC8999E0D9B44D9E66A1D0F /* StudioDirection.swift */; };
 		27055CA002B344DD1114FDF2 /* XPCProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 251F41FF88391DBF04DD4A1E /* XPCProtocol.swift */; };
 		272B507615598655CCE62084 /* GraphicLayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 922647FEDCD1747064CE092A /* GraphicLayer.swift */; };
@@ -325,6 +326,7 @@
 		0C832255181DE453DEE6FEEB /* DemosaicPipeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemosaicPipeline.swift; sourceTree = "<group>"; };
 		0DC3B7097938C5DC4805FCA5 /* ModelEngines.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelEngines.swift; sourceTree = "<group>"; };
 		0E827E047831CF98D776646F /* VideoLingoCore.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = VideoLingoCore.framework; sourceTree = BUILT_PRODUCTS_DIR; };
+		0F0873BDEEA40A2B22E5B8B8 /* TimelinePlayheadFollower.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimelinePlayheadFollower.swift; sourceTree = "<group>"; };
 		10A239FAE090D47E06FCB0A8 /* PersonStorySidebarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PersonStorySidebarView.swift; sourceTree = "<group>"; };
 		11A1715A2895FFE6F8176724 /* FootageIndex.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FootageIndex.swift; sourceTree = "<group>"; };
 		121800F058878BC06BE736D8 /* ChannelProcessing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChannelProcessing.swift; sourceTree = "<group>"; };
@@ -694,6 +696,7 @@
 				43778712D8383593AFC98D4C /* StudioPanel.swift */,
 				1824359E46B8F3BEACC3C97E /* StudioVisuals.swift */,
 				DED4EBD517BE61BC093C449E /* Theme.swift */,
+				0F0873BDEEA40A2B22E5B8B8 /* TimelinePlayheadFollower.swift */,
 				7CC73FB55C79644FEB9B0ED3 /* TimelinePointer.swift */,
 				D9F625E65FD4CF93F66EBC52 /* TrackedExport.swift */,
 				0185723CAD109424B462A9A6 /* UnifiedModelManagerViews.swift */,
@@ -1302,6 +1305,7 @@
 				BCEF891E374B2DF3D81CCB23 /* StudioPanel.swift in Sources */,
 				F4213D94DD58975598B29BEB /* StudioVisuals.swift in Sources */,
 				010D9A1AF38E0CBA1C30A84B /* Theme.swift in Sources */,
+				255AE86F7B43CA287AD3EE40 /* TimelinePlayheadFollower.swift in Sources */,
 				4333135420A8B2AD3D3BE96B /* TimelinePointer.swift in Sources */,
 				CB5417028B1A8DA1E4EA8845 /* TrackedExport.swift in Sources */,
 				7CF6AA1E40C7AE59B49931E3 /* UnifiedModelManagerViews.swift in Sources */,
