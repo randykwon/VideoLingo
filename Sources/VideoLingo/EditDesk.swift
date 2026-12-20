@@ -20,6 +20,8 @@ struct DeskMenu: View {
     @Binding var tab: VideoEditorWorkspaceView.InspectorTab
     @AppStorage("desk.saved") private var saved = ""
     @State private var settings = false
+    @AppStorage(EditorPerspective.storageKey) private var perspectiveRaw = EditorPerspective.defaultValue.rawValue
+    private var perspective: EditorPerspective { EditorPerspective(storedValue: perspectiveRaw) }
     private func choose(_ mode: EditWorkspace) {
         editor.timelineOnly = false
         editor.canvasMode = .off
@@ -44,13 +46,14 @@ struct DeskMenu: View {
     var body: some View {
         HStack(spacing: 5) {
             Menu {
-                ForEach(EditWorkspace.allCases, id: \.self) { mode in
+                ForEach(EditWorkspace.allCases.filter { perspective.shows($0.minimumPerspective) || $0 == editor.desk }, id: \.self) { mode in
                     Button(mode.rawValue, systemImage: mode == editor.desk ? "checkmark" : "rectangle.3.group") {
                         choose(mode)
                     }
                 }
                 Divider()
                 Toggle("속성 패널", isOn: $editor.showInspector).keyboardShortcut("i", modifiers: [.command, .option])
+                if perspective.shows(.standard) {
                 Toggle("타임라인 집중", isOn: $editor.timelineOnly).keyboardShortcut("t", modifiers: [.command, .option])
                 Button("별도 모니터 창 열기") { editor.deskMedia.monitor(editor) }
                 Button("현재 구성 저장") {
@@ -61,13 +64,14 @@ struct DeskMenu: View {
                 }
                 Button("저장한 구성 복원") {
                     let a = saved.components(separatedBy: "|")
-                    guard a.count == 5, let m = EditWorkspace(rawValue: a[0]) else { return }
+                    guard a.count == 5, let m = EditWorkspace(rawValue: a[0]), perspective.shows(m.minimumPerspective) else { return }
                     choose(m)
                     tab = VideoEditorWorkspaceView.InspectorTab(rawValue: a[1]) ?? .clip
                     editor.showInspector = a[2] == "1"
                     editor.showKeys = a[3] == "1"
                     editor.pixelsPerSecond = max(editor.minPixelsPerSecond, Double(a[4]) ?? 36)
                 }.disabled(saved.isEmpty)
+                }
             } label: {
                 Label(editor.desk.rawValue, systemImage: "rectangle.3.group")
             }.fixedSize().help("작업 공간과 패널")
@@ -90,12 +94,14 @@ struct DeskMenu: View {
                     Image(systemName: "viewfinder")
                 }.disabled(editor.previewLayoutMode != .single)
                     .help("화면에서 직접 편집 · 영상, 자막, 스티커")
+                    .editorPerspective(atLeast: .standard)
             }
             Button("성능과 백그라운드 작업", systemImage: editor.deskMedia.busy ? "hourglass" : "speedometer") {
                 settings.toggle()
             }
             .labelStyle(.iconOnly).help("미리보기 화질 · 프록시 · 백그라운드 렌더링 · 캐시")
             .popover(isPresented: $settings) { DeskPerformance(editor: editor) }
+            .editorPerspective(atLeast: .standard)
         }.controlSize(.small)
     }
 }

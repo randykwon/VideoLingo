@@ -599,8 +599,9 @@ struct VideoEditorWorkspaceView: View {
             editor.timelineOnly = false
             editor.showInspector = true
             if editor.previewLayoutMode != .single { editor.setPreviewLayoutMode(.single) }
-        } else if next == .standard, editor.previewLayoutMode == .multicam {
-            editor.setPreviewLayoutMode(.single)
+        } else if next == .standard {
+            if !next.shows(editor.desk.minimumPerspective) { editor.desk = .basic }
+            if editor.previewLayoutMode == .multicam { editor.setPreviewLayoutMode(.single) }
         }
         editor.statusMessage = "\(next.title) 퍼스펙티브 · \(next.summary)"
     }
@@ -750,7 +751,6 @@ struct VideoEditorWorkspaceView: View {
         return HStack(spacing: 8) {
             EditorPerspectivePicker()
             DeskMenu(editor:editor, tab:$inspectorTab)
-                .editorPerspective(atLeast: .standard)
             CreationMenu(editor: editor)
 
             Divider().frame(height: 18)

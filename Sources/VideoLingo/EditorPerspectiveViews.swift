@@ -84,3 +84,14 @@ struct EditorPerspectiveMenu: View {
         }
     }
 }
+
+extension EditWorkspace {
+    /// 작업 데스크가 메뉴에 나타나기 시작하는 퍼스펙티브.
+    var minimumPerspective: EditorPerspective {
+        switch self {
+        case .basic, .captions, .chat, .export: .simple
+        case .color, .effects, .audio, .ai: .standard
+        case .precise, .multicam, .graphics: .pro
+        }
+    }
+}
