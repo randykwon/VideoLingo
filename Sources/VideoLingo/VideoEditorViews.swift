@@ -142,11 +142,11 @@ struct EditorSidebarView: View {
         .onChange(of:editor.proxyProgressByAssetID.count){editor.deskMedia.requestProxy(editor)}
         .onChange(of:editor.project.clips.map(\.sourcePath)){if editor.deskMedia.autoProxy {editor.ensurePrimaryClipInMediaBin()}}
         .sheet(isPresented: $showClipIntroSheet) {
-            ClipIntroSubtitleSheetView()
+            ClipIntroSubtitleSheetView().backgroundWhenStarted(editor.isGeneratingClipIntroSubtitles)
                 .environment(model)
         }
         .sheet(isPresented: $showClipSTTSheet) {
-            EditorClipSTTSheetView()
+            EditorClipSTTSheetView().backgroundWhenStarted(editor.isGeneratingClipSTT)
                 .environment(model)
         }
     }
@@ -630,10 +630,13 @@ struct VideoEditorWorkspaceView: View {
     var body: some View {
         @Bindable var editor = editor
         VStack(spacing: 0) {
+            HStack(spacing:4) {
             ViewThatFits(in:.horizontal){
                 editorTopToolbar
                 editorTopToolbar.labelStyle(.iconOnly)
                 ScrollView(.horizontal){editorTopToolbar.labelStyle(.iconOnly)}.scrollIndicators(.hidden).frame(height:42)
+            }
+            EditorJobsButton(editor: editor).padding(.trailing, 8)
             }
             Divider()
 
@@ -726,6 +729,11 @@ struct VideoEditorWorkspaceView: View {
             set: { editor.isShowingSceneCutSheet = $0 }
         )) {
             SceneCutDetectionSheetView(editor: editor)
+                .backgroundWhenStarted(editor.isDetectingSceneCuts)
+        }
+        .sheet(isPresented: $editor.isShowingMultimodalAgentSheet) {
+            MultimodalThemeAgentSheetView(editor: editor)
+                .backgroundWhenStarted(editor.isRunningMultimodalAgent)
         }
         .sheet(isPresented: Binding(
             get: { editor.isShowingMergeSheet },
@@ -1517,7 +1525,7 @@ private struct EditorInspectorPane: View {
             }
         }
         .sheet(item: $studioSheetTab) { tab in
-            ProEnhancementStudioSheetView(editor: editor, initialTab: tab)
+            ProEnhancementStudioSheetView(editor: editor, initialTab: tab).backgroundWhenStarted(editor.isRunningDynamicTracking)
         }
     }
 

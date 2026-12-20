@@ -278,7 +278,7 @@ import VideoLingoCore
         let compact = text.components(separatedBy: .whitespacesAndNewlines).joined().lowercased()
         if (compact.contains("분석") && (compact.contains("테마") || compact.contains("제안") || compact.contains("멀티모달")))
             || compact.contains("여러테마") || compact.contains("다중테마") {
-            e.isShowingMultimodalAgentSheet = true
+            e.isShowingMultimodalAgentSheet = e.multimodalReport != nil || UserDefaults.standard.object(forKey: "editor.backgroundSheets") as? Bool == false
             if e.multimodalReport == nil {
                 e.runMultimodalAnalysis(appModel: app)
             }
@@ -562,12 +562,7 @@ struct EditChatPane: View {
                 AIEditReviewSheet(editor: editor, plan: plan)
             }
         }
-        .sheet(isPresented: Binding(
-            get: { editor.isShowingMultimodalAgentSheet },
-            set: { editor.isShowingMultimodalAgentSheet = $0 }
-        )) {
-            MultimodalThemeAgentSheetView(editor: editor)
-        }
+
     }
 
     @ViewBuilder

@@ -60,13 +60,13 @@ struct PersonStorySidebarView: View {
             PersonScanVersionHistorySheetView(editor: editor)
         }
         .sheet(isPresented: $isShowingSpeakerSeparationSheet) {
-            SpeakerAudioSeparationSheetView(editor: editor)
+            SpeakerAudioSeparationSheetView(editor: editor).backgroundWhenStarted(editor.isSeparatingSpeakerAudio)
         }
         .sheet(isPresented: $isShowingSavedStorySheet) {
             SavedClipStoryManagerSheetView(editor: editor)
         }
         .sheet(item: $faceModelVLMSheetTab) { tab in
-            FaceModelAndVLMSheetView(initialTab: tab)
+            FaceModelAndVLMSheetView(initialTab: tab).backgroundWhenStarted(editor.isRunningVLMVerification || editor.isRunningVLMSearch)
                 .environment(model)
         }
     }

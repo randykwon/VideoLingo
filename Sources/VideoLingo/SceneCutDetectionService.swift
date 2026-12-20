@@ -120,25 +120,37 @@ actor SceneCutDetectionService {
             "-f", "null", "-"
         ]
 
-        return try await withCheckedThrowingContinuation { continuation in
-            let proc = Process()
-            proc.executableURL = ffmpegURL
-            proc.arguments = args
-            let outPipe = Pipe()
-            proc.standardOutput = outPipe
-            proc.standardError = FileHandle.nullDevice
-
-            proc.terminationHandler = { _ in
-                let data = outPipe.fileHandleForReading.readDataToEndOfFile()
-                let text = String(decoding: data, as: UTF8.self)
-                continuation.resume(returning: text)
-            }
-            do {
-                try proc.run()
-            } catch {
-                continuation.resume(throwing: error)
-            }
+        // A pipe drained after termination can fill up and prevent FFmpeg from exiting.
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        guard FileManager.default.createFile(atPath: file.path, contents: nil) else {
+            throw CocoaError(.fileWriteUnknown)
         }
+        defer { try? FileManager.default.removeItem(at: file) }
+        let output = try FileHandle(forWritingTo: file)
+        defer { try? output.close() }
+        let process = Process()
+        process.executableURL = ffmpegURL
+        process.arguments = ["-nostdin", "-threads", "2", "-filter_threads", "2"] + args
+        process.qualityOfService = .utility
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        try Task.checkCancellation()
+        try process.run()
+        let status = await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Int32, Never>) in
+                DispatchQueue.global(qos: .utility).async {
+                    process.waitUntilExit()
+                    continuation.resume(returning: process.terminationStatus)
+                }
+            }
+        } onCancel: {
+            if process.isRunning { process.terminate() }
+        }
+        try Task.checkCancellation()
+        guard status == 0 else {
+            throw VideoLingoError.modelUnavailable("자동 컷 분석에 실패했습니다. 영상 파일을 확인하세요. (FFmpeg \(status))")
+        }
+        return try String(contentsOf: file, encoding: .utf8)
     }
 
     // MARK: - AVFoundation 프레임 히스토그램 폴백
