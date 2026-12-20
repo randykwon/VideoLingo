@@ -104,7 +104,8 @@ extension VideoEditorModel {
             let at = dropTime ?? currentTime
             let placements = EditTimelineEngine.clipPlacements(in: next.clips)
             var index: Int
-            if let hit = placements.first(where: { at > $0.timelineStart + 0.15 && at < $0.timelineEnd - 0.15 }) {
+            let margin = EditTimelineEngine.minimumClipDuration
+            if let hit = placements.first(where: { at >= $0.timelineStart + margin && at <= $0.timelineEnd - margin }) {
                 let split = EditTimelineEngine.splitClip(in: next, at: at)
                 guard split.rightClipID != nil else {
                     statusMessage = "클립 경계에 더 가깝게 놓거나 분할 가능한 위치를 선택하세요."
@@ -114,7 +115,7 @@ extension VideoEditorModel {
                 index = min(next.clips.count, hit.clipIndex + 1)
                 landedAt = at
             } else {
-                index = placements.firstIndex(where: { $0.timelineStart >= at - 0.15 }) ?? next.clips.count
+                index = placements.firstIndex(where: { $0.timelineStart >= at - margin }) ?? next.clips.count
                 landedAt = index < placements.count ? placements[index].timelineStart : (placements.last?.timelineEnd ?? 0)
             }
             Self.shiftSubtitleCues(in: &next, from: landedAt, by: total)
@@ -130,6 +131,10 @@ extension VideoEditorModel {
                     sourceStart: entry.start, sourceEnd: entry.end, timelineStart: cursor, layout: layout))
                 cursor += entry.duration
             }
+        }
+        if dropTime != nil && !canAddMoreTimelineVideos(adding: next.clips.count - project.clips.count) {
+            statusMessage = "분할 후 영상 추가 한도를 초과합니다. 클립 경계에 놓거나 한도를 늘리세요."
+            return
         }
         next.updatedAt = .now
         // 미리보기 재구성이 끝나면 새 장면 시작에서 멈춰 있도록 targetTime으로 넘깁니다(바로 seek하면 재구성이 되돌림).

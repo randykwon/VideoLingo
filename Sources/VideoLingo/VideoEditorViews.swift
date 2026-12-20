@@ -6657,7 +6657,14 @@ private struct TimelineVideoDrop: DropDelegate {
                 if let url, url.isFileURL { urls.append(url) }
             }
             guard editor.project.id == projectID else { return }
-            _ = editor.acceptFiles(urls, at: time, lane: lane == nil ? .main : .overlay, track: lane)
+            if urls.count == 1, let url = urls.first,
+               let asset = editor.project.mediaBin.first(where: { !$0.isImage && $0.sourceURL.standardizedFileURL == url.standardizedFileURL }) {
+                let entry = ClipBankEntry(id: asset.id, sourcePath: asset.sourcePath, name: asset.displayName,
+                                          start: asset.inPoint, end: asset.outPoint, sourceDuration: asset.duration)
+                editor.dropMultiViewVideo(entry, at: time, lane: lane)
+            } else {
+                _ = editor.acceptFiles(urls, at: time, lane: lane == nil ? .main : .overlay, track: lane)
+            }
         }
         return true
     }

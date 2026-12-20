@@ -964,7 +964,7 @@ struct MulticamMonitorView: View {
                         ZStack(alignment: .topLeading) {
                             Color.black
                             if editor.multicamPlayers.indices.contains(idx) {
-                                PlayerVideoSurface(player: editor.multicamPlayers[idx])
+                                PlayerVideoSurface(player: editor.multicamPlayers[idx]).allowsHitTesting(false)
                             }
 
                             // 상단 탈리(Tally) 배지 + 오디오 오프셋 정보

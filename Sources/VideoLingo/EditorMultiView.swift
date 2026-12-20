@@ -572,6 +572,8 @@ private struct EditorMultiViewTileCard: View {
             ZStack(alignment: .topLeading) {
                 Color.black
                 PlayerVideoSurface(player: slot.player)
+                    .allowsHitTesting(false)
+                Color.clear
                     .contentShape(Rectangle())
                     .onTapGesture {
                         onSelect()
