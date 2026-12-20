@@ -3156,7 +3156,7 @@ private struct EditorTimelineView: View {
     @State private var isBGMDropTargeted = false
     @State private var targetedAudioLaneID: UUID?
     @State private var targetedSubtitleTrackID: UUID?
-    private let trackHeaderWidth: CGFloat = 110
+    private let trackHeaderWidth: CGFloat = 132
 
     /// 이 영상 트랙만 미리보기에 보이기(다시 누르면 모두 보기).
     private func soloButton(_ track: EditorFocusedTrack, name: String) -> some View {
@@ -3340,6 +3340,7 @@ private struct EditorTimelineView: View {
                                 Text("V\(index + 2)")
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(.teal)
+                                    .fixedSize()
                                 soloButton(.videoOverlay(layer.id), name: "V\(index + 2)")
                                 Spacer(minLength: 0)
                                 Button("영상 추가", systemImage: "plus.circle") {
@@ -3438,6 +3439,7 @@ private struct EditorTimelineView: View {
                                 .foregroundStyle(editor.focusedTrack == .mainVideo ? Color.accentColor : .secondary)
                             Text("V1 · A1")
                                 .font(.caption.weight(editor.focusedTrack == .mainVideo ? .semibold : .medium))
+                                .fixedSize()
                             soloButton(.mainVideo, name: "V1")
                             Spacer(minLength: 2)
                             Button {
