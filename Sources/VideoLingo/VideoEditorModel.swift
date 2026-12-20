@@ -3501,6 +3501,8 @@ final class VideoEditorModel {
                 let built = try await VideoEditCompositionBuilder.build(project: snapshotProject, useProxies: true, bus: self.channelBus)
                 guard !Task.isCancelled else { return }
                 let item = AVPlayerItem(asset: built.composition)
+                // 속도를 바꾼 클립의 소리를 번역 플레이어와 같은 고품질 방식으로 늘이고 줄입니다.
+                item.audioTimePitchAlgorithm = .spectral
                 self.deskMedia.tune(item)
                 item.audioMix = built.audioMix
                 self.previewNominalFPS = Double(built.nominalFrameRate)

@@ -1619,6 +1619,10 @@ final class AppModel {
     }
 
     func seekVideo(by seconds: TimeInterval, exact: Bool = false) {
+        if playerMode == .editing {
+            editor.seek(to: editor.currentTime + seconds, exact: exact)
+            return
+        }
         if playerMode == .viewing && isViewingMultiView {
             multiView.seekAll(by: seconds)
             return
@@ -1672,6 +1676,13 @@ final class AppModel {
     }
 
     func togglePlayback() {
+        // 편집 모드에서는 화면에 없는 번역 플레이어가 아니라 편집 미리보기를 재생합니다.
+        // (예전에는 메뉴·단축키가 숨은 플레이어를 켜서 같은 소리가 두 번 겹쳐 들렸습니다.)
+        if playerMode == .editing {
+            pausePlayback()
+            editor.togglePlayback()
+            return
+        }
         if playerMode == .viewing && isViewingMultiView {
             multiView.togglePlayPauseAll()
             return
@@ -1697,6 +1708,10 @@ final class AppModel {
     }
 
     func adjustVolume(by amount: Double) {
+        if playerMode == .editing {
+            editor.previewVolume = min(1.0, max(0.0, ((editor.previewVolume + amount) * 100).rounded() / 100))
+            return
+        }
         let next = ((playerVolume + amount) * 100).rounded() / 100
         playerVolume = min(1.0, max(0.0, next))
     }
@@ -2665,7 +2680,12 @@ final class AppModel {
                 guard let self, !self.playerWindowClosed, !self.isUsingMPVEngine else { return }
                 let seconds = time.seconds.isFinite ? time.seconds : 0
                 if self.currentTime != seconds { self.currentTime = seconds }
-                let playing = self.player.timeControlStatus == .playing
+                var playing = self.player.timeControlStatus == .playing
+                // 편집 모드에서는 화면에 없는 번역 플레이어가 소리를 내면 편집 미리보기와 겹치므로 바로 멈춥니다.
+                if playing && self.playerMode == .editing {
+                    self.player.pause()
+                    playing = false
+                }
                 if self.isPlaying != playing { self.isPlaying = playing }
                 if let duration = self.player.currentItem?.duration.seconds,
                    duration.isFinite, duration > 0, self.duration != duration {

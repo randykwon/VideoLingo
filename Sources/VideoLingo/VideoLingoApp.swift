@@ -221,7 +221,9 @@ private struct VideoLingoCommands: Commands {
             .keyboardShortcut("b", modifiers: [.command, .shift])
         }
         CommandMenu("재생 제어") {
-            let hasPlayable = model?.mediaURL != nil || (model?.isViewingMultiView == true && !(model?.multiView.tiles.isEmpty ?? true))
+            let hasPlayable = model?.mediaURL != nil
+                || (model?.isViewingMultiView == true && !(model?.multiView.tiles.isEmpty ?? true))
+                || (model?.playerMode == .editing && !(model?.editor.project.clips.isEmpty ?? true))
             Button(model?.isViewingMultiView == true ? "멀티 뷰 전체 시작/중지" : "재생/일시 정지") { model?.togglePlayback() }
                 .keyboardShortcut(shortcuts[.playPause].keyEquivalent, modifiers: shortcuts[.playPause].modifiers)
                 .disabled(!hasPlayable)
