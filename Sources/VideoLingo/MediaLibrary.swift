@@ -352,3 +352,256 @@ final class MediaLibrary {
         url.standardizedFileURL.path(percentEncoded: false)
     }
 }
+
+
+private struct LibraryListing: Sendable {
+    let items: [MediaLibraryItem]
+    var byName: [String:Set<String>] = [:]
+    var byRoot: [String:Int] = [:]
+    var translated = 0
+    init(_ items: [MediaLibraryItem]) {
+        self.items = items
+        for item in items {
+            byName[item.canonicalFilenameKey, default: []].insert(item.id)
+            byRoot[item.rootPath, default: 0] += 1
+            if item.hasResults { translated += 1 }
+        }
+    }
+    var summary: String { "영상 \(items.count)개 · STT/번역 결과 있음 \(translated)개" }
+}
+
+// The callback never touches the UI. Coalesce bursts without dropping any paths.
+private final class LibraryFeed: Sendable {
+    struct Batch {
+        var paths = Set<String>()
+        var rescan = false
+        var cursor: UInt64 = 0
+    }
+    private let pending = Mutex(Batch())
+    let channel = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+
+    func enqueue(paths: Set<String>, rescan: Bool = false, cursor: UInt64 = 0) {
+        pending.withLock {
+            $0.paths.formUnion(paths)
+            $0.rescan = $0.rescan || rescan
+            $0.cursor = max($0.cursor, cursor)
+        }
+        channel.continuation.yield()
+    }
+
+    func drain() -> Batch {
+        pending.withLock { batch in
+            defer { batch = Batch() }
+            return batch
+        }
+    }
+
+    func watch(_ paths: [String], since: UInt64) -> FSEventStreamRef? {
+        var context = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(),
+            retain: { ptr in _ = Unmanaged<LibraryFeed>.fromOpaque(ptr!).retain(); return ptr },
+            release: { ptr in Unmanaged<LibraryFeed>.fromOpaque(ptr!).release() }, copyDescription: nil)
+        let flags = UInt32(kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagWatchRoot)
+        guard let stream = FSEventStreamCreate(nil, { _, info, count, raw, flags, ids in
+            guard let info else { return }
+            let feed = Unmanaged<LibraryFeed>.fromOpaque(info).takeUnretainedValue()
+            let strings = raw.assumingMemoryBound(to: UnsafePointer<CChar>.self)
+            var batch = Batch()
+            let lost = UInt32(kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagUserDropped |
+                kFSEventStreamEventFlagKernelDropped | kFSEventStreamEventFlagEventIdsWrapped |
+                kFSEventStreamEventFlagRootChanged | kFSEventStreamEventFlagMount | kFSEventStreamEventFlagUnmount)
+            for i in 0..<count {
+                if flags[i] & lost != 0 { batch.rescan = true }
+                if flags[i] & UInt32(kFSEventStreamEventFlagHistoryDone) != 0 { continue }
+                batch.cursor = max(batch.cursor, ids[i])
+                batch.paths.insert(String(cString: strings[i]))
+            }
+            if batch.rescan || !batch.paths.isEmpty {
+                feed.enqueue(paths: batch.paths, rescan: batch.rescan, cursor: batch.cursor)
+            }
+        }, &context, paths as CFArray, since, 0.7, flags) else { return nil }
+        FSEventStreamSetDispatchQueue(stream, DispatchQueue.global(qos: .utility))
+        guard FSEventStreamStart(stream) else {
+            FSEventStreamInvalidate(stream)
+            FSEventStreamRelease(stream)
+            return nil
+        }
+        return stream
+    }
+}
+
+private struct LibraryCatalog: Codable, Sendable {
+    var roots: [String]
+    var cursor: UInt64
+    var items: [MediaLibraryItem]
+    var date = Date.now
+    var identities: [String:String] = [:]
+    private static let writeLock = Mutex(())
+    private static let keys: Set<URLResourceKey> = [.isSymbolicLinkKey, .isRegularFileKey, .isDirectoryKey,
+        .isPackageKey, .isHiddenKey, .contentTypeKey, .fileSizeKey, .contentModificationDateKey]
+
+    private static func path(_ url: URL) -> String { url.path(percentEncoded: false) }
+    private static func inside(_ path: String, _ root: String) -> Bool {
+        path == root || path.hasPrefix(root == "/" ? "/" : root + "/")
+    }
+
+    private func save(_ file: URL) throws {
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        let data = try encoder.encode(self)
+        try Self.writeLock.withLock { _ in
+            try Task.checkCancellation()
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: file, options: .atomic)
+        }
+    }
+
+    static func run(roots: [URL], registered: [URL], file: URL, force: Bool, changes: LibraryFeed,
+                    publish: @Sendable (LibraryListing?, Set<String>?, Date?, String) async -> Void) async throws {
+        let paths = roots.map(path)
+        let fm = FileManager.default
+        let now = FSEventsGetCurrentEventId()
+        let saved = try? PropertyListDecoder().decode(Self.self, from: Data(contentsOf: file))
+        let canRestore = saved?.roots == paths && !force
+        var catalog = canRestore ? saved! : Self(roots: paths, cursor: now, items: [])
+        if canRestore {
+            let listing = LibraryListing(catalog.items)
+            await publish(listing, nil, catalog.date, "저장된 목록 · " + listing.summary)
+            try await Task.sleep(for: .milliseconds(650))
+        }
+        try Task.checkCancellation()
+        let managed = MediaSidecarStore.managedResultsRootURL()
+        let invalid = catalog.cursor > now || catalog.cursor == 0
+        let stream = paths.isEmpty ? nil : changes.watch(paths + [path(managed)], since: invalid ? now : catalog.cursor)
+        defer {
+            if let stream {
+                FSEventStreamStop(stream)
+                FSEventStreamInvalidate(stream)
+                FSEventStreamRelease(stream)
+            }
+        }
+        var first = true
+        var iterator = changes.channel.stream.makeAsyncIterator()
+        while !Task.isCancelled {
+            var batch = LibraryFeed.Batch()
+            if !first {
+                guard await iterator.next() != nil else { break }
+                try await Task.sleep(for: .milliseconds(400))
+                batch = changes.drain()
+                if batch.paths.isEmpty && !batch.rescan { continue }
+            }
+            try Task.checkCancellation()
+            var missing = Set<String>()
+            var identities: [String:String] = [:]
+            var needsScan = first && (!canRestore || invalid || stream == nil)
+            for root in registered {
+                let key = path(root)
+                guard let values = try? root.resourceValues(forKeys: [.isDirectoryKey, .volumeUUIDStringKey, .volumeIsLocalKey]),
+                      values.isDirectory == true else { missing.insert(key); continue }
+                guard paths.contains(key) else { continue }
+                let number = (try? fm.attributesOfItem(atPath: key)[.systemFileNumber] as? NSNumber)?.stringValue ?? ""
+                identities[key] = (values.volumeUUIDString ?? "") + ":" + number
+                if first && values.volumeIsLocal != true { needsScan = true }
+            }
+            needsScan = needsScan || batch.rescan || catalog.identities != identities
+            let active = roots.filter { !missing.contains(path($0)) }
+            var changed = false
+            if needsScan || !batch.paths.isEmpty {
+                let base = needsScan ? FSEventsGetCurrentEventId() : batch.cursor
+                let updated = try reconcile(catalog.items, roots: active, managed: managed,
+                                            changes: needsScan ? nil : batch.paths)
+                changed = updated != catalog.items
+                catalog.items = updated
+                catalog.identities = identities
+                catalog.cursor = needsScan ? base : max(catalog.cursor, base)
+            }
+            if first || changed || needsScan {
+                let listing = LibraryListing(catalog.items)
+                var message = registered.isEmpty ? "관리할 폴더를 추가하세요." : listing.summary
+                if needsScan || changed {
+                    catalog.date = .now
+                    do { try catalog.save(file) }
+                    catch is CancellationError { return }
+                    catch { message += " · 목록 저장 실패" }
+                }
+                await publish(changed || !canRestore && first ? listing : nil, missing, catalog.date, message)
+            }
+            first = false
+        }
+    }
+
+    private static func reconcile(_ previous: [MediaLibraryItem], roots: [URL], managed: URL,
+                                  changes: Set<String>?) throws -> [MediaLibraryItem] {
+        let fm = FileManager.default
+        var result: [String:MediaLibraryItem] = [:]
+        var targets = Set<String>()
+        let managedPath = path(managed)
+        var resultNames = Set<String>()
+        var nearby = Set<String>()
+        if let changes {
+            for event in changes {
+                let url = URL(filePath: event, directoryHint: .notDirectory).standardizedFileURL
+                let parts = url.pathComponents
+                if let index = parts.firstIndex(where: { $0.hasSuffix(".videolingo") }) {
+                    let stem = String(parts[index].dropLast(".videolingo".count))
+                    if inside(event, managedPath) {
+                        resultNames.insert(String(stem.split(separator: "-").dropLast().joined(separator: "-")))
+                    } else {
+                        nearby.insert(NSString.path(withComponents: Array(parts.prefix(index)) + [stem]))
+                    }
+                } else if roots.contains(where: { inside(event, path($0)) }) {
+                    targets.insert(path(url))
+                }
+            }
+            for item in previous {
+                if nearby.contains(item.videoURL.deletingPathExtension().path(percentEncoded: false)) || resultNames.contains(item.title) {
+                    targets.insert(item.id)
+                }
+                result[item.id] = item
+            }
+            if targets.isEmpty { return previous }
+        } else { targets = Set(roots.map(path)) }
+        let directories = ((try? fm.contentsOfDirectory(at: managed, includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles])) ?? []).filter { $0.pathExtension == "videolingo" }
+        func index(_ url: URL, _ values: URLResourceValues) {
+            guard values.isRegularFile == true, values.isSymbolicLink != true, values.isHidden != true,
+                  MediaLibrary.isVideo(url, contentType: values.contentType),
+                  let root = roots.last(where: { inside(path(url), path($0)) }) else { return }
+            let item = MediaLibraryItem(videoURL: url, rootURL: root, size: Int64(values.fileSize ?? 0),
+                modifiedAt: values.contentModificationDate,
+                resultSummary: MediaSidecarStore.resultSummary(for: url, cachedManagedDirectories: directories))
+            result[item.id] = item
+        }
+        for target in targets.sorted() {
+            try Task.checkCancellation()
+            guard let root = roots.last(where: { inside(target, path($0)) }) else { continue }
+            let url = URL(filePath: target, directoryHint: .notDirectory)
+            if changes != nil {
+                result[target] = nil
+                let relative = target.dropFirst(path(root).count).split(separator: "/")
+                guard !relative.contains(where: { $0.hasPrefix(".") }) else { continue }
+            }
+            let values = try? url.resourceValues(forKeys: keys)
+            if values?.isDirectory != true || values?.isSymbolicLink == true {
+                if let values { index(url, values) }
+                if values == nil || values?.isSymbolicLink == true {
+                    result = result.filter { !inside($0.key, target) }
+                }
+                continue
+            }
+            let folder = URL(filePath: target, directoryHint: .isDirectory)
+            guard let enumerator = fm.enumerator(at: folder, includingPropertiesForKeys: Array(keys),
+                options: [.skipsHiddenFiles, .skipsPackageDescendants], errorHandler: { _,_ in true }) else { continue }
+            if changes != nil { result = result.filter { !inside($0.key, target) } }
+            for case let child as URL in enumerator {
+                try Task.checkCancellation()
+                guard let info = try? child.resourceValues(forKeys: keys) else { continue }
+                if info.isSymbolicLink == true || child.pathExtension == "videolingo" {
+                    if info.isDirectory == true { enumerator.skipDescendants() }
+                    continue
+                }
+                index(child, info)
+            }
+        }
+        return result.values.sorted { $0.id.localizedStandardCompare($1.id) == .orderedAscending }
+    }
+}
