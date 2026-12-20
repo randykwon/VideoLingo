@@ -48,6 +48,8 @@ final class MediaReadCache {
     private(set) var queue: [String] = []
     private(set) var current: Job?
     private(set) var lastMessage = ""
+    /// 사용자가 복사를 멈췄으면 다시 시작할 때까지 새 복사를 하지 않습니다.
+    private(set) var isPaused = false
 
     struct Probe: Equatable {
         var storage: MediaStorageClass
@@ -136,6 +138,9 @@ final class MediaReadCache {
     }
 
     var usedBytes: Int64 { index.totalBytes }
+    var freeBytes: Int64? {
+        (try? folderURL.resourceValues(forKeys: [.volumeAvailableCapacityKey]))?.volumeAvailableCapacity.map(Int64.init)
+    }
     var capacityBytes: Int64 { Int64(capacityGB * 1_073_741_824) }
     var sortedEntries: [MediaReadCacheEntry] { index.entries.values.sorted { $0.lastUsed > $1.lastUsed } }
 
@@ -204,10 +209,23 @@ final class MediaReadCache {
     }
 
     private func enqueue(_ path: String) {
-        guard Self.lookup.withLock({ $0[path] }) == nil,
+        guard !isPaused, Self.lookup.withLock({ $0[path] }) == nil,
               current?.path != path, !queue.contains(path) else { return }
         queue.append(path)
         startWorkerIfNeeded()
+    }
+
+    /// 복사를 멈추고, 다시 시작할 때까지 새로 복사하지 않습니다.
+    func pause() {
+        isPaused = true
+        cancelAll()
+        lastMessage = "복사를 멈췄습니다. ‘다시 시작’을 누르기 전까지 새로 복사하지 않습니다."
+    }
+
+    func resume() {
+        isPaused = false
+        lastMessage = ""
+        if let editor { prepare(project: editor.project, playhead: editor.currentTime, editor: editor) }
     }
 
     func cancelAll() {
@@ -269,8 +287,9 @@ final class MediaReadCache {
         if index.entries[key] != nil { publishLookup(); return }
 
         let protecting = Set(index.entries.values.filter { probes[$0.sourcePath] != nil }.map(\.key))
-        let free = (try? folderURL.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
-            .volumeAvailableCapacityForImportantUsage
+        // 실제로 비어 있는 공간만 셉니다(지울 수 있는 공간까지 세는 값은 쓰지 않음).
+        let free = (try? folderURL.resourceValues(forKeys: [.volumeAvailableCapacityKey]))?
+            .volumeAvailableCapacity.map(Int64.init)
         guard let victims = index.evictionPlan(incoming: size, capacity: capacityBytes, freeBytes: free, protecting: protecting) else {
             lastMessage = "캐시 공간이 모자라 복사하지 않았습니다: \(URL(fileURLWithPath: path).lastPathComponent) · 설정에서 용량을 늘리세요."
             return
@@ -322,7 +341,7 @@ final class MediaReadCache {
 
     /// 8MB씩 읽어 복사합니다. 원본 읽기는 페이지 캐시를 더럽히지 않고(F_NOCACHE),
     /// 재생 중에는 조각 사이에 쉬어 재생이 같은 저장장치를 읽을 틈을 줍니다.
-    private static func copyFile(
+    nonisolated private static func copyFile(
         from source: String, to dest: String, total: Int64,
         progress: @escaping @MainActor (Int64) -> Bool
     ) async -> Bool {

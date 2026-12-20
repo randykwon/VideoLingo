@@ -48,6 +48,9 @@ struct MediaReadCacheSettingsView: View {
                     Text("\(bytes(cache.usedBytes)) / \(bytes(cache.capacityBytes)) · \(cache.index.entries.count)개")
                         .monospacedDigit()
                 }
+                LabeledContent("캐시 디스크 여유") {
+                    Text(cache.freeBytes.map(bytes) ?? "알 수 없음").monospacedDigit()
+                }
                 Text("공간이 모자라면 오래 안 쓴 사본부터 지웁니다. 캐시 디스크에는 늘 10GB 이상을 남겨 둡니다.")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -60,10 +63,13 @@ struct MediaReadCacheSettingsView: View {
                         Text("\(bytes(job.copied)) / \(bytes(job.total)) · \(Int(job.mbps)) MB/s · 대기 \(cache.queue.count)개")
                             .font(.caption).foregroundStyle(.secondary).monospacedDigit()
                     }
-                    Button("복사 멈추기", role: .cancel) { cache.cancelAll() }
+                    Button("복사 멈추기", role: .cancel) { cache.pause() }
                 } else {
                     Text(cache.lastMessage.isEmpty ? "복사 중인 영상이 없습니다." : cache.lastMessage)
                         .font(.callout).foregroundStyle(.secondary)
+                    if cache.isPaused {
+                        Button("다시 시작") { cache.resume() }
+                    }
                 }
                 if !cache.probes.isEmpty {
                     ForEach(cache.probes.sorted(by: { $0.key < $1.key }), id: \.key) { path, probe in
