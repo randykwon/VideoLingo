@@ -351,7 +351,7 @@ public enum EditDirector {
             }
         }
         if short && p.aspectPreset != .shortForm9x16 { add("화면", .init(kind: .setAspectRatio(.shortForm9x16))) }
-        if !p.colorEffect.isEnabled && !style.contains("색감유지") {
+        if p.colorEffect.isIdentity && !style.contains("색감유지") {
             if short || comedy { add("색감", .init(kind: .applyLUTPreset(.vividShorts))) }
             else if style.contains("영화") { add("색감", .init(kind: .applyLUTPreset(.kodakFilm))) }
         }
