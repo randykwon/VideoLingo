@@ -209,6 +209,48 @@ public struct EditAgentExecutionStep: Sendable, Equatable, Identifiable {
 // MARK: - 1. 고속 한국어 로컬 자연어 파서 (복합 절 분할 지원)
 
 public enum EditAgentLocalParser {
+    /// Run before production, local and remote routing. Literal captions are data.
+    public static func intercept(_ text: String) -> EditAgentResponse? {
+        func answer(_ reply: String, _ actions: [EditAgentAction] = []) -> EditAgentResponse {
+            .init(reply: reply, actions: actions, source: .localFastParser)
+        }
+        let compact = text.filter { !$0.isWhitespace }
+        let negative = #"지(는)?(마|말|않)|하지마|금지|건드리지|제외|말고|빼고|안돼|안해|하지않"#
+        if let match = text.firstMatch(of: /^(?:여기에\s*)?자막(?:에|으로)?\s*["“‘']?(.+?)["”’']?\s*(?:이?라고|라는\s*문구를)?\s*(?:써|적어|넣어|추가해|표시해)(?:줘|주세요)?[.!]?$/) {
+            let literal = String(match.1).trimmingCharacters(in: .whitespaces)
+            if !literal.isEmpty, !literal.contains("말고"), !literal.contains("하지 말"),
+               (text.contains("라고") || text.contains("‘") || text.contains("\"") || text.contains("“")) {
+                return answer("현재 위치에 자막을 추가합니다.", [.init(kind: .addSubtitleAtPlayhead(text: literal))])
+            }
+        }
+        if compact.range(of: negative, options: .regularExpression) != nil {
+            if compact.wholeMatch(of: /(?:잡음|노이즈)제거(?:하지)?말고밝기만(?:올려|높여)(?:줘|주세요)?/) != nil {
+                return parse("밝게 해줘", duration: 0, playhead: 0)
+            }
+            return answer("금지하거나 제외한 부분은 변경하지 않았습니다. 추가로 실행할 작업이 있다면 따로 알려 주세요.")
+        }
+        if scoped(text), compact.range(of: "밝|색감|보정|채도|대비|잡음|노이즈|화면비|전환|필터|LUT|루트|색상", options: .regularExpression) != nil {
+            return answer("이 도구는 영상 전체에 적용됩니다. 지정한 구간 밖을 보호하기 위해 적용하지 않았습니다.")
+        }
+        return nil
+    }
+
+    public static func scoped(_ text: String) -> Bool {
+        text.filter { !$0.isWhitespace }.range(of: #"장면|클립|구간|여기만|부분만|초부터|초까지|번째컷|첫컷|선택한"#, options: .regularExpression) != nil
+    }
+
+    public static func violatesScope(_ actions: [EditAgentAction], request: String) -> Bool {
+        guard scoped(request) else { return false }
+        return actions.contains {
+            switch $0.kind {
+            case .adjustColor, .applyLUTPreset, .configureVoiceEnhancement, .applyTransitionToAllClips,
+                 .applyDesignTemplate, .setAspectRatio, .removeSilences, .setExportPreset, .autoZoom,
+                 .runDynamicReframe, .clearDynamicReframe: return true
+            default: return false
+            }
+        }
+    }
+
 
     /// 한국어 자연어 명령을 LLM 대기 없이 로컬에서 즉시 구조화 액션으로 변환합니다.
     /// 복합 명령("9:16으로 바꾸고 시네마 색감 넣고 잡음 제거해줘")도 모든 절이 인식되면 한 번에 반환합니다.
@@ -221,6 +263,7 @@ public enum EditAgentLocalParser {
     ) -> EditAgentResponse? {
         let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
+        if let result = intercept(trimmed) { return result }
 
         // 1) 접속사/쉼표/"~고 "로 복합 절을 먼저 분할해 모든 절이 로컬 도구로 해석되면 일괄 반환
         let clauses = splitClauses(trimmed)

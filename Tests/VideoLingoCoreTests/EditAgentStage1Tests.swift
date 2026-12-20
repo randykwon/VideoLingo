@@ -79,3 +79,28 @@ import Testing
     #expect(abs(out.totalDuration - 16) < 1e-6)          // 20 − 3 − 1
     #expect(abs(conform.outputTime(for: 13) - 9) < 1e-6) // 12초 이후는 3초 자르기 + 1초 단축만큼 당겨짐
 }
+
+@Test func editDirectorCommandBoundaries() {
+    func parse(_ q: String) -> [EditAgentAction]? {
+        EditAgentLocalParser.parse(q, duration: 120, playhead: 30, selection: 10..<20)?.actions
+    }
+    for q in ["9:16으로 바꾸지 마","잡음 제거하지 마","여기에 우쉬 효과음 넣지 마","밝게 하지 마","4K 60fps로 설정하지 마","첫 장면만 밝게 해줘"] {
+        #expect(parse(q)?.isEmpty == true)
+    }
+    for q in ["9:16으로 바꿔줘","잡음 제거해 줘","여기에 우쉬 효과음 넣어 줘","영상 전체를 밝게 해줘","잡음 제거 말고 밝기만 올려줘"] {
+        #expect(parse(q)?.count == 1)
+    }
+    #expect(parse("자막에 ‘잡음 제거하지 마’라고 써줘")?.first?.kind == .addSubtitleAtPlayhead(text: "잡음 제거하지 마"))
+}
+
+@Test func editDirectorRanksJointEvidence() {
+    var p = VideoEditProject(clips: [.init(sourcePath: "/a", sourceDuration: 20)])
+    p.footageIndex = FootageIndex(cards: [
+        .init(id: 1, sourcePath: "/a", start: 0, end: 5, visual: "바다"),
+        .init(id: 2, sourcePath: "/a", start: 5, end: 9, speaker: "민지", visual: "바다"),
+        .init(id: 3, sourcePath: "/b", start: 9, end: 11, speaker: "민지", visual: "바다")
+    ], visionLabel: "test", sourceDurations: ["/a": 20])
+    let matches = EditAgentGrounding.sceneMatches(p, query: "민지 바다")
+    #expect(matches.count == 2)
+    #expect(matches.first?.contains("민지") == true)
+}

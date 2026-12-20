@@ -286,6 +286,43 @@ public enum EditAgentGrounding {
         return nil
     }
 
+    /// Rank visual evidence together with time-aligned dialogue and speaker labels.
+    public static func sceneMatches(_ project: VideoEditProject, query: String, limit: Int = 5) -> [String] {
+        let cues = transcript(of: project)
+        let terms = tokens(query).filter { !["찾아줘", "찾아", "보여줘", "장면을", "검색"].contains($0) }
+        var ranked: [(Int, Double, String)] = []
+        var covered = Set<Int>()
+        for shot in project.footageIndex?.cards ?? [] {
+            guard let (a,b) = timelineRange(sourcePath: shot.sourcePath, start: shot.start, end: shot.end, in: project) else { continue }
+            var lo = 0, hi = cues.count
+            while lo < hi {
+                let m = (lo + hi) / 2
+                if cues[m].start < a { lo = m + 1 } else { hi = m }
+            }
+            var dialogue = [shot.speaker ?? "", shot.transcript]
+            var i = max(0, lo - 1)
+            while i < cues.count && cues[i].start < b {
+                if cues[i].end > a {
+                    dialogue += [cues[i].speaker ?? "", cues[i].text]
+                    covered.insert(i)
+                }
+                i += 1
+            }
+            let visual = ([shot.visual, shot.shot] + shot.tags).joined(separator: " ")
+            let speech = dialogue.filter { !$0.isEmpty }.joined(separator: " ")
+            let weight = score(visual, terms) + score(speech, terms)
+            if weight > 0 {
+                ranked.append((weight, a, "\(stamp(a))~\(stamp(b))초 · \(visual.prefix(95)) · \(speech.prefix(95))"))
+            }
+        }
+        for (i,c) in cues.enumerated() where !covered.contains(i) {
+            let line = (c.speaker ?? "") + " " + c.text
+            let weight = score(line, terms)
+            if weight > 0 { ranked.append((weight, c.start, "\(stamp(c.start))~\(stamp(c.end))초 · 대사 \(line.prefix(120))")) }
+        }
+        return ranked.sorted { $0.0 == $1.0 ? $0.1 < $1.1 : $0.0 > $1.0 }.prefix(max(0, limit)).map { $0.2 }
+    }
+
     public static func findShots(_ project: VideoEditProject, query: String, limit: Int = 6) -> [String] {
         guard let shots = project.footageIndex?.cards, !shots.isEmpty else { return ["(영상 색인이 없습니다. AI 탭에서 '영상 색인'을 먼저 만들어야 합니다.)"] }
         let q = tokens(query)

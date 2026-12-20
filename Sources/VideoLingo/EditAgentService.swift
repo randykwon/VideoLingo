@@ -4,11 +4,29 @@ import VideoLingoCore
 
 /// 대신 해주는 말로 편집 에이전트의 LLM Tool-Calling 계획 생성 및 일괄 실행 서비스입니다.
 @MainActor
+struct EditRequestTarget {
+    let project: VideoEditProject
+    var time: Double
+    var clip: UUID?
+    let selection: Set<UUID>
+    let graphic: UUID?
+    let track: EditableSubtitleTrack?
+    init(_ editor: VideoEditorModel) {
+        project = editor.project
+        time = editor.currentTime
+        clip = editor.selectedClipID
+        selection = editor.selectedClipIDs
+        graphic = editor.selectedGraphicID
+        track = editor.selectedTrack
+    }
+}
+
+@MainActor
 enum EditAgentService {
 
     /// 현재 프로젝트 상태와 최근 대화 이력을 함께 LLM에 전달해 구조화된 편집 도구 호출 목록을 생성합니다.
     static func planWithLLM(
-        userRequest: String,
+        userRequest: String, target: EditRequestTarget,
         editor: VideoEditorModel,
         appModel: AppModel,
         recentHistory: [(user: Bool, text: String)],
@@ -30,9 +48,9 @@ enum EditAgentService {
             let system = EditAgentCatalog.systemPrompt(allowReads: allowReads)
             let rawUserPrompt = EditAgentPromptBuilder.buildUserPrompt(
                 userRequest: userRequest,
-                project: editor.project,
-                currentTime: editor.currentTime,
-                selectedClipIDs: editor.selectedClipIDs,
+                project: target.project,
+                currentTime: target.time,
+                selectedClipIDs: target.selection,
                 recentHistory: recentHistory,
                 readResults: readResults
             )
@@ -47,7 +65,7 @@ enum EditAgentService {
             try Task.checkCancellation()
             let reads = EditAgentPromptBuilder.parseReadCalls(raw)
             guard allowReads, !reads.isEmpty else { break }
-            let fresh = reads.prefix(4).map { EditAgentGrounding.runRead(tool: $0.tool, args: $0.args, project: editor.project) }
+            let fresh = reads.prefix(4).map { EditAgentGrounding.runRead(tool: $0.tool, args: $0.args, project: target.project) }
                 .filter { !readResults.contains($0) }
             guard !fresh.isEmpty else { break }
             readResults.append(contentsOf: fresh)
@@ -57,8 +75,8 @@ enum EditAgentService {
         if var parsed = EditAgentPromptBuilder.parseLLMResponse(
             raw,
             engineLabel: llm.displayLabel,
-            duration: editor.project.totalDuration,
-            playhead: editor.currentTime
+            duration: target.project.totalDuration,
+            playhead: target.time
         ) {
             parsed.lookups = readResults
             return parsed
@@ -78,15 +96,19 @@ enum EditAgentService {
     static func execute(
         actions: [EditAgentAction],
         on editor: VideoEditorModel,
-        appModel: AppModel
+        appModel: AppModel, target: EditRequestTarget? = nil
     ) async -> [EditAgentExecutionStep] {
         let enabled = actions.filter(\.isEnabled)
         guard !enabled.isEmpty else { return [] }
 
         var steps: [EditAgentExecutionStep] = []
-        let originalProject = editor.project
-        let graphicPlayhead = editor.currentTime
-        var graphicID = editor.selectedGraphicID
+        let target = target ?? EditRequestTarget(editor)
+        let originalProject = target.project
+        guard editor.project == originalProject, !Task.isCancelled else {
+            return [.init(summary: "요청 후 프로젝트가 변경되어 실행을 중지했습니다.", succeeded: false)]
+        }
+        let graphicPlayhead = target.time
+        var graphicID = target.graphic
         var draft = originalProject
         var didMutateDraft = false
         var needsRebuild = false
@@ -101,10 +123,10 @@ enum EditAgentService {
         var mapTime: (Double) -> Double = { $0 }
 
         func targetClipIndex(in proj: VideoEditProject) -> Int? {
-            if let sel = editor.selectedClipID, let idx = proj.clips.firstIndex(where: { $0.id == sel }) {
+            if let sel = target.clip, let idx = proj.clips.firstIndex(where: { $0.id == sel }) {
                 return idx
             }
-            if let located = EditTimelineEngine.locate(timelineTime: editor.currentTime, in: proj.clips) {
+            if let located = EditTimelineEngine.locate(timelineTime: target.time, in: proj.clips) {
                 return proj.clips.firstIndex(where: { $0.id == located.placement.clip.id })
             }
             return proj.clips.isEmpty ? nil : 0
@@ -238,15 +260,15 @@ enum EditAgentService {
                 }
 
             case .addSubtitleAtPlayhead(let text):
-                guard draft.totalDuration - editor.currentTime >= EditTimelineEngine.minimumCueDuration else {
+                guard draft.totalDuration - target.time >= EditTimelineEngine.minimumCueDuration else {
                     steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: false, detail: "영상 끝보다 앞에 플레이헤드를 놓아 주세요."))
                     continue
                 }
-                let track = editor.selectedTrack ?? draft.subtitleTracks.first ?? EditableSubtitleTrack(name: "편집 도우미")
+                let track = target.track ?? draft.subtitleTracks.first ?? EditableSubtitleTrack(name: "편집 도우미")
                 if !draft.subtitleTracks.contains(where: { $0.id == track.id }) {
                     draft.subtitleTracks.append(track)
                 }
-                let res = EditTimelineEngine.addCue(in: draft, trackID: track.id, startTime: editor.currentTime, text: text)
+                let res = EditTimelineEngine.addCue(in: draft, trackID: track.id, startTime: target.time, text: text)
                 if let cueID = res.cueID {
                     draft = res.project
                     selectedTrackAndCueToSet = (track.id, cueID)
@@ -269,7 +291,7 @@ enum EditAgentService {
                 rangeOps.append((AIEditOperation(kind: .setSpeed(start: start, end: end, rate: rate), reason: action.summary), action.summary))
 
             case .addSubtitleAt(let time, let text):
-                let track = editor.selectedTrack ?? draft.subtitleTracks.first ?? EditableSubtitleTrack(name: "편집 도우미")
+                let track = target.track ?? draft.subtitleTracks.first ?? EditableSubtitleTrack(name: "편집 도우미")
                 if !draft.subtitleTracks.contains(where: { $0.id == track.id }) { draft.subtitleTracks.append(track) }
                 let res = EditTimelineEngine.addCue(in: draft, trackID: track.id, startTime: time, text: text)
                 if let cueID = res.cueID {
@@ -368,7 +390,7 @@ enum EditAgentService {
                 }
             case .addSticker(let id, let time, let duration, let position):
                 guard let preset = StickerLibrary.catalog.first(where: { $0.id == id }) else { continue }
-                let start = min(max(0, time.map(mapTime) ?? editor.currentTime), max(0, draft.totalDuration - 0.4))
+                let start = min(max(0, time.map(mapTime) ?? target.time), max(0, draft.totalDuration - 0.4))
                 let spot = StickerLibrary.spot(position)
                 let attachment = StickerLibrary.attachment(preset, start: start, duration: min(duration, max(0.4, draft.totalDuration - start)),
                                                            x: spot.x, y: spot.y)
@@ -381,17 +403,18 @@ enum EditAgentService {
             }
         }
 
+        guard !Task.isCancelled, editor.project == originalProject else {
+            return [.init(summary: "작업이 취소되었거나 타임라인이 변경되었습니다.", succeeded: false)]
+        }
         if didMutateDraft {
-            guard editor.project == originalProject else { return [.init(summary: "작업 중 프로젝트가 바뀌었습니다. 다시 요청하세요.", succeeded: false)] }
-            guard !Task.isCancelled else { return [] }
             guard editor.commitProject(draft, rebuildComposition: needsRebuild) else {
                 return [.init(summary: "편집을 적용하지 못했습니다. 잠긴 트랙과 연결 음성 범위를 확인하세요.", succeeded: false)]
             }
-            editor.selectedGraphicID = graphicID
-            if let clipID = selectedClipIDToSet {
+            if editor.selectedGraphicID == target.graphic { editor.selectedGraphicID = graphicID }
+            if let clipID = selectedClipIDToSet, editor.selectedClipIDs == target.selection {
                 editor.selectedClipID = clipID
             }
-            if let (trackID, cueID) = selectedTrackAndCueToSet {
+            if let (trackID, cueID) = selectedTrackAndCueToSet, editor.selectedTrack?.id == target.track?.id {
                 editor.selectedTrackID = trackID
                 editor.selectedCueID = cueID
             }
@@ -421,17 +444,21 @@ enum EditAgentService {
                 editor.runDynamicReframeTracking()
                 steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: true, detail: "백그라운드 인물 추적 시작됨"))
             case .insertFreezeFrame(let duration):
-                editor.insertFreezeFrameAtPlayhead(duration: duration)
+                editor.insertFreezeFrameAtPlayhead(duration: duration, at: mapTime(target.time))
                 steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: true))
             case .insertSFX(let sfxID, let title):
                 if let item = OnlineStockMediaService.builtInSFXCatalog.first(where: { $0.id == sfxID }) {
                     do {
+                        let snapshot = editor.project
                         let url = try await OnlineStockMediaService.materializeSFX(item)
+                        guard !Task.isCancelled, editor.project == snapshot else {
+                            return steps + [.init(summary: "효과음 준비 중 편집이 변경되거나 취소되었습니다.", succeeded: false)]
+                        }
                         let track = AudioBGMTrack(
                             sourcePath: url.path,
                             displayName: "🔊 \(item.title)",
                             sourceDuration: item.duration,
-                            timelineStart: editor.currentTime,
+                            timelineStart: mapTime(target.time),
                             volume: 0.9,
                             isLooping: false,
                             fadeInDuration: 0.0,
@@ -460,6 +487,7 @@ enum EditAgentService {
         for item in stickerSounds {
             guard let sfx = OnlineStockMediaService.builtInSFXCatalog.first(where: { $0.id == "sfx-" + item.sound }),
                   let url = try? await OnlineStockMediaService.materializeSFX(sfx),
+                  !Task.isCancelled, editor.project.id == originalProject.id,
                   editor.project.trackedAttachments.contains(where: { $0.id == item.attachmentID }) else { continue }
             editor.mutateProject(rebuildComposition: true) { project in
                 project.audioTracks.append(AudioBGMTrack(

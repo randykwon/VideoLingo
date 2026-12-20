@@ -199,7 +199,8 @@ extension VideoEditorModel {
     }
 
     /// 현재 플레이헤드 위치의 프레임을 추출해 지정 길이(기본 3초)의 프리즈 프레임 클립을 타임라인에 삽입합니다.
-    func insertFreezeFrameAtPlayhead(duration freezeDuration: TimeInterval = 3.0) {
+    func insertFreezeFrameAtPlayhead(duration freezeDuration: TimeInterval = 3.0, at requestTime: Double? = nil) {
+        let currentTime = requestTime ?? self.currentTime
         guard let located = EditTimelineEngine.locate(timelineTime: currentTime, placements: clipPlacements) else {
             statusMessage = "프리즈 프레임을 삽입할 클립 위치로 플레이헤드를 이동하세요."
             return
