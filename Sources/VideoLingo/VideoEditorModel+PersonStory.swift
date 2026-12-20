@@ -1205,6 +1205,7 @@ extension VideoEditorModel {
     // MARK: - 말하는 사람별 음성 분리 (멀티 오디오 트랙 배치 & WAV 파일 내보내기)
 
     func cancelSpeakerAudioSeparation() {
+        jobRuns[.stems] = nil
         speakerSeparationTask?.cancel()
         speakerSeparationTask = nil
         isSeparatingSpeakerAudio = false
@@ -1254,6 +1255,7 @@ extension VideoEditorModel {
         }
 
         stopSpeakerStemPreview()
+        jobRuns[.stems] = nil
         speakerSeparationTask?.cancel()
         isSeparatingSpeakerAudio = true
         speakerSeparationProgress = 0.02
@@ -1279,8 +1281,18 @@ extension VideoEditorModel {
             outputDir = baseDir.appendingPathComponent("SpeakerStems", isDirectory: true)
         }
 
-        speakerSeparationTask = Task { [weak self] in
-            guard let self else { return }
+        let runID = UUID()
+        jobRuns[.stems] = runID
+        let input = project
+        speakerSeparationTask = Task(priority: .utility) { [weak self] in
+            guard let self, self.jobRuns[.stems] == runID else { return }
+            defer {
+                if self.jobRuns[.stems] == runID {
+                    self.jobRuns[.stems] = nil
+                    self.isSeparatingSpeakerAudio = false
+                    self.speakerSeparationTask = nil
+                }
+            }
             do {
                 var speakersToSeparate = chosenPeople
                 // 아직 인물/목소리 스캔이 안 되어 있으면 자동으로 목소리 화자 분리 스캔을 먼저 실행
@@ -1296,6 +1308,7 @@ extension VideoEditorModel {
                         transcriptsBySource: transcripts,
                         onProgress: { [weak self] prog, msg in
                             Task { @MainActor [weak self] in
+                                guard self?.jobRuns[.stems] == runID else { return }
                                 self?.speakerSeparationProgress = prog * 0.35
                                 self?.speakerSeparationStatus = "[화자 분석] \(msg)"
                             }
@@ -1314,6 +1327,8 @@ extension VideoEditorModel {
                     guard !clustered.isEmpty else {
                         throw VideoLingoError.modelUnavailable("영상에서 분리할 수 있는 발화(목소리) 구간을 찾지 못했습니다.")
                     }
+                    try Task.checkCancellation()
+                    guard self.project.id == input.id else { return }
                     self.lastVoicePeople = clustered
                     self.applyRecognizedPeople(clustered, preserveSelection: false)
                     speakersToSeparate = clustered
@@ -1328,6 +1343,7 @@ extension VideoEditorModel {
                     outputDirectory: outputDir,
                     onProgress: { [weak self] prog, msg in
                         Task { @MainActor [weak self] in
+                            guard self?.jobRuns[.stems] == runID else { return }
                             self?.speakerSeparationProgress = prog
                             self?.speakerSeparationStatus = msg
                         }
@@ -1338,6 +1354,9 @@ extension VideoEditorModel {
                 self.separatedSpeakerStems = stems
 
                 if applyToTimeline && mode == .timelineAligned {
+                    guard Self.sameTiming(input.clips, self.project.clips), input.audioTracks == self.project.audioTracks else {
+                        throw VideoLingoError.modelUnavailable("분리 파일은 생성했지만 편집 구간이나 오디오가 변경되어 트랙은 교체하지 않았습니다.")
+                    }
                     var next = self.project
                     // 기존에 생성된 화자 분리 트랙이 있으면 깔끔하게 교체
                     next.audioTracks.removeAll { $0.displayName.hasPrefix("🎙️ ") }
@@ -1371,8 +1390,10 @@ extension VideoEditorModel {
                 self.speakerSeparationProgress = 1.0
                 self.speakerSeparationStatus = "화자 \(stems.count)개 음성 트랙 분리 완료!"
             } catch is CancellationError {
+                guard self.jobRuns[.stems] == runID else { return }
                 self.isSeparatingSpeakerAudio = false
             } catch {
+                guard self.jobRuns[.stems] == runID else { return }
                 self.isSeparatingSpeakerAudio = false
                 self.speakerSeparationError = error.localizedDescription
                 self.speakerSeparationStatus = ""

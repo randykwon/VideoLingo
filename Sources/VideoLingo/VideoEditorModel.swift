@@ -32,6 +32,12 @@ final class VideoEditorModel {
         didSet {
             if oldValue.id != project.id {
                 stopBackgroundAnalysis()
+                themeBaseline = nil
+                projectSnapshotBeforeThemeAgent = nil
+                multimodalReport = nil
+                multimodalSuggestions = []
+                themedEditVariants = []
+                analyzedClips = []
                 detectedSceneCuts = []
                 sceneCutThumbnails = [:]
                 sceneCutStatus = ""
@@ -345,6 +351,8 @@ final class VideoEditorModel {
     @ObservationIgnored private var clipSTTTask: Task<Void, Never>?
 
     /// 화면 분석 자동 컷 인식 상태.
+    @ObservationIgnored var jobRuns: [EditorJob: UUID] = [:]
+    @ObservationIgnored var themeBaseline: VideoEditProject?
     @ObservationIgnored private var cutRun = UUID()
     @ObservationIgnored private var speechRun = UUID()
     @ObservationIgnored private var introRun = UUID()

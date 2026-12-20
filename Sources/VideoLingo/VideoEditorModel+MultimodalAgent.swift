@@ -12,6 +12,7 @@ extension VideoEditorModel {
             multimodalAgentError = "분석할 영상 클립이 타임라인에 없습니다."
             return
         }
+        jobRuns[.themes] = nil
         multimodalAgentTask?.cancel()
         isRunningMultimodalAgent = true
         multimodalAgentProgress = 0.05
@@ -23,8 +24,18 @@ extension VideoEditorModel {
         let bgmSnapshot = EditorAssetBankManager.shared.items.filter { $0.kind == .bgm }
         let llmPref = aiEditPreference
 
-        multimodalAgentTask = Task { [weak self] in
-            guard let self else { return }
+        let runID = UUID()
+        jobRuns[.themes] = runID
+        let input = project
+        multimodalAgentTask = Task(priority: .utility) { [weak self] in
+            guard let self, self.jobRuns[.themes] == runID else { return }
+            defer {
+                if self.jobRuns[.themes] == runID {
+                    self.jobRuns[.themes] = nil
+                    self.isRunningMultimodalAgent = false
+                    self.multimodalAgentTask = nil
+                }
+            }
             do {
                 let result = try await MultimodalThemeAgentService.analyze(
                     project: projSnapshot,
@@ -34,18 +45,29 @@ extension VideoEditorModel {
                     aiEditPreference: llmPref,
                     useVisionLLM: useVisionLLM,
                     onProgress: { [weak self] frac, msg in
+                        guard self?.jobRuns[.themes] == runID else { return }
                         self?.multimodalAgentProgress = frac
                         self?.multimodalAgentStatus = msg
                     }
                 )
+                try Task.checkCancellation()
+                guard self.project == input else {
+                    throw VideoLingoError.modelUnavailable("분석 중 타임라인이 변경되었습니다. 현재 편집으로 다시 분석하세요.")
+                }
+                self.themeBaseline = input
+                self.themedEditVariants = []
+                self.activeThemedVariantID = nil
+                self.projectSnapshotBeforeThemeAgent = nil
                 self.multimodalReport = result.report
                 self.multimodalSuggestions = result.suggestions
                 self.isRunningMultimodalAgent = false
                 self.statusMessage = "5축 멀티모달 분석 완료 — 맞춤 제안 \(result.suggestions.count)개 도출"
             } catch is CancellationError {
+                guard self.jobRuns[.themes] == runID else { return }
                 self.isRunningMultimodalAgent = false
                 self.multimodalAgentStatus = "분석이 취소되었습니다."
             } catch {
+                guard self.jobRuns[.themes] == runID else { return }
                 self.isRunningMultimodalAgent = false
                 self.multimodalAgentError = error.localizedDescription
             }
@@ -71,6 +93,10 @@ extension VideoEditorModel {
     }
 
     private func applyMultimodalSuggestions(_ list: [MultimodalEditSuggestion], appModel: AppModel) {
+        guard themeBaseline == nil || themeBaseline == project else {
+            multimodalAgentError = "분석 이후 타임라인이 바뀌었습니다. 다시 분석하세요."
+            return
+        }
         multimodalAgentError = nil
         let allActions = list.flatMap(\.actions)
         let bgmSuggestion = list.first(where: { $0.attachBGMPath != nil })
@@ -103,6 +129,10 @@ extension VideoEditorModel {
     }
 
     func generateMultimodalThemedVariants(options: ThemedGenerationOptions, appModel: AppModel) {
+        guard themeBaseline == nil || themeBaseline == project else {
+            multimodalAgentError = "분석 이후 타임라인이 바뀌었습니다. 다시 분석하세요."
+            return
+        }
         guard let report = multimodalReport else {
             multimodalAgentError = "먼저 1단계 멀티모달 통합 분석을 실행해 주세요."
             return
@@ -112,6 +142,7 @@ extension VideoEditorModel {
             return
         }
 
+        jobRuns[.themes] = nil
         multimodalAgentTask?.cancel()
         isRunningMultimodalAgent = true
         multimodalAgentProgress = 0.05
@@ -126,8 +157,18 @@ extension VideoEditorModel {
         let bgmSnapshot = EditorAssetBankManager.shared.items.filter { $0.kind == .bgm }
         let llmPref = aiEditPreference
 
-        multimodalAgentTask = Task { [weak self] in
-            guard let self else { return }
+        let runID = UUID()
+        jobRuns[.themes] = runID
+        let input = project
+        multimodalAgentTask = Task(priority: .utility) { [weak self] in
+            guard let self, self.jobRuns[.themes] == runID else { return }
+            defer {
+                if self.jobRuns[.themes] == runID {
+                    self.jobRuns[.themes] = nil
+                    self.isRunningMultimodalAgent = false
+                    self.multimodalAgentTask = nil
+                }
+            }
             do {
                 let variants = try await MultimodalThemeAgentService.generateVariants(
                     report: report,
@@ -137,17 +178,25 @@ extension VideoEditorModel {
                     appModel: appModel,
                     aiEditPreference: llmPref,
                     onProgress: { [weak self] frac, msg in
+                        guard self?.jobRuns[.themes] == runID else { return }
                         self?.multimodalAgentProgress = frac
                         self?.multimodalAgentStatus = msg
                     }
                 )
+                try Task.checkCancellation()
+                guard self.project == input else {
+                    throw VideoLingoError.modelUnavailable("분석 중 타임라인이 변경되었습니다. 현재 편집으로 다시 분석하세요.")
+                }
+                self.themeBaseline = input
                 self.themedEditVariants = variants
                 self.isRunningMultimodalAgent = false
                 self.statusMessage = "\(variants.count)개 테마 결과물을 생성했습니다. 원하는 테마를 눌러 바로 비교·적용하세요."
             } catch is CancellationError {
+                guard self.jobRuns[.themes] == runID else { return }
                 self.isRunningMultimodalAgent = false
                 self.multimodalAgentStatus = "테마 생성이 취소되었습니다."
             } catch {
+                guard self.jobRuns[.themes] == runID else { return }
                 self.isRunningMultimodalAgent = false
                 self.multimodalAgentError = error.localizedDescription
             }
@@ -155,17 +204,27 @@ extension VideoEditorModel {
     }
 
     func applyThemedVariant(_ variant: ThemedEditVariant) {
+        guard themeBaseline == nil || themeBaseline == project else {
+            multimodalAgentError = "분석 이후 타임라인이 바뀌었습니다. 다시 분석하세요."
+            return
+        }
         if projectSnapshotBeforeThemeAgent == nil {
             projectSnapshotBeforeThemeAgent = project
         }
-        commitProject(variant.project, rebuildComposition: true)
+        guard commitProject(variant.project, rebuildComposition: true) else { return }
+        themeBaseline = project
         activeThemedVariantID = variant.id
         statusMessage = "🎨 테마 '\(variant.title)'을(를) 타임라인에 적용했습니다 (언제든 다른 테마 전환 또는 원본 복원 가능)."
     }
 
     func restoreBeforeThemeAgent() {
+        guard themeBaseline == nil || themeBaseline == project else {
+            multimodalAgentError = "분석 이후 타임라인이 바뀌었습니다. 다시 분석하세요."
+            return
+        }
         guard let snapshot = projectSnapshotBeforeThemeAgent else { return }
-        commitProject(snapshot, rebuildComposition: true)
+        guard commitProject(snapshot, rebuildComposition: true) else { return }
+        themeBaseline = project
         activeThemedVariantID = nil
         statusMessage = "테마 적용 이전의 원본 타임라인으로 복원했습니다."
     }
@@ -181,31 +240,47 @@ extension VideoEditorModel {
         guard panel.runModal() == .OK, let dirURL = panel.url else { return }
 
         let baseName = project.clips.first?.sourceURL.deletingPathExtension().lastPathComponent ?? "VAutoLang"
+        jobRuns[.themes] = nil
         multimodalAgentTask?.cancel()
         isRunningMultimodalAgent = true
         multimodalAgentProgress = 0.02
         multimodalAgentStatus = "\(variants.count)개 테마 MP4 일괄 내보내기 시작…"
         multimodalAgentError = nil
 
-        multimodalAgentTask = Task { [weak self] in
-            guard let self else { return }
+        let runID = UUID()
+        jobRuns[.themes] = runID
+        let input = project
+        multimodalAgentTask = Task(priority: .utility) { [weak self] in
+            guard let self, self.jobRuns[.themes] == runID else { return }
+            defer {
+                if self.jobRuns[.themes] == runID {
+                    self.jobRuns[.themes] = nil
+                    self.isRunningMultimodalAgent = false
+                    self.multimodalAgentTask = nil
+                }
+            }
             do {
                 let urls = try await MultimodalThemeAgentService.batchExport(
                     variants: variants,
                     baseName: baseName,
                     toDirectory: dirURL,
                     onProgress: { [weak self] frac, msg in
+                        guard self?.jobRuns[.themes] == runID else { return }
                         self?.multimodalAgentProgress = frac
                         self?.multimodalAgentStatus = msg
                     }
                 )
                 self.isRunningMultimodalAgent = false
+                try Task.checkCancellation()
+                guard self.project.id == input.id else { return }
                 self.statusMessage = "✅ \(urls.count)개 테마 영상을 '\(dirURL.lastPathComponent)' 폴더에 저장했습니다."
                 NSWorkspace.shared.activateFileViewerSelecting(urls)
             } catch is CancellationError {
+                guard self.jobRuns[.themes] == runID else { return }
                 self.isRunningMultimodalAgent = false
                 self.multimodalAgentStatus = "일괄 내보내기가 취소되었습니다."
             } catch {
+                guard self.jobRuns[.themes] == runID else { return }
                 self.isRunningMultimodalAgent = false
                 self.multimodalAgentError = error.localizedDescription
             }
@@ -213,6 +288,7 @@ extension VideoEditorModel {
     }
 
     func cancelMultimodalAgent() {
+        jobRuns[.themes] = nil
         multimodalAgentTask?.cancel()
         multimodalAgentTask = nil
         isRunningMultimodalAgent = false

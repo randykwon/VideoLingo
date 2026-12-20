@@ -64,14 +64,25 @@ extension VideoEditorModel {
             }
         }
 
+        jobRuns[.faces] = nil
         vlmVerificationTask?.cancel()
         isRunningVLMVerification = true
         vlmVerificationProgress = 0.05
         vlmVerificationStatus = "VLM 연결 중…"
         vlmVerificationError = nil
 
-        vlmVerificationTask = Task { [weak self] in
-            guard let self else { return }
+        let runID = UUID()
+        jobRuns[.faces] = runID
+        let input = project
+        vlmVerificationTask = Task(priority: .utility) { [weak self] in
+            guard let self, self.jobRuns[.faces] == runID else { return }
+            defer {
+                if self.jobRuns[.faces] == runID {
+                    self.jobRuns[.faces] = nil
+                    self.isRunningVLMVerification = false
+                    self.vlmVerificationTask = nil
+                }
+            }
             do {
                 let config = try await self.resolveVLMConfiguration(appModel: appModel)
                 let results = try await VLMVideoSearchService.verifyBorderlinePeople(
@@ -80,19 +91,26 @@ extension VideoEditorModel {
                     configuration: config,
                     onProgress: { [weak self] frac, text in
                         Task { @MainActor in
+                            guard self?.jobRuns[.faces] == runID else { return }
                             self?.vlmVerificationProgress = frac
                             self?.vlmVerificationStatus = text
                         }
                     }
                 )
+                try Task.checkCancellation()
+                guard input.id == self.project.id, Self.sameTiming(input.clips, self.project.clips) else {
+                    throw VideoLingoError.modelUnavailable("분석 중 영상 구간이 바뀌었습니다. 다시 실행하세요.")
+                }
                 self.vlmVerificationResults = results
                 let sameCount = results.filter(\.isSamePerson).count
                 self.vlmVerificationStatus = "VLM 검증 완료 · \(results.count)쌍 중 \(sameCount)쌍 동일인 추정"
                 self.isRunningVLMVerification = false
             } catch is CancellationError {
+                guard self.jobRuns[.faces] == runID else { return }
                 self.isRunningVLMVerification = false
                 self.vlmVerificationStatus = "VLM 검증이 취소되었습니다."
             } catch {
+                guard self.jobRuns[.faces] == runID else { return }
                 self.isRunningVLMVerification = false
                 self.vlmVerificationError = error.localizedDescription
             }
@@ -100,6 +118,7 @@ extension VideoEditorModel {
     }
 
     func cancelVLMVerification() {
+        jobRuns[.faces] = nil
         vlmVerificationTask?.cancel()
         vlmVerificationTask = nil
         isRunningVLMVerification = false
@@ -160,6 +179,7 @@ extension VideoEditorModel {
             return
         }
 
+        jobRuns[.search] = nil
         vlmSearchTask?.cancel()
         isRunningVLMSearch = true
         vlmSearchProgress = 0.04
@@ -168,8 +188,18 @@ extension VideoEditorModel {
 
         let frameCount = max(8, min(60, vlmSearchFrameCount))
 
-        vlmSearchTask = Task { [weak self] in
-            guard let self else { return }
+        let runID = UUID()
+        jobRuns[.search] = runID
+        let input = project
+        vlmSearchTask = Task(priority: .utility) { [weak self] in
+            guard let self, self.jobRuns[.search] == runID else { return }
+            defer {
+                if self.jobRuns[.search] == runID {
+                    self.jobRuns[.search] = nil
+                    self.isRunningVLMSearch = false
+                    self.vlmSearchTask = nil
+                }
+            }
             do {
                 let config = try await self.resolveVLMConfiguration(appModel: appModel)
                 let output = try await VLMVideoSearchService.searchVideo(
@@ -180,6 +210,7 @@ extension VideoEditorModel {
                     configuration: config,
                     onProgress: { [weak self] frac, text in
                         Task { @MainActor in
+                            guard self?.jobRuns[.search] == runID else { return }
                             self?.vlmSearchProgress = frac
                             self?.vlmSearchStatus = text
                         }
@@ -191,6 +222,10 @@ extension VideoEditorModel {
                         decodedImages[id] = img
                     }
                 }
+                try Task.checkCancellation()
+                guard input.id == self.project.id, Self.sameTiming(input.clips, self.project.clips) else {
+                    throw VideoLingoError.modelUnavailable("분석 중 영상 구간이 바뀌었습니다. 다시 실행하세요.")
+                }
                 self.vlmSearchMatches = output.matches
                 self.vlmSearchThumbnails = decodedImages
                 self.vlmSearchStatus = output.matches.isEmpty
@@ -198,9 +233,11 @@ extension VideoEditorModel {
                     : "총 \(output.matches.count)개의 일치 장면을 찾았습니다."
                 self.isRunningVLMSearch = false
             } catch is CancellationError {
+                guard self.jobRuns[.search] == runID else { return }
                 self.isRunningVLMSearch = false
                 self.vlmSearchStatus = "영상 검색이 취소되었습니다."
             } catch {
+                guard self.jobRuns[.search] == runID else { return }
                 self.isRunningVLMSearch = false
                 self.vlmSearchError = error.localizedDescription
             }
@@ -208,6 +245,7 @@ extension VideoEditorModel {
     }
 
     func cancelVLMSearch() {
+        jobRuns[.search] = nil
         vlmSearchTask?.cancel()
         vlmSearchTask = nil
         isRunningVLMSearch = false

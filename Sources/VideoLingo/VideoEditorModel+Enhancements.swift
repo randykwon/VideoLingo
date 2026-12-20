@@ -110,6 +110,7 @@ extension VideoEditorModel {
             dynamicTrackingError = "추적할 클립이 타임라인에 없습니다."
             return
         }
+        jobRuns[.tracking] = nil
         dynamicTrackingTask?.cancel()
         isRunningDynamicTracking = true
         dynamicTrackingProgress = 0.05
@@ -117,19 +118,34 @@ extension VideoEditorModel {
         dynamicTrackingError = nil
 
         let clipsSnapshot = project.clips
-        dynamicTrackingTask = Task { [weak self] in
-            guard let self else { return }
+        let runID = UUID()
+        jobRuns[.tracking] = runID
+        let input = project
+        dynamicTrackingTask = Task(priority: .utility) { [weak self] in
+            guard let self, self.jobRuns[.tracking] == runID else { return }
+            defer {
+                if self.jobRuns[.tracking] == runID {
+                    self.jobRuns[.tracking] = nil
+                    self.isRunningDynamicTracking = false
+                    self.dynamicTrackingTask = nil
+                }
+            }
             do {
                 let track = try await DynamicTrackingService.trackPrimaryPersonForReframe(
                     clips: clipsSnapshot,
                     maxSamples: 60,
                     onProgress: { [weak self] frac, msg in
                         Task { @MainActor in
+                            guard self?.jobRuns[.tracking] == runID else { return }
                             self?.dynamicTrackingProgress = frac
                             self?.dynamicTrackingStatus = msg
                         }
                     }
                 )
+                try Task.checkCancellation()
+                guard input.id == self.project.id, Self.sameTiming(input.clips, self.project.clips) else {
+                    throw VideoLingoError.modelUnavailable("분석 중 영상 구간이 바뀌었습니다. 다시 실행하세요.")
+                }
                 self.mutateProject(rebuildComposition: true) { proj in
                     proj.dynamicReframe = track
                     if proj.aspectPreset == .original {
@@ -137,11 +153,14 @@ extension VideoEditorModel {
                     }
                 }
                 self.isRunningDynamicTracking = false
+                self.dynamicTrackingStatus = "추적 완료"
                 self.statusMessage = "동적 리프레임 인물 추적 완료 (\(track.points.count)개 키포인트)"
             } catch is CancellationError {
+                guard self.jobRuns[.tracking] == runID else { return }
                 self.isRunningDynamicTracking = false
                 self.dynamicTrackingStatus = "추적이 취소되었습니다."
             } catch {
+                guard self.jobRuns[.tracking] == runID else { return }
                 self.isRunningDynamicTracking = false
                 self.dynamicTrackingError = error.localizedDescription
             }
@@ -156,6 +175,7 @@ extension VideoEditorModel {
     }
 
     func cancelDynamicTracking() {
+        jobRuns[.tracking] = nil
         dynamicTrackingTask?.cancel()
         dynamicTrackingTask = nil
         isRunningDynamicTracking = false
@@ -192,6 +212,7 @@ extension VideoEditorModel {
             dynamicTrackingError = "추적을 시작할 클립 위치로 플레이헤드를 이동해 주세요."
             return
         }
+        jobRuns[.tracking] = nil
         dynamicTrackingTask?.cancel()
         isRunningDynamicTracking = true
         dynamicTrackingProgress = 0.05
@@ -203,8 +224,18 @@ extension VideoEditorModel {
         let tlStart = currentTime
         let maxRemaining = max(0.5, min(trackDuration, located.placement.timelineEnd - tlStart))
 
-        dynamicTrackingTask = Task { [weak self] in
-            guard let self else { return }
+        let runID = UUID()
+        jobRuns[.tracking] = runID
+        let input = project
+        dynamicTrackingTask = Task(priority: .utility) { [weak self] in
+            guard let self, self.jobRuns[.tracking] == runID else { return }
+            defer {
+                if self.jobRuns[.tracking] == runID {
+                    self.jobRuns[.tracking] = nil
+                    self.isRunningDynamicTracking = false
+                    self.dynamicTrackingTask = nil
+                }
+            }
             do {
                 let points = try await DynamicTrackingService.trackObject(
                     sourcePath: clip.sourcePath,
@@ -215,6 +246,7 @@ extension VideoEditorModel {
                     initialCenterY: initialY,
                     onProgress: { [weak self] frac, msg in
                         Task { @MainActor in
+                            guard self?.jobRuns[.tracking] == runID else { return }
                             self?.dynamicTrackingProgress = frac
                             self?.dynamicTrackingStatus = msg
                         }
@@ -229,15 +261,22 @@ extension VideoEditorModel {
                     endTime: tlStart + maxRemaining,
                     points: points
                 )
+                try Task.checkCancellation()
+                guard input.id == self.project.id, Self.sameTiming(input.clips, self.project.clips) else {
+                    throw VideoLingoError.modelUnavailable("분석 중 영상 구간이 바뀌었습니다. 다시 실행하세요.")
+                }
                 self.mutateProject(rebuildComposition: false) { proj in
                     proj.trackedAttachments.append(attachment)
                 }
                 self.isRunningDynamicTracking = false
+                self.dynamicTrackingStatus = "추적 완료"
                 self.statusMessage = "모션 트래킹 부착물(\(kind.title)) 생성 완료 (\(points.count)포인트)"
             } catch is CancellationError {
+                guard self.jobRuns[.tracking] == runID else { return }
                 self.isRunningDynamicTracking = false
                 self.dynamicTrackingStatus = "모션 트래킹이 취소되었습니다."
             } catch {
+                guard self.jobRuns[.tracking] == runID else { return }
                 self.isRunningDynamicTracking = false
                 self.dynamicTrackingError = error.localizedDescription
             }
