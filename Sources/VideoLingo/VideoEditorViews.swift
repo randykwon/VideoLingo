@@ -1005,6 +1005,9 @@ struct VideoEditorWorkspaceView: View {
                     EditorSubtitlePreviewOverlay(editor: editor)
                     GraphicCanvas(editor: editor)
                     SkimPreview(skimmer: editor.skimmer)
+                    if editor.showsTrackMonitor {
+                        EditorTrackMonitorGrid(editor: editor)
+                    }
                     if editor.showsSafeAreaGuides {
                         SafeAreaGuidesOverlay()
                     }
@@ -3191,6 +3194,11 @@ private struct EditorTimelineView: View {
             // 트랙과 함께 스크롤되지 않는 편집 도구 및 확대·축소 바
             HStack(spacing: 10) {
                 Button("채널 관리", systemImage: "slider.horizontal.3") { showChannels = true }
+                Toggle(isOn: Binding(get: { editor.showsTrackMonitor }, set: { _ in editor.toggleTrackMonitor() })) {
+                    Label("트랙 동시 보기", systemImage: "square.grid.2x2")
+                }
+                .toggleStyle(.button)
+                .help("미리보기를 V1·V2·V3… 트랙별 칸으로 나눠 동시에 보기 · 칸을 누르면 그 트랙만 크게")
                 Button("오디오 믹서", systemImage: "slider.vertical.3") { showAudioMixer.toggle() }
                     .help("여러 영상(V1·V2·V3…) 소리를 트랙별로 섞기 — 볼륨·음소거·솔로·프리셋")
                     .popover(isPresented: $showAudioMixer, arrowEdge: .bottom) { VideoAudioMixerPanel(editor: editor) }
