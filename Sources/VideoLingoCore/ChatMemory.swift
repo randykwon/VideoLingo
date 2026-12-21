@@ -23,6 +23,8 @@ public struct ChatTurn: Codable, Sendable, Equatable, Identifiable {
     public var people: [UUID]
     /// 지난 대화 검색 답이면 찾은 대화들.
     public var chats: [UUID]
+    /// nil for older turns whose input source was not recorded.
+    public var voiceInput: Bool?
 
     public init(id: UUID = UUID(), user: Bool, text: String, date: Date = .now, steps: [Step] = [], options: [String] = [], people: [UUID] = [], chats: [UUID] = []) {
         self.id = id

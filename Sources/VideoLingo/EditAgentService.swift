@@ -77,20 +77,33 @@ enum EditAgentService {
         let isLocal = ["127.0.0.1", "localhost"].contains(llm.configuration.endpoint.host ?? "")
         let budget = historyBudget(contextSize: llm.contextSize ?? (isLocal ? 32768 : nil))
         let compact = (llm.contextSize ?? 32768) <= 8192
+        var grounded = target.project
+        var evidenceBlock = ""
+        if !featureHelp && !answersOnly && !target.project.clips.isEmpty {
+            onLookup?(["video_context"])
+            let info = try await FootageIndexService.agentEvidence(project: target.project, query: userRequest,
+                time: target.time, selection: target.selection, people: editor.recognizedPeople,
+                profile: editor.lastSignalProfile, budget: compact ? 620 : 1550)
+            try Task.checkCancellation()
+            grounded = info.project
+            evidenceBlock = info.block
+            onLookup?(["planning"])
+        }
         func fit(system: String, blocks: [String]) async throws -> String {
-            func prompt(_ budget: Int) -> String {
+            func prompt(_ budget: Int, short: Bool = false) -> String {
                 EditAgentPromptBuilder.buildUserPrompt(
-                    userRequest: userRequest, project: target.project, currentTime: target.time,
+                    userRequest: userRequest, project: grounded, currentTime: target.time,
                     selectedClipIDs: target.selection,
                     conversation: ChatRecall.history(conversation, request: request, budget: budget).text,
-                    readResults: readResults, extraBlocks: blocks
+                    readResults: readResults, extraBlocks: blocks,
+                    videoEvidence: short ? evidenceBlock.split(separator: "\n").prefix(3).joined(separator: "\n") : evidenceBlock,
+                    transcriptBudget: featureHelp ? 0 : short ? 320 : compact ? 800 : 2400
                 )
             }
             do { return try await llm.fittedPrompt(system: system, user: prompt(budget)) }
             catch is CancellationError { throw CancellationError() }
             catch {
-                guard budget > 500 else { throw error }
-                return try await llm.fittedPrompt(system: system, user: prompt(500))
+                return try await llm.fittedPrompt(system: system, user: prompt(350, short: true))
             }
         }
         if answersOnly || featureHelp {
@@ -118,7 +131,7 @@ enum EditAgentService {
             try Task.checkCancellation()
             let reads = EditAgentPromptBuilder.parseReadCalls(raw)
             guard allowReads, !reads.isEmpty else { break }
-            let fresh = reads.prefix(4).map { EditAgentGrounding.runRead(tool: $0.tool, args: $0.args, project: target.project) }
+            let fresh = reads.prefix(4).map { EditAgentGrounding.runRead(tool: $0.tool, args: $0.args, project: grounded) }
                 .filter { !readResults.contains($0) }
             guard !fresh.isEmpty else { break }
             readResults.append(contentsOf: fresh)

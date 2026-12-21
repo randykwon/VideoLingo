@@ -632,7 +632,9 @@ public enum EditAgentPromptBuilder {
         /// 글자 수에 맞춰 미리 정리한 대화. 있으면 recentHistory 대신 씁니다.
         conversation: String? = nil,
         readResults: [String] = [],
-        extraBlocks: [String] = []
+        extraBlocks: [String] = [],
+        videoEvidence: String = "",
+        transcriptBudget: Int = 2400
     ) -> String {
         let adv = project.colorEffect.advanced
         let voice = project.exportOptions.voiceEnhancement
@@ -654,7 +656,10 @@ public enum EditAgentPromptBuilder {
         for layer in project.graphicLayers.reversed().filter({ $0.active(currentTime) }).prefix(8) {
             lines.append("- 화면 그래픽 \(layer.kind.rawValue) · \(layer.ink.rawValue) · \(layer.locked ? "잠김" : "편집 가능") · \(layer.text.prefix(48))")
         }
-        lines.append(EditAgentGrounding.contextBlock(for: userRequest, project: project, playhead: currentTime))
+        if !videoEvidence.isEmpty { lines.append(videoEvidence) }
+        if transcriptBudget > 0 {
+            lines.append(EditAgentGrounding.contextBlock(for: userRequest, project: project, playhead: currentTime, budget: transcriptBudget))
+        }
         lines.append(contentsOf: extraBlocks)
         if !readResults.isEmpty {
             lines.append("[조회 결과]")

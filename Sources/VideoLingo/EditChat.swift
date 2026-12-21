@@ -6,6 +6,8 @@ import VideoLingoCore
     struct Message: Identifiable {
         let id: UUID
         let user: Bool
+        var voiceInput = false
+        var date = Date.now
         let text: String
         let steps: [EditAgentExecutionStep]
         let canUndoAction: Bool
@@ -45,8 +47,14 @@ import VideoLingoCore
 
     var production: ProductionAssistant?
     @ObservationIgnored private var switchingRoom = false
+    @ObservationIgnored private var dictatedText: String?
+    func receiveDictation(_ text: String) {
+        draft = text
+        dictatedText = text
+    }
     var draft = "" {
         didSet {
+            if draft != dictatedText { dictatedText = nil }
             guard !switchingRoom, !isPrivate, attachedProject != nil else { return }
             if !draft.isEmpty && record.turns.isEmpty && record.title.isEmpty {
                 nameEmptyRoom()
@@ -56,6 +64,7 @@ import VideoLingoCore
     }
     private(set) var openRooms: [UUID] = []
     private struct RoomState {
+        var dictatedText: String?
         var messages: [Message]
         var proposal: Proposal?
         var agent: EditAgentResponse?
@@ -273,12 +282,15 @@ import VideoLingoCore
         runAgentActions(actions, replyPrefix: "제안 \(picked.count)개를 적용했습니다.", on: editor, app: app)
     }
 
-    func say(_ text: String, user: Bool = false, steps: [EditAgentExecutionStep] = [], canUndoAction: Bool = false, options: [String] = [], people: [PersonIndex.Entry] = [], findsNames: Bool = false, chats: [UUID] = []) {
-        let message = Message(user: user, text: text, steps: steps, canUndoAction: canUndoAction, options: options, people: people, findsNames: findsNames, chats: chats)
+    func say(_ text: String, user: Bool = false, voiceInput: Bool = false, steps: [EditAgentExecutionStep] = [], canUndoAction: Bool = false, options: [String] = [], people: [PersonIndex.Entry] = [], findsNames: Bool = false, chats: [UUID] = []) {
+        var message = Message(user: user, text: text, steps: steps, canUndoAction: canUndoAction, options: options, people: people, findsNames: findsNames, chats: chats)
+        message.voiceInput = user ? voiceInput : (record.turns.last(where: \.user)?.voiceInput == true)
         messages.append(message)
         if user && record.turns.isEmpty && !record.isRenamed { record.title = "" }
-        record.append(ChatTurn(id: message.id, user: user, text: text, steps: steps.map { .init(summary: $0.summary, succeeded: $0.succeeded, detail: $0.detail) },
-                               options: options, people: people.map(\.id), chats: chats))
+        var turn = ChatTurn(id: message.id, user: user, text: text, date: message.date, steps: steps.map { .init(summary: $0.summary, succeeded: $0.succeeded, detail: $0.detail) },
+                               options: options, people: people.map(\.id), chats: chats)
+        turn.voiceInput = message.voiceInput
+        record.append(turn)
         if !isPrivate {
             store.save(record)
             if user { trackRoom() }
@@ -356,7 +368,7 @@ import VideoLingoCore
             nameEmptyRoom()
         }
         guard store.chat(record.id) != nil else { return }
-        states[record.id] = RoomState(messages: messages, proposal: local, agent: pendingAgent, target: pendingTarget,
+        states[record.id] = RoomState(dictatedText: dictatedText, messages: messages, proposal: local, agent: pendingAgent, target: pendingTarget,
             lesson: pendingLesson, roles: directorRoles, suggestions: suggestions, lookedUp: lookedUp, context: context,
             production: production, plan: editor.pendingAIPlan, source: editor.pendingSource,
             seconds: editor.pendingTarget, cues: editor.reviewCues)
@@ -415,6 +427,7 @@ import VideoLingoCore
         trackRoom()
         draft = store.draft(chat.id)
         if let state = states.removeValue(forKey: chat.id) {
+            dictatedText = state.dictatedText
             messages = state.messages
             local = state.proposal
             pendingAgent = state.agent
@@ -430,10 +443,13 @@ import VideoLingoCore
             }
         } else {
             messages = chat.turns.map { turn in
-                Message(id: turn.id, user: turn.user, text: turn.text,
+                var message = Message(id: turn.id, user: turn.user, text: turn.text,
                     steps: turn.steps.map { .init(summary: $0.summary, succeeded: $0.succeeded, detail: $0.detail) },
                     canUndoAction: checkpoints[turn.id] != nil, options: turn.options,
                     people: turn.people.map { .init(id: $0, name: "", spans: [], seconds: 0) }, chats: turn.chats)
+                message.voiceInput = turn.voiceInput == true
+                message.date = turn.date
+                return message
             }
         }
         // 되묻고 끝난 대화면 그 질문의 원래 요청을 이어받습니다.
@@ -591,7 +607,7 @@ import VideoLingoCore
         voice.start(
             autoFinishOnSilence: handsFreeVoice,
             onText: { [weak self] text in
-                self?.draft = prefix.isEmpty ? text : prefix + " " + text
+                self?.receiveDictation(prefix.isEmpty ? text : prefix + " " + text)
             },
             onAutoFinish: { [weak self, weak editor, weak app] in
                 guard let self, let editor, let app else { return }
@@ -821,6 +837,7 @@ import VideoLingoCore
     func submit(_ e: VideoEditorModel, app: AppModel) {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, voice.state == .idle, !busy, !e.isRunningAIEdit, !e.isExporting else { return }
+        let spoken = dictatedText == draft
         let photoCommand = text.filter { !$0.isWhitespace && !".!?".contains($0) }
         if photoCommand.firstMatch(of: /^(?:사진|이미지)(?:으로|로)(?:이)?(?:인물|사람|얼굴)(?:을)?(?:찾기|검색|찾아줘|찾아주세요|검색해줘)$/) != nil {
             draft = ""
@@ -833,7 +850,7 @@ import VideoLingoCore
         draft = ""
         voice.error = nil
         speaker.stop()
-        say(text, user: true)
+        say(text, user: true, voiceInput: spoken)
         var target = EditRequestTarget(e)
         let key = e.project.id
         let state = memory(key)
@@ -1067,6 +1084,8 @@ import VideoLingoCore
                     extraBlocks: [Self.peopleBlock(e), learnedBlock, recalled].compactMap { $0 },
                     onLookup: { [weak self] tools in
                         guard let self, self.requestID == id else { return }
+                        if tools.first == "video_context" { self.statusText = "장면·대사·소리와 인물 구간 확인 중…"; return }
+                        if tools.first == "planning" { self.statusText = "영상 근거를 바탕으로 편집 계획 작성 중…"; return }
                         if tools.first == "feature_wiki" {
                             let matches = tools.dropFirst().joined(separator: " · ")
                             self.statusText = matches.isEmpty ? "기능 위키 전체 목록 확인 중…" : "기능 위키 · " + matches
@@ -1653,6 +1672,13 @@ struct EditChatPane: View {
         HStack {
             if m.user { Spacer(minLength: 22) }
             VStack(alignment: .leading, spacing: 6) {
+                if m.voiceInput {
+                    HStack(spacing: 5) {
+                        Label(m.user ? "음성 입력" : "에이전트 답변", systemImage: m.user ? "mic.fill" : "bubble.left")
+                        Text(m.date, style: .time).monospacedDigit()
+                    }
+                    .font(.caption).foregroundStyle(.secondary)
+                }
                 Text(m.text)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
