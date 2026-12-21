@@ -39,6 +39,7 @@ enum FootageIndexService {
         project: VideoEditProject,
         vision: (client: ExternalLLMClient, label: String)?,
         analyzeSounds: Bool = false,
+        highlightsOnly: Bool = false,
         partial: (@MainActor @Sendable ([ShotCard]) -> Void)? = nil,
         status: @escaping @MainActor @Sendable (String) -> Void
     ) async throws -> FootageIndex {
@@ -90,6 +91,19 @@ enum FootageIndexService {
         }
         guard !cards.isEmpty else { throw VideoLingoError.modelUnavailable("분석할 원본을 열 수 없습니다.") }
         cards = FootageIndexer.attachingDialogue(to:cards,project:project)
+        // A transient highlight pass does not need per-frame OCR, contact sheets or face detection.
+        // Do not install this reduced index as the project's full scene index.
+        if highlightsOnly {
+            try Task.checkCancellation()
+            var index = FootageIndex(cards: cards, visionLabel: "장면 전환·품질 분석", sourceDurations: durations)
+            index.sourceVersions = versions
+            var checked = project
+            checked.footageIndex = index
+            guard await isCurrent(checked) else {
+                throw VideoLingoError.modelUnavailable("원본을 읽을 수 없거나 분석 중 파일이 변경되었습니다.")
+            }
+            return index
+        }
         var features: [(Int,VNFeaturePrintObservation)] = []
         var failedFrames = 0
         var visionLabel = "Apple Vision"

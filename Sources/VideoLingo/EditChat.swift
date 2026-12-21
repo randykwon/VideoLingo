@@ -598,20 +598,23 @@ import VideoLingoCore
             let current = await FootageIndexService.isCurrent(source)
             guard self.requestID == id, !Task.isCancelled else { return }
             guard editor.project == source else { self.say("영상이 변경되었습니다. 다시 요청해 주세요."); return }
+            var analysis = source
             if !current {
-                editor.buildFootageIndex(appModel: app, localOnly: true)
-                await editor.aiEditTask?.value
-                guard self.requestID == id, !Task.isCancelled else { return }
-                guard await FootageIndexService.isCurrent(editor.project) else {
-                    self.say(editor.aiEditErrorMessage ?? "장면 분석을 완료하지 못했습니다. 원본 파일을 확인해 주세요."); return
+                do {
+                    analysis.footageIndex = try await FootageIndexService.build(project: source, vision: nil,
+                        analyzeSounds: editor.classifySceneSounds, highlightsOnly: true) { [weak self] message in
+                            if self?.requestID == id { self?.statusText = "하이라이트 · " + message }
+                        }
+                } catch {
+                    if self.requestID == id, !Task.isCancelled { self.say("장면 분석을 완료하지 못했습니다. " + error.localizedDescription) }
+                    return
                 }
             }
-            let snapshot = editor.project
-            var expected = source
-            expected.footageIndex = snapshot.footageIndex
-            guard expected == snapshot else { self.say("분석 중 편집이 바뀌었습니다. 다시 요청해 주세요."); return }
+            guard self.requestID == id, !Task.isCancelled else { return }
+            let snapshot = source
+            guard editor.project == source else { self.say("분석 중 편집이 바뀌었습니다. 다시 요청해 주세요."); return }
             self.statusText = "하이라이트 구간을 고르는 중…"
-            let job = Task.detached(priority: .userInitiated) { ChatHighlight.ranges(snapshot, request: text, focus: focus) }
+            let job = Task.detached(priority: .userInitiated) { [analysis] in ChatHighlight.ranges(analysis, request: text, focus: focus) }
             let ranges = await withTaskCancellationHandler(operation: { await job.value }, onCancel: { job.cancel() })
             guard self.requestID == id, !Task.isCancelled else { return }
             guard editor.project == snapshot else { self.say("편집이 변경되었습니다. 다시 요청해 주세요."); return }
@@ -976,7 +979,6 @@ import VideoLingoCore
                 switch $0.kind { case .findPeopleInfo, .indexPeople: true; default: false }
             }
             if count != response.actions.count {
-                response.rawJSON = nil
                 response = .init(reply: "요청과 관련 없는 인물 검색은 제외했습니다.", actions: response.actions, source: response.source)
                 if response.actions.isEmpty { say("편집할 구간이나 원하는 결과를 조금 더 구체적으로 알려 주세요."); return }
             }

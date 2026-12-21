@@ -952,6 +952,9 @@ public enum ChatHighlight {
             var score = min(card.speechDensity, 6)
             if card.shot == "close" { score += 2 }
             if card.quality != "ok" { score -= 6 }
+            let issues = (card.evidence ?? []).filter(\.isQualityWarning)
+            if issues.contains(where: { $0.label == "검은 화면" && min($0.end, card.end) - max($0.start, card.start) >= card.duration * 0.8 }) { continue }
+            if !issues.isEmpty { score -= 4 }
             if card.similarTo != nil { score -= 5 }
             for word in keywords where text.contains(word) { score += request.contains(word) ? 15 : 3 }
             if card.transcript.contains("!") || card.transcript.contains("?") { score += 2 }
