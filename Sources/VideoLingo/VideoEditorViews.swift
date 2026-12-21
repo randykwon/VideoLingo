@@ -988,7 +988,8 @@ struct VideoEditorWorkspaceView: View {
                         // 격자가 화면을 다 덮으므로 아래 미리보기 레이어는 그리지 않습니다(같은 영상을 두 번 그리던 부담 제거).
                         EditorTrackMonitorGrid(editor: editor)
                     } else {
-                    let kfTransform = editor.activePreviewKeyframeTransform
+                    // AVFoundation already evaluates keyframes on each video frame.
+                    let kfTransform = editor.isUsingMPVEngine ? editor.activePreviewKeyframeTransform : .identity
                     GeometryReader { previewGeo in
                         Group {
                             if editor.isUsingMPVEngine, let mpv = editor.mpvEngine {

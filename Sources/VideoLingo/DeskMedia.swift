@@ -236,7 +236,13 @@ struct DeskPerformance: View {
                 Text("1080p").tag(1080)
                 Text("720p").tag(720)
                 Text("540p").tag(540)
-            }.onChange(of: media.quality) { media.tune(editor.player.currentItem) }
+            }.onChange(of: media.quality) {
+                if editor.player.currentItem?.videoComposition != nil {
+                    editor.rebuildPreviewComposition(resumeAt: editor.currentTime, autoPlay: editor.isPlaying)
+                } else {
+                    media.tune(editor.player.currentItem)
+                }
+            }
             Toggle("고해상도 영상 자동 프록시 · 720p", isOn: $media.autoProxy)
                 .onChange(of: media.autoProxy) {
                     if media.autoProxy {

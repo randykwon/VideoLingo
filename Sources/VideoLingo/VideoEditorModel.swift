@@ -407,6 +407,7 @@ final class VideoEditorModel {
     @ObservationIgnored var audioPlayers: [UUID: AVPlayer] = [:]
     var overlayPlayers: [UUID: AVPlayer] = [:]
     @ObservationIgnored var overlayImageCache: [String: NSImage] = [:]
+    @ObservationIgnored var preparedOverlayStarts: [UUID: Double] = [:]
     @ObservationIgnored var lastOverlaySyncTime: TimeInterval = -999
 
     /// Phase C: 멀티캠 모니터 모드 및 4대 앵글 동기화 플레이어.
@@ -3713,19 +3714,22 @@ final class VideoEditorModel {
             do {
                 let built = try await VideoEditCompositionBuilder.build(project: snapshotProject, useProxies: true, bus: self.channelBus)
                 guard !Task.isCancelled else { return }
-                let item = AVPlayerItem(asset: built.composition)
-                // 속도를 바꾼 클립의 소리를 번역 플레이어와 같은 고품질 방식으로 늘이고 줄입니다.
-                item.audioTimePitchAlgorithm = .spectral
-                self.deskMedia.tune(item)
-                // 아직 사본이 없는 느린 원본이면 메모리에 더 길게 미리 읽어 둡니다.
-                MediaReadCache.tuneForSlowSource(item, sources: snapshotProject.clips.map(\.sourceURL))
-                item.audioMix = built.audioMix
-                self.previewNominalFPS = Double(built.nominalFrameRate)
-                item.videoComposition = VideoEditCompositionBuilder.makeVideoComposition(
-                    for: built,
-                    project: snapshotProject,
-                    burnInSubtitles: false
+                let effects = VideoEditCompositionBuilder.makeVideoComposition(
+                    for: built, project: snapshotProject, burnInSubtitles: false,
+                    previewHeight: self.deskMedia.quality
                 )
+                let item: AVPlayerItem
+                if effects == nil, let original = built.directPreviewAsset {
+                    item = AVPlayerItem(asset: original)
+                } else {
+                    item = AVPlayerItem(asset: built.composition)
+                    item.audioTimePitchAlgorithm = .spectral
+                    item.audioMix = built.audioMix
+                    item.videoComposition = effects
+                }
+                self.deskMedia.tune(item)
+                MediaReadCache.tuneForSlowSource(item, sources: snapshotProject.clips.map(\.sourceURL))
+                self.previewNominalFPS = Double(built.nominalFrameRate)
                 self.installEndObserver(for: item)
                 self.player.replaceCurrentItem(with: item)
                 self.applyPreviewVolume()
@@ -3742,6 +3746,7 @@ final class VideoEditorModel {
                         toleranceAfter: .zero
                     )
                 }
+                guard !Task.isCancelled, self.player.currentItem === item else { return }
                 if autoPlay {
                     self.player.play()
                     self.isPlaying = true
@@ -3934,6 +3939,8 @@ final class VideoEditorModel {
         }
     }
 
+    @ObservationIgnored private var previewWasRunning = false
+
     private func setupTimeObserver() {
         // 12.5Hz(0.08s)로 UI 타임라인/오버레이 갱신 주기를 최적화해 재생 중 SwiftUI 재평가 부하를 약 40% 절감합니다.
         let interval = CMTime(seconds: 0.08, preferredTimescale: 600)
@@ -3941,10 +3948,13 @@ final class VideoEditorModel {
             MainActor.assumeIsolated {
                 guard let self, !self.isUsingMPVEngine else { return }
                 let sec = time.seconds
-                let running = self.player.timeControlStatus == .playing
+                let state = self.player.timeControlStatus
+                let running = state == .playing
+                let changed = self.previewWasRunning != running
+                self.previewWasRunning = running
                 if sec.isFinite {
                     let clamped = max(0, sec)
-                    if abs(self.currentTime - clamped) > 0.015 {
+                    if changed || abs(self.currentTime - clamped) > 0.015 {
                         self.currentTime = clamped
                         if !self.project.overlayClips.isEmpty
                             || !self.project.audioTracks.isEmpty
@@ -3953,7 +3963,9 @@ final class VideoEditorModel {
                         }
                     }
                 }
-                if self.isPlaying != running { self.isPlaying = running }
+                // Buffering still represents a play request. Keep Pause available.
+                let requested = state != .paused
+                if self.isPlaying != requested { self.isPlaying = requested }
             }
         }
     }

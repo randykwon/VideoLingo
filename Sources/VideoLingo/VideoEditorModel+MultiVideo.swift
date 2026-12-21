@@ -502,6 +502,7 @@ extension VideoEditorModel {
         for (id, player) in overlayPlayers where !validIDs.contains(id) {
             player.pause()
             overlayPlayers.removeValue(forKey: id)
+            preparedOverlayStarts[id] = nil
         }
 
         let proxyMap: [String: String] = project.useProxiesForPreview
@@ -543,7 +544,7 @@ extension VideoEditorModel {
 
     /// 메인 플레이헤드(`time`)에 맞춰 활성 V2 오버레이 플레이어와 멀티캠 4대 플레이어를 부드럽게 동기화합니다.
     func syncSecondaryPlayers(playing: Bool, at time: TimeInterval, forceSeek: Bool) {
-        if playing && !forceSeek && abs(time - lastOverlaySyncTime) < 0.08 {
+        if playing && !forceSeek && abs(time - lastOverlaySyncTime) < 0.075 {
             // 재생 중 과도한 빈도의 싱크 호출을 12Hz 이하로 제한
             return
         }
@@ -557,24 +558,34 @@ extension VideoEditorModel {
             }
             for ov in project.overlayClips where !ov.isImage {
                 guard let p = overlayPlayers[ov.id] else { continue }
-                p.isMuted = ov.isMuted || isPreviewMuted
-                p.volume = Float(ov.volume * previewVolume)
+                let mute = ov.isMuted || isPreviewMuted
+                if p.isMuted != mute { p.isMuted = mute }
+                let gain = Float(ov.volume * previewVolume)
+                if p.volume != gain { p.volume = gain }
                 let isActive = (ov.videoHidden != true || !ov.isMuted) && time >= ov.timelineStart - 0.02 && time < ov.timelineEnd
                 if isActive {
+                    preparedOverlayStarts[ov.id] = nil
                     let targetSourceTime = min(ov.sourceEnd, max(ov.sourceStart, ov.sourceStart + (time - ov.timelineStart)))
                     let currentSec = p.currentTime().seconds
                     let drift = currentSec.isFinite ? abs(currentSec - targetSourceTime) : 99
-                    if forceSeek || drift > 0.25 {
+                    if forceSeek || (drift > 0.25 && p.timeControlStatus != .waitingToPlayAtSpecifiedRate) {
                         let tol = forceSeek ? CMTime.zero : CMTime(seconds: 0.1, preferredTimescale: 600)
                         p.seek(to: CMTime(seconds: targetSourceTime, preferredTimescale: 600), toleranceBefore: tol, toleranceAfter: tol)
                     }
-                    if playing && p.timeControlStatus != .playing {
+                    if playing && p.timeControlStatus == .paused {
                         p.play()
-                    } else if !playing && p.timeControlStatus == .playing {
+                    } else if !playing && p.timeControlStatus != .paused {
                         p.pause()
                     }
-                } else if p.rate != 0 {
-                    p.pause()
+                } else {
+                    if p.timeControlStatus != .paused { p.pause() }
+                    // Position the next cutaway while it is still off screen.
+                    if playing, time < ov.timelineStart, ov.timelineStart - time <= 1.25,
+                       preparedOverlayStarts[ov.id] != ov.sourceStart {
+                        preparedOverlayStarts[ov.id] = ov.sourceStart
+                        p.seek(to: CMTime(seconds: ov.sourceStart, preferredTimescale: 600),
+                               toleranceBefore: .zero, toleranceAfter: .zero)
+                    }
                 }
             }
         }
@@ -595,14 +606,14 @@ extension VideoEditorModel {
                 let targetSrc = angle.sourceTime(at: time)
                 let currentSec = p.currentTime().seconds
                 let drift = currentSec.isFinite ? abs(currentSec - targetSrc) : 99
-                if forceSeek || drift > 0.28 {
+                if forceSeek || (drift > 0.28 && p.timeControlStatus != .waitingToPlayAtSpecifiedRate) {
                     let tol = forceSeek ? CMTime.zero : CMTime(seconds: 0.12, preferredTimescale: 600)
                     p.seek(to: CMTime(seconds: targetSrc, preferredTimescale: 600), toleranceBefore: tol, toleranceAfter: tol)
                 }
                 let inRange = time >= angle.audioOffsetSeconds - 0.05 && targetSrc < angle.duration - 0.05
-                if playing && inRange && p.timeControlStatus != .playing {
+                if playing && inRange && p.timeControlStatus == .paused {
                     p.play()
-                } else if (!playing || !inRange) && p.timeControlStatus == .playing {
+                } else if (!playing || !inRange) && p.timeControlStatus != .paused {
                     p.pause()
                 }
             }

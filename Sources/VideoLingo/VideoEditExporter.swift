@@ -17,6 +17,7 @@ enum VideoEditCompositionBuilder {
         let nominalFrameRate: Float
         /// 크기·회전이 다른 영상이 섞였을 때만 있습니다(프레임마다 방향을 세우고 캔버스에 맞춤).
         var normalizer: MixedFrameNormalizer? = nil
+        var directPreviewAsset: AVURLAsset? = nil
     }
 
     static func insertAudio(
@@ -477,6 +478,24 @@ enum VideoEditCompositionBuilder {
         )
         let outputRenderSize = CGSize(width: crop.outputWidth, height: crop.outputHeight)
 
+        // A full, unmodified take can use AVPlayer's file playback path. Keep the resolved
+        // asset so the read cache and the user's proxy selection still apply.
+        var direct: AVURLAsset?
+        if useProxies, clips.count == 1, let clip = clips.first,
+           clip.sourceStart == 0, clip.sourceEnd == clip.sourceDuration,
+           clip.playbackRate == 1, !clip.isReversed, clip.freezeFrame == nil,
+           clip.speedCurve?.isActive != true, !clip.isMuted, clip.volume == 1,
+           !clip.hasAudioEnvelope, clip.detachedAudioID == nil,
+           project.mixTracks.isEmpty, project.dubbingTrack == nil,
+           let asset = sourceTracks.values.first?.0,
+           let length = try? await asset.load(.duration),
+           abs(length.seconds - totalDurationSec) < 0.002,
+           let tracks = try? await asset.load(.tracks),
+           tracks.filter({ $0.mediaType == .video }).count == 1,
+           tracks.filter({ $0.mediaType == .audio }).count <= 1,
+           tracks.allSatisfy({ $0.mediaType == .video || $0.mediaType == .audio }) {
+            direct = asset
+        }
         return BuiltComposition(
             composition: composition,
             audioMix: audioMix,
@@ -484,7 +503,8 @@ enum VideoEditCompositionBuilder {
             outputRenderSize: outputRenderSize,
             cropGeometry: crop,
             nominalFrameRate: nominalFPS,
-            normalizer: normalizer
+            normalizer: normalizer,
+            directPreviewAsset: direct
         )
     }
 
@@ -492,7 +512,8 @@ enum VideoEditCompositionBuilder {
     static func makeVideoComposition(
         for built: BuiltComposition,
         project: VideoEditProject,
-        burnInSubtitles: Bool
+        burnInSubtitles: Bool,
+        previewHeight: Int? = nil
     ) -> AVVideoComposition? {
         let hasVisibleCues = burnInSubtitles && project.subtitleTracks.contains { $0.isVisible && !$0.cues.isEmpty }
         let needsColor = project.colorEffect.isEnabled && !project.colorEffect.isIdentity
@@ -518,6 +539,12 @@ enum VideoEditCompositionBuilder {
         let sourceSize = built.sourceSize
         let crop = built.cropGeometry
         let outputSize = built.outputRenderSize
+        // Reduce only the preview render target. Preserve the canvas coordinates of effects.
+        let renderScale = previewHeight.map { $0 > 0 ? min(1, CGFloat($0) / max(1, min(outputSize.width, outputSize.height))) : 1 } ?? 1
+        let renderSize = renderScale < 1
+            ? CGSize(width: max(2, (outputSize.width * renderScale / 2).rounded() * 2),
+                     height: max(2, (outputSize.height * renderScale / 2).rounded() * 2))
+            : outputSize
         let aspectRatio = project.aspectPreset.targetAspectRatio
         let color = project.colorEffect
         let parsedCubeLUT = (needsColor ? color.advanced?.customCubeLUTPath : nil)
@@ -646,9 +673,17 @@ enum VideoEditCompositionBuilder {
                 image = overlay.composited(over: image).cropped(to: CGRect(origin: .zero, size: outputSize))
             }
 
+            if renderScale < 1 {
+                image = image.transformed(by: CGAffineTransform(scaleX: renderSize.width / outputSize.width,
+                                                               y: renderSize.height / outputSize.height))
+            }
             request.finish(with: image, context: ciContext)
         })
-        videoComp.renderSize = outputSize
+        videoComp.renderSize = renderSize
+        if previewHeight != nil, let track = built.composition.tracks(withMediaType: .video).first,
+           project.clips.allSatisfy({ $0.playbackRate == 1 && $0.speedCurve?.isActive != true && $0.freezeFrame == nil }) {
+            videoComp.sourceTrackIDForFrameTiming = track.trackID
+        }
         return videoComp
     }
 }
