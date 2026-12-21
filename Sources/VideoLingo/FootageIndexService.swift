@@ -117,17 +117,21 @@ enum FootageIndexService {
             for (offset, card) in batch.enumerated() {
                 try Task.checkCancellation()
                 let i = batchStart + offset
-                let key = "local-v3/\(versions[card.sourcePath] ?? "")/\(card.start)/\(card.end)"
+                let key = "local-v4/\(versions[card.sourcePath] ?? "")/\(card.start)/\(card.end)"
                 var record = SceneCache.read(VisualRecord.self,key:key)
                 if record == nil {
                     let url = URL(fileURLWithPath: card.sourcePath)
                     var frames: [CGImage] = []
+                    var samples: [ScreenTextSample] = []
                     for time in FootageIndexer.sampleTimes(for:card) {
                         try Task.checkCancellation()
-                        if let frame = await VideoEditSignalAnalyzer.extractFrame(url:url,maxDimension:512,at:time) { frames.append(frame) }
+                        if let frame = await VideoEditSignalAnalyzer.extractFrame(url:url,maxDimension:960,at:time) {
+                            frames.append(frame)
+                            samples.append(contentsOf: recognizeText(frame, at: time))
+                        }
                     }
                     if !frames.isEmpty {
-                        let result = describe(frames)
+                        let result = describe(frames, samples: samples)
                         SceneCache.write(result,key:key)
                         record = result
                     }
@@ -144,6 +148,7 @@ enum FootageIndexService {
                 cards[i].shot = record.shot
                 cards[i].quality = record.quality
                 cards[i].screenText = record.text
+                cards[i].screenSamples = record.samples
                 if let data = record.feature,
                    let observation = try? NSKeyedUnarchiver.unarchivedObject(ofClass: VNFeaturePrintObservation.self,from:data) {
                     var best: Float = 0.28
@@ -277,7 +282,7 @@ enum FootageIndexService {
 extension FootageIndexService {
     static func thumbnail(for card: ShotCard) async -> CGImage? {
         let url = URL(fileURLWithPath: card.sourcePath)
-        let key = "local-v3/\(SceneCache.version(url))/\(card.start)/\(card.end)"
+        let key = "local-v4/\(SceneCache.version(url))/\(card.start)/\(card.end)"
         if let record = SceneCache.read(VisualRecord.self, key: key),
            let source = CGImageSourceCreateWithData(record.jpeg as CFData, nil),
            let sheet = CGImageSourceCreateImageAtIndex(source, 0, nil) {
@@ -301,21 +306,33 @@ extension FootageIndexService {
         var feature: Data?
         var jpeg: Data
         var frameCount: Int?
+        var samples: [ScreenTextSample]
     }
 
-    private static func describe(_ frames: [CGImage]) -> VisualRecord {
+    private static func recognizeText(_ image: CGImage, at time: Double) -> [ScreenTextSample] {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.recognitionLanguages = ["ko-KR", "en-US"]
+        try? VNImageRequestHandler(cgImage: image).perform([request])
+        return (request.results ?? []).prefix(32).compactMap { observation in
+            guard let line = observation.topCandidates(1).first, line.confidence >= 0.5 else { return nil }
+            let value = line.string.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !value.isEmpty else { return nil }
+            let r = observation.boundingBox
+            return ScreenTextSample(time: time, text: value, confidence: line.confidence,
+                                    bounds: CGRect(x: r.minX, y: 1-r.maxY, width: r.width, height: r.height))
+        }
+    }
+
+    private static func describe(_ frames: [CGImage], samples: [ScreenTextSample]) -> VisualRecord {
         let image = frames[frames.count/2]
         let local = localDescription(image)
-        let text = VNRecognizeTextRequest()
-        text.recognitionLanguages = ["ko-KR","en-US"]
-        text.recognitionLevel = .accurate
         let printRequest = VNGenerateImageFeaturePrintRequest()
-        try? VNImageRequestHandler(cgImage:image,options:[:]).perform([text,printRequest])
-        let lines = (text.results ?? []).prefix(10).compactMap { $0.topCandidates(1).first }.filter { $0.confidence >= 0.5 }
+        try? VNImageRequestHandler(cgImage:image,options:[:]).perform([printRequest])
         let feature = printRequest.results?.first.flatMap { try? NSKeyedArchiver.archivedData(withRootObject:$0,requiringSecureCoding:true) }
         return VisualRecord(description:local.visual,tags:local.tags,people:local.people,shot:local.shot,
-                            quality:local.quality,text:String(lines.map(\.string).joined(separator:" ").prefix(350)),
-                            feature:feature,jpeg:contactSheet(frames) ?? Data(),frameCount:frames.count)
+                            quality:local.quality,text:ScreenTextSample.summary(samples),
+                            feature:feature,jpeg:contactSheet(frames) ?? Data(),frameCount:frames.count, samples:samples)
     }
 }
 

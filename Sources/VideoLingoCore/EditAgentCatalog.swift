@@ -667,12 +667,15 @@ public extension EditAgentGrounding {
         }
         let index = project.footageIndex.flatMap { $0.covers(project) ? $0 : nil }
         if let index {
+            for row in index.timelineText(for: project) {
+                add(row.time, row.time, "화면 글자 OCR", row.sample.text, base: 2)
+            }
             for (card, a, b) in index.timelineCards(for: project) {
                 if Task.isCancelled { return "" }
                 var parts = [card.visual, card.shot] + Array(card.tags.prefix(5))
                 if card.people > 0 { parts.append("얼굴 \(card.people)명") }
                 if card.quality != "ok" { parts.append("화질 " + card.quality) }
-                if let text = card.screenText, !text.isEmpty { parts.insert("화면 글자 ‘\(text.prefix(75))’", at: 0) }
+                if card.screenSamples == nil, let text = card.screenText, !text.isEmpty { parts.insert("화면 글자 ‘\(text.prefix(75))’", at: 0) }
                 if let cue = card.editCue {
                     let observation = String(card.visual.prefix(58))
                     let text = observation + " · " + cue.summary

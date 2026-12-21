@@ -4,6 +4,26 @@ import Foundation
 
 /// 원본 영상의 한 구간을 설명하는 샷 카드입니다. 시간은 원본(소스) 기준 초입니다.
 /// LLM은 긴 영상 전체 대신 이 카드 목록 위에서 고르고 배치합니다(CutClaw·HIVE 방식).
+/// One sampled frame, in source seconds. Bounds use a normalized top-left origin.
+public struct ScreenTextSample: Codable, Sendable, Equatable {
+    public let time: Double
+    public let text: String
+    public let confidence: Float
+    public let bounds: CGRect
+
+    public init(time: Double, text: String, confidence: Float, bounds: CGRect) {
+        self.time = time
+        self.text = text
+        self.confidence = confidence
+        self.bounds = bounds
+    }
+
+    public static func summary(_ samples: [Self]) -> String {
+        var seen = Set<String>()
+        return samples.compactMap { seen.insert($0.text.lowercased()).inserted ? $0.text : nil }.joined(separator: " · ")
+    }
+}
+
 public struct ShotCard: Codable, Sendable, Equatable, Identifiable {
     /// 색인 안에서의 번호(1부터). LLM이 이 번호로 샷을 가리킵니다.
     public var id: Int
@@ -35,6 +55,7 @@ public struct ShotCard: Codable, Sendable, Equatable, Identifiable {
     }
     public var editCue: EditCue?
     public var screenText: String?
+    public var screenSamples: [ScreenTextSample]?
     public var evidence: [SceneEvidence]?
     public var similarTo: Int?
     public var searchText: String {
@@ -102,6 +123,21 @@ public struct FootageIndex: Codable, Sendable, Equatable {
 
     public func card(_ id: Int) -> ShotCard? { cards.first { $0.id == id } }
 
+    public func timelineText(for project: VideoEditProject) -> [(time: Double, sample: ScreenTextSample)] {
+        let bySource = Dictionary(grouping: cards, by: \.sourcePath)
+        var rows: [(time: Double, sample: ScreenTextSample)] = []
+        for placement in EditTimelineEngine.clipPlacements(in: project.clips) {
+            let clip = placement.clip
+            for card in bySource[clip.sourcePath] ?? [] {
+                for sample in card.screenSamples ?? [] {
+                    guard clip.includesText(at: sample.time) else { continue }
+                    rows.append((placement.timelineStart + (clip.freezeFrame == nil ? clip.sceneOffset(for: sample.time) : 0), sample))
+                }
+            }
+        }
+        return rows.sorted { $0.time < $1.time }
+    }
+
     /// 현재 타임라인에 올라간 부분만 타임라인 시각으로 바꿔 돌려줍니다(기존 AI 편집 프롬프트용).
     public func timelineCards(for project: VideoEditProject) -> [(card: ShotCard, start: TimeInterval, end: TimeInterval)] {
         var result: [(ShotCard, TimeInterval, TimeInterval)] = []
@@ -109,7 +145,13 @@ public struct FootageIndex: Codable, Sendable, Equatable {
         for clip in project.clips {
             for card in cards where card.sourcePath == clip.sourcePath {
                 guard let span = clip.sceneInterval(start: card.start, end: card.end) else { continue }
-                result.append((card, t + span.lowerBound, t + span.upperBound))
+                var visible = card
+                if let samples = card.screenSamples {
+                    let included = samples.filter { clip.includesText(at: $0.time) }
+                    visible.screenSamples = included
+                    visible.screenText = ScreenTextSample.summary(included)
+                }
+                result.append((visible, t + span.lowerBound, t + span.upperBound))
             }
             t += clip.effectiveDuration
         }
@@ -609,6 +651,11 @@ extension VideoClipSegment {
             remaining -= duration
         }
         return isReversed ? sourceStart : sourceEnd
+    }
+
+    fileprivate func includesText(at time: Double) -> Bool {
+        if let freezeFrame { return abs(freezeFrame.sourceTime - time) < 0.02 }
+        return sourceStart <= time && time < sourceEnd
     }
 
     public func sceneOffset(for sourceTime: Double) -> Double {
