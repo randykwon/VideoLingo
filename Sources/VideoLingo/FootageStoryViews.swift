@@ -1,4 +1,5 @@
 import SwiftUI
+import AVKit
 import VideoLingoCore
 
 /// AI 편집 사이드바: 영상 색인(샷 카드 + 화면 설명)과 단계별 AI 편집.
@@ -34,7 +35,7 @@ struct FootageStorySection: View {
                 Button(editor.isBuildingFootageIndex ? "색인 중…" : (editor.footageIndex == nil ? "색인 만들기" : "다시 색인")) {
                     editor.buildFootageIndex(appModel: appModel)
                 }
-                .help("원본을 대사·화자 기준 4~20초 샷으로 나누고 화면을 설명합니다. 결과는 프로젝트에 저장되어 AI 편집 지시에도 쓰입니다.")
+                .help("원본 화면 전환을 감지하고 대사·화자·화면 글자와 품질 정보를 연결합니다. 결과는 프로젝트에 저장되어 AI 편집 지시에도 쓰입니다.")
                 if editor.footageIndex != nil {
                     Button(showsShots ? "샷 숨기기" : "샷 보기") { showsShots.toggle() }
                 }
@@ -379,6 +380,173 @@ struct EditChatSection: View {
             }
             Text(String(format: "재생 위치 %@", VideoEditorModel.formatTimestamp(editor.currentTime)))
                 .font(.caption2.monospacedDigit()).foregroundStyle(.tertiary)
+        }
+    }
+}
+
+
+struct SceneBrowser: View {
+    @Environment(AppModel.self) private var app
+    let editor: VideoEditorModel
+    @State private var source = 0
+    @State private var filter = "전체"
+    @State private var query = ""
+    @State private var selection: Set<Int> = []
+    @State private var lane: UUID?
+    @State private var preview: AVPlayer?
+    @State private var notice = ""
+    @State private var useModel = false
+    private var analyzing: Bool { editor.isBuildingFootageIndex && editor.indexingBin == (source != 0) }
+    private var index: FootageIndex? { source == 0 ? editor.footageIndex : editor.binAnalysis }
+    private var cards: [ShotCard] { analyzing ? editor.sceneCardsInProgress : index?.cards ?? [] }
+    private var assets: Set<UUID>? {
+        if source == 0 { return nil }
+        return Set(editor.project.mediaBin.filter { !$0.isImage && (source == 1 || $0.id == editor.selectedMediaBinAssetID) }.map(\.id))
+    }
+    private func entry(_ card: ShotCard) -> ClipBankEntry? {
+        let asset = editor.project.mediaBin.first { $0.sourcePath == card.sourcePath }
+        let clip = editor.project.clips.first { $0.sourcePath == card.sourcePath }
+        guard let id = asset?.id ?? clip?.id, let duration = asset?.duration ?? clip?.sourceDuration,
+              card.end <= duration + 0.001 else { return nil }
+        return ClipBankEntry(id:id,sourcePath:card.sourcePath,name:"\(card.sourceName) · \(card.id)",
+                             start:card.start,end:card.end,sourceDuration:duration)
+    }
+    private func stop() { preview?.pause(); preview = nil }
+    private func play(_ shot: ShotCard) {
+        stop()
+        let item = AVPlayerItem(url:URL(fileURLWithPath:shot.sourcePath))
+        item.forwardPlaybackEndTime = CMTime(seconds:shot.end,preferredTimescale:600)
+        let player = AVPlayer(playerItem:item)
+        player.seek(to:CMTime(seconds:shot.start,preferredTimescale:600),toleranceBefore:.zero,toleranceAfter:.zero)
+        preview = player
+        player.play()
+    }
+    private func matches(_ card:ShotCard) -> Bool {
+        guard query.isEmpty || card.searchText.localizedCaseInsensitiveContains(query) else { return false }
+        switch filter {
+        case "품질": return card.quality != "ok" || card.evidence?.contains(where: \.isQualityWarning) == true
+        case "유사": return card.similarTo != nil
+        case "인물": return card.people > 0
+        case "소리": return card.evidence?.contains(where: { !$0.isQualityWarning }) == true
+        case "글자": return card.screenText?.isEmpty == false
+        default: return true
+        }
+    }
+
+    var body: some View {
+        @Bindable var model = editor
+        let shown = cards.filter(matches)
+        let chosen = shown.filter { selection.contains($0.id) }
+        let entries = chosen.compactMap(entry)
+        return VStack(alignment:.leading,spacing:7) {
+            Picker("원본",selection:$source) {
+                Text("V1 원본").tag(0)
+                Text("빈 전체").tag(1)
+                Text("빈 선택 영상").tag(2)
+            }.disabled(editor.isBuildingFootageIndex)
+            Toggle("웃음·박수·음악 분류",isOn:$model.classifySceneSounds)
+            Toggle("설정한 비전 LLM으로 화면 설명",isOn:$useModel)
+                .help("외부 모델을 사용하면 장면 이미지와 대사가 설정한 서버로 전달됩니다.")
+            HStack {
+                if editor.isBuildingFootageIndex {
+                    ProgressView().controlSize(.small)
+                    Text(editor.aiEditStatusMessage).lineLimit(2)
+                    Button("중지") { editor.cancelAIEdit() }
+                } else {
+                    Button("장면 분석",systemImage:"viewfinder") {
+                        selection = []
+                        notice = ""
+                        stop()
+                        editor.buildFootageIndex(appModel:app,binIDs:assets,localOnly:!useModel)
+                    }.buttonStyle(.borderedProminent)
+                        .disabled(editor.isRunningAIEdit || (assets?.isEmpty ?? editor.project.clips.isEmpty))
+                    Text("\(shown.count) / \(cards.count)개").foregroundStyle(.secondary)
+                }
+            }
+            if let msg = editor.aiEditErrorMessage ?? index?.analysisWarnings?.first {
+                Text(msg).foregroundStyle(.orange).lineLimit(2).help(msg)
+            }
+            HStack {
+                TextField("대사·인물·글자·파일명",text:$query).textFieldStyle(.roundedBorder)
+                Picker("필터",selection:$filter) {
+                    ForEach(["전체","품질","유사","인물","소리","글자"],id:\.self) { Text($0) }
+                }.labelsHidden().fixedSize()
+            }
+            if let preview {
+                VideoPlayer(player:preview).frame(height:130).overlay(alignment:.topTrailing) {
+                    Button("닫기",systemImage:"xmark.circle.fill") { stop() }.labelStyle(.iconOnly)
+                }
+            }
+            List(shown,selection:$selection) { shot in
+                if let e = entry(shot) {
+                    SceneCardRow(card:shot,play:{ play(shot) }).tag(shot.id).timelineSource(e)
+                }
+            }.listStyle(.plain).frame(minHeight:85)
+            HStack {
+                Text("\(chosen.count)개 · \(FootageIndexer.clock(ClipBankEngine.totalDuration(entries)))")
+                Spacer()
+                Button("전체 선택") { selection = Set(shown.map(\.id)) }
+            }
+            Picker("대상",selection:$lane) {
+                Text("V1 삽입").tag(UUID?.none)
+                ForEach(Array(editor.displayedVideoLanes.enumerated()),id:\.element.id) { i,row in
+                    Text("V\(i+2) 전체 화면").tag(Optional(row.id))
+                }
+            }
+            HStack {
+                Button("보관함") {
+                    let list = entries.map { e in var copy = e; copy.id = UUID(); return copy }
+                    let added = ClipBankManager.shared.add(list)
+                    notice = "\(added.count)개 보관함에 추가"
+                }
+                Button("현재 위치에 배치") {
+                    stop()
+                    editor.placeScenes(entries,at:editor.currentTime,lane:lane)
+                    notice = editor.statusMessage
+                }.buttonStyle(.borderedProminent)
+            }.disabled(entries.isEmpty || entries.count != chosen.count || analyzing)
+            if !notice.isEmpty { Text(notice).lineLimit(3).foregroundStyle(.secondary) }
+        }
+        .font(.caption).controlSize(.small).padding(8)
+        .onChange(of:source) { selection = []; stop(); notice = "" }
+        .onChange(of:editor.sceneRun) { selection = [] }
+        .onChange(of:editor.project.id) { selection = []; stop() }
+        .onDisappear { stop() }
+    }
+}
+
+private struct SceneCardRow: View {
+    let card: ShotCard
+    let play: () -> Void
+    @State private var image: NSImage?
+    var body: some View {
+        VStack(alignment:.leading,spacing:3) {
+            HStack {
+                Button(action:play) {
+                    ZStack {
+                        Color.black
+                        if let image { Image(nsImage:image).resizable().scaledToFit() }
+                        Image(systemName:"play.circle.fill").foregroundStyle(.white).shadow(radius:2)
+                    }.frame(width:72,height:42).clipShape(RoundedRectangle(cornerRadius:4))
+                }.buttonStyle(.plain)
+                VStack(alignment:.leading) {
+                    Text("#\(card.id) \(card.sourceName)").lineLimit(1)
+                    Text("\(FootageIndexer.clock(card.start))–\(FootageIndexer.clock(card.end))").monospacedDigit()
+                    if let similar = card.similarTo { Text("유사 후보 #\(similar)").foregroundStyle(.secondary) }
+                }
+            }
+            if !card.visual.isEmpty { Text(card.visual).lineLimit(2) }
+            if !card.transcript.isEmpty { Text(card.transcript).foregroundStyle(.secondary).lineLimit(2) }
+            if let text = card.screenText, !text.isEmpty { Text("글자 · \(text)").lineLimit(1) }
+            let tags = Set((card.evidence ?? []).map(\.label)).sorted()
+            if !tags.isEmpty { Text(tags.joined(separator:" · ")).foregroundStyle(.orange) }
+        }
+        .task(id:"\(card.sourcePath)|\(card.start)|\(card.end)") {
+            image = nil
+            if let frame = await VideoEditSignalAnalyzer.extractFrame(url:URL(fileURLWithPath:card.sourcePath),
+                    maxDimension:160,at:(card.start+card.end)/2), !Task.isCancelled {
+                image = NSImage(cgImage:frame,size:.zero)
+            }
         }
     }
 }

@@ -10,12 +10,20 @@ struct MediaBinSidebarView: View {
     @Environment(AppModel.self) private var model
     @State private var isDropTargeted = false
     @State private var showAIAssemblyPanel = false
+    @State private var scenes = false
 
     private var editor: VideoEditorModel { model.editor }
 
     var body: some View {
         @Bindable var editor = editor
         VStack(spacing: 0) {
+            Picker("미디어 보기", selection:$scenes) {
+                Text("미디어 빈").tag(false)
+                Text("장면 분석").tag(true)
+            }.pickerStyle(.segmented).labelsHidden().padding(6)
+            if scenes {
+                SceneBrowser(editor:editor)
+            } else {
             // 상단 액션 바
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
@@ -214,6 +222,7 @@ struct MediaBinSidebarView: View {
             }
             .padding(10)
             .background(.bar)
+            }
         }
         .overlay(
             RoundedRectangle(cornerRadius: 8)

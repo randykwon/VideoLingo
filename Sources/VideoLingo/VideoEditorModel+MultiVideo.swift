@@ -1417,3 +1417,46 @@ extension VideoEditorModel {
         statusMessage = "V1 끝에 영상 \(clips.count)개를 이어 붙였습니다. ⌘Z로 되돌릴 수 있습니다."
     }
 }
+
+
+extension VideoEditorModel {
+    func placeScenes(_ entries: [ClipBankEntry], at time: Double, lane: UUID?) {
+        guard !entries.isEmpty, time.isFinite, time >= 0, canAddMoreTimelineVideos(adding:entries.count),
+              entries.allSatisfy({ FileManager.default.isReadableFile(atPath:$0.sourcePath) }) else {
+            statusMessage = "원본이나 영상 추가 한도를 확인하세요."; return
+        }
+        guard let lane else {
+            let old = project.clips.count
+            placeClipBankEntries(entries,.insert,at:time)
+            if project.clips.count > old && primarySourceURL == nil { primarySourceURL = entries.first?.sourceURL }
+            return
+        }
+        let rows = displayedVideoLanes
+        guard let index = rows.firstIndex(where: { $0.id == lane }), !lockedLanes.contains(.videoOverlay(lane)) else {
+            statusMessage = "대상 트랙이 없거나 잠겨 있습니다."; return
+        }
+        let end = time + ClipBankEngine.totalDuration(entries)
+        guard end <= project.totalDuration + 0.001,
+              !rows[index].items.contains(where: { $0.timelineStart < end-0.001 && $0.timelineEnd > time+0.001 }) else {
+            statusMessage = "V\(index+2)의 빈 구간과 V1 길이를 확인하세요. 아무것도 추가하지 않았습니다."; return
+        }
+        var next = project
+        var cursor = time
+        let order = Dictionary(uniqueKeysWithValues:rows.enumerated().map { ($0.element.id,$0.offset) })
+        for i in next.overlayClips.indices {
+            if let n = order[next.overlayClips[i].lane] { next.overlayClips[i].layerOrder = n }
+        }
+        for e in entries {
+            var clip = VideoOverlayClip(sourcePath:e.sourcePath,displayName:e.name,sourceDuration:e.sourceDuration,
+                sourceStart:e.start,sourceEnd:e.end,timelineStart:cursor,layout:.fullCutaway,cornerRadius:0,isMuted:true,layerOrder:index)
+            clip.laneID = lane
+            clip.videoHidden = rows[index].items.first?.videoHidden
+            next.overlayClips.append(clip)
+            cursor += e.duration
+        }
+        guard commitProject(next,rebuildComposition:false) else { return }
+        focusedTrack = .videoOverlay(lane)
+        selectedOverlayID = next.overlayClips.last?.id
+        statusMessage = "장면 \(entries.count)개를 V\(index+2)에 배치했습니다. ⌘Z로 복원할 수 있습니다."
+    }
+}
