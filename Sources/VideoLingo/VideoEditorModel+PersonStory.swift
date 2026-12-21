@@ -127,14 +127,23 @@ extension VideoEditorModel {
                 self.lastFaceSamples = faceSamples
                 self.lastVoiceSamples = voiceSamples
 
-                let clustered = PersonIndex.keepingNames(from: named, in: self.clusterFromCachedSamples(
-                    mode: mode,
-                    sensitivity: sensitivity,
-                    minDuration: minDuration,
-                    padSeconds: padSeconds,
-                    transcripts: transcripts,
-                    mergeGap: mergeGap
-                ), maxDistance: sensitivity)
+                self.personScanStatus = "사람별로 묶는 중…"
+                let boundaryMode = self.faceCaptureBoundaryMode
+                let faces = faceSamples, voices = voiceSamples
+                let result = await Task.detached(priority: .userInitiated) {
+                    Self.cluster(
+                        faceSamples: faces, voiceSamples: voices, mode: mode, sensitivity: sensitivity,
+                        minDuration: minDuration, padSeconds: padSeconds, boundaryMode: boundaryMode,
+                        transcripts: transcripts, mergeGap: mergeGap
+                    )
+                }.value
+                // 묶는 동안 중지했거나 새 스캔이 시작됐으면 버립니다.
+                guard self.personScanRun == run else { return }
+                try Task.checkCancellation()
+                if let faces = result.faces { self.lastFacePeople = faces }
+                if let voices = result.voices { self.lastVoicePeople = voices }
+                if let mappings = result.mappings { self.faceVoiceMappings = mappings }
+                let clustered = PersonIndex.keepingNames(from: named, in: result.people, maxDistance: sensitivity)
                 self.applyRecognizedPeople(clustered, preserveSelection: false)
                 self.completedPersonScans += 1
                 self.isScanningPeople = false
@@ -157,62 +166,55 @@ extension VideoEditorModel {
         }
     }
 
-    private func clusterFromCachedSamples(
+    private struct PersonClusters: Sendable {
+        var people: [RecognizedPerson] = []
+        var faces: [RecognizedPerson]?
+        var voices: [RecognizedPerson]?
+        var mappings: [PersonStoryEngine.FaceVoiceMappingCandidate]?
+    }
+
+    /// 표본을 사람별로 묶습니다. 긴 영상은 오래 걸릴 수 있어 화면을 그리는 스레드 밖에서 부릅니다.
+    private nonisolated static func cluster(
+        faceSamples: [FaceSample],
+        voiceSamples: [VoiceSample],
         mode: PersonRecognitionMode,
         sensitivity: Float,
         minDuration: TimeInterval,
         padSeconds: TimeInterval,
+        boundaryMode: PersonCaptureBoundaryMode,
         transcripts: [String: [EditableSubtitleCue]],
-        mergeGap: TimeInterval = 2.5
-    ) -> [RecognizedPerson] {
-        switch mode {
-        case .face:
-            let faces = PersonStoryEngine.clusterFaces(
-                lastFaceSamples,
+        mergeGap: TimeInterval
+    ) -> PersonClusters {
+        var out = PersonClusters()
+        if mode != .voice {
+            out.faces = PersonStoryEngine.clusterFaces(
+                faceSamples,
                 distanceThreshold: sensitivity,
                 mergeGapSeconds: mergeGap,
                 minAppearanceDuration: minDuration,
                 padSeconds: padSeconds,
-                boundaryMode: faceCaptureBoundaryMode,
+                boundaryMode: boundaryMode,
                 transcriptsBySource: transcripts
             )
-            lastFacePeople = faces
-            return faces
-        case .voice:
-            let voices = PersonStoryEngine.clusterVoices(
-                lastVoiceSamples,
-                distanceThreshold: sensitivity,
-                minAppearanceDuration: minDuration,
-                padSeconds: padSeconds,
-                boundaryMode: faceCaptureBoundaryMode,
-                transcriptsBySource: transcripts
-            )
-            lastVoicePeople = voices
-            return voices
-        case .faceAndVoice:
-            let faces = PersonStoryEngine.clusterFaces(
-                lastFaceSamples,
-                distanceThreshold: sensitivity,
-                mergeGapSeconds: mergeGap,
-                minAppearanceDuration: minDuration,
-                padSeconds: padSeconds,
-                boundaryMode: faceCaptureBoundaryMode,
-                transcriptsBySource: transcripts
-            )
-            let voices = PersonStoryEngine.clusterVoices(
-                lastVoiceSamples,
-                distanceThreshold: sensitivity,
-                minAppearanceDuration: minDuration,
-                padSeconds: padSeconds,
-                boundaryMode: faceCaptureBoundaryMode,
-                transcriptsBySource: transcripts
-            )
-            lastFacePeople = faces
-            lastVoicePeople = voices
-            let mappings = PersonStoryEngine.estimateFaceVoiceMappings(facePeople: faces, voicePeople: voices)
-            faceVoiceMappings = mappings
-            return PersonStoryEngine.applyFaceVoiceMappings(mappings, facePeople: faces, voicePeople: voices)
         }
+        if mode != .face {
+            out.voices = PersonStoryEngine.clusterVoices(
+                voiceSamples,
+                distanceThreshold: sensitivity,
+                minAppearanceDuration: minDuration,
+                padSeconds: padSeconds,
+                boundaryMode: boundaryMode,
+                transcriptsBySource: transcripts
+            )
+        }
+        if let faces = out.faces, let voices = out.voices {
+            let mappings = PersonStoryEngine.estimateFaceVoiceMappings(facePeople: faces, voicePeople: voices)
+            out.mappings = mappings
+            out.people = PersonStoryEngine.applyFaceVoiceMappings(mappings, facePeople: faces, voicePeople: voices)
+        } else {
+            out.people = out.faces ?? out.voices ?? []
+        }
+        return out
     }
 
     func cancelPersonScan() {

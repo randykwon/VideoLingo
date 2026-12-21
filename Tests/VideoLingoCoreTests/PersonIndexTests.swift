@@ -63,3 +63,55 @@ private func person(_ name: String, _ seen: [(String, Double, Double)], _ embedd
     #expect(PersonIndex.mentioned(in: "인물 1 어디 나와?", entries: entries).map(\.name) == ["인물 1"])
     #expect(PersonIndex.mentioned(in: "바다 장면 찾아줘", entries: entries).isEmpty)
 }
+
+private struct Seeded: RandomNumberGenerator {
+    var state: UInt64
+    mutating func next() -> UInt64 { state = state &* 6364136223846793005 &+ 1442695040888963407; return state ^ (state >> 29) }
+}
+
+private func faces(_ count: Int, people: Int, noise: Float, seed: UInt64) -> [FaceSample] {
+    var g = Seeded(state: seed)
+    func vector() -> [Float] { (0..<768).map { _ in Float.random(in: -1...1, using: &g) } }
+    let centers = (0..<people).map { _ in vector() }
+    return (0..<count).map { i in
+        let c = centers[Int.random(in: 0..<people, using: &g)], v = vector()
+        // 두 장씩 같은 화면에 나오게 해 '합칠 수 없음'도 함께 봅니다.
+        return FaceSample(sourcePath: "/a", sourceDuration: 99_999, timestamp: Double(i / 2) * 10, faceCenterX: i % 2 == 0 ? 0.2 : 0.8,
+                          embedding: zip(c, v).map { $0 + $1 * noise })
+    }
+}
+
+/// 느리지만 뻔한 방법(매번 모든 쌍을 다시 잼)과 묶음이 같아야 합니다.
+@Test func fastFaceClusteringMatchesThePlainMethod() {
+    for (seed, noise) in [(1, 0.5), (2, 0.75), (3, 0.9), (4, 1.1)] as [(UInt64, Float)] {
+        let samples = faces(60, people: 6, noise: noise, seed: seed)
+        let cap: Float = 0.45
+        var groups = samples.indices.map { [$0] }
+        while true {
+            var best: (d: Float, a: Int, b: Int)?
+            for a in groups.indices { for b in groups.indices where b > a {
+                if groups[a].contains(where: { x in groups[b].contains { samples[$0].timestamp == samples[x].timestamp } }) { continue }
+                func center(_ g: [Int]) -> [Float] { PersonStoryEngine.l2Normalize(g.reduce([Float](repeating: 0, count: 768)) { sum, i in zip(sum, samples[i].embedding).map(+) }) }
+                if PersonStoryEngine.cosineDistance(center(groups[a]), center(groups[b])) > cap * 1.25 { continue }
+                let d = groups[a].flatMap { x in groups[b].map { PersonStoryEngine.cosineDistance(samples[x].embedding, samples[$0].embedding) } }.reduce(0, +) / Float(groups[a].count * groups[b].count)
+                if d < best?.d ?? .infinity { best = (d, a, b) }
+            } }
+            guard let best, best.d <= cap else { break }
+            groups[best.a] += groups.remove(at: best.b)
+        }
+        let fast = PersonStoryEngine.clusterFaces(samples, distanceThreshold: cap, mergeGapSeconds: 0.1, padSeconds: 0)
+        let expected = Set(groups.map { Set($0.map { samples[$0].timestamp }) })
+        #expect(Set(fast.map { Set($0.appearances.map(\.startTime)) }) == expected, "\(seed)")
+        #expect(fast.count == groups.count)
+    }
+}
+
+/// 긴 영상(얼굴 900장)에서 끝나지 않던 문제.
+@Test func clusteringManyFacesFinishesQuickly() {
+    let samples = faces(900, people: 40, noise: 0.9, seed: 9)
+    let start = ContinuousClock.now
+    let people = PersonStoryEngine.clusterFaces(samples, distanceThreshold: 0.45)
+    let took = ContinuousClock.now - start
+    print("얼굴 900장 묶기", took, people.count)
+    #expect(took < .seconds(15))
+}

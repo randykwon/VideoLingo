@@ -1,3 +1,4 @@
+import Accelerate
 import Foundation
 
 // MARK: - 인물 얼굴 인식 & 스토리 편집 모델 (VideoLingoCore)
@@ -393,11 +394,7 @@ public enum PersonStoryEngine {
     /// 두 L2 정규화 임베딩 벡터 사이의 코사인 거리 (0.0 동일 ~ 2.0 정반대).
     public static func cosineDistance(_ a: [Float], _ b: [Float]) -> Float {
         guard !a.isEmpty, a.count == b.count else { return 2.0 }
-        var dot: Float = 0
-        for i in 0..<a.count {
-            dot += a[i] * b[i]
-        }
-        return max(0, min(2, 1 - dot))
+        return max(0, min(2, 1 - vDSP.dot(a, b)))
     }
 
     /// 감지된 얼굴 샘플을 [1단계: 시공간 트랙릿 연결(Must-Link)] → [2단계: 동시 등장 제약(Cannot-Link) + 평균 연결 계층적 클러스터링(HAC)]으로
@@ -438,14 +435,11 @@ public enum PersonStoryEngine {
             guard let first = items.first, !first.embedding.isEmpty else { return [] }
             let dim = first.embedding.count
             var sum = [Float](repeating: 0, count: dim)
-            var totalW: Float = 0
             for item in items where item.embedding.count == dim {
-                let w = Float(max(0.1, sampleQualityScore(item)))
-                for i in 0..<dim { sum[i] += item.embedding[i] * w }
-                totalW += w
+                // 방향만 쓰므로 무게의 합으로 나누지 않고 마지막에 길이를 1로 맞춥니다.
+                vDSP.add(multiplication: (item.embedding, Float(max(0.1, sampleQualityScore(item)))), sum, result: &sum)
             }
-            guard totalW > 0 else { return first.embedding }
-            return l2Normalize(sum.map { $0 / totalW })
+            return l2Normalize(sum)
         }
 
         var tracklets: [FaceTracklet] = []
@@ -508,87 +502,101 @@ public enum PersonStoryEngine {
         }
 
         // 2단계: 동시 등장 Cannot-Link 제약을 지키는 Average-Linkage HAC(계층적 병합 클러스터링)
-        // 트랙릿 수가 매우 많으면(예: 120개 초과) 먼저 타이트한 임계값으로 압축해 O(N^2) 속도를 유지합니다.
         struct HACCluster {
             var trackletIndices: [Int]
             var samples: [FaceSample]
             var centroid: [Float]
             var bestThumbnail: Data?
             var bestScore: Double
-            var frameKeys: Set<String>
         }
 
         let n = tracklets.count
-        var distMatrix = [[Float]](repeating: [Float](repeating: 2.0, count: n), count: n)
-        for i in 0..<n {
-            distMatrix[i][i] = 0
-            for j in (i + 1)..<n {
-                let d = cosineDistance(tracklets[i].embedding, tracklets[j].embedding)
-                distMatrix[i][j] = d
-                distMatrix[j][i] = d
-            }
-        }
-
         var clusters: [HACCluster] = tracklets.enumerated().map { idx, t in
             HACCluster(
                 trackletIndices: [idx],
                 samples: t.samples,
                 centroid: t.embedding,
                 bestThumbnail: t.bestThumbnail,
-                bestScore: t.bestScore,
-                frameKeys: t.frameKeys
+                bestScore: t.bestScore
             )
         }
-
-        while clusters.count > 1 {
-            var bestA = -1
-            var bestB = -1
-            var bestAvgDist: Float = .greatestFiniteMagnitude
-
-            for i in 0..<(clusters.count - 1) {
-                for j in (i + 1)..<clusters.count {
-                    // Cannot-Link: 같은 프레임에 동시 등장한 두 얼굴은 절대 같은 인물로 합치지 않습니다!
-                    if !clusters[i].frameKeys.isDisjoint(with: clusters[j].frameKeys) {
-                        continue
-                    }
-                    // 빠른 하한 필터링: centroid 거리 자체가 임계값의 1.25배를 넘으면 스킵
-                    let cDist = cosineDistance(clusters[i].centroid, clusters[j].centroid)
-                    if cDist > clampedThreshold * 1.25 { continue }
-
-                    // Average-Linkage 평균 쌍 거리 계산 (체이닝 드리프트 방지)
-                    var sumDist: Float = 0
-                    var pairCount = 0
-                    for ti in clusters[i].trackletIndices {
-                        for tj in clusters[j].trackletIndices {
-                            sumDist += distMatrix[ti][tj]
-                            pairCount += 1
-                        }
-                    }
-                    guard pairCount > 0 else { continue }
-                    let avgDist = sumDist / Float(pairCount)
-                    if avgDist < bestAvgDist {
-                        bestAvgDist = avgDist
-                        bestA = i
-                        bestB = j
-                    }
-                }
+        // 묶음 사이의 거리 합과 '합칠 수 없음'을 표로 들고 있다가 합칠 때 그 줄만 고칩니다.
+        // 매번 모든 쌍을 다시 재면 얼굴이 천 장 가까운 긴 영상에서 끝나지 않습니다.
+        var distSum = [Float](repeating: 0, count: n * n)
+        var centroidFar = [Bool](repeating: false, count: n * n)
+        var cannotLink = [Bool](repeating: false, count: n * n)
+        let centroidCap = clampedThreshold * 1.25
+        for i in 0..<n {
+            for j in (i + 1)..<max(n, i + 1) {
+                let d = cosineDistance(tracklets[i].embedding, tracklets[j].embedding)
+                distSum[i * n + j] = d
+                distSum[j * n + i] = d
+                centroidFar[i * n + j] = d > centroidCap
+                centroidFar[j * n + i] = d > centroidCap
             }
+        }
+        var trackletsByFrame: [String: [Int]] = [:]
+        for (i, t) in tracklets.enumerated() { for key in t.frameKeys { trackletsByFrame[key, default: []].append(i) } }
+        // Cannot-Link: 같은 프레임에 동시 등장한 두 얼굴은 절대 같은 인물로 합치지 않습니다!
+        for together in trackletsByFrame.values where together.count > 1 {
+            for a in together { for b in together where a != b { cannotLink[a * n + b] = true } }
+        }
 
-            guard bestA >= 0, bestB >= 0, bestAvgDist <= clampedThreshold else { break }
+        var alive = [Bool](repeating: true, count: n)
+        /// 줄마다 자기보다 뒤에 있는 묶음 중 평균 거리가 가장 가까운 것.
+        var nearest = [(index: Int, distance: Float)](repeating: (-1, .greatestFiniteMagnitude), count: n)
+        func average(_ i: Int, _ j: Int) -> Float? {
+            guard !cannotLink[i * n + j], !centroidFar[i * n + j] else { return nil }
+            return distSum[i * n + j] / Float(clusters[i].trackletIndices.count * clusters[j].trackletIndices.count)
+        }
+        func refreshNearest(_ i: Int) {
+            nearest[i] = (-1, .greatestFiniteMagnitude)
+            for j in (i + 1)..<max(n, i + 1) where alive[j] {
+                if let d = average(i, j), d < nearest[i].distance { nearest[i] = (j, d) }
+            }
+        }
+        for i in 0..<n { refreshNearest(i) }
+
+        while true {
+            var bestA = -1
+            for i in 0..<n where alive[i] && nearest[i].index >= 0 {
+                if bestA < 0 || nearest[i].distance < nearest[bestA].distance { bestA = i }
+            }
+            guard bestA >= 0, nearest[bestA].distance <= clampedThreshold else { break }
+            let bestB = nearest[bestA].index
 
             // bestB를 bestA에 병합
-            let mergedSamples = clusters[bestA].samples + clusters[bestB].samples
             clusters[bestA].trackletIndices.append(contentsOf: clusters[bestB].trackletIndices)
-            clusters[bestA].samples = mergedSamples
-            clusters[bestA].centroid = weightedMeanEmbedding(mergedSamples)
-            clusters[bestA].frameKeys.formUnion(clusters[bestB].frameKeys)
+            clusters[bestA].samples.append(contentsOf: clusters[bestB].samples)
+            clusters[bestA].centroid = weightedMeanEmbedding(clusters[bestA].samples)
             if let thumbB = clusters[bestB].bestThumbnail,
                clusters[bestA].bestThumbnail == nil || clusters[bestB].bestScore > clusters[bestA].bestScore {
                 clusters[bestA].bestThumbnail = thumbB
                 clusters[bestA].bestScore = clusters[bestB].bestScore
             }
-            clusters.remove(at: bestB)
+            alive[bestB] = false
+            for k in 0..<n where alive[k] && k != bestA {
+                let sum = distSum[bestA * n + k] + distSum[bestB * n + k]
+                let blocked = cannotLink[bestA * n + k] || cannotLink[bestB * n + k]
+                let far = cosineDistance(clusters[bestA].centroid, clusters[k].centroid) > centroidCap
+                distSum[bestA * n + k] = sum
+                distSum[k * n + bestA] = sum
+                cannotLink[bestA * n + k] = blocked
+                cannotLink[k * n + bestA] = blocked
+                centroidFar[bestA * n + k] = far
+                centroidFar[k * n + bestA] = far
+            }
+            refreshNearest(bestA)
+            for i in 0..<bestB where alive[i] && i != bestA {
+                if nearest[i].index == bestA || nearest[i].index == bestB {
+                    refreshNearest(i)
+                } else if i < bestA, let d = average(i, bestA),
+                          d < nearest[i].distance || (d == nearest[i].distance && bestA < nearest[i].index) {
+                    nearest[i] = (bestA, d)
+                }
+            }
         }
+        clusters = clusters.enumerated().filter { alive[$0.offset] }.map(\.element)
 
         var people: [RecognizedPerson] = []
         for cluster in clusters {
