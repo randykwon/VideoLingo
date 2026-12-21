@@ -6,13 +6,15 @@ import VideoLingoCore
 struct PersonProfileSheet: View {
     let editor: VideoEditorModel
     let personID: UUID
+    /// 이름 후보를 눌러 열었으면 그 이름. 바로 찾습니다.
+    var startName: String?
     @Environment(\.dismiss) private var dismiss
 
     private enum Search { case idle, running, done([PersonLookup.Match]), failed }
     @State private var query = ""
     @State private var search = Search.idle
     @State private var searched = ""
-    @State private var hints: [String]?
+    @State private var hints: [PersonLookup.NameHint]?
     @State private var picked: String?
     @State private var name = ""
     @State private var profile = PersonProfile()
@@ -95,11 +97,11 @@ struct PersonProfileSheet: View {
         if let hints {
             if !hints.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("화면 글자·파일 이름에서 찾은 이름 후보").font(.caption).foregroundStyle(.secondary)
+                    Text("화면 글자·파일 이름에서 찾은 이름 후보 (★ 이 사람이 나올 때 유독 자주 뜬 이름)").font(.caption).foregroundStyle(.secondary)
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: 4, alignment: .leading)], alignment: .leading, spacing: 4) {
-                        ForEach(hints, id: \.self) { hint in
-                            Button(hint) { query = hint; find(hint) }.controlSize(.small).lineLimit(1)
-                                .help("‘\(hint)’(으)로 찾기")
+                        ForEach(hints, id: \.name) { hint in
+                            Button((hint.isLikely ? "★ " : "") + hint.name) { query = hint.name; find(hint.name) }.controlSize(.small).lineLimit(1)
+                                .help("‘\(hint.name)’(으)로 찾기" + (hint.isLikely ? "" : " · 말하는 다른 사람의 이름일 수 있습니다."))
                         }
                     }
                 }
@@ -107,7 +109,7 @@ struct PersonProfileSheet: View {
         } else {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text("화면 글자에서 이름을 읽는 중…").font(.caption).foregroundStyle(.secondary)
+                Text("화면 글자에서 이름을 읽는 중… 처음에는 30초쯤 걸릴 수 있습니다.").font(.caption).foregroundStyle(.secondary)
             }
         }
         switch search {
@@ -173,12 +175,17 @@ struct PersonProfileSheet: View {
         name = known ?? ""
         query = known ?? ""
         // 이미 붙인 정보가 있으면 고치러 온 것이므로 저절로 찾지 않습니다.
-        if let known, person.profile == nil { find(known) }
-        let read = await PersonLookupService.hints(for: person)
+        if let startName, person.profile == nil {
+            query = startName
+            find(startName)
+        } else if let known, person.profile == nil {
+            find(known)
+        }
+        let read = await PersonLookupService.hints(for: person, among: editor.recognizedPeople)
         guard !Task.isCancelled else { return }
         hints = read
         // 읽는 동안 사용자가 이미 이름을 썼으면 그대로 둡니다.
-        if person.profile == nil, query.isEmpty, name.isEmpty, case .idle = search, let first = read.first {
+        if person.profile == nil, query.isEmpty, name.isEmpty, case .idle = search, let first = read.first(where: \.isLikely)?.name {
             // 화면의 이름이 이 사람 이름이 아닐 수 있으니(관객 등) 찾기만 하고 이름 칸은 채우지 않습니다.
             query = first
             find(first, fillsName: false)

@@ -13,11 +13,51 @@ import Testing
     }
 }
 
-@Test func nameHintsPreferNamesSeenOnManyFrames() {
-    let frames = [["2 허채민 #0606", "이렇게 노래를"], ["2 허채민 #0606", "박정현"], ["허채민", "하지만"], []]
-    #expect(PersonLookup.nameHints(frames: frames).prefix(2) == ["허채민", "박정현"])
-    #expect(PersonLookup.nameHints(frames: [["TAYLOR", "Taylor Swift live"]]) == ["Taylor Swift"])
-    #expect(PersonLookup.nameHints(frames: [["이렇게", "정말로", "사랑해요"]]).isEmpty)
+@Test func askingForNamesIsUnderstood() {
+    for t in ["각 인물의 이름을 찾아줘", "인물 이름 찾아줘", "인물들 이름을 찾아줘", "인물 이름 찾기", "이 사람 누구야?", "화면에 나오는 사람 이름 알려줘", "자막에서 인물 이름 찾아줘", "이 사람 이름이 뭐야"] {
+        #expect(PersonLookup.isRequest(t), "\(t)")
+    }
+    for t in ["인물 2 이름 찾아줘", "인물2 이름이 뭐야", "인물 2 누구야?"] { #expect(PersonLookup.isRequest(t, named: true), "\(t)") }
+    for t in ["인물 이름을 자막으로 넣어줘", "인물 이름표 추가해줘", "누가 언제 나오는지 알려줘", "인물 1 나오는 장면 찾아줘", "인물 추적해줘"] { #expect(!PersonLookup.isRequest(t, named: true), "\(t)") }
+    #expect(PersonLookup.asksAboutScreen("이 사람 누구야?") && !PersonLookup.asksAboutScreen("각 인물의 이름을 찾아줘"))
+}
+
+@Test func renamingAPersonByChat() {
+    let entries = ["인물 1", "인물 2", "인물 12", "유재석"].map { PersonIndex.Entry(id: UUID(), name: $0, spans: [], seconds: 1) }
+    func to(_ t: String) -> String? { PersonLookup.rename(t, entries: entries).map { r in entries.first { $0.id == r.id }!.name + "→" + r.name } }
+    #expect(to("인물 2 이름을 하하로 바꿔줘") == "인물 2→하하")
+    #expect(to("인물12 이름을 ‘지드래곤’으로 변경해 줘") == "인물 12→지드래곤")
+    #expect(to("인물 2를 송은이로 바꿔주세요") == "인물 2→송은이")
+    #expect(to("유재석 이름을 유느님으로 바꿔줘") == "유재석→유느님")
+    #expect(to("인물 2는 하하야") == "인물 2→하하")
+    #expect(to("인물 1은 지석진입니다.") == "인물 1→지석진")
+    for t in ["인물 2는 누구야?", "인물 2 누구야", "인물 2를 흑백으로 바꿔줘", "인물 2 배경을 흑백으로 바꿔줘", "인물 3 이름을 하하로 바꿔줘", "유재석은 별로야", "인물 1을 왼쪽으로 해줘", "인물 2 나오는 장면 찾아줘"] { #expect(to(t) == nil, "\(t)") }
+}
+
+/// 실제 시상식 영상에서 나온 문제: 로고 오독과 진행자 이름이 모든 사람의 1순위 후보였습니다.
+@Test func nameHintsIgnoreLogosAndTheHost() {
+    typealias L = PersonLookup.ScreenLine
+    let logos = ["The Ath Pingqyego Awards", "The 4th Pingquego Awards", "The Aih Pinqquego Awards", "Pingqyego Awards"]
+    func frame(_ i: Int, _ speaker: String, _ line: String = "대사입니다") -> [L] {
+        [L(i % 5 == 0 ? "핑계고 서상식" : "핑계고 시상식", x: 0.02, y: 0.90), L(logos[i % 4], x: 0.05, y: 0.86), L(speaker, x: 0.21, y: 0.08), L(line, x: 0.4, y: 0.09)]
+    }
+    let host = "유재석"
+    let others = (0..<40).map { frame($0, [host, host, "지석진", "이동욱", "송은이"][$0 % 5]) }
+    let two = PersonLookup.nameHints(own: (0..<12).map { frame($0, $0 % 3 == 0 ? "하하" : host) }, others: others)
+    #expect(two.first == .init(name: "하하", isLikely: true))
+    #expect(two.first { $0.name == host }?.isLikely != true)
+    #expect(PersonLookup.nameHints(own: (0..<12).map { frame($0, $0 % 4 == 0 ? "최강창민" : host) }, others: others).first?.name == "최강창민")
+    #expect(PersonLookup.nameHints(own: (0..<12).map { frame($0, $0 % 6 == 0 ? "이동욱" : host) }, others: others).first?.name == host)
+    #expect(!two.contains { $0.name.contains("wards") || $0.name == "서상식" })
+}
+
+/// 화면에 이름이 내내 떠 있는 무대 영상. 잘못 읽은 "허재민"은 빠집니다.
+@Test func nameHintsKeepAPersistentNameCaption() {
+    typealias L = PersonLookup.ScreenLine
+    let frames = (0..<10).map { [L($0 == 4 ? "2 허재민 #0606" : "2 허채민 #0606", x: 0.1, y: 0.9), L("이렇게 노래를", x: 0.3, y: 0.1)] }
+    #expect(PersonLookup.nameHints(own: frames, others: []) == [.init(name: "허채민", isLikely: true)])
+    #expect(PersonLookup.nameHints(own: [], others: []).isEmpty)
+    #expect(PersonLookup.similar("pingqyegoawards", "pinqquegoawards") && !PersonLookup.similar("유재석", "지석진"))
     #expect(PersonLookup.query(" 인물 3 ") == nil)
     #expect(PersonLookup.query("  가수   유이 ") == "가수 유이")
 }

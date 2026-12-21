@@ -56,15 +56,46 @@ public enum PersonLookup {
 
     // MARK: 요청 읽기
 
-    /// "인물 1 정보 찾아줘", "각 인물 정보를 인터넷에서 찾아 매핑해줘"인지. `named`는 색인한 이름을 부른 말인지입니다.
+    /// "인물 1 정보 찾아줘", "각 인물의 이름을 찾아줘", "이 사람 누구야?"인지. `named`는 색인한 이름을 부른 말인지입니다.
     public static func isRequest(_ text: String, named: Bool = false) -> Bool {
         let compact = text.lowercased().filter { !$0.isWhitespace && !$0.isPunctuation }
         guard compact.count <= 60,
-              compact.range(of: "정보|프로필|메타|누구인지|누군지", options: .regularExpression) != nil,
               named || compact.range(of: "인물|출연자|등장인물|출연진|사람|얼굴", options: .regularExpression) != nil,
-              compact.range(of: "(?:찾|검색|조회|매핑|맵핑|입력|추가|등록|붙여|알려|채워|수정)[가-힣]*$", options: .regularExpression) != nil
+              compact.range(of: "자막(?!에서|으로|보고|을보고)|타이틀|제목|효과|스티커|이름표|잘라|지워|삭제|모자이크|하지마|비율|색감|장면", options: .regularExpression) == nil
         else { return false }
-        return compact.range(of: "자막|타이틀|제목|효과|스티커|이름표|잘라|지워|삭제|모자이크|하지마|비율|색감", options: .regularExpression) == nil
+        let ask = "(?:찾|검색|조회|매핑|맵핑|입력|추가|등록|붙여|알려|채워|수정)[가-힣]*$"
+        let what = "정보|프로필|메타|이름|누구|누군지"
+        if compact.range(of: "(?:\(what)).*\(ask)", options: .regularExpression) != nil { return true }
+        return compact.range(of: "(?:누구(?:야|니|지|죠|예요|에요|인가요|입니까|일까)?|이름(?:이|은)?(?:뭐|무엇)[가-힣]*)$", options: .regularExpression) != nil
+    }
+
+    /// "이 사람 누구야?"처럼 지금 화면에 보이는 사람을 묻는지.
+    public static func asksAboutScreen(_ text: String) -> Bool {
+        let compact = text.filter { !$0.isWhitespace }
+        return compact.range(of: "이사람|저사람|이인물|지금|여기|현재|화면에(?:나오|있|보이)", options: .regularExpression) != nil
+    }
+
+    /// "인물 2 이름을 하하로 바꿔줘", "인물 2는 하하야"에서 누구를 무엇으로 바꿀지.
+    public static func rename(_ text: String, entries: [PersonIndex.Entry]) -> (id: UUID, name: String)? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".!")))
+        // "인물 1"이 "인물 12"보다 먼저 걸리지 않게 긴 이름부터 봅니다.
+        for entry in entries.sorted(by: { $0.name.count > $1.name.count }) {
+            let who = entry.name.split(separator: " ").map { NSRegularExpression.escapedPattern(for: String($0)) }.joined(separator: "\\s*")
+            let change = "^\(who)(?![0-9])(?:의)?\\s*(?:이름)?(?:을|를|은|는)?\\s*(.{1,20}?)(?:으로|로)\\s*(?:이름)?(?:을|를)?\\s*(?:바꿔|바꾸|변경|수정|고쳐|저장|등록|지정|불러|해)\\s*[가-힣 ]{0,6}$"
+            let tell = "^\(who)(?![0-9])(?:의)?\\s*(?:이름)?(?:은|는)\\s*([가-힣]{2,6}?)(?:이야|야|이에요|예요|입니다)$"
+            for (n, pattern) in [change, tell].enumerated() {
+                guard n == 0 || PersonIndex.isAutomaticName(entry.name),
+                      let regex = try? NSRegularExpression(pattern: pattern),
+                      let m = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
+                      let r = Range(m.range(at: 1), in: trimmed) else { continue }
+                let name = trimmed[r].trimmingCharacters(in: CharacterSet(charactersIn: " '\"‘’“”"))
+                // 이름이 아닌 말: "인물 2는 누구야", "인물 2를 흑백으로 바꿔줘"
+                let notName = "^(?:누구|어디|언제|뭐|별로|가짜|남자|여자|사람|.*(?:흑백|컬러|모자이크|블러|크게|작게|배경|화면|영상|색|톤|비율|앞|뒤|위|아래|왼쪽|오른쪽|가운데|중앙|세로|가로|원래대|트랙.*|V[0-9]+))$"
+                guard !name.isEmpty, name.range(of: notName, options: .regularExpression) == nil else { continue }
+                return (entry.id, name)
+            }
+        }
+        return nil
     }
 
     // MARK: 화면 글자에서 이름 후보
@@ -77,35 +108,129 @@ public enum PersonLookup {
         "가수들", "배우들", "성악가", "기상청", "서울시", "부산시", "진행자", "지원자", "참가자", "도전자", "우승자", "심사위", "제작진", "출연자", "안되는", "제공처", "명예의"
     ]
 
-    /// 화면마다 읽은 글자에서 이름처럼 보이는 말을, 여러 화면에 나온 것부터 돌려줍니다.
-    public static func nameHints(frames: [[String]], title: String = "", limit: Int = 6) -> [String] {
-        var count: [String: Int] = [:]
-        var order: [String] = []
-        func add(_ texts: [String], weight: Int) {
-            var seen = Set<String>()
-            for text in texts { for name in names(in: text) where seen.insert(name).inserted {
-                if count[name] == nil { order.append(name) }
-                count[name, default: 0] += weight
-            } }
+    /// 화면에서 읽은 글자 한 줄. 위치는 화면 크기에 대한 비율입니다.
+    public struct ScreenLine: Sendable, Equatable {
+        public var text: String
+        public var x: Double
+        public var y: Double
+        public init(_ text: String, x: Double, y: Double) {
+            self.text = text
+            self.x = x
+            self.y = y
         }
-        for frame in frames { add(frame, weight: 1) }
-        // 제목은 영상 전체에 해당하므로 화면 글자를 뒷받침하는 정도로만 씁니다.
-        add([title], weight: 1)
-        return Array(order.enumerated().sorted { (count[$0.element]!, -$0.offset) > (count[$1.element]!, -$1.offset) }.map(\.element).prefix(limit))
     }
 
-    private static func names(in text: String) -> [String] {
-        var out: [String] = []
-        for word in text.split(whereSeparator: { !$0.isLetter }) {
-            let w = String(word)
-            guard w.count == 3, w.unicodeScalars.allSatisfy({ (0xAC00...0xD7A3).contains($0.value) }),
-                  let first = w.first, surnames.contains(first), !notNames.contains(w),
-                  // 세 글자 말끝이 조사·어미면 이름이 아닌 경우가 대부분입니다.
-                  !"는을를에의요다죠까네도로".contains(w.last!) else { continue }
-            out.append(w)
+    public struct NameHint: Sendable, Equatable {
+        public var name: String
+        /// 이 사람이 나올 때 유독 자주 뜬 이름인지. 아니면 말하는 다른 사람(진행자 등)의 이름일 수 있습니다.
+        public var isLikely: Bool
+        public init(name: String, isLikely: Bool) {
+            self.name = name
+            self.isLikely = isLikely
         }
-        for m in text.matches(of: /\b[A-Z][a-z]{1,14} [A-Z][a-z]{1,14}\b/) { out.append(String(m.output)) }
-        return out
+    }
+
+    /// 이 사람이 나오는 화면(`own`)의 이름을 다른 화면(`others`)과 견줘, 이 사람에게만 유독 자주 뜨는 것부터 돌려줍니다.
+    /// 자막 이름표는 '말하는 사람'이라 그냥 많이 뜬 순서로 고르면 누구에게나 진행자 이름이 나옵니다.
+    public static func nameHints(own: [[ScreenLine]], others: [[ScreenLine]], title: String = "", limit: Int = 6) -> [NameHint] {
+        let frames = own + others
+        let all = frames.enumerated().flatMap { f, lines in lines.map { (frame: f, line: $0, key: $0.text.lowercased().filter { $0.isLetter || $0.isNumber }) } }
+        func near(_ a: ScreenLine, _ b: ScreenLine) -> Bool { abs(a.x - b.x) < 0.03 && abs(a.y - b.y) < 0.03 }
+
+        var perFrame = [Set<String>](repeating: [], count: frames.count)
+        for item in all {
+            let short = hangulLabel(item.line.text)
+            let latin = item.line.text.wholeMatch(of: /\s*[A-Z][a-z]{1,14} [A-Z][a-z]{1,14}\s*/) != nil
+            let words = names(in: item.line.text)
+            guard short != nil || latin || !words.isEmpty else { continue }
+            let around = all.filter { near($0.line, item.line) }
+            // 늘 같은 자리에 비슷한 글자가 떠 있으면 로고나 고정 자막입니다.
+            let alike = around.filter { similar($0.key, item.key) }
+            let isFixed = frames.count >= 4 && Set(alike.map(\.frame)).count * 2 >= frames.count
+            if latin, !isFixed { perFrame[item.frame].insert(item.line.text.trimmingCharacters(in: .whitespaces)) }
+            // 여러 이름이 번갈아 뜨는 자리는 이름표 자리이므로 두 글자·네 글자 이름도 믿습니다.
+            if let short, Set(around.compactMap { hangulLabel($0.line.text) }).count >= 3, !notNames.contains(short), !isFixed {
+                perFrame[item.frame].insert(short)
+                continue
+            }
+            for word in words {
+                // 고정 글자를 어쩌다 잘못 읽은 것("시상식"→"서상식")은 버리고, 가장 많이 읽힌 것만 씁니다.
+                if isFixed {
+                    let hits = alike.filter { $0.line.text.contains(word) }.count
+                    guard hits * 2 > alike.count else { continue }
+                }
+                perFrame[item.frame].insert(word)
+            }
+        }
+
+        var mine: [String: Int] = [:], theirs: [String: Int] = [:], order: [String] = []
+        for (f, names) in perFrame.enumerated() {
+            for name in names.sorted() {
+                if f < own.count {
+                    if mine[name] == nil { order.append(name) }
+                    mine[name, default: 0] += 1
+                } else {
+                    theirs[name, default: 0] += 1
+                }
+            }
+        }
+        func score(_ name: String) -> Double {
+            let n = Double(max(1, own.count)), m = Double(others.count)
+            let a = Double(mine[name] ?? 0), b = Double(theirs[name] ?? 0)
+            guard m > 0 else { return a }
+            let p = (a + b + 0.5) / (n + m + 1)
+            return (a / n - b / m) / (p * (1 - p) * (1 / n + 1 / m)).squareRoot()
+        }
+        let ranked = order.enumerated().map { (name: $0.element, score: score($0.element), offset: $0.offset) }
+            .sorted { ($0.score, Double(mine[$0.name]!), -$0.offset) > ($1.score, Double(mine[$1.name]!), -$1.offset) }
+        var out = ranked.map { NameHint(name: $0.name, isLikely: mine[$0.name]! >= 2 && $0.score >= 1.5) }
+        for name in names(in: title) where !out.contains(where: { $0.name == name }) { out.append(NameHint(name: name, isLikely: false)) }
+        return Array(out.prefix(limit))
+    }
+
+    /// 한 줄 전체가 두~다섯 글자 한글이면 그 글자("최 현욱"은 붙여서).
+    private static func hangulLabel(_ text: String) -> String? {
+        let parts = text.split(separator: " ")
+        let joined = parts.joined()
+        guard (2...5).contains(joined.count), parts.count == 1 || (parts.count == 2 && parts[0].count == 1),
+              joined.unicodeScalars.allSatisfy({ (0xAC00...0xD7A3).contains($0.value) }) else { return nil }
+        return joined
+    }
+
+    /// 글자를 조금 다르게 읽었을 뿐 같은 글인지(편집 거리 40% 이내).
+    static func similar(_ a: String, _ b: String) -> Bool {
+        if a == b { return true }
+        let x = Array(a), y = Array(b), longest = max(x.count, y.count), allowed = longest * 2 / 5
+        guard longest > 0, abs(x.count - y.count) <= allowed else { return false }
+        var row = Array(0...y.count)
+        for i in 1...max(1, x.count) where i <= x.count {
+            var diagonal = row[0]
+            row[0] = i
+            for j in 1...max(1, y.count) where j <= y.count {
+                let next = min(row[j] + 1, row[j - 1] + 1, diagonal + (x[i - 1] == y[j - 1] ? 0 : 1))
+                diagonal = row[j]
+                row[j] = next
+            }
+        }
+        return row[y.count] <= allowed
+    }
+
+    /// 글자를 읽을 시각. 얼굴을 실제로 본 순간(구간의 처음과 끝)을 고르고, 여러 구간에 고루 나눕니다.
+    public static func readingTimes(for person: RecognizedPerson, limit: Int = 24) -> [(path: String, time: TimeInterval)] {
+        let times = person.appearances.flatMap { s -> [(path: String, time: TimeInterval)] in
+            let pad = min(0.4, s.duration / 2)
+            return s.duration < 2 ? [(s.sourcePath, (s.startTime + s.endTime) / 2)] : [(s.sourcePath, s.startTime + pad), (s.sourcePath, s.endTime - pad)]
+        }
+        return PersonStoryEngine.stratifiedSample(times, limit: limit)
+    }
+
+    /// 글 속에서 성으로 시작하는 세 글자 이름을 고릅니다.
+    private static func names(in text: String) -> [String] {
+        text.split(whereSeparator: { !$0.isLetter }).map(String.init).filter { w in
+            // 세 글자 말끝이 조사·어미면 이름이 아닌 경우가 대부분입니다.
+            w.count == 3 && w.unicodeScalars.allSatisfy { (0xAC00...0xD7A3).contains($0.value) }
+                && surnames.contains(w.first!) && !notNames.contains(w) && !"는을를에의요다죠까네도로".contains(w.last!)
+        }
     }
 
     // MARK: 검색 결과 읽기

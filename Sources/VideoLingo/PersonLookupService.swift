@@ -45,31 +45,55 @@ enum PersonLookupService {
         return data
     }
 
-    /// 그 사람이 나오는 화면의 자막·이름표를 기기 안에서 읽어 이름 후보를 만듭니다.
-    static func hints(for person: RecognizedPerson) async -> [String] {
-        let seen = person.appearances.sorted { $0.duration > $1.duration }.prefix(8)
-        guard let first = seen.first else { return [] }
-        let frames = await withTaskGroup(of: [String].self) { group in
-            var waiting = Array(seen)[...]
-            var out: [[String]] = []
+    /// 그 사람이 나오는 화면의 자막·이름표를 기기 안에서 읽어 이름 후보를 만듭니다. `people`은 견줘 볼 다른 화면을 고르는 데 씁니다.
+    static func hints(for person: RecognizedPerson, among people: [RecognizedPerson]) async -> [PersonLookup.NameHint] {
+        let own = PersonLookup.readingTimes(for: person)
+        guard let first = own.first else { return [] }
+        let paths = Set(own.map(\.path))
+        // 다른 사람들이 나오는 화면. 누구에게나 뜨는 이름과 로고를 가려내며, 인물마다 같은 화면을 써서 한 번만 읽습니다.
+        let pool = people.flatMap { PersonLookup.readingTimes(for: $0, limit: 6) }.filter { paths.contains($0.path) }.sorted { ($0.path, $0.time) < ($1.path, $1.time) }
+        let others = PersonStoryEngine.stratifiedSample(pool, limit: 48).filter { o in !own.contains { $0.path == o.path && abs($0.time - o.time) < 1 } }
+        let read = await ScreenTextReader.shared.lines(own + others)
+        guard !Task.isCancelled else { return [] }
+        return PersonLookup.nameHints(own: Array(read.prefix(own.count)), others: Array(read.dropFirst(own.count)),
+                                      title: URL(filePath: first.path).deletingPathExtension().lastPathComponent)
+    }
+}
+
+/// 화면 글자 읽기. 같은 화면은 다시 읽지 않습니다.
+actor ScreenTextReader {
+    static let shared = ScreenTextReader()
+    private var cache: [String: [PersonLookup.ScreenLine]] = [:]
+
+    func lines(_ times: [(path: String, time: TimeInterval)]) async -> [[PersonLookup.ScreenLine]] {
+        func key(_ t: (path: String, time: TimeInterval)) -> String { "\(t.path)#\(Int((t.time * 10).rounded()))" }
+        var waiting = times.filter { cache[key($0)] == nil }[...]
+        if cache.count > 4000 { cache.removeAll(); waiting = times[...] }
+        await withTaskGroup(of: (String, [PersonLookup.ScreenLine]?).self) { group in
             func next() {
-                guard let s = waiting.popFirst() else { return }
-                group.addTask(priority: .utility) { await texts(s.sourcePath, at: (s.startTime + s.endTime) / 2) }
+                guard !Task.isCancelled, let t = waiting.popFirst() else { return }
+                let k = key(t)
+                group.addTask(priority: .utility) { (k, await Self.read(t.path, at: t.time)) }
             }
-            for _ in 0..<3 { next() }
-            while let lines = await group.next() { out.append(lines); if !Task.isCancelled { next() } }
-            return out
+            for _ in 0..<4 { next() }
+            while let (k, lines) = await group.next() {
+                if let lines { cache[k] = lines }
+                next()
+            }
         }
-        return PersonLookup.nameHints(frames: frames, title: URL(filePath: first.sourcePath).deletingPathExtension().lastPathComponent)
+        return times.map { cache[key($0)] ?? [] }
     }
 
-    private static func texts(_ path: String, at seconds: TimeInterval) async -> [String] {
-        guard !Task.isCancelled, let image = await PersonRecognitionService.frame(url: URL(filePath: path), at: seconds) else { return [] }
+    private static func read(_ path: String, at seconds: TimeInterval) async -> [PersonLookup.ScreenLine]? {
+        guard !Task.isCancelled, let image = await PersonRecognitionService.frame(url: URL(filePath: path), at: seconds) else { return nil }
         let request = VNRecognizeTextRequest()
         request.recognitionLanguages = ["ko-KR", "en-US"]
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = false
-        try? VNImageRequestHandler(cgImage: image).perform([request])
-        return (request.results ?? []).compactMap { $0.topCandidates(1).first }.filter { $0.confidence >= 0.3 }.map(\.string)
+        guard (try? VNImageRequestHandler(cgImage: image).perform([request])) != nil else { return nil }
+        return (request.results ?? []).compactMap { box in
+            guard let best = box.topCandidates(1).first, best.confidence >= 0.3 else { return nil }
+            return .init(best.string, x: box.boundingBox.minX, y: box.boundingBox.midY)
+        }
     }
 }

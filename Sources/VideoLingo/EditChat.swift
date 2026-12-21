@@ -12,9 +12,12 @@ import VideoLingoCore
         let options: [String]
         /// 인물 색인 결과(얼굴과 함께 보여 줌).
         let people: [PersonIndex.Entry]
+        /// 사람마다 이름 후보를 찾아 보여 줄지.
+        let findsNames: Bool
 
-        init(user: Bool, text: String, steps: [EditAgentExecutionStep] = [], canUndoAction: Bool = false, options: [String] = [], people: [PersonIndex.Entry] = []) {
+        init(user: Bool, text: String, steps: [EditAgentExecutionStep] = [], canUndoAction: Bool = false, options: [String] = [], people: [PersonIndex.Entry] = [], findsNames: Bool = false) {
             self.people = people
+            self.findsNames = findsNames
             self.user = user
             self.text = text
             self.steps = steps
@@ -107,6 +110,8 @@ import VideoLingoCore
     var review = false
     /// 정보 찾기 창을 띄울 인물.
     var profilePerson: RecognizedPerson?
+    /// 이름을 찾으려고 먼저 색인하는 중인지.
+    private var namesAfterIndex = false
     var busy = false
     var statusText = ""
     var context = [String]()
@@ -204,8 +209,8 @@ import VideoLingoCore
         runAgentActions(actions, replyPrefix: "제안 \(picked.count)개를 적용했습니다.", on: editor, app: app)
     }
 
-    func say(_ text: String, user: Bool = false, steps: [EditAgentExecutionStep] = [], canUndoAction: Bool = false, options: [String] = [], people: [PersonIndex.Entry] = []) {
-        messages.append(Message(user: user, text: text, steps: steps, canUndoAction: canUndoAction, options: options, people: people))
+    func say(_ text: String, user: Bool = false, steps: [EditAgentExecutionStep] = [], canUndoAction: Bool = false, options: [String] = [], people: [PersonIndex.Entry] = [], findsNames: Bool = false) {
+        messages.append(Message(user: user, text: text, steps: steps, canUndoAction: canUndoAction, options: options, people: people, findsNames: findsNames))
         if messages.count > 60 { checkpoints[messages.removeFirst().id] = nil }
         if !user && speakReplies {
             speaker.speak(text)
@@ -418,13 +423,25 @@ import VideoLingoCore
         // 인물이 누구인지 찾기: 결과는 사용자가 확인해 고르므로 창이나 목록으로 안내합니다.
         let known = PersonIndex.entries(people: e.recognizedPeople, in: e.project)
         let named = PersonIndex.mentioned(in: text, entries: known)
+        if let change = PersonLookup.rename(text, entries: known), let person = e.recognizedPeople.first(where: { $0.id == change.id }) {
+            e.setPersonProfile(person.id, name: change.name, profile: person.profile)
+            say("‘\(person.name)’의 이름을 ‘\(change.name)’(으)로 바꿨습니다. ‘정보 찾기’로 공개 정보도 붙일 수 있습니다.",
+                people: PersonIndex.entries(people: e.recognizedPeople.filter { $0.id == person.id }, in: e.project))
+            return
+        }
         if PersonLookup.isRequest(text, named: !named.isEmpty) {
-            let guide = "‘정보 찾기’를 누르면 화면 자막에서 이름 후보를 읽고 공개 정보를 찾습니다. 못 찾으면 이름을 바꿔 다시 찾거나 직접 입력할 수 있습니다."
+            let guide = "화면 자막에서 이 사람이 나올 때 유독 자주 뜨는 이름을 후보로 보여 드립니다. 자막 이름은 말하는 사람일 수 있으니, 후보나 ‘정보 찾기’를 눌러 확인한 뒤 저장하세요. ‘인물 2 이름을 ○○로 바꿔줘’라고 해도 됩니다."
             if known.isEmpty {
+                namesAfterIndex = true
                 runAgentActions([EditAgentAction(kind: .indexPeople)], replyPrefix: "먼저 인물을 색인했습니다. " + guide, on: e, app: app)
-            } else {
-                say(guide, people: named.isEmpty ? known : named)
+            } else if !named.isEmpty {
+                say(guide, people: named, findsNames: named.count > 1)
                 if named.count == 1 { profilePerson = e.recognizedPeople.first { $0.id == named[0].id } }
+            } else if PersonLookup.asksAboutScreen(text) {
+                let here = known.filter { $0.spans.contains { $0.start - 0.5 <= e.currentTime && e.currentTime <= $0.end + 0.5 } }
+                say(here.isEmpty ? "지금 화면(\(PersonIndex.clock(e.currentTime)))에서 색인한 얼굴이 없습니다. 얼굴이 잘 보이는 곳으로 옮겨 다시 물어보세요." : "지금 화면에 나오는 사람입니다. " + guide, people: here, findsNames: true)
+            } else {
+                say(guide, people: known, findsNames: true)
             }
             return
         }
@@ -718,7 +735,9 @@ import VideoLingoCore
             let indexed = failCount == 0 && actions.contains { $0.isEnabled && $0.kind == .indexPeople }
             let people = indexed ? PersonIndex.entries(people: editor.recognizedPeople, in: editor.project) : []
             let hint = people.isEmpty ? "" : "\n시각을 누르면 그 장면으로 갑니다. ‘\(people[0].name) 나오는 장면 찾아줘’처럼 물어볼 수도 있습니다. 어둡거나 흐린 얼굴은 나뉘거나 섞일 수 있습니다. 이름 바꾸기·합치기\(FaceModelManager.shared.hasInstalledCoreMLModel ? "" : "와 더 정확한 얼굴 모델 설치")는 전문가 화면의 ‘인물’ 탭에서 합니다."
-            self.say(headline + hint, steps: steps, canUndoAction: changed, people: people)
+            let findsNames = indexed && self.namesAfterIndex
+            self.namesAfterIndex = false
+            self.say(headline + hint, steps: steps, canUndoAction: changed, people: people, findsNames: findsNames)
             if changed, let message = self.messages.last {
                 var state = self.memory(before.id)
                 if self.checkpoints.count >= 8, let oldest = self.messages.first(where: { self.checkpoints[$0.id] != nil }) {
@@ -771,7 +790,7 @@ struct EditChatPane: View {
         ("검수", "품질 검수해 줘"),
         ("장면 검색", "바다 장면 찾아줘"),
         ("인물 색인", "각 인물을 찾아 색인을 해줘"),
-        ("인물 정보", "각 인물의 정보를 찾아 줘"),
+        ("인물 이름", "각 인물의 이름을 찾아 줘"),
         ("랜덤 영상", "V1, V2, V3에서 랜덤하게 뽑아서 3분짜리 영상 만들어줘"),
         ("편집 기억", "편집 기억 보기"),
         ("테마 제작", "뮤직비디오를 만들어줘"),
@@ -965,7 +984,7 @@ struct EditChatPane: View {
                     .background(.background.opacity(0.65), in: RoundedRectangle(cornerRadius: 8))
                 }
 
-                if !m.people.isEmpty { PersonIndexList(editor: editor, saved: m.people) }
+                if !m.people.isEmpty { PersonIndexList(editor: editor, saved: m.people, findsNames: m.findsNames) }
 
                 if !m.options.isEmpty && m.id == chat.messages.last(where: { !$0.user })?.id {
                     // 에이전트가 되물은 선택지: 누르면 원래 요청에 붙여 다시 보냅니다.
