@@ -533,8 +533,10 @@ enum VideoEditCompositionBuilder {
         let needsPunchIn = !punchIns.isEmpty
         // 1단계 전문 편집(키프레임·마스크·흔들림 보정 확대)을 미리보기에도 그립니다.
         let proRenderer = ProEditingRenderer(project: project)
+        // 구간별 색(조정 레이어). 내보낼 때는 이 레이어를 비우고 불러 따로 합성하므로 두 번 걸리지 않습니다.
+        let colorLayers = project.colorLayers
         let normalizer = built.normalizer
-        guard normalizer != nil || hasVisibleCues || needsColor || needsCropOrScale || needsDynamicReframe || needsPrivacyBlur || needsPunchIn || proRenderer != nil else { return nil }
+        guard normalizer != nil || hasVisibleCues || needsColor || !colorLayers.isEmpty || needsCropOrScale || needsDynamicReframe || needsPrivacyBlur || needsPunchIn || proRenderer != nil else { return nil }
 
         let sourceSize = built.sourceSize
         let crop = built.cropGeometry
@@ -668,6 +670,8 @@ enum VideoEditCompositionBuilder {
                     }
                 }
             }
+
+            for layer in colorLayers where layer.active(request.compositionTime.seconds) { image = layer.previewing(image) }
 
             if let compositor, let overlay = compositor.overlayImage(at: request.compositionTime.seconds) {
                 image = overlay.composited(over: image).cropped(to: CGRect(origin: .zero, size: outputSize))

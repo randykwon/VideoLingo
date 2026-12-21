@@ -108,6 +108,14 @@ public enum EditAgentCatalog {
               example: #"{"text":"자막 내용"}"#),
         .init("edit_subtitle", .edit, "이미 있는 자막의 글자를 바꿉니다(줄이기·고치기·다듬기). time은 [대사]에서 그 줄의 시작 시각.", args: [.init("time", .number(min: 0, max: 86400)), .init("text", .text)],
               example: #"{"time":3,"text":"고친 자막"}"#),
+        .init("style_subtitle", .edit, "보이는 자막 전체의 모양을 바꿉니다. 글 내용은 그대로입니다. size는 지금 크기의 몇 배(크게 1.35, 작게 0.75), background는 글자 뒤 상자, visible false는 숨기기. 바꿀 값만 쓰세요.",
+              args: [.init("size", .number(min: 0.4, max: 2.5), required: false), .init("position", .oneOf(EditSubtitleStyle.Position.allCases.map(\.rawValue)), required: false),
+                     .init("color", .oneOf(GraphicInk.allCases.map(\.rawValue)), required: false), .init("bold", .bool, required: false),
+                     .init("background", .bool, required: false), .init("visible", .bool, required: false)],
+              example: #"{"size":1.35}"#),
+        .init("delete_subtitle", .edit, "자막 글자만 지웁니다. 영상은 자르지 않습니다. 한 줄이면 start에 그 줄의 시작 시각, 여러 줄이면 start와 end, 전부면 all true.",
+              args: [.init("start", .number(min: 0, max: 86400), required: false), .init("end", .number(min: 0, max: 86400), required: false), .init("all", .bool, required: false)],
+              example: #"{"start":3}"#),
         // 연출
         .init("auto_zoom", .edit, "자막 강조 지점(느낌표·강조어·웃음)에 줌인, 화자 전환 컷에 줌아웃을 넣습니다.",
               args: [.init("style", .oneOf(["punch", "smooth", "variety"]))], example: #"{"style":"punch"}"#),
@@ -132,7 +140,8 @@ public enum EditAgentCatalog {
               args: [.init("sticker", .oneOf(StickerLibrary.catalog.map(\.id))), .init("time", .number(min: 0, max: 86400), required: false),
                      .init("duration", .number(min: 0.6, max: 8), required: false), .init("position", .oneOf(positions), required: false)],
               example: #"{"sticker":"lol","time":4,"duration":2}"#),
-        .init("insert_sfx", .edit, "재생 위치에 효과음을 넣습니다.", args: [.init("sfxId", .oneOf(sfxIDs))], example: #"{"sfxId":"sfx-whoosh"}"#),
+        .init("insert_sfx", .edit, "효과음을 넣습니다. time을 빼면 재생 위치.", args: [.init("sfxId", .oneOf(sfxIDs)), .init("time", .number(min: 0, max: 86400), required: false)],
+              example: #"{"sfxId":"sfx-whoosh","time":4}"#),
         .init("apply_transitions", .edit, "모든 클립 사이에 전환을 넣습니다.",
               args: [.init("type", .oneOf(["none", "crossDissolve", "fadeToBlack", "fadeToWhite", "zoomIn", "slideLeft", "wipeLeft"])),
                      .init("duration", .number(min: 0.15, max: 2), required: false)],
@@ -147,11 +156,16 @@ public enum EditAgentCatalog {
         // 색·소리
         .init("apply_lut", .edit, "색감 LUT를 적용합니다.", args: [.init("preset", .oneOf(["none", "tealOrange", "kodakFilm", "monoNoir", "vividShorts", "pastelVlog"]))],
               example: #"{"preset":"tealOrange"}"#),
-        .init("adjust_color", .edit, "색을 지금 값에서 더하거나 뺍니다(바꿀 값만).",
+        .init("adjust_color", .edit, "색을 지금 값에서 더하거나 뺍니다(바꿀 값만). start와 end를 넣으면 그 구간만 바뀝니다. 흑백은 saturation -1.",
               args: [.init("brightness", .number(min: -1, max: 1), required: false), .init("contrast", .number(min: -1, max: 1), required: false),
                      .init("saturation", .number(min: -1, max: 1), required: false), .init("warmth", .number(min: -1, max: 1), required: false),
+                     .init("start", .number(min: 0, max: 86400), required: false), .init("end", .number(min: 0, max: 86400), required: false),
                      .init("reset", .bool, required: false)],
               example: #"{"brightness":0.08,"saturation":0.2}"#),
+        .init("set_volume", .edit, "소리 크기를 바꿉니다. percent는 지금 크기의 몇 %(반으로 50, 두 배 200). 끄기는 mute true, 켜기는 mute false. 구간만 바꿀 수는 없습니다.",
+              args: [.init("target", .oneOf(EditSoundCommand.Target.allCases.map(\.rawValue))), .init("percent", .number(min: 0, max: 400), required: false),
+                     .init("mute", .bool, required: false)],
+              example: #"{"target":"배경음악","percent":50}"#),
         .init("configure_voice", .edit, "AI 음성 보정(잡음 제거·대사 복원·잔향 제거).",
               args: [.init("noiseReduction", .bool, required: false), .init("voiceRestoration", .bool, required: false),
                      .init("dereverb", .bool, required: false), .init("strength", .number(min: 0, max: 1), required: false), .init("reset", .bool, required: false)],
@@ -163,7 +177,8 @@ public enum EditAgentCatalog {
               example: #"{"enabled":true,"strength":"medium"}"#),
         .init("apply_speed_curve", .edit, "선택 클립 속도 곡선 프리셋.",
               args: [.init("preset", .oneOf(["none", "montage", "heroMoment", "bulletTime", "jumpIn", "jumpOut"]))], example: #"{"preset":"heroMoment"}"#),
-        .init("insert_freeze_frame", .edit, "재생 위치에 정지 화면을 넣습니다.", args: [.init("duration", .number(min: 0.5, max: 10))], example: #"{"duration":2}"#),
+        .init("insert_freeze_frame", .edit, "화면을 잠시 멈춥니다(정지 화면). time을 빼면 재생 위치.", args: [.init("duration", .number(min: 0.5, max: 10)), .init("time", .number(min: 0, max: 86400), required: false)],
+              example: #"{"duration":2,"time":6}"#),
         .init("set_export_preset", .edit, "내보내기 해상도·프레임레이트.",
               args: [.init("resolution", .oneOf(["original", "p720", "p1080", "p2160"]), required: false),
                      .init("frameRate", .oneOf(["original", "fps24", "fps30", "fps60"]), required: false)],
@@ -186,8 +201,8 @@ public enum EditAgentCatalog {
     public static var readToolNames: Set<String> { Set(tools.filter { $0.group == .read }.map(\.name)) }
 
     /// 시스템 프롬프트. `allowReads`가 거짓이면(마지막 단계) 조회 도구를 빼고 바로 편집하게 합니다.
-    public static func systemPrompt(allowReads: Bool, wiki: [EditFeatureWiki.Page]? = nil, compact: Bool = false) -> String {
-        let list = tools.filter { allowReads || $0.group != .read }
+    public static func systemPrompt(allowReads: Bool, wiki: [EditFeatureWiki.Page]? = nil, compact: Bool = false, only: Set<String>? = nil) -> String {
+        let list = tools.filter { (allowReads || $0.group != .read) && only?.contains($0.name) != false }
         let examples: String
         let inventory: String
         if let wiki {
@@ -238,14 +253,27 @@ public enum EditAgentCatalog {
     }
 
     /// 응답 형식 스키마(서버가 지원하면 문법으로 강제).
-    public static func responseSchema(allowReads: Bool) -> LLMResponseSchema {
-        let list = tools.filter { allowReads || $0.group != .read }
+    public static func responseSchema(allowReads: Bool, only: Set<String>? = nil) -> LLMResponseSchema {
+        let list = tools.filter { (allowReads || $0.group != .read) && only?.contains($0.name) != false }
         let variants = list.map {
             #"{"type":"object","additionalProperties":false,"properties":{"tool":{"const":\#(quote($0.name))},"args":\#($0.argsSchema)},"required":["tool","args"]}"#
         }.joined(separator: ",")
         return LLMResponseSchema(name: allowReads ? "edit_agent" : "edit_agent_final", schemaJSON: #"""
             {"type":"object","additionalProperties":false,"required":["reply","actions"],"properties":{"reply":{"type":"string"},"actions":{"type":"array","maxItems":12,"items":{"anyOf":[\#(variants)]}}}}
             """#)
+    }
+
+    /// 요청에 어울리는 도구만 고릅니다. 작은 모델은 보기가 적을수록 덜 헷갈립니다.
+    /// 알아서 해 달라거나 앞의 말을 가리키는 요청처럼 무엇이 필요한지 모르면 nil(전부 보여 줌).
+    public static func relevantNames(for request: String, wiki: [EditFeatureWiki.Page]) -> Set<String>? {
+        let s = EditAgentIntent.unquoted(request).lowercased().filter { !$0.isWhitespace }
+        guard !EditAgentRelevance.isOpenEnded(s), s.range(of: "그거|그것|그걸|아까|방금|지난번|저번|하던대로|다시|→", options: .regularExpression) == nil else { return nil }
+        var names = Set(EditAgentRelevance.evidence.filter { s.range(of: $0.value, options: .regularExpression) != nil }.map(\.key))
+        if names.contains("cut_range") { names.formUnion(["keep_range", "remove_silences", "split_at"]) }
+        if s.range(of: "그래픽|제목|말풍선|화살표|동그라미|원|사각|네모|돋보기|이름표|블러|흐리|흐림|파티클|추적|따라|강조|자막|글자|띄워|가격", options: .regularExpression) != nil { names.insert("graphic") }
+        guard !names.isEmpty else { return nil }
+        names.formUnion(wiki.compactMap { $0.tool?.name })
+        return names.union(readToolNames).union(["ask_user"])
     }
 
     static func quote(_ s: String) -> String {
@@ -512,6 +540,9 @@ public enum EditFeatureWiki {
         "remove_silences": ("무음 제거","무음|침묵|공백|말없는|정적구간|silence","긴 무음 구간 잘라줘"),
         "add_subtitle": ("자막 추가","자막|자막넣|자막달|자막써|캡션|subtitle|caption","여기에 ‘시작’ 자막 넣어줘"),
         "edit_subtitle": ("자막 수정","자막|자막고|자막수정|자막바꿔|자막줄|자막교정|오타|문구수정","5초 자막을 ‘출발’로 바꿔줘"),
+        "style_subtitle": ("자막 모양","자막모양|자막크기|자막크|자막작|글씨크|글자크|글씨가|자막위치|자막위|자막아래|자막색|자막굵|자막숨|자막배경","자막 크게 해줘"),
+        "delete_subtitle": ("자막 삭제","자막삭제|자막지|자막다|자막없애|자막빼|자막제거","마지막 자막 지워줘"),
+        "set_volume": ("소리 크기","볼륨|음량|소리크|소리작|소리줄|소리키|음소거|배경음악|브금|bgm|소리꺼|volume","배경음악을 반으로 줄여줘"),
         "auto_zoom": ("자동 줌","줌인|줌아웃|자동확대|줌효과|autozoom","대사 강조 지점에 자동 줌 넣어줘"),
         "graphic": ("그래픽 편집","그래픽|텍스트|글자|말풍선|이름표|객체추적|자막색|자막스타일|도형|graphic","자막 색을 노란색으로 바꿔줘"),
         "add_sticker": ("스티커 추가","스티커|이모지|sticker","박수 스티커 넣어줘"),
@@ -546,6 +577,10 @@ public enum EditFeatureWiki {
         case "find_people_info": detail = "사용자가 확인한 후보만 저장합니다. 일반 영상 편집에 쓰지 마세요."
         case "index_people": detail = "등장 구간을 찾는 기능입니다. 하이라이트 편집에는 필요하지 않습니다."
         case "remove_silences": detail = "무음 부분을 잘라 영상이 짧아집니다. 목소리 주변 잡음만 줄일 때는 음성 보정을 사용하세요."
+        case "style_subtitle": detail = "보이는 자막 전체에 적용됩니다. 한 줄의 색만 바꿀 때는 ‘5초 자막 노란색으로’처럼 말하세요."
+        case "delete_subtitle": detail = "자막만 지웁니다. 말한 부분의 영상까지 자르려면 구간 삭제를 사용하세요."
+        case "set_volume": detail = "영상 전체에 적용됩니다. 원본 소리는 100%까지만 키울 수 있습니다."
+        case "adjust_color": detail = "‘10초부터 15초만 흑백으로’처럼 구간을 말하면 그곳만 바뀝니다. 필터(LUT)는 구간에 걸 수 없습니다."
         case "configure_voice": detail = "구간을 자르지 않고 소리를 보정합니다."
         case "split_at": detail = "구간을 삭제하지 않고 두 클립으로 나눕니다."
         case "apply_transitions": detail = "특정 접합부 하나만 변경하는 명령으로 사용할 수 없습니다."

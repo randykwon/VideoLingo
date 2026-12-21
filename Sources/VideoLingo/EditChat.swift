@@ -992,6 +992,11 @@ import VideoLingoCore
             runAgentActions([EditAgentAction(kind: .findPeopleInfo(who: who))], replyPrefix: "", on: e, app: app, target: target)
             return
         }
+        // 자막 모양·소리 크기·구간 색처럼 뜻이 하나로 정해지는 말은 모델을 기다리지 않습니다.
+        if let actions = EditAgentIntent.direct(text, project: e.project, playhead: target.time) {
+            let reply = actions.map(\.summary).joined(separator: ", ")
+            handleAgentResponse(.init(reply: reply, actions: actions, source: .localFastParser), on: e, app: app, target: target, request: text); return
+        }
         if let result = EditAgentLocalParser.intercept(text) {
             handleAgentResponse(result, on: e, app: app, target: target, request: text); return
         }
@@ -1233,6 +1238,7 @@ import VideoLingoCore
                 if response.actions.isEmpty { say("편집할 구간이나 원하는 결과를 조금 더 구체적으로 알려 주세요."); return }
             }
         }
+        response.actions = EditAgentIntent.corrected(response.actions, request: request, project: target.project)
         guard !EditAgentLocalParser.violatesScope(response.actions, request: request) else {
             say("지정 범위를 벗어나는 전체 편집을 보류했습니다."); return
         }

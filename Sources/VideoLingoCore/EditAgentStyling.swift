@@ -234,34 +234,37 @@ public struct EditSoundCommand: Sendable, Equatable {
         func isOriginal(_ t: AudioBGMTrack) -> Bool { t.linkedVideoID != nil || t.segment?.detachedID != nil }
         var old: [String] = [], new: [String] = [], count = 0
         func say(_ v: Double, _ m: Bool) -> String { m ? "꺼짐" : "\(Int((v * 100).rounded()))%" }
-        func change(_ volume: inout Double, _ muted: inout Bool, limit: Double) {
+        func changed(_ volume: Double, _ muted: Bool, limit: Double) -> (Double, Bool) {
             let (v, m) = next(volume, muted, limit: limit)
             count += 1
             old.append(say(volume, muted)); new.append(say(v, m))
-            volume = v; muted = m
+            return (v, m)
         }
         let before = project
         if target == .all || target == .music {
-            if var bgm = project.bgmTrack { change(&bgm.volume, &bgm.isMuted, limit: 1.5); project.bgmTrack = bgm }
+            if var bgm = project.bgmTrack { (bgm.volume, bgm.isMuted) = changed(bgm.volume, bgm.isMuted, limit: 1.5); project.bgmTrack = bgm }
         }
         for i in project.audioTracks.indices {
             let kind: Target = isEffect(project.audioTracks[i]) ? .effects : isOriginal(project.audioTracks[i]) ? .original : .music
             guard target == .all || target == kind else { continue }
-            change(&project.audioTracks[i].volume, &project.audioTracks[i].isMuted, limit: 1.5)
+            let item = project.audioTracks[i]
+            (project.audioTracks[i].volume, project.audioTracks[i].isMuted) = changed(item.volume, item.isMuted, limit: 1.5)
         }
         if target == .all || target == .original {
             // 소리를 따로 떼어 낸 클립은 오디오 트랙 쪽에서 바꿉니다. 미리보기가 100%까지만 키우므로 그 위로는 올리지 않습니다.
             for i in project.clips.indices where project.clips[i].detachedAudioID == nil && project.clips[i].freezeFrame == nil {
-                change(&project.clips[i].volume, &project.clips[i].isMuted, limit: max(1, project.clips[i].volume))
+                let item = project.clips[i]
+                (project.clips[i].volume, project.clips[i].isMuted) = changed(item.volume, item.isMuted, limit: max(1, project.clips[i].volume))
             }
             for i in project.overlayClips.indices where !project.overlayClips[i].isImage && project.overlayClips[i].detachedAudioID == nil {
-                change(&project.overlayClips[i].volume, &project.overlayClips[i].isMuted, limit: max(1, project.overlayClips[i].volume))
+                let item = project.overlayClips[i]
+                (project.overlayClips[i].volume, project.overlayClips[i].isMuted) = changed(item.volume, item.isMuted, limit: max(1, project.overlayClips[i].volume))
             }
         }
         guard count > 0 else { return .no(target == .music ? "타임라인에 배경음악이 없습니다." : target == .effects ? "타임라인에 효과음이 없습니다." : "타임라인에 소리가 없습니다.") }
         guard project != before else {
             if Set(old) == ["꺼짐"] { return .no("\(target.rawValue)가 꺼져 있습니다. ‘\(target.rawValue) 켜줘’라고 먼저 말해 주세요.") }
-            if target != .music, target != .effects, Set(old) == ["100%"], case .scale = self.change { return .no("원본 소리는 이미 100%입니다. 배경음악을 줄이거나 음성 보정을 써 보세요.") }
+            if target != .music, target != .effects, Set(old) == ["100%"], case .scale = change { return .no("원본 소리는 이미 100%입니다. 배경음악을 줄이거나 음성 보정을 써 보세요.") }
             return .no("이미 그렇게 되어 있습니다.")
         }
         let same = Set(old).count == 1 && Set(new).count == 1

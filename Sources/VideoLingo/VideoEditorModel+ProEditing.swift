@@ -199,7 +199,7 @@ extension VideoEditorModel {
     }
 
     /// 현재 플레이헤드 위치의 프레임을 추출해 지정 길이(기본 3초)의 프리즈 프레임 클립을 타임라인에 삽입합니다.
-    func insertFreezeFrameAtPlayhead(duration freezeDuration: TimeInterval = 3.0, at requestTime: Double? = nil) {
+    func insertFreezeFrameAtPlayhead(duration freezeDuration: TimeInterval = 3.0, at requestTime: Double? = nil, shiftsOverlays: Bool = false) {
         let currentTime = requestTime ?? self.currentTime
         guard let located = EditTimelineEngine.locate(timelineTime: currentTime, placements: clipPlacements) else {
             statusMessage = "프리즈 프레임을 삽입할 클립 위치로 플레이헤드를 이동하세요."
@@ -241,6 +241,8 @@ extension VideoEditorModel {
             } else {
                 proj.clips.insert(configuredFreeze, at: clipIndex)
             }
+            // 채팅에서는 뒤쪽 자막과 소리가 화면과 어긋나지 않게 함께 밉니다.
+            if shiftsOverlays { proj.shiftOverlays(after: currentTime, by: safeDur) }
             selectedClipID = configuredFreeze.id
         }
         statusMessage = "❄️ 현재 프레임에 \(String(format: "%.1f", safeDur))초 프리즈 프레임을 삽입했습니다 (⌘Z 되돌리기)."

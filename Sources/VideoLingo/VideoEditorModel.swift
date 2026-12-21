@@ -3572,6 +3572,7 @@ final class VideoEditorModel {
             || old.dubbingTrack != new.dubbingTrack
             || old.privacyBlur != new.privacyBlur
             || old.colorEffect != new.colorEffect
+            || old.colorLayers != new.colorLayers
             || old.aspectPreset != new.aspectPreset
             || abs(old.cropFocusX - new.cropFocusX) > 0.001
             || old.resolutionPreset != new.resolutionPreset
@@ -3697,6 +3698,7 @@ final class VideoEditorModel {
         }
         guard permitsEdit(next) else { return false }
         let audioChanged = next.audioTracks != project.audioTracks
+        let rebuildComposition = rebuildComposition || next.colorLayers != project.colorLayers
         undoStack.append(project)
         if undoStack.count > maxUndoCount {
             undoStack.removeFirst(undoStack.count - maxUndoCount)
@@ -3913,6 +3915,7 @@ final class VideoEditorModel {
                         self.mpvEngine?.setVolume(volume)
                     }
                 }
+                self.applyMPVColor(at: mapped)
                 if abs(self.currentTime - mapped) > 0.01 {
                     self.currentTime = mapped
                     self.syncSecondaryPlayers(playing: playing, at: mapped, forceSeek: false)
@@ -3937,6 +3940,20 @@ final class VideoEditorModel {
         }
     }
 
+    /// 전체 색에 지금 위치의 구간별 색을 더해 보여 줍니다(이 재생기는 색온도와 흐림을 그리지 못합니다).
+    private func applyMPVColor(at time: Double) {
+        var effect = project.colorEffect
+        for layer in project.graphicLayers where layer.kind == .adjust && layer.active(time) && layer.opacity > 0 {
+            if !effect.isEnabled { effect = VideoEditColorEffect() }
+            effect.brightness += layer.brightness * layer.opacity
+            effect.contrast *= 1 + ((layer.contrast ?? 1) - 1) * layer.opacity
+            effect.saturation *= 1 + (layer.saturation - 1) * layer.opacity
+        }
+        guard activeMPVAppliedColor != effect else { return }
+        activeMPVAppliedColor = effect
+        mpvEngine?.setVideoAppearance(enabled: effect.isEnabled, brightness: effect.brightness, contrast: effect.contrast, saturation: effect.saturation)
+    }
+
     private func positionMPV(
         atTimelineTime timelineTime: TimeInterval,
         autoPlay: Bool,
@@ -3949,16 +3966,7 @@ final class VideoEditorModel {
         let sourceTime = located.sourceTime
         activeMPVClipIndex = placement.clipIndex
 
-        let effect = project.colorEffect
-        if activeMPVAppliedColor != effect {
-            activeMPVAppliedColor = effect
-            engine.setVideoAppearance(
-                enabled: effect.isEnabled,
-                brightness: effect.brightness,
-                contrast: effect.contrast,
-                saturation: effect.saturation
-            )
-        }
+        applyMPVColor(at: timelineTime)
         let rawClipVolume = placement.clip.monitorGain(at: timelineTime - placement.timelineStart)
         let clipVolume = isPreviewMuted ? 0.0 : rawClipVolume * previewVolume
         let clipSpeed = min(3.0, max(0.1, placement.clip.playbackRate))

@@ -69,7 +69,7 @@ public enum EditAgentRepair {
         let compact = request.replacingOccurrences(of: " ", with: "")
         let wantsCut = ["잘라", "자르", "삭제", "빼줘", "없애"].contains { compact.contains($0) }
         let tools = items.compactMap { ($0["tool"] as? String)?.lowercased() }
-        let cutTools: Set<String> = ["cut_range", "keep_range", "remove_silences", "split_at", "ask_user"]
+        let cutTools: Set<String> = ["cut_range", "keep_range", "remove_silences", "split_at", "ask_user", "delete_subtitle", "set_volume", "style_subtitle", "graphic"]
         if wantsCut, !tools.isEmpty, !tools.contains(where: { cutTools.contains($0) || EditAgentCatalog.readToolNames.contains($0) }) {
             notes.append("요청은 자르기인데 자르는 도구가 없습니다. 구간을 자르려면 cut_range, 어느 곳인지 모르면 ask_user를 쓰세요.")
         }
@@ -496,6 +496,9 @@ public enum EditAgentRelevance {
         "apply_lut": "색|lut|루트|필름|흑백|톤|시네마|파스텔|필터",
         "adjust_color": "색|밝|어둡|어두|톤|채도|대비|따뜻|차갑|차가|시원|화사|칙칙|선명|뽀샤|노출|필터",
         "configure_voice": "소리|음성|목소리|잡음|노이즈|소음|울려|울림|잔향|에코|또렷|오디오|마이크|대사|들리|들려",
+        "style_subtitle": "자막|글자|글씨|캡션|텍스트",
+        "delete_subtitle": "자막|글자|글씨|캡션",
+        "set_volume": "소리|음악|bgm|브금|볼륨|음량|오디오|효과음|노래|음소거|시끄|원음|목소리|음성",
         "set_speed_range": "속도|배속|배로|빠르|빨리|빨라|느리|느려|천천|슬로|타임랩스|스피드|템포",
         "split_at": "나눠|나누|분할|쪼개|끊|갈라|split|잘라|자르|컷",
         "cut_range": "잘라|자르|지워|지우|삭제|빼|없애|컷|남기|남겨|줄여|줄이|짧|정리|다듬|요약|하이라이트|쇼츠|숏|만들|추려|뽑|초로|분으로|덜어|날려|늘어|지루|건너|스킵|골라|압축|타이트|군더더기|필요없|편집|살려",
@@ -508,12 +511,15 @@ public enum EditAgentRelevance {
     ]
     private static let openEnded = "알아서|멋|재미|재밌|꾸며|꾸미|예쁘|이쁘|스타일|느낌|화려|분위기|완성|다듬|연출|효과|처럼|같이|추천"
 
+    static func isOpenEnded(_ s: String) -> Bool {
+        s.replacingOccurrences(of: "전환효과|효과음", with: "", options: .regularExpression).range(of: openEnded, options: .regularExpression) != nil
+    }
+
     /// 요청에 근거가 없는 꾸미기 도구 이름들.
     public static func unrequested(tools: [String], request: String) -> [String] {
         let s = request.lowercased().filter { !$0.isWhitespace }
         // '전환 효과', '효과음'의 '효과'는 알아서 꾸며 달라는 말이 아닙니다.
-        let free = s.replacingOccurrences(of: "전환효과|효과음", with: "", options: .regularExpression)
-        guard s.count > 8, free.range(of: openEnded, options: .regularExpression) == nil else { return [] }
+        guard s.count > 8, !isOpenEnded(s) else { return [] }
         return tools.filter { tool in
             guard let pattern = evidence[tool] else { return false }
             return s.range(of: pattern, options: .regularExpression) == nil
@@ -536,7 +542,10 @@ public enum EditAgentRelevance {
         case .applySpeedCurvePreset: "apply_speed_curve"
         case .autoZoom: "auto_zoom"
         case .applyTransitionToAllClips: "apply_transitions"
-        case .adjustColor: "adjust_color"
+        case .adjustColor, .colorRange: "adjust_color"
+        case .styleSubtitles: "style_subtitle"
+        case .removeSubtitles: "delete_subtitle"
+        case .setVolume: "set_volume"
         case .configureVoiceEnhancement: "configure_voice"
         case .splitAt: "split_at"
         case .setSpeedRange: "set_speed_range"

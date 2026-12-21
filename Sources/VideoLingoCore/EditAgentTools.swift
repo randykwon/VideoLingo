@@ -24,12 +24,13 @@ public struct EditAgentAction: Sendable, Equatable, Identifiable {
             strength: Double?,
             reset: Bool
         )
-        case insertSFX(sfxID: String, title: String)
+        /// time이 nil이면 재생 위치.
+        case insertSFX(sfxID: String, title: String, time: Double? = nil)
         case applyTransitionToAllClips(type: VideoTransitionType, duration: Double)
         case toggleReverseSelectedClip(enable: Bool?)
         case setStabilizationSelectedClip(enabled: Bool, strength: StabilizationStrength)
         case applySpeedCurvePreset(SpeedCurvePreset)
-        case insertFreezeFrame(duration: Double)
+        case insertFreezeFrame(duration: Double, time: Double? = nil)
         case setExportPreset(resolution: VideoEditResolutionPreset?, frameRate: VideoEditFrameRatePreset?)
         case cutRange(start: Double, end: Double)
         case keepRange(start: Double, end: Double)
@@ -38,6 +39,11 @@ public struct EditAgentAction: Sendable, Equatable, Identifiable {
         case addSubtitleAtPlayhead(text: String)
         case addSubtitleAt(time: Double, text: String)
         case editSubtitle(time: Double, text: String)
+        case styleSubtitles(EditSubtitleStyle)
+        /// 영상은 두고 자막만 지우기. 시각이 없으면 전부.
+        case removeSubtitles(start: Double?, end: Double?)
+        case setVolume(EditSoundCommand)
+        case colorRange(EditColorRange)
         case autoZoom(style: String)
         case graphic(GraphicCommand)
         case addSticker(id: String, time: Double?, duration: Double, position: String)
@@ -114,8 +120,8 @@ public struct EditAgentAction: Sendable, Equatable, Identifiable {
             if vr == false { parts.append("대사 복원 끔") }
             if dr == false { parts.append("잔향 제거 끔") }
             return parts.isEmpty ? "AI 음성 보정 설정" : "AI 음성: \(parts.joined(separator: " · "))"
-        case .insertSFX(_, let title):
-            return "현재 위치에 효과음 '\(title)' 삽입"
+        case .insertSFX(_, let title, let time):
+            return "\(time.map(formatSec) ?? "현재 위치")에 효과음 '\(title)' 삽입"
         case .applyTransitionToAllClips(let type, let dur):
             return type == .none
                 ? "모든 클립 전환 효과 제거"
@@ -127,8 +133,15 @@ public struct EditAgentAction: Sendable, Equatable, Identifiable {
             return enabled ? "선택 클립 흔들림 보정(\(strength.title)) 켜기" : "선택 클립 흔들림 보정 끄기"
         case .applySpeedCurvePreset(let preset):
             return "속도 곡선 '\(preset.title)' 적용"
-        case .insertFreezeFrame(let duration):
-            return "현재 위치에 \(String(format: "%.1f", duration))초 프리즈 프레임 삽입"
+        case .styleSubtitles(let style): return style.summary
+        case .removeSubtitles(let start, let end):
+            guard let start else { return "보이는 자막 모두 지우기 (영상은 그대로)" }
+            guard let end, end - start >= 0.05 else { return "\(formatSec(start)) 자막 지우기 (영상은 그대로)" }
+            return "\(formatSec(start)) ~ \(formatSec(end)) 자막 지우기 (영상은 그대로)"
+        case .setVolume(let command): return command.summary
+        case .colorRange(let range): return range.summary
+        case .insertFreezeFrame(let duration, let time):
+            return "\(time.map(formatSec) ?? "현재 위치")에 \(String(format: "%.1f", duration))초 프리즈 프레임 삽입"
         case .setExportPreset(let res, let fps):
             var parts: [String] = []
             if let res { parts.append(res.title) }
@@ -260,7 +273,10 @@ public enum EditAgentLocalParser {
         default: break
         }
         // 여러 트랙에서 뽑아 새로 만드는 요청의 '장면'은 구간 지정이 아닙니다.
-        if RandomTrackCut.read(text) == nil, verbClauses(text).contains(where: { scoped($0) && $0.filter { !$0.isWhitespace }.range(of: "밝|색감|흑백|색보정|채도|대비|잡음|노이즈|화면비|전환|필터|LUT|루트|색상", options: .regularExpression) != nil }) {
+        // 구간만 밝게·흑백으로 하는 일은 따로 할 수 있으므로, 다른 말과 섞였으면 모델에게 맡깁니다.
+        let parts = verbClauses(text)
+        let whole = parts.count > 1 ? "잡음|노이즈|화면비|전환|LUT|루트" : "밝|색감|흑백|색보정|채도|대비|잡음|노이즈|화면비|전환|필터|LUT|루트|색상"
+        if RandomTrackCut.read(text) == nil, parts.contains(where: { scoped($0) && $0.filter { !$0.isWhitespace }.range(of: whole, options: .regularExpression) != nil }) {
             return answer("이 도구는 영상 전체에 적용됩니다. 지정한 구간 밖을 보호하기 위해 적용하지 않았습니다.")
         }
         return nil
@@ -291,7 +307,7 @@ public enum EditAgentLocalParser {
         }
     }
 
-    private static func verbClauses(_ text: String) -> [String] {
+    static func verbClauses(_ text: String) -> [String] {
         EditAgentIntent.unquoted(text).replacingOccurrences(of: #"(?<=[가-힣])고\s+|\s그리고\s|(?<!까)지만\s+"#, with: "⟂", options: .regularExpression)
             .components(separatedBy: "⟂")
     }
@@ -333,7 +349,8 @@ public enum EditAgentLocalParser {
             var allMatched = true
             for clause in clauses {
                 if let parsed = parseSingleClause(clause, duration: duration, playhead: playhead, selection: selection) {
-                    allActions.append(contentsOf: parsed)
+                    // "10초에 딩동, 20초에 우쉬"는 절마다 적은 시각에 넣습니다.
+                    allActions.append(contentsOf: EditAgentIntent.spokenTime(clause, total: duration).flatMap { EditAgentIntent.placing(parsed, at: $0) } ?? parsed)
                 } else {
                     allMatched = false
                     break
@@ -824,6 +841,12 @@ public enum EditAgentPromptBuilder {
             guard let raw = strVal("preset"), let lut = BuiltInLUTPreset(rawValue: raw) else { return nil }
             return EditAgentAction(kind: .applyLUTPreset(lut))
         case "adjust_color":
+            if let s = doubleVal("start"), let e = doubleVal("end") {
+                let range = EditColorRange(start: max(0, s), end: min(duration, e), brightness: doubleVal("brightness"), contrast: doubleVal("contrast"),
+                                           saturation: doubleVal("saturation"), warmth: doubleVal("warmth"))
+                guard range.end - range.start >= 0.2, !range.isEmpty else { return nil }
+                return EditAgentAction(kind: .colorRange(range))
+            }
             return EditAgentAction(kind: .adjustColor(
                 brightnessDelta: doubleVal("brightness"),
                 contrastDelta: doubleVal("contrast"),
@@ -852,7 +875,23 @@ public enum EditAgentPromptBuilder {
                 "sfx-riser": "서스펜스 라이저 (Riser)"
             ]
             guard let title = titleMap[id] else { return nil }
-            return EditAgentAction(kind: .insertSFX(sfxID: id, title: title))
+            return EditAgentAction(kind: .insertSFX(sfxID: id, title: title, time: doubleVal("time").map { min(max(0, $0), max(0, duration - 0.05)) }))
+        case "style_subtitle":
+            let style = EditSubtitleStyle(size: doubleVal("size"), position: strVal("position").flatMap(EditSubtitleStyle.Position.init(rawValue:)),
+                                          color: strVal("color").flatMap(GraphicInk.init(rawValue:)), bold: boolVal("bold"),
+                                          background: boolVal("background"), visible: boolVal("visible"))
+            return style.isEmpty ? nil : EditAgentAction(kind: .styleSubtitles(style))
+        case "delete_subtitle":
+            if let s = doubleVal("start") {
+                guard s >= 0, s <= duration else { return nil }
+                return EditAgentAction(kind: .removeSubtitles(start: s, end: doubleVal("end").map { min(duration, max(s, $0)) }))
+            }
+            return boolVal("all") == true ? EditAgentAction(kind: .removeSubtitles(start: nil, end: nil)) : nil
+        case "set_volume":
+            guard let target = strVal("target").flatMap(EditSoundCommand.Target.init(rawValue:)) else { return nil }
+            if let mute = boolVal("mute") { return EditAgentAction(kind: .setVolume(.init(target, .mute(mute)))) }
+            guard let percent = doubleVal("percent"), percent >= 0, percent <= 400 else { return nil }
+            return EditAgentAction(kind: .setVolume(.init(target, percent < 1 ? .mute(true) : .scale(percent / 100))))
         case "apply_transitions":
             guard let raw = strVal("type"), let type = VideoTransitionType(rawValue: raw) else { return nil }
             let dur = min(2.0, max(0.15, doubleVal("duration") ?? 0.45))
@@ -868,7 +907,7 @@ public enum EditAgentPromptBuilder {
             return EditAgentAction(kind: .applySpeedCurvePreset(preset))
         case "insert_freeze_frame":
             let dur = min(10.0, max(0.5, doubleVal("duration") ?? 2.0))
-            return EditAgentAction(kind: .insertFreezeFrame(duration: dur))
+            return EditAgentAction(kind: .insertFreezeFrame(duration: dur, time: doubleVal("time").map { min(max(0, $0), max(0, duration - 0.05)) }))
         case "set_export_preset":
             let res = strVal("resolution").flatMap { VideoEditResolutionPreset(rawValue: $0) }
             let fps = strVal("frameRate").flatMap { VideoEditFrameRatePreset(rawValue: $0) }

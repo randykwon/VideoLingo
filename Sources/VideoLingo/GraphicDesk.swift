@@ -356,7 +356,9 @@ private struct GraphicProperties: View {
             field("불투명도", \.opacity, 0...1)
             if g.kind == .adjust {
                 field("밝기", \.brightness, -1...1)
+                field("대비", \.contrastValue, 0.5...1.8)
                 field("채도", \.saturation, 0...2)
+                field("색온도", \.warmthValue, -1...1)
                 field("흐림", \.blur, 0...40, 1)
             } else {
                 field("크기", \.scale, 0.1...4)

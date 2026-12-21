@@ -133,3 +133,92 @@ private func run(_ request: String, _ kinds: EditAgentAction.Kind..., playhead: 
     let plan = EditAgentIntent.planSummary([.init(kind: .keepRange(start: 10, end: 12.5)), .init(kind: .keepRange(start: 30, end: 32.5))], project: trip())
     #expect(plan.contains("대사 3줄"))
 }
+
+private func direct(_ q: String, playhead: Double = 0) -> [EditAgentAction.Kind]? { EditAgentIntent.direct(q, project: trip(), playhead: playhead)?.map(\.kind) }
+
+@Test func plainStyleSoundAndRangeRequestsSolveWithoutTheModel() {
+    #expect(direct("자막 글씨가 너무 작아 크게 키워줘") == [.styleSubtitles(.init(size: 1.35))])
+    #expect(direct("자막이 너무 커") == [.styleSubtitles(.init(size: 0.75))])
+    #expect(direct("자막 위로 올려줘") == [.styleSubtitles(.init(position: .top))])
+    #expect(direct("자막을 노랗고 크게 해줘") == [.styleSubtitles(.init(color: .yellow)), .styleSubtitles(.init(size: 1.35))])
+    #expect(direct("자막 배경 없애줘") == [.styleSubtitles(.init(background: false))])
+    #expect(direct("자막 숨겨줘") == [.styleSubtitles(.init(visible: false))])
+    #expect(direct("배경음악 볼륨을 반으로 줄여줘") == [.setVolume(.init(.music, .scale(0.5)))])
+    #expect(direct("배경음악은 30%로 하고 효과음은 꺼줘") == [.setVolume(.init(.music, .set(0.3))), .setVolume(.init(.effects, .mute(true)))])
+    #expect(direct("앞부분 10초만 색을 흑백으로 해줘") == [.colorRange(.init(start: 0, end: 10, saturation: -1))])
+    #expect(direct("흑돼지 나오는 부분만 밝게 해줘") == [.colorRange(.init(start: 10, end: 12.5, brightness: 0.1))])
+    #expect(direct("자막 다 지워줘") == [.removeSubtitles(start: nil, end: nil)])
+    #expect(direct("마지막 자막 지워줘") == [.removeSubtitles(start: 52, end: nil)])
+    #expect(direct("흑돼지 나오는 자막 삭제해줘") == [.removeSubtitles(start: 10, end: nil)])
+    #expect(direct("10초부터 25초까지 자막 지워줘") == [.removeSubtitles(start: 10, end: 25)])
+    #expect(direct("이 자막 지워줘", playhead: 21) == [.removeSubtitles(start: 20, end: nil)])
+    // 다른 뜻이 섞이거나 한 줄만 가리키면 풀지 않습니다.
+    for q in ["첫 자막만 크게 해줘", "10초부터 20초까지 소리 줄여줘", "자막 나오는 부분 지워줘", "자막은 지우지 말고 음악만 줄여줘", "자막 빼고 다 지워줘", "자막 크게 하는 방법",
+              "배경음악 넣어줘", "잡음 줄여줘", "음악 때문에 목소리가 안 들려", "자막을 ‘작게’로 바꿔줘", "영어 자막 지워줘", "화면 밝게 해줘", "흑돼지 부분 잘라줘", "자막 짧게 줄여줘", "제목 크게 넣어줘"] {
+        #expect(direct(q) == nil, "\(q)")
+    }
+}
+
+@Test func styleSoundAndRangeApply() {
+    var p = trip()
+    p.subtitleTracks[0].cues[0].ink = .red
+    p.subtitleTracks.append(.init(name: "원문", style: .secondaryOriginal, cues: p.subtitleTracks[0].cues))
+    #expect(EditSubtitleStyle(size: 1.35, position: .top, color: .yellow).apply(to: &p).detail.contains("크기 24 → 32"))
+    #expect(p.subtitleTracks[0].cues[0].ink == nil && p.subtitleTracks[0].style.textColorHex == GraphicInk.yellow.hex)
+    #expect(p.subtitleTracks[1].style.positionY - p.subtitleTracks[0].style.positionY > 0.04)
+    #expect(p.removeSubtitles(in: 20...20) == 2 && p.removeSubtitles(in: 10...35) == 4)
+    #expect(p.subtitleTracks.map(\.cues.count) == [2, 2])
+    var q = trip()
+    #expect(!EditSoundCommand(.music, .scale(0.5)).apply(to: &q).done)
+    #expect(!EditSoundCommand(.original, .scale(1.5)).apply(to: &q).done)
+    q.bgmTrack = AudioBGMTrack(sourcePath: "/m", displayName: "음악", sourceDuration: 60, timelineStart: 0, volume: 0.4)
+    q.audioTracks = [AudioBGMTrack(sourcePath: "/s", displayName: "🔊 딩동", sourceDuration: 1, timelineStart: 3, volume: 0.9)]
+    #expect(EditSoundCommand(.music, .scale(0.5)).apply(to: &q).detail == "40% → 20%")
+    #expect(q.bgmTrack?.volume == 0.2 && q.audioTracks[0].volume == 0.9 && q.clips[0].volume == 1)
+    #expect(EditSoundCommand(.original, .mute(true)).apply(to: &q).done && q.clips[0].isMuted && q.bgmTrack?.isMuted == false)
+    #expect(EditColorRange(start: 0, end: 10, saturation: -1).apply(to: &q).done && EditColorRange(start: 0, end: 10, brightness: 0.1).apply(to: &q).done)
+    #expect(q.colorLayers.count == 1 && q.colorLayers[0].saturation == 0 && q.colorLayers[0].brightness == 0.1)
+    // 이전 프로젝트의 조정 레이어도 그대로 읽힙니다.
+    let old = #"{"id":"\#(UUID().uuidString)","kind":"조정 레이어","text":"a","ink":"노랑","start":1,"duration":2,"x":0.5,"y":0.5,"scale":1,"angle":0,"opacity":1,"brightness":0.1,"saturation":1,"blur":0,"hidden":false,"locked":false,"path":[],"tracking":[],"beats":[]}"#
+    #expect((try? JSONDecoder().decode(GraphicLayer.self, from: Data(old.utf8)))?.contrast == nil)
+    #expect((try? JSONDecoder().decode(GraphicLayer.self, from: Data(old.utf8)))?.end == 3)
+    var r = trip()
+    r.shiftOverlays(after: 11, by: 3)
+    #expect(r.subtitleTracks[0].cues.map(\.startTime) == [2, 10, 23, 33, 55] && r.subtitleTracks[0].cues[1].endTime == 15.5)
+}
+
+@Test func newToolsFollowTheRequest() {
+    func only(_ q: String, _ kinds: EditAgentAction.Kind...) -> [EditAgentAction.Kind] {
+        EditAgentIntent.enforced(.init(reply: "", actions: kinds.map { .init(kind: $0) }, source: .llmAgent("t")), request: q, project: trip(), playhead: 0).actions.map(\.kind)
+    }
+    #expect(only("바다 나올 때만 흑백으로 하고 자막 크게", .applyLUTPreset(.monoNoir)) == [.colorRange(.init(start: 30, end: 32.5, saturation: -1))])
+    #expect(only("20초부터 30초까지 밝게 부탁드려요", .colorRange(.init(start: 0, end: 60, brightness: 0.1))).isEmpty)
+    #expect(only("자막 크기만 키워 주면 좋겠어", .styleSubtitles(.init(size: 1.5, color: .red))) == [.styleSubtitles(.init(size: 1.5))])
+    #expect(only("첫 자막만 크게 해줘", .styleSubtitles(.init(size: 1.5))).isEmpty)
+    #expect(only("흑돼지 자막은 지워줘", .removeSubtitles(start: nil, end: nil)).isEmpty)
+    #expect(only("흑돼지 자막은 지워줘", .removeSubtitles(start: 10, end: nil)).count == 1)
+    #expect(only("흑돼지 자막은 지워줘", .cutRange(start: 10, end: 12.5)).isEmpty)
+    #expect(only("화면 밝게 해줘", .removeSubtitles(start: 10, end: nil)).isEmpty)
+    #expect(only("배경음악 없애고 흑돼지 부분은 잘라줘", .setVolume(.init(.music, .mute(true))), .cutRange(start: 10, end: 12.5)).count == 2)
+    #expect(only("10초부터 20초까지 소리 줄여줘", .setVolume(.init(.all, .scale(0.5)))).isEmpty)
+    #expect(only("음악 소리가 너무 커서 좀 줄여줘", .setVolume(.init(.music, .scale(1.5)))).isEmpty)
+    #expect(only("10초에 딩동 넣고 20초에 우쉬 넣어줘", .insertSFX(sfxID: "sfx-ding", title: "딩동", time: 10), .insertSFX(sfxID: "sfx-whoosh", title: "우쉬", time: 20)).count == 2)
+    #expect(only("10초에 딩동 넣어줘", .insertSFX(sfxID: "sfx-ding", title: "딩동", time: 40)).isEmpty)
+    let two = EditAgentLocalParser.parse("10초에 딩동 효과음 넣고 20초에 우쉬 효과음 넣어줘", duration: 60, playhead: 0)?.actions.map(\.kind)
+    #expect(two == [.insertSFX(sfxID: "sfx-ding", title: "맑은 딩동 (Ding)", time: 10), .insertSFX(sfxID: "sfx-whoosh", title: "시네마 우쉬 (Whoosh)", time: 20)])
+}
+
+@Test func toolListNarrowsToTheRequest() throws {
+    func names(_ q: String) -> Set<String>? { EditAgentCatalog.relevantNames(for: q, wiki: EditFeatureWiki.search(q)) }
+    let sound = try #require(names("배경음악 소리 좀 줄여줘"))
+    #expect(sound.contains("set_volume") && sound.contains("ask_user") && !sound.contains("add_sticker") && !sound.contains("set_aspect_ratio"))
+    #expect(names("알아서 예쁘게 꾸며줘") == nil && names("그거 좀 더 세게") == nil && names("부탁해") == nil)
+    let schema = EditAgentCatalog.responseSchema(allowReads: false, only: sound).schemaJSON
+    #expect(schema.contains("set_volume") && !schema.contains("add_sticker") && !schema.contains("search_transcript"))
+    // 채점용 요청마다 필요한 도구가 빠지지 않습니다.
+    for (q, tool) in [("흑돼지 얘기 나오는 부분만 남겨줘", "keep_range"), ("바다 얘기 시작하는 데서 클립 나눠줘", "split_at"), ("영상 끝을 3초 동안 멈춘 화면으로 끝내줘", "insert_freeze_frame"),
+                      ("제주도 소개하는 부분에 제목으로 크게 띄워줘", "graphic"), ("조용한 부분은 다 잘라줘", "remove_silences"), ("소리에 잡음이 많아 깨끗하게 해줘", "configure_voice"),
+                      ("구독 부탁하는 자막 지워줘", "delete_subtitle"), ("흑돼지 먹는 부분을 슬로모션으로", "set_speed_range"), ("앞부분 10초만 흑백으로", "adjust_color")] {
+        #expect(names(q)?.contains(tool) != false, "\(q)")
+    }
+}

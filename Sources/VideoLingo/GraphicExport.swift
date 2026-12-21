@@ -50,12 +50,7 @@ struct GraphicCompositor {
                 ).cropped(to: rect)
                 result = try draw([g], over: lens)
             case .adjust:
-                result = base.applyingFilter(
-                    "CIColorControls",
-                    parameters: [kCIInputBrightnessKey: g.brightness, kCIInputSaturationKey: g.saturation])
-                if g.blur > 0 {
-                    result = result.clampedToExtent().applyingGaussianBlur(sigma: g.blur).cropped(to: rect)
-                }
+                result = g.adjusting(base)
             case .behind, .blur, .mono, .person:
                 guard let mask else { throw CocoaError(.fileReadCorruptFile) }
                 switch g.kind {
@@ -78,6 +73,30 @@ struct GraphicCompositor {
             }
         }
         return try draw(pending, over: result)
+    }
+}
+
+extension GraphicLayer {
+    /// 조정 레이어의 색. 미리보기와 내보내기가 같은 식을 씁니다. 불투명도는 부르는 쪽에서 섞습니다.
+    func adjusting(_ base: CIImage) -> CIImage {
+        let rect = base.extent
+        var out = base.applyingFilter(
+            "CIColorControls",
+            parameters: [kCIInputBrightnessKey: brightness, kCIInputSaturationKey: saturation, kCIInputContrastKey: contrast ?? 1])
+        if let warmth, abs(warmth) > 0.001 {
+            out = out.applyingFilter("CITemperatureAndTint", parameters: [
+                "inputNeutral": CIVector(x: 6500 + warmth * 2000, y: 0), "inputTargetNeutral": CIVector(x: 6500, y: 0),
+            ])
+        }
+        if blur > 0 { out = out.clampedToExtent().applyingGaussianBlur(sigma: blur) }
+        return out.cropped(to: rect)
+    }
+
+    func previewing(_ base: CIImage) -> CIImage {
+        let out = adjusting(base)
+        guard opacity < 1 else { return out }
+        let matte = CIImage(color: CIColor(red: opacity, green: opacity, blue: opacity)).cropped(to: base.extent)
+        return out.applyingFilter("CIBlendWithMask", parameters: [kCIInputBackgroundImageKey: base, kCIInputMaskImageKey: matte]).cropped(to: base.extent)
     }
 }
 

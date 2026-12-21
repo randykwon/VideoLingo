@@ -65,6 +65,8 @@ public struct GraphicLayer: Codable, Sendable, Equatable, Identifiable {
     public var end: Double { start + duration }
     public var x = 0.5, y = 0.5, scale = 1.0, angle = 0.0, opacity = 1.0
     public var brightness = 0.08, saturation = 1.18, blur = 0.0
+    /// 조정 레이어의 대비와 색온도. 이전 프로젝트에는 없으므로 nil이면 바꾸지 않습니다.
+    public var contrast: Double?, warmth: Double?
     public var hidden = false, locked = false
     public var path: [MotionTrackPoint] = []
     public var tracking: [MotionTrackPoint] = []
@@ -98,6 +100,18 @@ public struct GraphicLayer: Codable, Sendable, Equatable, Identifiable {
             p.scale = point.scale
         }
         return p
+    }
+}
+
+extension GraphicLayer {
+    /// 화면에서 고칠 때 쓰는 값. 바꾸지 않은 상태는 저장하지 않습니다.
+    public var contrastValue: Double {
+        get { contrast ?? 1 }
+        set { contrast = abs(newValue - 1) < 0.001 ? nil : newValue }
+    }
+    public var warmthValue: Double {
+        get { warmth ?? 0 }
+        set { warmth = abs(newValue) < 0.001 ? nil : newValue }
     }
 }
 

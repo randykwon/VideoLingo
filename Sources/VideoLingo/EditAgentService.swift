@@ -122,16 +122,18 @@ enum EditAgentService {
             return answer
         }
         let maxRounds = 3
+        // 요청에 어울리는 도구만 보여 줍니다. 다시 묻는 단계에서는 전부 보여 주므로 빠뜨린 도구가 있어도 되살아납니다.
+        let only = recalled == nil ? EditAgentCatalog.relevantNames(for: userRequest, wiki: wiki) : nil
         for round in 1...maxRounds {
             let allowReads = round < maxRounds
-            let system = EditAgentCatalog.systemPrompt(allowReads: allowReads, wiki: wiki, compact: compact)
+            let system = EditAgentCatalog.systemPrompt(allowReads: allowReads, wiki: wiki, compact: compact, only: only)
             let fitted = try await fit(system: system, blocks: extraBlocks)
             try Task.checkCancellation()
             raw = try await client.complete(
                 instructions: system,
                 prompt: fitted,
                 maximumTokens: min(1024, llm.maxOutputTokens),
-                schema: EditAgentCatalog.responseSchema(allowReads: allowReads)
+                schema: EditAgentCatalog.responseSchema(allowReads: allowReads, only: only)
             )
             try Task.checkCancellation()
             let reads = EditAgentPromptBuilder.parseReadCalls(raw)
@@ -327,6 +329,21 @@ enum EditAgentService {
                 needsRebuild = true
                 steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: true))
 
+            case .styleSubtitles(let style):
+                let made = style.apply(to: &draft)
+                didMutateDraft = didMutateDraft || made.done
+                steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: made.done, detail: made.detail.isEmpty ? nil : made.detail))
+
+            case .removeSubtitles(let start, let end):
+                let count = draft.removeSubtitles(in: start.map { $0...max($0, end ?? $0) })
+                didMutateDraft = didMutateDraft || count > 0
+                steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: count > 0, detail: count > 0 ? "자막 \(count)줄" : "지울 자막이 없습니다."))
+
+            case .setVolume(let command):
+                let made = command.apply(to: &draft)
+                if made.done { didMutateDraft = true; needsRebuild = true }
+                steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: made.done, detail: made.detail))
+
             case .configureVoiceEnhancement(let nr, let vr, let dr, let strength, let reset):
                 if reset {
                     draft.exportOptions.voiceEnhancement = VoiceEnhancementConfig()
@@ -478,7 +495,7 @@ enum EditAgentService {
                     steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: false, detail: "그 시각에 자막이 없습니다."))
                 }
 
-            case .graphic, .autoZoom, .addSticker:
+            case .graphic, .autoZoom, .addSticker, .colorRange:
                 lateActions.append(action)
 
             case .runDynamicReframe, .insertSFX, .insertFreezeFrame, .removeSilences, .seek, .play, .pause, .undo, .indexPeople, .findPeopleInfo:
@@ -525,6 +542,12 @@ enum EditAgentService {
                 } catch {
                     steps.append(.init(summary: action.summary, succeeded: false, detail: error.localizedDescription))
                 }
+            case .colorRange(var range):
+                range.start = mapTime(range.start)
+                range.end = mapTime(range.end)
+                let made = range.apply(to: &draft)
+                if made.done { didMutateDraft = true; needsRebuild = true }
+                steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: made.done, detail: made.detail))
             case .autoZoom(let raw):
                 let style = AutoZoomPlanner.Style(rawValue: raw) ?? .punch
                 let result = AutoZoomPlanner.plan(project: draft, options: .init(style: style))
@@ -571,6 +594,13 @@ enum EditAgentService {
             }
         }
 
+        // 멈춘 화면을 넣으면 뒤가 밀리므로 뒤쪽부터 넣고, 그다음 넣는 효과음은 밀린 만큼 옮깁니다.
+        var frozen: [(time: Double, duration: Double)] = []
+        func freezeTime(_ action: EditAgentAction) -> Double? {
+            if case .insertFreezeFrame(_, let time) = action.kind { mapTime(time ?? target.time) } else { nil }
+        }
+        postActions = postActions.filter { freezeTime($0) != nil }.sorted { freezeTime($0)! > freezeTime($1)! } + postActions.filter { freezeTime($0) == nil }
+
         // 비동기/제어 도구 실행
         for action in postActions {
             switch action.kind {
@@ -603,12 +633,14 @@ enum EditAgentService {
             case .runDynamicReframe:
                 editor.runDynamicReframeTracking()
                 steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: true, detail: "백그라운드 인물 추적 시작됨"))
-            case .insertFreezeFrame(let duration):
+            case .insertFreezeFrame(let duration, let time):
                 let clips = editor.project.clips
-                editor.insertFreezeFrameAtPlayhead(duration: duration, at: mapTime(target.time))
+                let spot = mapTime(time ?? target.time)
+                editor.insertFreezeFrameAtPlayhead(duration: duration, at: spot, shiftsOverlays: true)
                 let done = editor.project.clips != clips
+                if done { frozen.append((spot, duration)) }
                 steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: done, detail: done ? nil : "그 위치에 클립이 없습니다."))
-            case .insertSFX(let sfxID, let title):
+            case .insertSFX(let sfxID, _, let time):
                 if let item = OnlineStockMediaService.builtInSFXCatalog.first(where: { $0.id == sfxID }) {
                     do {
                         let snapshot = editor.project
@@ -616,11 +648,13 @@ enum EditAgentService {
                         guard !Task.isCancelled, editor.project == snapshot else {
                             return steps + [.init(summary: "효과음 준비 중 편집이 변경되거나 취소되었습니다.", succeeded: false)]
                         }
+                        let base = mapTime(time ?? target.time)
+                        let at = base + frozen.filter { $0.time < base - 0.01 }.reduce(0) { $0 + $1.duration }
                         let track = AudioBGMTrack(
                             sourcePath: url.path,
                             displayName: "🔊 \(item.title)",
                             sourceDuration: item.duration,
-                            timelineStart: mapTime(target.time),
+                            timelineStart: at,
                             volume: 0.9,
                             isLooping: false,
                             fadeInDuration: 0.0,
