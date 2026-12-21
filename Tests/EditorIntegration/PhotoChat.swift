@@ -66,6 +66,13 @@ import VideoLingoCore
             try await waitForChat()
             check(chat.messages.last?.people.count == 1 && editor.completedPersonScans == 1, 9)
         }
+        let result = Data(#"{"responses":[{"webDetection":{"webEntities":[{"description":"박지민"},{"description":"없는 이름"}],"pagesWithMatchingImages":[{"pageTitle":"<b>Grace Hopper</b> - archive"}]}}]}"#.utf8)
+        let hits = try PersonWebSearch.parse(result, candidates: ["Grace Hopper", "김민수", "박지민", "지민"])
+        check(hits == ["Grace Hopper", "박지민"], 10)
+        do {
+            _ = try PersonWebSearch.parse(Data(#"{"responses":[{"error":{"code":403}}]}"#.utf8), candidates: ["김민수"])
+            check(false, 11)
+        } catch {}
         print("PASS PhotoChat")
     }
 }
