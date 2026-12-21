@@ -8,7 +8,7 @@ import VideoLingoCore
 extension VideoEditorModel {
     /// 현재 타임라인(또는 미디어 빈 포함)의 영상에서 얼굴을 인식해 인물별로 분류합니다.
     /// `timelineOnly`이면 원본 전체 대신 타임라인(V1·V2…)에 쓰인 구간만 촘촘히 살핍니다(편집 도우미의 인물 색인).
-    func scanPeopleInProject(includeMediaBin: Bool = false, timelineOnly: Bool = false) {
+    func scanPeopleInProject(includeMediaBin: Bool = false, timelineOnly: Bool = false, faceOnly: Bool = false) {
         guard !isScanningPeople else { return }
 
         var seenPaths = Set<String>()
@@ -53,7 +53,7 @@ extension VideoEditorModel {
         let run = personScanRun
         isScanningPeople = true
         personScanProgress = 0.02
-        let mode = personRecognitionMode
+        let mode: PersonRecognitionMode = faceOnly ? .face : personRecognitionMode
         personScanStatus = switch mode {
         case .face: "Apple Vision 얼굴 스캔 준비 중…"
         case .voice: "목소리 음색(화자) 분석 준비 중…"
@@ -69,6 +69,7 @@ extension VideoEditorModel {
 
         personScanTask = Task { [weak self] in
             do {
+                let backend = mode == .voice ? nil : await PersonRecognitionService.shared.activeBackendName()
                 var faceSamples: [FaceSample] = []
                 var voiceSamples: [VoiceSample] = []
 
@@ -143,7 +144,10 @@ extension VideoEditorModel {
                 if let faces = result.faces { self.lastFacePeople = faces }
                 if let voices = result.voices { self.lastVoicePeople = voices }
                 if let mappings = result.mappings { self.faceVoiceMappings = mappings }
-                let clustered = PersonIndex.keepingNames(from: named, in: result.people, maxDistance: sensitivity)
+                var clustered = PersonIndex.keepingNames(from: named, in: result.people, maxDistance: sensitivity)
+                for i in clustered.indices where clustered[i].recognitionKind != .voice {
+                    clustered[i].faceBackend = backend
+                }
                 self.applyRecognizedPeople(clustered, preserveSelection: false)
                 self.completedPersonScans += 1
                 if !clustered.isEmpty { Task { await ScreenTextReader.shared.warmUp() } }
@@ -152,8 +156,8 @@ extension VideoEditorModel {
                     self.personScanStatus = mode == .voice ? "감지된 발화(목소리) 구간이 없습니다." : "감지된 인물이 없습니다."
                 } else {
                     self.personScanStatus = "\(clustered.count)명의 인물을 구분했습니다 (\(mode.title))."
-                    self.savePersonScanVersion(isAutoSaved: true)
-                    self.buildLocalPersonStoryDraft()
+                    self.savePersonScanVersion(isAutoSaved: true, scannedMode: mode)
+                    if !faceOnly { self.buildLocalPersonStoryDraft() }
                 }
             } catch is CancellationError {
                 guard let self, self.personScanRun == run else { return }
@@ -1034,7 +1038,8 @@ extension VideoEditorModel {
     func savePersonScanVersion(
         label: String? = nil,
         note: String = "",
-        isAutoSaved: Bool = false
+        isAutoSaved: Bool = false,
+        scannedMode: PersonRecognitionMode? = nil
     ) -> PersonScanVersion? {
         guard !recognizedPeople.isEmpty else {
             if !isAutoSaved {
@@ -1053,7 +1058,7 @@ extension VideoEditorModel {
             label: label,
             note: note,
             sourcePaths: sourcePaths,
-            recognitionMode: personRecognitionMode,
+            recognitionMode: scannedMode ?? personRecognitionMode,
             sensitivity: faceClusterSensitivity,
             capturePadSeconds: faceCapturePadSeconds,
             captureMinDuration: faceCaptureMinDuration,

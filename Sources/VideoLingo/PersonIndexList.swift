@@ -22,7 +22,9 @@ struct PersonIndexList: View {
 
     var body: some View {
         let ids = Set(saved.map(\.id))
-        let live = PersonIndex.entries(people: editor.recognizedPeople.filter { ids.contains($0.id) }, in: editor.project)
+        let entries = PersonIndex.entries(people: editor.recognizedPeople.filter { ids.contains($0.id) }, in: editor.project)
+        let byID = Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let live = saved.compactMap { byID[$0.id] }
         if live.isEmpty {
             Text("이 색인은 새 색인이나 편집으로 바뀌었습니다. 다시 요청하면 지금 타임라인으로 만듭니다.")
                 .font(.caption).foregroundStyle(.secondary)

@@ -193,6 +193,7 @@ public struct RecognizedPerson: Codable, Sendable, Equatable, Identifiable {
     public var thumbnailJPEGData: Data?
     public var appearances: [PersonAppearanceSegment]
     public var centroidEmbedding: [Float]
+    public var faceBackend: String?
     /// 누구인지에 대한 공개 정보(찾거나 직접 입력).
     public var profile: PersonProfile?
 
@@ -220,7 +221,7 @@ public struct RecognizedPerson: Codable, Sendable, Equatable, Identifiable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, colorHex, recognitionKind, thumbnailJPEGData, appearances, centroidEmbedding, profile
+        case id, name, colorHex, recognitionKind, thumbnailJPEGData, appearances, centroidEmbedding, profile, faceBackend
     }
 
     public init(from decoder: Decoder) throws {
@@ -231,6 +232,7 @@ public struct RecognizedPerson: Codable, Sendable, Equatable, Identifiable {
         recognitionKind = try c.decodeIfPresent(PersonRecognitionKind.self, forKey: .recognitionKind) ?? .face
         thumbnailJPEGData = try c.decodeIfPresent(Data.self, forKey: .thumbnailJPEGData)
         appearances = try c.decodeIfPresent([PersonAppearanceSegment].self, forKey: .appearances) ?? []
+        faceBackend = try c.decodeIfPresent(String.self, forKey: .faceBackend)
         centroidEmbedding = try c.decodeIfPresent([Float].self, forKey: .centroidEmbedding) ?? []
         profile = try c.decodeIfPresent(PersonProfile.self, forKey: .profile)
     }

@@ -571,3 +571,77 @@ actor PersonRecognitionService {
         return bitmap.representation(using: .jpeg, properties: [.compressionFactor: 0.82])
     }
 }
+
+
+extension PersonRecognitionService {
+    enum Photo: Sendable {
+        case file(URL)
+        case clipboard(Data)
+    }
+
+    struct Reference: Identifiable, Sendable {
+        let sample: FaceSample
+        let backend: String
+        var id: UUID { sample.id }
+    }
+
+    /// Decode a bounded, EXIF-oriented image without writing the query or its path to the index.
+    private func decode(_ input: Photo) -> CGImage? {
+        let source: CGImageSource?
+        switch input {
+        case .file(let url):
+            guard url.isFileURL else { return nil }
+            source = CGImageSourceCreateWithURL(url as CFURL, nil)
+        case .clipboard(let data):
+            source = CGImageSourceCreateWithData(data as CFData, nil)
+        }
+        guard let source else { return nil }
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 2048
+        ] as CFDictionary)
+    }
+
+    func references(_ input: Photo) throws -> [Reference] {
+        guard let image = decode(input) else {
+            throw VideoLingoError.modelUnavailable("사진을 열 수 없습니다. JPG, PNG 또는 HEIC 파일을 선택해 주세요.")
+        }
+        let backend = activeBackendName()
+        let samples = Self.extractFaces(from: image, sourcePath: "", sourceDuration: 1,
+                                        timestamp: 0, coreMLModel: cachedCoreMLModel)
+        guard !samples.isEmpty else {
+            throw VideoLingoError.modelUnavailable("얼굴이 선명하게 보이지 않습니다. 얼굴이 크게 나온 정면 사진을 사용해 주세요.")
+        }
+        return samples.sorted { $0.faceCenterX < $1.faceCenterX }.map { Reference(sample: $0, backend: backend) }
+    }
+
+    func photoMatches(_ reference: Reference, people: [RecognizedPerson], threshold: Float) throws -> [UUID] {
+        guard activeBackendName() == reference.backend else {
+            throw VideoLingoError.modelUnavailable("얼굴 모델이 바뀌었습니다. 사진을 다시 선택해 주세요.")
+        }
+        var scores: [(id: UUID, distance: Float)] = []
+        var compared = 0
+        for person in people where person.recognitionKind != .voice {
+            try Task.checkCancellation()
+            let vector: [Float]
+            if person.faceBackend == reference.backend && !person.centroidEmbedding.isEmpty {
+                vector = person.centroidEmbedding
+            } else {
+                // Old archives and indexes created with another model need a common feature space.
+                guard let jpeg = person.thumbnailJPEGData,
+                      let faces = try? references(.clipboard(jpeg)), faces.count == 1,
+                      let first = faces.first else { continue }
+                vector = first.sample.embedding
+            }
+            guard vector.count == reference.sample.embedding.count, !vector.isEmpty else { continue }
+            compared += 1
+            let distance = PersonStoryEngine.cosineDistance(reference.sample.embedding, vector)
+            if distance <= min(0.48, max(0.04, threshold)) { scores.append((person.id, distance)) }
+        }
+        guard compared > 0 else {
+            throw VideoLingoError.modelUnavailable("현재 색인에 비교할 얼굴이 없습니다. 인물 탭에서 얼굴로 다시 색인해 주세요.")
+        }
+        return scores.sorted { $0.distance < $1.distance }.prefix(5).map(\.id)
+    }
+}
