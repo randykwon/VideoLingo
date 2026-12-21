@@ -14,7 +14,7 @@ ffmpeg -v error -f lavfi -i color=black:s=320x180:r=12:d=3 \
     -f lavfi -i anullsrc=r=16000:cl=mono:d=12 \
     -filter_complex '[0:v][1:v][2:v][3:v]concat=n=4:v=1:a=0[v]' \
     -map '[v]' -map 4:a "$scratch/SceneCheck.mp4"
-for check in LibraryChanges VideoLaneDrag EditHistoryRestart SceneCheck RandomCut; do
+for check in LibraryChanges VideoLaneDrag EditHistoryRestart SceneCheck RandomCut PersonIndexChat; do
     fixture="$scratch/example.mp4"
     if [[ "$check" == SceneCheck ]]; then fixture="$scratch/SceneCheck.mp4"; fi
     swiftc -parse-as-library -swift-version 6 -target "$(uname -m)-apple-macos26.0" -I "$d" -F "$d" \

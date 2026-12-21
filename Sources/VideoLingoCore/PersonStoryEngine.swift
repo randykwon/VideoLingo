@@ -18,7 +18,7 @@ public struct FaceSample: Codable, Sendable, Equatable, Identifiable {
     public var yawRadians: Double
     /// Apple Vision 얼굴 캡처 품질(0.0 ~ 1.0). 높을수록 정면·선명한 얼굴.
     public var captureQuality: Double
-    /// L2 정규화된 얼굴 특징 임베딩 벡터 (CoreML ArcFace/MobileFaceNet 또는 정렬 Vision+기하 하이브리드).
+    /// L2 정규화된 얼굴 특징 임베딩 벡터 (CoreML ArcFace/MobileFaceNet 또는 눈·입 정렬 Vision).
     public var embedding: [Float]
     /// 대표 썸네일 후보용 경량 JPEG 데이터 (선택).
     public var thumbnailJPEGData: Data?

@@ -16,7 +16,8 @@ import VideoLingoCore
     app.mediaURL = media
     let editor = app.editor
     editor.syncFromAppModel(app)
-    for _ in 0..<100 where editor.project.clips.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+    // 영상 길이를 읽기 전에는 1초짜리 임시 클립입니다.
+    for _ in 0..<100 where (editor.project.clips.first?.sourceDuration ?? 0) < 10 { try await Task.sleep(for: .milliseconds(50)) }
     let before = editor.project
     let chat = editor.editChat
     chat.speakReplies = false

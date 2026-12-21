@@ -9,7 +9,7 @@ import Vision
 /// 고정밀 인물 얼굴 인식 스캐너:
 /// 1) `VNDetectFaceLandmarksRequest` + `VNDetectFaceCaptureQualityRequest`로 5점 랜드마크·포즈(yaw/roll)·화질 동시 측정
 /// 2) 눈 수평 정렬(Affine Rotation) + 배경 제거 내부 얼굴 크롭(Canonical Face Chip)
-/// 3) 좌우 반전 TTA(Horizontal-Flip Test-Time Augmentation) + 선택적 CoreML ArcFace/MobileFaceNet 또는 정렬 Vision+랜드마크 기하 하이브리드 임베딩
+/// 3) 좌우 반전 TTA(Horizontal-Flip Test-Time Augmentation) + 선택적 CoreML ArcFace/MobileFaceNet 또는 눈·입 정렬 Vision 하이브리드 임베딩
 actor PersonRecognitionService {
     static let shared = PersonRecognitionService()
 
@@ -308,23 +308,14 @@ actor PersonRecognitionService {
             let thumbData = thumbCG.flatMap { encodeThumbnailJPEG($0, maxDimension: 320) }
 
             // 2) 임베딩 전용: 눈 수평 정렬 + 배경 제거 내부 얼굴 칩 (Canonical Aligned Face Chip)
-            let chipSize = coreMLModel != nil ? 112 : 160
-            guard let alignedChip = alignAndCropCanonicalFace(from: cgImage, face: face, outputSize: chipSize) else {
-                continue
-            }
-
             // 3) Horizontal-Flip TTA (원본 + 좌우 반전 평균으로 좌우 조명/각도 편향 제거)
             let embedding: [Float]?
             if let coreMLModel {
-                embedding = computeCoreMLFaceEmbeddingTTA(for: alignedChip, model: coreMLModel)
+                guard let chip = alignAndCropCanonicalFace(from: cgImage, face: face, outputSize: 112) else { continue }
+                embedding = computeCoreMLFaceEmbeddingTTA(for: chip, model: coreMLModel)
             } else {
-                let visual = computeVisionFeaturePrintTTA(for: alignedChip)
-                let geom = extractLandmarkGeometryDescriptor(from: face)
-                if let visual {
-                    embedding = combineVisualAndGeometry(visual: visual, geometry: geom)
-                } else {
-                    embedding = nil
-                }
+                guard let chip = alignOnEyesAndMouth(from: cgImage, face: face, outputSize: 224) else { continue }
+                embedding = computeVisionFeaturePrintTTA(for: chip)
             }
 
             guard let embedding, !embedding.isEmpty else { continue }
@@ -432,6 +423,31 @@ actor PersonRecognitionService {
         return ctx.makeImage()
     }
 
+    /// 눈과 입의 위치·크기를 똑같이 맞춘 정사각 얼굴입니다. 얼굴 상자만 보고 자르면 크기와 위치가 흔들려
+    /// 범용 특징값(FeaturePrint)이 서로 다른 사람을 같은 사람으로 보는 일이 많습니다.
+    private static func alignOnEyesAndMouth(from cgImage: CGImage, face: VNFaceObservation, outputSize: Int) -> CGImage? {
+        let size = CGSize(width: cgImage.width, height: cgImage.height)
+        guard let left = face.landmarks?.leftEye?.pointsInImage(imageSize: size), !left.isEmpty,
+              let right = face.landmarks?.rightEye?.pointsInImage(imageSize: size), !right.isEmpty,
+              let lips = face.landmarks?.outerLips?.pointsInImage(imageSize: size), !lips.isEmpty
+        else { return alignAndCropCanonicalFace(from: cgImage, face: face, outputSize: outputSize) }
+        let l = averagePoint(left), r = averagePoint(right), mouth = averagePoint(lips)
+        let eyes = CGPoint(x: (l.x + r.x) / 2, y: (l.y + r.y) / 2)
+        // 옆얼굴은 눈 사이가 좁아지므로 눈–입 거리와 견줘 큰 쪽을 씁니다.
+        let span = max(hypot(r.x - l.x, r.y - l.y), hypot(mouth.x - eyes.x, mouth.y - eyes.y)) * 3.4
+        guard span >= 20, let ctx = CGContext(
+            data: nil, width: outputSize, height: outputSize, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        ctx.interpolationQuality = .high
+        ctx.translateBy(x: CGFloat(outputSize) / 2, y: CGFloat(outputSize) / 2)
+        ctx.rotate(by: -atan2(r.y - l.y, r.x - l.x))
+        ctx.scaleBy(x: CGFloat(outputSize) / span, y: CGFloat(outputSize) / span)
+        ctx.translateBy(x: -(eyes.x * 0.55 + mouth.x * 0.45), y: -(eyes.y * 0.55 + mouth.y * 0.45))
+        ctx.draw(cgImage, in: CGRect(origin: .zero, size: size))
+        return ctx.makeImage()
+    }
+
     private static func flipHorizontal(_ cgImage: CGImage) -> CGImage? {
         let w = cgImage.width
         let h = cgImage.height
@@ -492,7 +508,7 @@ actor PersonRecognitionService {
         }
     }
 
-    // MARK: - 정렬 Vision FeaturePrint (TTA) + 랜드마크 기하 비율 하이브리드
+    // MARK: - 정렬 Vision FeaturePrint (TTA)
 
     private static func computeVisionFeaturePrintTTA(for chip: CGImage) -> [Float]? {
         guard let emb1 = computeFeaturePrint(for: chip) else { return nil }
@@ -503,64 +519,6 @@ actor PersonRecognitionService {
             return PersonStoryEngine.l2Normalize(avg)
         }
         return PersonStoryEngine.l2Normalize(emb1)
-    }
-
-    /// 조명·배경에 무관한 10차원 정규화 안면 기하 비율(눈 간격 기준 코·입·눈썹·턱 비율)을 추출합니다.
-    private static func extractLandmarkGeometryDescriptor(from face: VNFaceObservation) -> [Float] {
-        guard let lm = face.landmarks,
-              let lEyePts = lm.leftEye?.normalizedPoints, !lEyePts.isEmpty,
-              let rEyePts = lm.rightEye?.normalizedPoints, !rEyePts.isEmpty
-        else { return [] }
-
-        let lEye = averagePoint(lEyePts)
-        let rEye = averagePoint(rEyePts)
-        let iod = max(0.05, hypot(rEye.x - lEye.x, rEye.y - lEye.y))
-        let eyeMid = CGPoint(x: (lEye.x + rEye.x) * 0.5, y: (lEye.y + rEye.y) * 0.5)
-
-        let nosePts = lm.nose?.normalizedPoints ?? []
-        let noseMid = nosePts.isEmpty ? CGPoint(x: 0.5, y: 0.45) : averagePoint(nosePts)
-        let mouthPts = lm.outerLips?.normalizedPoints ?? []
-        let mouthMid = mouthPts.isEmpty ? CGPoint(x: 0.5, y: 0.25) : averagePoint(mouthPts)
-
-        let lBrowPts = lm.leftEyebrow?.normalizedPoints ?? []
-        let rBrowPts = lm.rightEyebrow?.normalizedPoints ?? []
-        let lBrowMid = lBrowPts.isEmpty ? CGPoint(x: lEye.x, y: lEye.y + 0.1) : averagePoint(lBrowPts)
-        let rBrowMid = rBrowPts.isEmpty ? CGPoint(x: rEye.x, y: rEye.y + 0.1) : averagePoint(rBrowPts)
-
-        let lEyeW = (lEyePts.map(\.x).max() ?? lEye.x) - (lEyePts.map(\.x).min() ?? lEye.x)
-        let rEyeW = (rEyePts.map(\.x).max() ?? rEye.x) - (rEyePts.map(\.x).min() ?? rEye.x)
-        let mouthW = (mouthPts.map(\.x).max() ?? mouthMid.x) - (mouthPts.map(\.x).min() ?? mouthMid.x)
-        let noseW = (nosePts.map(\.x).max() ?? noseMid.x) - (nosePts.map(\.x).min() ?? noseMid.x)
-
-        let contourPts = lm.faceContour?.normalizedPoints ?? []
-        let jawW = (contourPts.map(\.x).max() ?? 1) - (contourPts.map(\.x).min() ?? 0)
-        let chinY = contourPts.map(\.y).min() ?? 0
-
-        let raw: [CGFloat] = [
-            hypot(noseMid.x - eyeMid.x, noseMid.y - eyeMid.y) / iod,
-            hypot(mouthMid.x - eyeMid.x, mouthMid.y - eyeMid.y) / iod,
-            hypot(mouthMid.x - noseMid.x, mouthMid.y - noseMid.y) / iod,
-            mouthW / iod,
-            noseW / iod,
-            ((lEyeW + rEyeW) * 0.5) / iod,
-            ((lBrowMid.y - lEye.y) + (rBrowMid.y - rEye.y)) * 0.5 / iod,
-            (mouthMid.y - chinY) / iod,
-            jawW / iod,
-            (eyeMid.y - chinY) / iod
-        ]
-        return PersonStoryEngine.l2Normalize(raw.map { Float($0) })
-    }
-
-    private static func combineVisualAndGeometry(visual: [Float], geometry: [Float]) -> [Float] {
-        guard !geometry.isEmpty else { return visual }
-        // 시각 임베딩 0.86 + 안면 기하 비율 0.14 (L2 정규화 후 결합)
-        let vWeight: Float = 0.927 // sqrt(0.86)
-        let gWeight: Float = 0.374 // sqrt(0.14)
-        var combined: [Float] = []
-        combined.reserveCapacity(visual.count + geometry.count)
-        for v in visual { combined.append(v * vWeight) }
-        for g in geometry { combined.append(g * gWeight) }
-        return PersonStoryEngine.l2Normalize(combined)
     }
 
     private static func computeFeaturePrint(for faceImage: CGImage) -> [Float]? {
