@@ -81,7 +81,7 @@ public enum EditAgentIntent {
     public static func direct(_ request: String, project: VideoEditProject, playhead: Double) -> [EditAgentAction]? {
         let c = compact(request)
         guard c.count <= 60, !request.contains(where: { "‘’“”\"'?".contains($0) }), !has(c, prohibition + "|말고|빼고|제외|방법|어떻게|어때|할까|되나|돼$"),
-              has(c, #"(?:줘|주세요|줄래|해라|하자|부탁해|게|로|기|해|요|아|어|제거|삭제)[.!~]*$"#) else { return nil }
+              has(c, #"(?:줘|주세요|줄래|해라|하자|부탁해|게|로|기|해|요|아|어|커|제거|삭제)[.!~]*$"#) else { return nil }
         let parts = clauses(request)
         var out: [EditAgentAction] = [], topic = "", own = false
         for part in parts {
