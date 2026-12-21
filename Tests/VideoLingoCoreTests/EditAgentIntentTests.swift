@@ -38,6 +38,11 @@ private func run(_ request: String, _ kinds: EditAgentAction.Kind..., playhead: 
     #expect(run("자막 글씨가 작아 크게 키워줘", .addSubtitleAt(time: 20, text: "와 정말 맛있네요!")).actions.isEmpty)
     #expect(run("20초에 ‘와 정말 맛있네요!’ 자막 넣어줘", .addSubtitleAt(time: 20, text: "와 정말 맛있네요!")).actions.count == 1)
     #expect(run("재밌는 부분으로 15초짜리 쇼츠 만들어줘", .cutRange(start: 20, end: 22.5)).actions.isEmpty)
+    #expect(run("재밌는 부분으로 15초짜리 쇼츠 만들어줘", .setSpeedRange(start: 20, end: 22.5, rate: 2)).actions.isEmpty)
+    #expect(run("3초짜리 자막 넣어줘", .addSubtitleAt(time: 5, text: "안녕")).actions.count == 1)
+    #expect(run("시장 장면은 빼고 바다 장면은 느리게", .setSpeedRange(start: 30, end: 32.5, rate: 0.5)).actions.isEmpty)
+    #expect(run("시장 장면은 빼고 바다 장면은 느리게", .cutRange(start: 10, end: 12.5), .setSpeedRange(start: 30, end: 32.5, rate: 0.5)).actions.count == 2)
+    #expect(run("자막 글씨가 작아 크게 키워줘", .addSubtitleAtPlayhead(text: "자막 내용")).reply.contains("크기"))
     #expect(run("15초짜리로 만들어줘", .keepRange(start: 10, end: 25)).actions.count == 1)
     #expect(run("소리는 그대로 두고 화면만 1.5배 빠르게", .setSpeedRange(start: 0, end: 60, rate: 1.5)).actions.isEmpty)
 }

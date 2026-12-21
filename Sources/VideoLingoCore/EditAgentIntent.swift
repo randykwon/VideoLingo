@@ -140,6 +140,15 @@ public enum EditAgentIntent {
                 add(action, "하지 말라고 하신 작업입니다: \(action.summary)")
                 continue
             }
+            let styles = has(c, "(?:자막|글씨|글자)[^,]*(?:크게|작게|키워|키우|크기|굵게|위치|위로|아래로|글꼴|폰트)") && !has(c, "넣|추가|달아|띄워|써줘|적어")
+            switch action.kind {
+            case .addSubtitleAtPlayhead, .addSubtitleAt, .editSubtitle:
+                if styles {
+                    add(action, "채팅에서 자막의 크기·위치·글꼴을 바꾸는 기능은 아직 없습니다.")
+                    continue
+                }
+            default: break
+            }
             switch action.kind {
             case .cutRange(let a, let b):
                 if total > 1, removed.reduce(0, { $0 + $1.upperBound - $1.lowerBound }) >= total - 0.5 {
@@ -163,7 +172,9 @@ public enum EditAgentIntent {
                 }
             case .addSubtitleAtPlayhead(let text), .addSubtitleAt(_, let text):
                 let new = compact(text)
-                if new.count >= 4, !compact(request).contains(new), !has(c, "복사|한번더|반복|다시넣|똑같이"),
+                if ["자막내용", "고친자막"].contains(new), !compact(request).contains(new) {
+                    add(action, "자막에 넣을 말이 정해지지 않았습니다.")
+                } else if new.count >= 4, !compact(request).contains(new), !has(c, "복사|한번더|반복|다시넣|똑같이"),
                    lines.contains(where: { let old = compact($0.text); return old == new || (new.count >= 6 && old.hasPrefix(new)) }) {
                     add(action, "이미 있는 자막 ‘\(text.prefix(16))’을 또 넣는 작업입니다.")
                 }
@@ -182,9 +193,13 @@ public enum EditAgentIntent {
             default: break
             }
         }
+        // "시장은 빼고 바다는 느리게"에서 한쪽만 하면 안 됩니다.
+        if let missed = cut.first, let first = actions.first(where: { $0.isEnabled && $0.mutatesProject }), !actions.contains(where: { $0.isEnabled && $0.isDestructiveCut }) {
+            add(first, "지워 달라고 하신 \(span(missed.lowerBound, missed.upperBound))를 지우는 작업이 빠졌습니다. cut_range도 넣으세요.", stop: true)
+        }
         // "15초짜리로 만들어줘"인데 결과 길이가 크게 다르면 고른 곳이 틀린 것입니다.
-        if let m = c.firstMatch(of: /([0-9]+(?:\.[0-9]+)?)(초|분)(?:짜리|로(?:줄|만들|편집|압축|맞))/), let n = Double(m.1),
-           let first = actions.first(where: { $0.isEnabled && $0.isDestructiveCut }), let length = plannedLength(actions, project: project) {
+        if let m = c.firstMatch(of: /([0-9]+(?:\.[0-9]+)?)(초|분)(?:짜리(?:영상|쇼츠|숏츠|숏폼|릴스|하이라이트|예고편|요약|로(?:줄|만들|편집|압축))|로(?:줄|만들|편집|압축|맞))/), let n = Double(m.1),
+           let first = actions.first(where: { $0.isEnabled && $0.mutatesProject }), let length = plannedLength(actions, project: project) {
             let asked = m.2 == "분" ? n * 60 : n
             if asked < total, abs(length - asked) > max(2, asked * 0.3) {
                 add(first, "\(sec(asked))초를 원하셨는데 결과가 \(sec(length))초가 되는 계획입니다.", stop: true)
@@ -206,7 +221,8 @@ public enum EditAgentIntent {
             }
         }
         let plan = AIEditPlan(summary: "", operations: ops)
-        guard !ops.isEmpty, AIEditConform(plan, project: project).issue == nil else { return nil }
+        guard !ops.isEmpty else { return project.totalDuration }
+        guard AIEditConform(plan, project: project).issue == nil else { return nil }
         return AIEditPlanExecutor.apply(plan, to: project).project.totalDuration
     }
 
