@@ -112,7 +112,7 @@ enum FootageIndexService {
         for batchStart in stride(from: 0, to: cards.count, by: batchSize) {
             try Task.checkCancellation()
             let batch = Array(cards[batchStart..<min(cards.count, batchStart + batchSize)])
-            await status("샷 색인 \(min(cards.count, batchStart + batch.count))/\(cards.count) · 화면 보는 중…")
+            await status("샷 색인 \(min(cards.count, batchStart + batch.count))/\(cards.count) · 화면 글자 OCR 및 장면 분석 중…")
             var sheets: [Data] = []
             for (offset, card) in batch.enumerated() {
                 try Task.checkCancellation()
@@ -167,7 +167,7 @@ enum FootageIndexService {
             if let partial { await partial(Array(cards[batchStart..<(batchStart+batch.count)])) }
             guard useVision, let vision, sheets.allSatisfy({ !$0.isEmpty }) else { continue }
             await status("샷 색인 \(min(cards.count, batchStart + batch.count))/\(cards.count) · \(vision.label)가 화면 설명 중…")
-            let prompt = FootageIndexer.visionPrompt(cards: batch)
+            let prompt = FootageIndexer.visionPrompt(cards: Array(cards[batchStart..<(batchStart + batch.count)]))
             do {
                 let raw = try await vision.client.completeWithImages(instructions: prompt.system, prompt: prompt.user,
                                                                      jpegImages: sheets, maximumTokens: 1400,

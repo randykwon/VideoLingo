@@ -13,7 +13,7 @@ enum MultimodalThemeAgentService {
         aiEditPreference: AIEditLLMPreference,
         useVisionLLM: Bool = false,
         onProgress: @escaping @MainActor @Sendable (Double, String) -> Void
-    ) async throws -> (report: MultimodalAnalysisReport, suggestions: [MultimodalEditSuggestion]) {
+    ) async throws -> (report: MultimodalAnalysisReport, suggestions: [MultimodalEditSuggestion], index: FootageIndex) {
         guard let firstClip = project.clips.first else {
             throw VideoLingoError.modelUnavailable("분석할 영상 클립이 타임라인에 없습니다.")
         }
@@ -31,20 +31,23 @@ enum MultimodalThemeAgentService {
         try Task.checkCancellation()
 
         // 2) 영상 샷 · 배경/조명 · 인물 분포 인덱싱 (Apple Vision + 선택적 VLM)
-        await onProgress(0.45, "영상 샷 · 배경 · 조명 환경 분석 중…")
+        await onProgress(0.45, "영상 샷 · 화면 글자 OCR · 배경 · 조명 분석 중…")
         var visionPair: (client: ExternalLLMClient, label: String)?
         if useVisionLLM,
            let llm = try? await AIEditPlannerService.resolveLLM(preference: aiEditPreference, appModel: appModel) {
             visionPair = FootageIndexService.visionClient(for: llm, modelOverride: "")
         }
 
-        let footageIndex = try? await FootageIndexService.build(
-            project: project,
-            vision: visionPair,
-            status: { msg in
+        let footageIndex: FootageIndex
+        if visionPair == nil, var existing = project.footageIndex,
+           existing.cards.allSatisfy({ $0.screenSamples != nil }), await FootageIndexService.isCurrent(project) {
+            existing.cards = FootageIndexer.attachingDialogue(to: existing.cards, project: project)
+            footageIndex = existing
+        } else {
+            footageIndex = try await FootageIndexService.build(project: project, vision: visionPair) { msg in
                 onProgress(0.68, msg)
             }
-        )
+        }
         try Task.checkCancellation()
 
         // 3) 5축 통합 리포트 집계 + 맞춤 편집 제안 생성
@@ -58,7 +61,7 @@ enum MultimodalThemeAgentService {
         )
         let suggestions = MultimodalSuggestionEngine.generateSuggestions(from: report, project: project)
         await onProgress(1.0, "5축 멀티모달 분석 완료 (\(suggestions.count)개 맞춤 제안)")
-        return (report, suggestions)
+        return (report, suggestions, footageIndex)
     }
 
     static func generateVariants(

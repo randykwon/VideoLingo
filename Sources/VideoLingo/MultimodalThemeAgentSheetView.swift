@@ -221,6 +221,18 @@ struct MultimodalThemeAgentSheetView: View {
                             metricRow("자막 큐", "\(report.text.cueCount)개")
                             metricRow("발화 속도", "\(Int(report.text.wordsPerMinute.rounded())) WPM")
                         }
+                        if let count = report.text.screenTextCount {
+                            DisclosureGroup("화면 글자 OCR · \(count)건") {
+                                if count == 0 { Text("인식된 글자가 없습니다.") }
+                                ForEach(report.text.screenTextHints ?? [], id: \.self) { hint in
+                                    Text(hint).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                if count > (report.text.screenTextHints ?? []).count {
+                                    Text("대표 문구만 표시합니다. 장면 분석의 ‘글자’ 필터에서 전체 결과를 확인하세요.")
+                                        .foregroundStyle(.secondary)
+                                }
+                            }.font(.caption)
+                        }
                         if !report.text.topKeywords.isEmpty {
                             Text("핵심 키워드: \(report.text.topKeywords.joined(separator: " · "))")
                                 .font(.caption)

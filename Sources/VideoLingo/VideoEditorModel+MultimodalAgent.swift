@@ -54,7 +54,9 @@ extension VideoEditorModel {
                 guard self.project == input else {
                     throw VideoLingoError.modelUnavailable("분석 중 타임라인이 변경되었습니다. 현재 편집으로 다시 분석하세요.")
                 }
-                self.themeBaseline = input
+                self.project.footageIndex = result.index
+                self.scheduleAutoSave()
+                self.themeBaseline = self.project
                 self.themedEditVariants = []
                 self.activeThemedVariantID = nil
                 self.projectSnapshotBeforeThemeAgent = nil
