@@ -121,7 +121,7 @@ private func run(_ request: String, _ kinds: EditAgentAction.Kind..., playhead: 
     #expect(run("마지막 5초만 거꾸로 틀어줘", .toggleReverseSelectedClip(enable: true)).actions.isEmpty)
     #expect(run("이 클립 거꾸로 틀어줘", .toggleReverseSelectedClip(enable: true)).actions.count == 1)
     #expect(run("시원한 색감으로 바꿔줘", .applyLUTPreset(.kodakFilm)).actions.isEmpty)
-    #expect(run("자막만 노란색으로 해줘", .addSubtitleAtPlayhead(text: "노랑")).actions.isEmpty)
+    #expect(run("자막만 노란색으로 해줘", .addSubtitleAtPlayhead(text: "노랑")).actions.map(\.kind) == [.styleSubtitles(.init(color: .yellow))])
     #expect(EditAgentIntent.isMixed("음성은 건드리지 말고 색만 밝게") && !EditAgentIntent.isMixed("9:16으로 바꾸지 말고 그대로"))
     #expect(run("바다 장면부터 시작하게 앞부분 다 잘라줘", .cutRange(start: 30, end: 60)).actions.isEmpty)
     #expect(run("바다 장면부터 시작하게 앞부분 다 잘라줘", .cutRange(start: 0, end: 30)).actions.count == 1)
@@ -296,5 +296,6 @@ private func direct(_ q: String, playhead: Double = 0) -> [EditAgentAction.Kind]
     #expect(direct("말소리는 키우고 음악은 반으로") == [.setVolume(.init(.original, .scale(1.5))), .setVolume(.init(.music, .scale(0.5)))])
     #expect(run("말소리는 키우고 음악은 반으로", .setVolume(.init(.music, .scale(0.5)))).actions.count == 1)
     #expect(direct("구독 자막은 삭제하고 바다 자막은 파란색으로")?.contains { if case .styleSubtitles = $0 { true } else { false } } != true)
-    #expect(EditAgentLocalParser.parse("자막 전부 없애고 새로 ‘끝’이라고 58초에 넣어줘", duration: 60, playhead: 58, placed: true)?.actions.isEmpty != false)
+    #expect(run("자막 전부 없애고 새로 ‘끝’이라고 58초에 넣어줘", .addSubtitleAtPlayhead(text: "전부 없애고 새로 ‘끝’이라고 58초")).actions.isEmpty)
+    #expect(direct("자막 바탕 투명하게") == [.styleSubtitles(.init(background: false))])
 }

@@ -82,7 +82,7 @@ public struct EditSubtitleStyle: Sendable, Equatable {
         else if has(c, "너무(?:위|높)") { style.position = has(c, "가운데|중앙|중간") ? .middle : .lower }
         else if has(c, "가운데|중앙|중간") { style.position = .middle }
         else if raise != lower { style.position = raise ? (little ? .higher : .top) : (little ? .lower : .bottom) }
-        if has(c, "배경|박스|상자") {
+        if has(c, "배경|바탕|박스|상자") {
             if has(c, "없애|빼|투명|끄|꺼|제거") { style.background = false } else if has(c, "깔아|켜|보이게") { style.background = true } else { return nil }
         } else { style.color = ink(c) }
         if has(c, "굵게|두껍게|볼드") { style.bold = true } else if has(c, "얇게|가늘게") { style.bold = false }
@@ -117,7 +117,7 @@ public struct EditSubtitleStyle: Sendable, Equatable {
         if !has(c, Self.positionWords) { s.position = nil }
         if !has(c, Self.colorWords) { s.color = nil }
         if !has(c, "굵|두껍|볼드|진하|얇|가늘") { s.bold = nil }
-        if !has(c, "배경|박스|상자|바탕") { s.background = nil }
+        if !has(c, "배경|박스|상자|바탕") { s.background = nil } else if has(c, "(?:배경|박스|상자|바탕)[^,]*(?:없애|빼|투명|끄|꺼|제거)") { s.background = false }
         if !has(c, "숨|보이|보여|꺼|끄|켜|없애|지워") { s.visible = nil }
         // 말에서 분명한 값은 말을 따릅니다.
         if let said = Self.parse(request) {
