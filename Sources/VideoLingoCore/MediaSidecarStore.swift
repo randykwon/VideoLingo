@@ -137,9 +137,55 @@ public final class MediaSidecarStore: @unchecked Sendable {
 
     /// A copied result folder can retain the time-coded exports without its STT JSON.
     public static func exportedCues(for mediaURL: URL, language: String?, model: String) -> [TranscriptCue] {
+        exportedCues(in: resultDirectoryCandidates(for: mediaURL), language: language, model: model)
+    }
+
+    /// Explicit import is restricted to the chosen folder, even for same-name videos.
+    public static func subtitleCues(from url: URL, language: String, model: String) -> [TranscriptCue] {
+        if (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) != true {
+            guard let content = try? String(contentsOf: url, encoding: .utf8) else { return [] }
+            return SubtitleParser.parse(content)
+        }
+        guard ["videolingo", "videllingo"].contains(url.pathExtension.lowercased()) else { return [] }
+        let files = (try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)) ?? []
+        let translations = files.filter { $0.lastPathComponent.hasPrefix("translation-") && $0.pathExtension == "json" }
+            .compactMap { try? WireCodec.decode(TranslationDocument.self, from: Data(contentsOf: $0)) }
+            .filter { !$0.segments.isEmpty }.sorted { $0.updatedAt > $1.updatedAt }
+        let transcripts = files.filter { $0.lastPathComponent.hasPrefix("stt-") && $0.pathExtension == "json" }
+            .compactMap { try? WireCodec.decode(TranscriptDocument.self, from: Data(contentsOf: $0)) }
+            .filter { !$0.segments.isEmpty }.sorted { $0.updatedAt > $1.updatedAt }
+        let wanted = language.isEmpty ? "ko" : language
+        let matching = translations.filter { $0.language == wanted }
+        func aligned(_ doc: TranslationDocument?) -> [TranscriptCue] {
+            guard let doc, let original = transcripts.first(where: { $0.jobID == doc.jobID }) else { return [] }
+            let map = Dictionary(doc.segments.map { ($0.transcriptID, $0) }, uniquingKeysWith: { _, last in last })
+            guard original.segments.contains(where: { map[$0.id] != nil }) else { return [] }
+            return SubtitleExporter.displayCues(transcript: original.segments.sorted { $0.startTime < $1.startTime }, translations: map)
+        }
+        let cues = aligned(matching.first { $0.modelID == model } ?? matching.first)
+        if !cues.isEmpty { return cues }
+        let exported = exportedCues(in: [url], language: wanted, model: model)
+        if !exported.isEmpty { return exported }
+        for doc in translations where doc.language != wanted {
+            let alternate = aligned(doc)
+            if !alternate.isEmpty { return alternate }
+        }
+        for file in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent })
+            where file.lastPathComponent.hasPrefix("translation-") && file.pathExtension == "srt" {
+            guard let text = try? String(contentsOf: file, encoding: .utf8) else { continue }
+            let cues = SubtitleParser.parse(text)
+            if !cues.isEmpty { return cues }
+        }
+        if let original = transcripts.first {
+            return SubtitleExporter.displayCues(transcript: original.segments.sorted { $0.startTime < $1.startTime }, translations: [:])
+        }
+        return exportedCues(in: [url], language: nil, model: model)
+    }
+
+    private static func exportedCues(in directories: [URL], language: String?, model: String) -> [TranscriptCue] {
         let prefix = language.map { "translation-\(slug($0))-" } ?? "stt-"
         let preferred = prefix + slug(model)
-        let files = resultDirectoryCandidates(for: mediaURL).flatMap {
+        let files = directories.flatMap {
             (try? FileManager.default.contentsOfDirectory(at: $0, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
         }.filter { $0.pathExtension == "srt" && $0.lastPathComponent.hasPrefix(prefix) }
         let ordered = files.sorted { lhs, rhs in

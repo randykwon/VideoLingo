@@ -194,16 +194,20 @@ struct EditorSidebarView: View {
                     .controlSize(.small)
                     .help("현재 재생 위치에 새 자막 추가")
 
-                    Menu("가져오기", systemImage: "square.and.arrow.down") {
+                    Menu("자막 파일", systemImage: "square.and.arrow.down") {
                         Button(".videolingo 번역을 편집 대사로 사용", systemImage: "captions.bubble") {
                             editor.importSubtitlesForClips(editor.project.clips, translationOnly: true)
                         }.disabled(editor.project.clips.isEmpty)
                         Button("번역 모드 AI 자막 불러오기", systemImage: "sparkles") {
                             editor.importSubtitlesFromAppModel(model)
                         }
-                        Button("외부 SRT / VTT 파일 불러오기…", systemImage: "doc.text") {
+                        Button("SRT / VTT / .videolingo 불러오기…", systemImage: "doc.text") {
                             editor.importSubtitleFileWithPanel()
                         }
+                        Divider()
+                        Button("선택 트랙 SRT로 저장…", systemImage: "square.and.arrow.up") {
+                            editor.exportSelectedTrackSRT()
+                        }.disabled(editor.selectedTrack?.cues.isEmpty != false)
                     }
                     .controlSize(.small)
                 }
@@ -372,7 +376,7 @@ struct EditorSidebarView: View {
                 .listStyle(.inset)
             }
         }
-        .overlay(EditorDropZoneOverlay(isTargeted: isSubtitleDropTargeted, label: "여기에 놓아 자막(.srt/.vtt) 가져오기", accent: .teal))
+        .overlay(EditorDropZoneOverlay(isTargeted: isSubtitleDropTargeted, label: "여기에 놓아 자막(.srt/.vtt/.videolingo) 가져오기", accent: .teal))
         .dropDestination(for: URL.self) { urls, _ in
             editor.importSubtitleFiles(urls)
         } isTargeted: { targeted in
@@ -3917,7 +3921,7 @@ private struct EditorTimelineView: View {
             }
         }
         .frame(width: width, height: subtitleLaneHeight, alignment: .leading)
-        .overlay(EditorDropZoneOverlay(isTargeted: targetedSubtitleTrackID == track.id, label: "자막 파일(.srt/.vtt) 또는 자막 효과 프리셋 적용", accent: .teal, compact: true))
+        .overlay(EditorDropZoneOverlay(isTargeted: targetedSubtitleTrackID == track.id, label: "자막 파일(.srt/.vtt/.videolingo) 또는 자막 효과 프리셋 적용", accent: .teal, compact: true))
         .dropDestination(for: String.self) { payloads, _ in
             for payload in payloads where payload.hasPrefix("vautolang:subpreset:") {
                 let raw = String(payload.dropFirst("vautolang:subpreset:".count))

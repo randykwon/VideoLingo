@@ -41,6 +41,21 @@ public enum SubtitleExporter {
         }
     }
 
+    public static func srt(cues: [EditableSubtitleCue]) -> String {
+        var blocks: [String] = []
+        for cue in cues.sorted(by: { $0.startTime < $1.startTime }) {
+            guard cue.startTime.isFinite, cue.endTime.isFinite, cue.endTime > max(0, cue.startTime),
+                  cue.endTime < Double(Int.max) / 1001 else { continue }
+            let text = cue.text.components(separatedBy: .newlines)
+                .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.joined(separator: "\n")
+            guard !text.isEmpty else { continue }
+            let start = max(0, cue.startTime)
+            let end = max(start + 0.001, cue.endTime)
+            blocks.append("\(blocks.count + 1)\n\(timestamp(start, separator: ",")) --> \(timestamp(end, separator: ","))\n\(text)")
+        }
+        return blocks.isEmpty ? "" : blocks.joined(separator: "\n\n") + "\n"
+    }
+
     private static func timestamp(_ value: TimeInterval, separator: Character) -> String {
         let milliseconds = max(0, Int((value * 1_000).rounded()))
         let hours = milliseconds / 3_600_000

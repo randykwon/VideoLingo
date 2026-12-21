@@ -1296,7 +1296,7 @@ extension VideoEditorModel {
         for url in files {
             let ext = url.pathExtension.lowercased()
             let type = UTType(filenameExtension: ext)
-            if ["srt", "vtt"].contains(ext) {
+            if ["srt", "vtt", "videolingo", "videllingo"].contains(ext) {
                 importSubtitleFile(url)
             } else if type?.conforms(to: .image) == true {
                 layers.append(url)

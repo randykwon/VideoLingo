@@ -955,32 +955,11 @@ final class VideoEditorModel {
     /// 드래그 앤 드롭으로 받은 SRT/VTT 자막 파일들을 새 자막 트랙으로 가져옵니다.
     @discardableResult
     func importSubtitleFiles(_ urls: [URL]) -> Bool {
-        let subExts: Set<String> = ["srt", "vtt"]
+        let subExts: Set<String> = ["srt", "vtt", "videolingo", "videllingo"]
         let subURLs = urls.filter { $0.isFileURL && subExts.contains($0.pathExtension.lowercased()) }
         guard !subURLs.isEmpty else { return false }
-        var importedCount = 0
-        for url in subURLs {
-            guard let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
-            let parsed = SubtitleParser.parse(text)
-            guard !parsed.isEmpty else { continue }
-            let cues = parsed.map { EditableSubtitleCue(startTime: $0.startTime, endTime: $0.endTime, text: $0.text) }
-            let track = EditableSubtitleTrack(
-                name: url.deletingPathExtension().lastPathComponent,
-                language: "ko",
-                cues: cues
-            )
-            mutateProject(rebuildComposition: false) { proj in
-                proj.subtitleTracks.append(track)
-            }
-            selectedTrackID = track.id
-            selectedCueID = track.cues.first?.id
-            importedCount += cues.count
-        }
-        if importedCount > 0 {
-            statusMessage = "자막 파일에서 \(importedCount)개 자막을 가져왔습니다."
-            return true
-        }
-        return false
+        for url in subURLs { importSubtitleFile(url) }
+        return true
     }
 
     private func rebuildOverlapCache(previous: [EditableSubtitleTrack]) {
@@ -3344,14 +3323,31 @@ final class VideoEditorModel {
         statusMessage = "트랙 자막을 \(sign)\(String(format: "%.1f", deltaSeconds))초 이동했습니다."
     }
 
+    func exportSelectedTrackSRT() {
+        guard let track = selectedTrack else { return }
+        let content = SubtitleExporter.srt(cues: track.cues)
+        guard !content.isEmpty else { errorMessage = "내보낼 자막이 없습니다."; return }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: "srt") ?? .plainText]
+        panel.nameFieldStringValue = "\(project.title).\(track.name).srt"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try content.write(to: url, atomically: true, encoding: .utf8)
+            statusMessage = "\(url.lastPathComponent) 저장 완료"
+        } catch { errorMessage = error.localizedDescription }
+    }
+
     func importSubtitleFileWithPanel() {
         let panel = NSOpenPanel()
-        panel.title = "가져올 자막 파일(.srt / .vtt)을 선택하세요"
+        panel.title = "자막 파일 또는 .videolingo 결과 폴더 선택"
         panel.allowedContentTypes = [
             UTType(filenameExtension: "srt") ?? .plainText,
             UTType(filenameExtension: "vtt") ?? .plainText,
+            UTType(filenameExtension: "videolingo") ?? .data,
+            UTType(filenameExtension: "videllingo") ?? .data,
             .plainText
         ]
+        panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
         importSubtitleFile(url)
@@ -3359,10 +3355,10 @@ final class VideoEditorModel {
 
     func importSubtitleFile(_ url: URL) {
         let projectID = project.id
+        let language = preferredSubtitleLanguage, model = preferredTranslationModel
         Task {
             let cues = await Task.detached(priority: .userInitiated) { () -> [EditableSubtitleCue] in
-                guard let content = try? String(contentsOf: url, encoding: .utf8) else { return [] }
-                return SubtitleParser.parse(content).map {
+                return MediaSidecarStore.subtitleCues(from: url, language: language, model: model).map {
                     EditableSubtitleCue(startTime: $0.startTime, endTime: $0.endTime, text: $0.text)
                 }
             }.value
