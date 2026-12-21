@@ -27,7 +27,7 @@ public enum EditAgentIntent {
     static func clauses(_ text: String) -> [String] {
         unquoted(text)
             .replacingOccurrences(of: #"(?:지\s*)?말고|지\s*않고"#, with: " 하지마⟂", options: .regularExpression)
-            .replacingOccurrences(of: #"\s그리고\s|\s하고\s|(?<=[가-힣])고\s+|지만\s+|,\s*"#, with: "⟂", options: .regularExpression)
+            .replacingOccurrences(of: #"\s그리고\s|\s하고\s|(?<=[가-힣])고\s+|(?<!까)지만\s+|,\s*"#, with: "⟂", options: .regularExpression)
             .components(separatedBy: "⟂").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
     }
 
@@ -128,7 +128,7 @@ public enum EditAgentIntent {
             }
             switch action.kind {
             case .cutRange(let a, let b):
-                if total > 1, removed.reduce(0, { $0 + $1.upperBound - $1.lowerBound }) >= total * 0.95 {
+                if total > 1, removed.reduce(0, { $0 + $1.upperBound - $1.lowerBound }) >= total - 0.5 {
                     add(action, "영상을 거의 다 지우는 계획입니다.", stop: true)
                 } else if let hit = keep.first(where: { overlap($0, a..<max(a, b)) > 0.5 }) {
                     add(action, "남겨 달라고 하신 \(span(hit.lowerBound, hit.upperBound))를 지우는 계획입니다. 남길 때는 keep_range를 씁니다.", stop: true)

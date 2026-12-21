@@ -71,7 +71,7 @@ private func run(_ request: String, _ kinds: EditAgentAction.Kind..., playhead: 
 }
 
 @Test func wordReplacementKeepsTheSentence() {
-    #expect(EditAgentIntent.wordReplacement("흑돼지를 흑우로 바꿔줘", project: trip())?.map(\.kind) == [.editSubtitle(time: 10, text: "먼저 시장에서 흑우를 먹어 볼게요".replacingOccurrences(of: "흑우를", with: "흑우를"))])
+    #expect(EditAgentIntent.wordReplacement("흑돼지를 흑우로 바꿔줘", project: trip())?.map(\.kind) == [.editSubtitle(time: 10, text: "먼저 시장에서 흑우를 먹어 볼게요")])
     #expect(EditAgentIntent.wordReplacement("9:16을 16:9로 바꿔줘", project: trip()) == nil)
     #expect(EditAgentIntent.wordReplacement("자막을 안녕으로 바꿔줘", project: trip()) == nil)
 }

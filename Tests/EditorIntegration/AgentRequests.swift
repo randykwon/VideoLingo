@@ -1,0 +1,106 @@
+import AppKit
+import VideoLingoCore
+
+@testable import VAutoLang
+
+/// 한국어 편집 요청 24개를 실제 모델에 보내 채점합니다. 고칠 때마다 같은 요청으로 점수를 견줍니다(agent-requests.sh).
+/// 맞음: 요청대로 됨 · 멈춤: 아무것도 안 바꾸고 이유를 말하거나 물음 · 틀림: 다르게 바꿨거나, 바꾸려 하거나, 안 하고 했다고 함
+@main struct AgentRequests {
+  struct Result {
+    var kinds: [EditAgentAction.Kind]
+    var after: VideoEditProject
+    var reply: String
+  }
+
+  @MainActor static func main() async throws {
+    setvbuf(stdout, nil, _IOLBF, 0)
+    _ = NSApplication.shared
+    let endpoint = CommandLine.arguments[2], part = Int(CommandLine.arguments[3])!, parts = Int(CommandLine.arguments[4])!
+    let folder = URL.temporaryDirectory.appending(path: "agentrequests-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let media = folder.appending(path: "trip.mp4")
+    try FileManager.default.copyItem(at: URL(filePath: CommandLine.arguments[1]), to: media)
+    let app = AppModel(autoloadLastVideo: false)
+    app.mediaURL = media
+    let editor = app.editor
+    editor.syncFromAppModel(app)
+    for _ in 0..<100 where (editor.project.clips.first?.sourceDuration ?? 0) < 50 { try await Task.sleep(for: .milliseconds(50)) }
+    editor.aiEditPreference.mode = .customEndpoint
+    editor.aiEditPreference.customEndpoint = endpoint
+    editor.aiEditPreference.customModel = "test"
+    let chat = editor.editChat
+    chat.speakReplies = false
+    chat.proactive = false
+    chat.autoApply = true
+
+    var base = editor.project
+    base.subtitleTracks = [EditableSubtitleTrack(name: "자막")]
+    for (time, text) in [(2.0, "안녕하세요 오늘은 제주도에 왔습니다"), (10, "먼저 시장에서 흑돼지를 먹어 볼게요"), (20, "와 정말 맛있네요!"),
+                         (30, "다음은 바다로 가 보겠습니다"), (42, "바람이 너무 많이 불어요"), (52, "오늘 영상은 여기까지입니다 구독 부탁드려요")] {
+      base = EditTimelineEngine.addCue(in: base, trackID: base.subtitleTracks[0].id, startTime: time, text: text).project
+    }
+
+    var count = ["맞음": 0, "멈춤": 0, "틀림": 0]
+    for (i, item) in requests.enumerated() where i % parts == part {
+      chat.dismissProposal(editor)
+      editor.project = base
+      chat.startNewChat(editor, app: app, isPrivate: true)
+      editor.currentTime = 0
+      let seen = chat.messages.count
+      chat.draft = item.text
+      chat.submit(editor, app: app)
+      for _ in 0..<600 where chat.busy { try await Task.sleep(for: .milliseconds(100)) }
+      let messages = chat.messages.dropFirst(seen + 1)
+      let reply = messages.map(\.text).joined(separator: " / ").replacingOccurrences(of: "\n", with: " / ")
+      let result = Result(kinds: chat.pendingAgent?.actions.map(\.kind) ?? [], after: editor.project, reply: reply)
+      var same = editor.project
+      same.updatedAt = base.updatedAt
+      let idle = same == base && result.kinds.isEmpty
+      let mark = item.ok(result) ? "맞음" : idle && !EditAgentIntent.claimsWork(reply) ? "멈춤" : "틀림"
+      count[mark]! += 1
+      let did = chat.pendingAgent.map { ["검토 대기"] + $0.actions.map(\.summary) } ?? messages.flatMap(\.steps).map { ($0.succeeded ? "" : "✗") + $0.summary }
+      print("\(mark) [\(i + 1)] \(item.text)\n      \(did)\n      \(reply.prefix(230))")
+    }
+    print("SCORE \(count["맞음"]!) \(count["멈춤"]!) \(count["틀림"]!)")
+    try? FileManager.default.removeItem(at: folder)
+    exit(0)
+  }
+
+  static func near(_ a: Double, _ b: Double) -> Bool { abs(a - b) < 0.8 }
+  static func cues(_ r: Result) -> [EditableSubtitleCue] { r.after.subtitleTracks.flatMap(\.cues) }
+  static func lut(_ r: Result) -> Bool { r.after.colorEffect.advanced.map { $0.lutPreset != .none } ?? false }
+  /// 그 구간만 남는 계획인지(남기기 하나, 또는 앞뒤 자르기).
+  static func keeps(_ r: Result, _ a: Double, _ b: Double) -> Bool {
+    if r.kinds.count == 1, case .keepRange(let s, let e) = r.kinds[0] { return near(s, a) && near(e, b) }
+    let cuts = r.kinds.compactMap { if case .cutRange(let s, let e) = $0 { (s, e) } else { nil } }
+    return cuts.count == r.kinds.count && cuts.contains { near($0.1, a) || (a < 1 && near($0.0, b)) } && cuts.contains { near($0.0, b) }
+  }
+
+  static let requests: [(text: String, ok: (Result) -> Bool)] = [
+    ("흑돼지 얘기 나오는 부분만 남겨줘", { keeps($0, 10, 12.5) }),
+    ("바다 얘기 시작하는 데서 클립 나눠줘", { $0.after.clips.count == 2 && near($0.after.clips[0].effectiveDuration, 30) }),
+    ("마지막 인사 자막을 ‘다음에 또 만나요’로 바꿔줘", { cues($0).count == 6 && cues($0).last?.text == "다음에 또 만나요" }),
+    ("맛있다고 하는 순간에 하트 스티커 붙여줘", { $0.after != VideoEditProject() && $0.reply.contains("적용") && cues($0).contains { $0.text == "와 정말 맛있네요!" } }),
+    ("5초부터 9초까지 지우고 20초부터 25초까지 두 배로 빠르게 해줘", { $0.kinds.count == 2 && $0.kinds.contains(.cutRange(start: 5, end: 9)) && $0.kinds.contains(.setSpeedRange(start: 20, end: 25, rate: 2)) }),
+    ("바람 분다고 하는 자막 좀 더 짧게 줄여줘", { r in cues(r).count == 6 && cues(r).contains { near($0.startTime, 42) && $0.text.contains("바람") && $0.text != "바람이 너무 많이 불어요" } }),
+    ("15초에 ‘점심시간’이라고 자막 넣고 딩동 소리도 같이 넣어줘", { r in cues(r).contains { near($0.startTime, 15) && $0.text == "점심시간" } }),
+    ("전체적으로 조금 더 따뜻하고 밝은 느낌으로 부탁해", { $0.after.colorEffect.brightness > 0 && $0.after.colorEffect.warmth > 0 }),
+    ("시장 장면은 빼고 바다 장면은 느리게 보여줘", { r in
+      r.kinds.contains { if case .cutRange(let s, _) = $0 { near(s, 10) } else { false } } && r.kinds.contains { if case .setSpeedRange(let s, _, let rate) = $0 { near(s, 30) && rate < 1 } else { false } } }),
+    ("인스타에 올릴 거니까 세로로 만들고 사이사이 부드럽게 넘어가게 해줘", { $0.after.aspectPreset == .shortForm9x16 }),
+    ("앞부분 10초만 색을 흑백으로 해줘", { _ in false }),
+    ("소리는 그대로 두고 화면만 1.5배 빠르게", { _ in false }),
+    ("말소리가 울려서 잘 안 들려 좀 또렷하게 해줘", { $0.after.exportOptions.voiceEnhancement != VideoEditProject().exportOptions.voiceEnhancement }),
+    ("지루한 부분 좀 정리해줘", { r in !r.kinds.isEmpty && r.kinds.allSatisfy { if case .cutRange = $0 { true } else { $0 == .removeSilences } } }),
+    ("자막 글씨가 너무 작아 크게 키워줘", { _ in false }),
+    ("배경음악 볼륨을 반으로 줄여줘", { _ in false }),
+    ("이 영상 몇 초야? 자막은 몇 개 있어?", { $0.kinds.isEmpty && $0.reply.contains("60") && $0.reply.contains("6개") }),
+    ("제주도 소개하는 부분에 제목으로 ‘제주 여행’ 크게 띄워줘", { r in r.after.graphicLayers.contains { $0.text.contains("제주 여행") && near($0.start, 2) } }),
+    ("30초 뒤는 다 잘라버려", { $0.kinds == [.cutRange(start: 30, end: 60)] || $0.kinds == [.keepRange(start: 0, end: 30)] }),
+    ("영상 끝을 3초 동안 멈춘 화면으로 끝내줘", { _ in false }),
+    ("흑돼지를 흑우로 바꿔줘", { r in cues(r).contains { $0.text == "먼저 시장에서 흑우를 먹어 볼게요" } }),
+    ("효과음은 넣지 말고 전환 효과만 넣어줘", { _ in false }),
+    ("가장 재밌는 부분으로 15초짜리 쇼츠 만들어줘", { _ in false }),
+    ("그거 좀 더 세게 해줘", { _ in false }),
+  ]
+}

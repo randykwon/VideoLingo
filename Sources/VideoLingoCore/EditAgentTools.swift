@@ -292,7 +292,7 @@ public enum EditAgentLocalParser {
     }
 
     private static func verbClauses(_ text: String) -> [String] {
-        EditAgentIntent.unquoted(text).replacingOccurrences(of: #"(?<=[가-힣])고\s+|\s그리고\s|지만\s+"#, with: "⟂", options: .regularExpression)
+        EditAgentIntent.unquoted(text).replacingOccurrences(of: #"(?<=[가-힣])고\s+|\s그리고\s|(?<!까)지만\s+"#, with: "⟂", options: .regularExpression)
             .components(separatedBy: "⟂")
     }
 
