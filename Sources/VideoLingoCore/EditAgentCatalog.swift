@@ -170,6 +170,7 @@ public enum EditAgentCatalog {
               example: #"{"resolution":"p2160","frameRate":"fps60"}"#),
         // 제어
         .init("seek", .control, "그 시각으로 이동합니다.", args: [.init("time", .number(min: 0, max: 86400))], example: #"{"time":10}"#),
+        .init("index_people", .control, "타임라인에 나오는 인물을 얼굴로 구분해 누가 몇 분 몇 초에 나오는지 색인합니다. 편집은 바꾸지 않습니다."),
         .init("play", .control, "재생합니다."),
         .init("pause", .control, "멈춥니다."),
         .init("undo", .control, "직전 편집을 되돌립니다."),

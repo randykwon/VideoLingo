@@ -7,15 +7,25 @@ import VideoLingoCore
 
 extension VideoEditorModel {
     /// 현재 타임라인(또는 미디어 빈 포함)의 영상에서 얼굴을 인식해 인물별로 분류합니다.
-    func scanPeopleInProject(includeMediaBin: Bool = false) {
+    /// `timelineOnly`이면 원본 전체 대신 타임라인(V1·V2…)에 쓰인 구간만 촘촘히 살핍니다(편집 도우미의 인물 색인).
+    func scanPeopleInProject(includeMediaBin: Bool = false, timelineOnly: Bool = false) {
         guard !isScanningPeople else { return }
 
         var seenPaths = Set<String>()
         var sources: [PersonRecognitionService.ScanSource] = []
 
-        for clip in project.clips {
-            if seenPaths.insert(clip.sourcePath).inserted {
-                sources.append(.init(path: clip.sourcePath, duration: clip.sourceDuration))
+        var step = 0.8
+        if timelineOnly {
+            let used = PersonIndex.usedRanges(in: project)
+            step = PersonIndex.step(total: used.flatMap(\.ranges).reduce(0) { $0 + $1.upperBound - $1.lowerBound })
+            for item in used where seenPaths.insert(item.path).inserted {
+                sources.append(.init(path: item.path, duration: item.duration, ranges: item.ranges))
+            }
+        } else {
+            for clip in project.clips {
+                if seenPaths.insert(clip.sourcePath).inserted {
+                    sources.append(.init(path: clip.sourcePath, duration: clip.sourceDuration))
+                }
             }
         }
         if includeMediaBin {
@@ -30,6 +40,12 @@ extension VideoEditorModel {
             personScanError = "분석할 영상이 타임라인에 없습니다. 먼저 영상을 불러오세요."
             return
         }
+
+        // 다시 스캔하면 목록이 새로 만들어집니다. 저장하지 않은 이름·병합은 버전 기록에 남기고, 붙인 이름은 이어 갑니다.
+        let named = recognizedPeople
+        if !named.isEmpty, activePersonScanVersion?.people != named { savePersonScanVersion(isAutoSaved: true) }
+        let rangeStep = step
+        let mergeGap = max(2.5, step * 1.4)
 
         personScanTask?.cancel()
         isScanningPeople = true
@@ -57,6 +73,7 @@ extension VideoEditorModel {
                 case .face:
                     faceSamples = try await PersonRecognitionService.shared.scanFaces(
                         sources: sources,
+                        rangeStep: rangeStep,
                         onProgress: { [weak self] progress, message in
                             Task { @MainActor [weak self] in
                                 guard let self else { return }
@@ -80,6 +97,7 @@ extension VideoEditorModel {
                 case .faceAndVoice:
                     faceSamples = try await PersonRecognitionService.shared.scanFaces(
                         sources: sources,
+                        rangeStep: rangeStep,
                         onProgress: { [weak self] progress, message in
                             Task { @MainActor [weak self] in
                                 guard let self else { return }
@@ -105,14 +123,16 @@ extension VideoEditorModel {
                 self.lastFaceSamples = faceSamples
                 self.lastVoiceSamples = voiceSamples
 
-                let clustered = self.clusterFromCachedSamples(
+                let clustered = PersonIndex.keepingNames(from: named, in: self.clusterFromCachedSamples(
                     mode: mode,
                     sensitivity: sensitivity,
                     minDuration: minDuration,
                     padSeconds: padSeconds,
-                    transcripts: transcripts
-                )
+                    transcripts: transcripts,
+                    mergeGap: mergeGap
+                ), maxDistance: sensitivity)
                 self.applyRecognizedPeople(clustered, preserveSelection: false)
+                self.completedPersonScans += 1
                 self.isScanningPeople = false
                 if clustered.isEmpty {
                     self.personScanStatus = mode == .voice ? "감지된 발화(목소리) 구간이 없습니다." : "감지된 인물이 없습니다."
@@ -138,13 +158,15 @@ extension VideoEditorModel {
         sensitivity: Float,
         minDuration: TimeInterval,
         padSeconds: TimeInterval,
-        transcripts: [String: [EditableSubtitleCue]]
+        transcripts: [String: [EditableSubtitleCue]],
+        mergeGap: TimeInterval = 2.5
     ) -> [RecognizedPerson] {
         switch mode {
         case .face:
             let faces = PersonStoryEngine.clusterFaces(
                 lastFaceSamples,
                 distanceThreshold: sensitivity,
+                mergeGapSeconds: mergeGap,
                 minAppearanceDuration: minDuration,
                 padSeconds: padSeconds,
                 boundaryMode: faceCaptureBoundaryMode,
@@ -167,6 +189,7 @@ extension VideoEditorModel {
             let faces = PersonStoryEngine.clusterFaces(
                 lastFaceSamples,
                 distanceThreshold: sensitivity,
+                mergeGapSeconds: mergeGap,
                 minAppearanceDuration: minDuration,
                 padSeconds: padSeconds,
                 boundaryMode: faceCaptureBoundaryMode,

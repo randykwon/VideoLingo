@@ -15,6 +15,8 @@ actor PersonRecognitionService {
     struct ScanSource: Sendable {
         let path: String
         let duration: TimeInterval
+        /// 살펴볼 원본 구간. 없으면 원본 전체입니다.
+        var ranges: [ClosedRange<Double>]? = nil
     }
 
     private var cachedCoreMLModel: VNCoreMLModel?
@@ -99,6 +101,7 @@ actor PersonRecognitionService {
     func scanFaces(
         sources: [ScanSource],
         maxFramesPerSource: Int = 200,
+        rangeStep: TimeInterval = 0.8,
         onProgress: (@Sendable (Double, String) -> Void)? = nil
     ) async throws -> [FaceSample] {
         guard !sources.isEmpty else { return [] }
@@ -124,7 +127,8 @@ actor PersonRecognitionService {
                 continue
             }
 
-            let timestamps = Self.sampleTimestamps(for: loadedDuration, maxFrames: maxFramesPerSource)
+            let timestamps = source.ranges.map { PersonIndex.sampleTimes(ranges: $0, step: rangeStep).filter { $0 < loadedDuration } }
+                ?? Self.sampleTimestamps(for: loadedDuration, maxFrames: maxFramesPerSource)
             guard !timestamps.isEmpty else { continue }
 
             let generator = AVAssetImageGenerator(asset: asset)

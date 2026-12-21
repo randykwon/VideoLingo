@@ -122,6 +122,29 @@ enum EditAgentService {
         )
     }
 
+    /// 타임라인에 나오는 인물을 스캔하고 끝날 때까지 기다립니다. 편집은 바꾸지 않습니다.
+    private static func indexPeople(on editor: VideoEditorModel, summary: String) async -> [EditAgentExecutionStep] {
+        func failed(_ why: String) -> [EditAgentExecutionStep] { [.init(summary: summary, succeeded: false, detail: why)] }
+        guard !editor.isScanningPeople else { return failed("인물 스캔이 이미 진행 중입니다. 끝난 뒤 다시 요청해 주세요.") }
+        let projectID = editor.project.id
+        let finished = editor.completedPersonScans
+        editor.scanPeopleInProject(timelineOnly: true)
+        guard editor.isScanningPeople else { return failed(editor.personScanError ?? "살펴볼 영상이 타임라인에 없습니다.") }
+        while editor.isScanningPeople, editor.project.id == projectID {
+            if Task.isCancelled { editor.cancelPersonScan(); return failed("색인을 중지했습니다.") }
+            editor.editChat.statusText = "인물 색인 중 \(Int(editor.personScanProgress * 100))% · \(editor.personScanStatus)"
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        guard editor.project.id == projectID else { return failed("다른 프로젝트로 바뀌어 색인을 멈췄습니다.") }
+        if let error = editor.personScanError { return failed(error) }
+        guard editor.completedPersonScans > finished else { return failed("색인을 중지했습니다.") }
+        let entries = PersonIndex.entries(people: editor.recognizedPeople, in: editor.project)
+        guard !entries.isEmpty else {
+            return failed("알아볼 만한 얼굴이 없습니다. 얼굴이 아주 작거나 옆모습만 나오는 장면은 찾지 못할 수 있습니다.")
+        }
+        return [.init(summary: "\(entries.count)명 색인 (\(editor.personRecognitionMode.title) 기준)", succeeded: true)]
+    }
+
     /// 활성화된 에이전트 작업 목록을 실행합니다.
     /// 프로젝트 상태를 바꾸는 동기 작업들은 하나의 Undo 스냅샷으로 묶어 1클릭 전체 되돌리기를 보장합니다.
     static func execute(
@@ -473,6 +496,8 @@ enum EditAgentService {
         // 비동기/제어 도구 실행
         for action in postActions {
             switch action.kind {
+            case .indexPeople:
+                steps += await indexPeople(on: editor, summary: action.summary)
             case .play:
                 editor.play()
                 steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: true))

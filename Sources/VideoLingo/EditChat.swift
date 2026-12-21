@@ -10,8 +10,11 @@ import VideoLingoCore
         let canUndoAction: Bool
         /// 에이전트가 되물을 때 고를 수 있는 선택지.
         let options: [String]
+        /// 인물 색인 결과(얼굴과 함께 보여 줌).
+        let people: [PersonIndex.Entry]
 
-        init(user: Bool, text: String, steps: [EditAgentExecutionStep] = [], canUndoAction: Bool = false, options: [String] = []) {
+        init(user: Bool, text: String, steps: [EditAgentExecutionStep] = [], canUndoAction: Bool = false, options: [String] = [], people: [PersonIndex.Entry] = []) {
+            self.people = people
             self.user = user
             self.text = text
             self.steps = steps
@@ -199,8 +202,8 @@ import VideoLingoCore
         runAgentActions(actions, replyPrefix: "제안 \(picked.count)개를 적용했습니다.", on: editor, app: app)
     }
 
-    func say(_ text: String, user: Bool = false, steps: [EditAgentExecutionStep] = [], canUndoAction: Bool = false, options: [String] = []) {
-        messages.append(Message(user: user, text: text, steps: steps, canUndoAction: canUndoAction, options: options))
+    func say(_ text: String, user: Bool = false, steps: [EditAgentExecutionStep] = [], canUndoAction: Bool = false, options: [String] = [], people: [PersonIndex.Entry] = []) {
+        messages.append(Message(user: user, text: text, steps: steps, canUndoAction: canUndoAction, options: options, people: people))
         if messages.count > 60 { checkpoints[messages.removeFirst().id] = nil }
         if !user && speakReplies {
             speaker.speak(text)
@@ -442,6 +445,15 @@ import VideoLingoCore
         }
         if ["품질검수","영상검수","자동검수","자막자동교정"].contains(where: compactRequest.hasPrefix) {
             direct(text, target: target, editor: e, audit: true); return
+        }
+        // 색인한 인물 이름을 부르며 어디 나오는지 물으면 색인에서 바로 답합니다.
+        if compactRequest.count <= 40, compactRequest.range(of: "(?:찾아|보여|알려)(?:줘|주세요|봐)?[.!?]?$|(?:어디|언제)(?:에)?(?:나와|나오|있어)", options: .regularExpression) != nil,
+           !e.recognizedPeople.isEmpty {
+            let hits = PersonIndex.mentioned(in: text, entries: PersonIndex.entries(people: e.recognizedPeople, in: e.project))
+            if !hits.isEmpty {
+                say("\(hits.map(\.name).joined(separator: "·"))이(가) 나오는 곳입니다.", people: hits)
+                return
+            }
         }
         if compactRequest.contains("장면") && ["찾아줘","찾아","보여줘","검색","검색해줘","찾아주세요"].contains(where: compactRequest.hasSuffix) {
             searchScenes(text, editor: e, app: app)
@@ -688,7 +700,10 @@ import VideoLingoCore
                 headline = "\(okCount)개 완료, \(failCount)개 실패했습니다."
             }
             let changed = !background && didMutateAny && okCount > 0 && before != editor.project && before.id == editor.project.id
-            self.say(headline, steps: steps, canUndoAction: changed)
+            let indexed = failCount == 0 && actions.contains { $0.isEnabled && $0.kind == .indexPeople }
+            let people = indexed ? PersonIndex.entries(people: editor.recognizedPeople, in: editor.project) : []
+            let hint = people.isEmpty ? "" : "\n시각을 누르면 그 장면으로 갑니다. ‘\(people[0].name) 나오는 장면 찾아줘’처럼 물어볼 수도 있습니다. 얼굴 생김새로 나눈 결과라 같은 사람이 둘로 나뉘거나 섞일 수 있고, 이름 바꾸기·합치기는 전문가 화면의 ‘인물’ 탭에서 합니다."
+            self.say(headline + hint, steps: steps, canUndoAction: changed, people: people)
             if changed, let message = self.messages.last {
                 var state = self.memory(before.id)
                 if self.checkpoints.count >= 8, let oldest = self.messages.first(where: { self.checkpoints[$0.id] != nil }) {
@@ -740,6 +755,7 @@ struct EditChatPane: View {
         ("편집 감독", "편집 감독, 숏폼으로 기획해 줘"),
         ("검수", "품질 검수해 줘"),
         ("장면 검색", "바다 장면 찾아줘"),
+        ("인물 색인", "각 인물을 찾아 색인을 해줘"),
         ("랜덤 영상", "V1, V2, V3에서 랜덤하게 뽑아서 3분짜리 영상 만들어줘"),
         ("편집 기억", "편집 기억 보기"),
         ("테마 제작", "뮤직비디오를 만들어줘"),
@@ -931,6 +947,8 @@ struct EditChatPane: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(.background.opacity(0.65), in: RoundedRectangle(cornerRadius: 8))
                 }
+
+                if !m.people.isEmpty { PersonIndexList(editor: editor, saved: m.people) }
 
                 if !m.options.isEmpty && m.id == chat.messages.last(where: { !$0.user })?.id {
                     // 에이전트가 되물은 선택지: 누르면 원래 요청에 붙여 다시 보냅니다.

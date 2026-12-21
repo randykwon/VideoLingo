@@ -42,6 +42,7 @@ public struct EditAgentAction: Sendable, Equatable, Identifiable {
         case graphic(GraphicCommand)
         case addSticker(id: String, time: Double?, duration: Double, position: String)
         case randomCut(RandomTrackCut)
+        case indexPeople
         case removeSilences
         case seek(time: Double)
         case play
@@ -64,7 +65,7 @@ public struct EditAgentAction: Sendable, Equatable, Identifiable {
     /// 타임라인에 되돌리기 가능한 실질 변경을 가하는지 여부 (단순 재생/이동은 false).
     public var mutatesProject: Bool {
         switch kind {
-        case .play, .pause, .seek, .undo:
+        case .play, .pause, .seek, .undo, .indexPeople:
             return false
         default:
             return true
@@ -143,6 +144,8 @@ public struct EditAgentAction: Sendable, Equatable, Identifiable {
             return "현재 위치에 자막 ‘\(text)’ 추가"
         case .randomCut(let cut):
             return cut.summary
+        case .indexPeople:
+            return "타임라인에 나오는 인물 색인"
         case .removeSilences:
             return "무음 구간 자동 감지 및 제거"
         case .seek(let time):
@@ -237,6 +240,9 @@ public enum EditAgentLocalParser {
                 return parse("밝게 해줘", duration: 0, playhead: 0)
             }
             return answer("금지하거나 제외한 부분은 변경하지 않았습니다. 추가로 실행할 작업이 있다면 따로 알려 주세요.")
+        }
+        if PersonIndex.isRequest(text) {
+            return answer("타임라인에 나오는 인물을 찾아 색인했습니다.", [.init(kind: .indexPeople)])
         }
         switch RandomTrackCut.read(text) {
         case .ready(let cut)? where !RandomTrackCut.asksForMore(text):
@@ -871,6 +877,8 @@ public enum EditAgentPromptBuilder {
         case "seek":
             guard let t = doubleVal("time") else { return nil }
             return EditAgentAction(kind: .seek(time: min(max(0, t), max(0, duration))))
+        case "index_people":
+            return EditAgentAction(kind: .indexPeople)
         case "play":
             return EditAgentAction(kind: .play)
         case "pause":

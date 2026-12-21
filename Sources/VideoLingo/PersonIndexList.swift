@@ -1,0 +1,81 @@
+import SwiftUI
+import VideoLingoCore
+
+/// 편집 도우미 대화에 붙는 인물 색인. 얼굴·이름·나오는 시각을 보여 주고, 시각을 누르면 그 위치로 갑니다.
+struct PersonIndexList: View {
+    let editor: VideoEditorModel
+    /// 답을 만들 때의 색인. 이름과 시각은 지금 편집에 맞춰 다시 계산합니다.
+    let saved: [PersonIndex.Entry]
+    @State private var showsAll = false
+    @State private var expanded: Set<UUID> = []
+
+    private static let firstPeople = 8
+    private static let firstTimes = 6
+
+    var body: some View {
+        let ids = Set(saved.map(\.id))
+        let live = PersonIndex.entries(people: editor.recognizedPeople.filter { ids.contains($0.id) }, in: editor.project)
+        if live.isEmpty {
+            Text("이 색인은 새 색인이나 편집으로 바뀌었습니다. 다시 요청하면 지금 타임라인으로 만듭니다.")
+                .font(.caption).foregroundStyle(.secondary)
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(showsAll ? live : Array(live.prefix(Self.firstPeople))) { entry in row(entry) }
+                if live.count > Self.firstPeople {
+                    Button(showsAll ? "접기" : "나머지 \(live.count - Self.firstPeople)명 보기") { showsAll.toggle() }
+                        .controlSize(.small)
+                }
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.background.opacity(0.65), in: RoundedRectangle(cornerRadius: 8))
+        }
+    }
+
+    private func row(_ entry: PersonIndex.Entry) -> some View {
+        let isOpen = expanded.contains(entry.id)
+        let times = isOpen ? entry.spans : Array(entry.spans.prefix(Self.firstTimes))
+        return HStack(alignment: .top, spacing: 8) {
+            Group {
+                if let image = editor.personThumbnails[entry.id] {
+                    Image(nsImage: image).resizable().aspectRatio(contentMode: .fill)
+                } else {
+                    Image(systemName: "person.crop.square").resizable().aspectRatio(contentMode: .fit)
+                        .foregroundStyle(.secondary).padding(8)
+                }
+            }
+            .frame(width: 40, height: 40)
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 4) {
+                    Text(entry.name).font(.caption.weight(.semibold)).lineLimit(1)
+                    Text("\(max(1, Int(entry.seconds.rounded())))초 · \(entry.spans.count)곳")
+                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 58), spacing: 4, alignment: .leading)], alignment: .leading, spacing: 4) {
+                    ForEach(times, id: \.self) { span in
+                        Button((span.track > 1 ? "V\(span.track) " : "") + PersonIndex.clock(span.start)) {
+                            editor.pause()
+                            editor.seek(to: min(span.start + 0.05, editor.project.totalDuration))
+                        }
+                        .font(.caption.monospacedDigit())
+                        .controlSize(.mini)
+                        .help("\(PersonIndex.clock(span.start))~\(PersonIndex.clock(span.end)) · 이 위치로 이동")
+                        .accessibilityLabel("\(entry.name) \(PersonIndex.clock(span.start))로 이동")
+                    }
+                    if entry.spans.count > Self.firstTimes {
+                        Button(isOpen ? "접기" : "+\(entry.spans.count - Self.firstTimes)") {
+                            if isOpen { expanded.remove(entry.id) } else { expanded.insert(entry.id) }
+                        }
+                        .font(.caption.monospacedDigit())
+                        .controlSize(.mini)
+                        .buttonStyle(.borderless)
+                        .help(isOpen ? "시각 접기" : "나머지 시각 보기")
+                    }
+                }
+            }
+        }
+    }
+}

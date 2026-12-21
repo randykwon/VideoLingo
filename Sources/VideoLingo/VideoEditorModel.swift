@@ -475,6 +475,8 @@ final class VideoEditorModel {
     var isReclusteringPeople = false
     var personScanProgress: Double = 0
     var personScanStatus = ""
+    /// 끝까지 마친 스캔 횟수(취소·실패와 구분).
+    @ObservationIgnored var completedPersonScans = 0
     var personScanError: String?
     @ObservationIgnored var personReclusterTask: Task<Void, Never>?
     var faceClusterSensitivity: Double = 0.24
