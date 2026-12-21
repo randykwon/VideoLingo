@@ -212,3 +212,47 @@ import Testing
     #expect(EditFeatureWiki.context(hits, allowReads: true, limit: 850).count <= 850)
     #expect(!EditFeatureWiki.context(EditFeatureWiki.search("노이즈 ZZ_PRIVATE_42"), allowReads: true).contains("ZZ_PRIVATE_42"))
 }
+
+
+@Test func agentVideoEvidenceUsesTimelineAndBoundsPrompt() {
+    var clip = VideoClipSegment(sourcePath: "/private/raw.mov", sourceDuration: 30, sourceStart: 10, sourceEnd: 20)
+    clip.playbackRate = 2
+    var project = VideoEditProject(clips: [clip, clip])
+    var shot = ShotCard(id: 1, sourcePath: clip.sourcePath, start: 12, end: 16, visual: "해변", people: 2)
+    shot.screenText = "결승전\n시작"
+    shot.evidence = [.init("박수", start: 13, end: 15)]
+    let removed = ShotCard(id: 2, sourcePath: clip.sourcePath, start: 1, end: 4, visual: "삭제된 장면")
+    project.footageIndex = .init(cards: [removed, shot], visionLabel: "test", sourceDurations: [clip.sourcePath: 30])
+    let profile = VideoEditSignalProfile(sourcePath: clip.sourcePath, duration: 30, silences: [.init(start: 17, end: 18)])
+    let block = EditAgentGrounding.videoEvidence(project: project, request: "박수 장면", playhead: 0, selected: [], profile: profile)
+    #expect(block.contains("1.5–2.5초 · V1 신호 · 박수"))
+    #expect(block.contains("6.5–7.5초 · V1 신호 · 박수"))
+    #expect(block.contains("3.5–4.0초 · V1 신호 · 무음"))
+    #expect(block.contains("결승전 시작"))
+    #expect(!block.contains("삭제된 장면") && !block.contains("/private"))
+    let prompt = EditAgentPromptBuilder.buildUserPrompt(userRequest: "박수 장면", project: project, currentTime: 0, selectedClipIDs: [], videoEvidence: block)
+    #expect(prompt.contains(block) && prompt.hasSuffix("박수 장면"))
+    let small = EditAgentGrounding.videoEvidence(project: project, request: "박수", playhead: 0, selected: [], budget: 90)
+    #expect(small.count <= 90 && small.contains("박수"))
+    project.footageIndex?.sourceDurations[clip.sourcePath] = 5
+    #expect(!EditAgentGrounding.videoEvidence(project: project, request: "박수", playhead: 0, selected: []).contains("박수"))
+}
+
+@Test func agentTranscriptSearchPairsAnswersAndDecodesOldTurns() throws {
+    var record = ChatRecord(projectID: UUID())
+    let legacy = ChatTurn(user: true, text: "키보드 입력")
+    let decoded = try JSONDecoder().decode(ChatTurn.self, from: JSONEncoder().encode(legacy))
+    #expect(decoded.voiceInput == nil)
+    record.append(decoded)
+    var spoken = ChatTurn(user: true, text: "목소리로 질문")
+    spoken.voiceInput = true
+    record.append(spoken)
+    record.append(ChatTurn(user: false, text: "첫 번째 답변"))
+    record.append(ChatTurn(user: false, text: "완료했습니다"))
+    record.append(ChatTurn(user: true, text: "다음 작업"))
+    let reload = try JSONDecoder().decode(ChatRecord.self, from: JSONEncoder().encode(record))
+    let exchange = reload.exchanges(voiceOnly: true, query: "완료")
+    #expect(exchange.count == 1 && exchange.first?.question.id == spoken.id)
+    #expect(exchange.first?.replies.count == 2)
+    #expect(reload.exchanges(voiceOnly: false).count == 3)
+}
