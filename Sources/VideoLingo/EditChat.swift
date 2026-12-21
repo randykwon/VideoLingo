@@ -1557,8 +1557,14 @@ struct EditChatPane: View {
                     Divider()
                     Button("음성 대화 목록", systemImage: "waveform") { chat.historyMode = .voice; chat.showsChats = true }
                     Button("전체 대화 목록", systemImage: "text.bubble") { chat.historyMode = .all; chat.showsChats = true }
-                    Button("영상 정보 보기", systemImage: "film") { chat.inspectVideo(editor: editor, full: false, app: app) }
-                    Button("영상 전체 분석", systemImage: "film.stack") { chat.inspectVideo(editor: editor, full: true, app: app) }
+                    Button("영상 정보 보기", systemImage: "film") {
+                        chat.say("영상 정보 보기", user: true)
+                        chat.inspectVideo(editor: editor, full: false, app: app)
+                    }
+                    Button("영상 전체 분석", systemImage: "film.stack") {
+                        chat.say("영상 전체 분석", user: true)
+                        chat.inspectVideo(editor: editor, full: true, app: app)
+                    }
                     Button("기억 관리…", systemImage: "brain") { chat.managesMemory = true }
                 } label: {
                     Label("채팅방 메뉴", systemImage: "ellipsis.circle")
