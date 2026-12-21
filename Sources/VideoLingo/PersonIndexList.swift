@@ -127,10 +127,10 @@ struct PersonIndexList: View {
                 }
             }
         } else {
-            Text("못 찾음 · " + found.reason).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text("미확인 · " + found.reason).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         HStack(spacing: 4) {
-            if !found.names.isEmpty { Text(found.match == nil ? "후보" : "다른 후보").font(.caption).foregroundStyle(.secondary) }
+            if !found.names.isEmpty { Text(found.match == nil ? "이름 단서" : "다른 후보").font(.caption).foregroundStyle(.secondary) }
             ForEach(found.names.prefix(3), id: \.self) { name in
                 Button(name) { profiling = .init(id: entry.id, name: name) }
                     .help("‘\(name)’의 정보를 찾아 이 사람이 맞는지 확인합니다.")

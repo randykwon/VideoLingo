@@ -50,6 +50,9 @@ public enum PersonLookup {
         public var name: String
         public var profile: PersonProfile
         public var imageFile: String?
+        public var portraits: [String] = []
+        public var commonsCategory: String?
+        public var exactAlias = false
         /// 위키백과 문서 제목(소개글을 가져올 때 씀).
         public var articleTitle: String?
     }
@@ -104,7 +107,7 @@ public enum PersonLookup {
 
     private static let surnames = Set("김이박최정강조윤장임한오서신권황안송전홍유고문양손배백허남심노하곽성차주우구민류나진지엄채원천방공현함변염여추도소석선설마길연위표명기반왕금옥육인맹제모탁국어은편")
     private static let notNames: Set<String> = [
-        "이제는", "이렇게", "이것은", "이번에", "이거는", "이야기", "하지만", "하는데", "하세요", "한국의", "한마디", "정말로", "안녕하", "고맙다", "우리의", "우리는",
+        "주인공", "강아지", "고양이", "신기한", "선수가", "선수는", "선수의", "선수와", "선수들", "가능한", "이것도", "진짜로", "가족과", "여행을", "날씨가", "이분은", "선생님", "감독님", "대표님", "안녕히", "잘못된", "이제는", "이렇게", "이것은", "이번에", "이거는", "이야기", "하지만", "하는데", "하세요", "한국의", "한마디", "정말로", "안녕하", "고맙다", "우리의", "우리는",
         "지금은", "지금도", "오늘은", "오늘도", "나에게", "나에요", "전국의", "전화번", "문자로", "공식적", "방송국", "방송중", "예고편", "구독과", "조회수", "대한민", "주세요",
         "어떻게", "어디에", "여러분", "유튜브", "인터넷", "인스타", "위하여", "최고의", "최초의", "기다려", "소리로", "선택한", "신청곡", "연습생", "원하는", "모두가", "모르는", "국민의",
         "가수들", "배우들", "성악가", "기상청", "서울시", "부산시", "진행자", "지원자", "참가자", "도전자", "우승자", "심사위", "제작진", "출연자", "안되는", "제공처", "명예의"
@@ -230,23 +233,25 @@ public enum PersonLookup {
     }
 
     /// Rank explicit speaker labels and mentions during appearances ahead of names elsewhere.
-    public static func subtitleNames(in project: VideoEditProject, spans: [PersonIndex.Span], limit: Int = 12) -> [String] {
+    public static func subtitleNames(in project: VideoEditProject, spans: [PersonIndex.Span], limit: Int = 12, localOnly: Bool = false) -> [String] {
         let windows = spans.sorted { $0.start < $1.start }
         var stats: [String: (name: String, local: Int, total: Int, order: Int)] = [:]
         let labels = /^(?:\s*[-–]\s*)?(?:[\[【(]([가-힣]{2,5})[\]】)]|([가-힣]{2,5})\s*[:：])/
         let english = /\b[A-Z][a-z]{1,24}(?: [A-Z][a-z]{1,24}){1,2}\b/
-        let endings = ["입니다","이라고","씨가","님이","님은","씨는","에게","님","씨","은","는","이","가","을","를","와","과","의","도"]
+        let aliases: Set<String> = ["아이유", "뷔", "카리나", "제니", "로제", "지수", "정국", "슈가", "지민", "리사", "윈터", "닝닝", "지젤", "태연", "윤아", "수지", "선미", "화사", "보아", "싸이", "지드래곤"]
+        let endings = ["입니다", "이라는", "씨에게", "님에게", "이가", "이는", "이랑", "하고", "씨를", "님을", "씨와", "님과","이라고","씨가","님이","님은","씨는","에게","님","씨","은","는","이","가","을","를","와","과","의","도"]
         for track in project.subtitleTracks {
             var cursor = 0
             for cue in track.cues.sorted(by: { $0.startTime < $1.startTime }) {
                 while cursor < windows.count, windows[cursor].end <= cue.startTime { cursor += 1 }
                 let local = cursor < windows.count && windows[cursor].start < cue.endTime
+                if localOnly && !local { continue }
                 var seen = Set<String>()
                 func add(_ raw: String, weight: Int) {
                     let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
                     let key = name.lowercased()
                     guard !notNames.contains(name), !["화자","남자","여자","음악","박수","웃음","해설","진행자","내레이션","자막","노래","사회자","관객","대화","효과음","Speaker","Unknown"].contains(name),
-                          query(name) != nil, seen.insert(key).inserted else { return }
+                          (aliases.contains(name) || query(name) != nil), seen.insert(key).inserted else { return }
                     var value = stats[key] ?? (name, 0, 0, stats.count)
                     value.total += weight
                     if local { value.local += weight }
@@ -259,7 +264,11 @@ public enum PersonLookup {
                 if let m = text.firstMatch(of: labels), let name = m.1 ?? m.2 { add(String(name), weight: 4) }
                 for token in text.split(whereSeparator: { !$0.isLetter }) {
                     let word = String(token)
-                    if let ending = endings.first(where: { word.count == 3 + $0.count && word.hasSuffix($0) }) {
+                    if aliases.contains(word) {
+                        add(word, weight: 2)
+                    } else if let suffix = endings.first(where: { word.hasSuffix($0) && aliases.contains(String(word.dropLast($0.count))) }) {
+                        add(String(word.dropLast(suffix.count)), weight: 2)
+                    } else if let ending = endings.first(where: { word.count == 3 + $0.count && word.hasSuffix($0) }) {
                         for name in names(in: String(word.dropLast(ending.count))) { add(name, weight: 2) }
                     } else {
                         for name in names(in: word) { add(name, weight: 1) }
@@ -273,6 +282,34 @@ public enum PersonLookup {
             if a.total != b.total { return a.total > b.total }
             return a.order < b.order
         }.prefix(max(0, limit)).map(\.name)
+    }
+
+    /// One row per public photo, one distance per video frame. A single close
+    /// frame cannot outvote the rest. Only Wikidata portraits can stand alone.
+    public struct PortraitScore: Sendable, Equatable {
+        public let distance: Float
+        public let votes: Int
+        public let eligible: Bool
+    }
+
+    public static func portraitScore(rows: [[Float]], linked: Int, dedicated: Bool) -> PortraitScore? {
+        guard let count = rows.first?.count, count > 0,
+              rows.allSatisfy({ $0.count == count && $0.allSatisfy { $0.isFinite && (-0.001...2.001).contains($0) } }) else { return nil }
+        let medians = rows.map { $0.sorted()[count / 2] }
+        guard let best = medians.min() else { return nil }
+        let loose: Float = dedicated ? 0.54 : 0.105
+        let strict: Float = dedicated ? 0.39 : 0.055
+        let hits = medians.filter { $0 <= loose }.sorted()
+        let strong = medians.prefix(max(0, linked)).contains { $0 <= strict }
+        let score = hits.count >= 2 ? (hits[0] + hits[1]) / 2 : best
+        return .init(distance: score, votes: hits.count, eligible: strong || hits.count >= 2)
+    }
+
+    public static func winner(_ scores: [String: PortraitScore], dedicated: Bool) -> String? {
+        let sorted = scores.sorted { $0.value.distance < $1.value.distance }
+        guard let best = sorted.first, best.value.eligible else { return nil }
+        if sorted.count > 1, sorted[1].value.distance - best.value.distance < (dedicated ? 0.07 : 0.025) { return nil }
+        return best.key
     }
 
     public static func webNameHits(_ names: [String], descriptions: [String]) -> [String] {
@@ -297,7 +334,7 @@ public enum PersonLookup {
     /// 검색어를 다듬습니다. 빈 말과 자동 이름("인물 3")은 찾지 않습니다.
     public static func query(_ raw: String) -> String? {
         let text = String(raw.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(60))
-        return text.count < 2 || PersonIndex.isAutomaticName(text) ? nil : text
+        return (text.count < 2 && text != "뷔") || PersonIndex.isAutomaticName(text) ? nil : text
     }
 
     public static func searchIDs(wikidata: Data, wikipedia: Data?) throws -> [String] {
@@ -374,7 +411,9 @@ public enum PersonLookup {
                 occupation: jobs.joined(separator: ", "), birth: item.values("P569").first.map(date) ?? "", nationality: nations.joined(separator: ", "),
                 summary: (item.descriptions["ko"] ?? item.descriptions["en"])?.value ?? "",
                 link: link ?? "https://www.wikidata.org/wiki/\(id)", source: page == nil ? "위키데이터" : "위키백과"
-            ), imageFile: item.values("P18").first?.text, articleTitle: article)))
+            ), imageFile: item.values("P18").first?.text,
+               portraits: item.values("P18").compactMap(\.text), commonsCategory: item.values("P373").first?.text,
+               exactAlias: rank == 0, articleTitle: article)))
         }
         // 이름이 똑같은 사람이 여럿이면 일부만 같은 사람은 뺍니다("유이" → "유이스 야흐").
         if found.count(where: { $0.rank < 2 }) >= 3 { found.removeAll { $0.rank == 2 } }

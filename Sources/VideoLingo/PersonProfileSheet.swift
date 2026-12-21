@@ -199,16 +199,11 @@ struct PersonProfileSheet: View {
             let web = person.profile == nil && startName == nil ? await PersonWebSearch.check(person, candidates: names) : PersonWebSearch.Result()
             webNote = web.note
             let ordered = web.names + names.filter { !web.names.contains($0) }
-            read = ordered.map { .init(name: $0, isLikely: web.names.contains($0) || $0 == ordered.first) }
+            read = ordered.map { .init(name: $0, isLikely: web.names.contains($0)) }
         }
         guard !Task.isCancelled else { return }
         hints = read
-        // 읽는 동안 사용자가 이미 이름을 썼으면 그대로 둡니다.
-        if person.profile == nil, query.isEmpty, name.isEmpty, case .idle = search, let first = read.first(where: \.isLikely)?.name {
-            // 화면의 이름이 이 사람 이름이 아닐 수 있으니(관객 등) 찾기만 하고 이름 칸은 채우지 않습니다.
-            query = first
-            find(first, fillsName: false)
-        }
+
     }
 
     private func find(_ raw: String, fillsName: Bool = true) {
