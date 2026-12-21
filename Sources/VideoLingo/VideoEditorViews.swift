@@ -195,6 +195,9 @@ struct EditorSidebarView: View {
                     .help("현재 재생 위치에 새 자막 추가")
 
                     Menu("가져오기", systemImage: "square.and.arrow.down") {
+                        Button(".videolingo 번역을 편집 대사로 사용", systemImage: "captions.bubble") {
+                            editor.importSubtitlesForClips(editor.project.clips, translationOnly: true)
+                        }.disabled(editor.project.clips.isEmpty)
                         Button("번역 모드 AI 자막 불러오기", systemImage: "sparkles") {
                             editor.importSubtitlesFromAppModel(model)
                         }

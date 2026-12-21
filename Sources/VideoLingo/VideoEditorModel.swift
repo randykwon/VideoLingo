@@ -1165,6 +1165,9 @@ final class VideoEditorModel {
                     self.fitTimelineToView()
                 }
             }
+            if let self, self.project.clips.first?.id == clip.id, self.project.totalCueCount == 0 {
+                self.importSubtitlesForClips(self.project.clips)
+            }
             self?.rebuildPreviewComposition(resumeAt: 0, autoPlay: false)
         }
     }
@@ -2285,7 +2288,7 @@ final class VideoEditorModel {
 
     /// 새로 추가된 클립들의 원본 자막(.videolingo 사이드카 · 같은 이름 .srt/.vtt · 현재 세션 자막)을 찾아
     /// 클립의 [sourceStart...sourceEnd] 구간만 타임라인 시각에 맞춰 자동으로 자막 트랙에 추가합니다.
-    func importSubtitlesForClips(_ clips: [VideoClipSegment]) {
+    func importSubtitlesForClips(_ clips: [VideoClipSegment], translationOnly: Bool = false) {
         guard !clips.isEmpty else { return }
         let projectID = project.id
         let preferredLang = preferredSubtitleLanguage.isEmpty ? "ko" : preferredSubtitleLanguage
@@ -2312,7 +2315,7 @@ final class VideoEditorModel {
                 }
             }
 
-            guard !discoveredByPath.isEmpty else { return }
+            guard translationOnly || !discoveredByPath.isEmpty else { return }
 
             await MainActor.run { [weak self] in
                 guard let self, self.project.id == projectID else { return }
@@ -2325,15 +2328,14 @@ final class VideoEditorModel {
                 for clip in clipSnapshots {
                     guard let placement = placementByID[clip.id],
                           let sourceCues = discoveredByPath[clip.sourcePath] else { continue }
-                    let rate = max(0.1, clip.playbackRate)
+                    let current = placement.clip
+                    guard current.sourcePath == clip.sourcePath else { continue }
 
                     func remap(_ cues: [EditableSubtitleCue]) -> [EditableSubtitleCue] {
                         cues.compactMap { cue in
-                            let clampedStart = max(clip.sourceStart, cue.startTime)
-                            let clampedEnd = min(clip.sourceEnd, cue.endTime)
-                            guard clampedEnd - clampedStart >= 0.15 else { return nil }
-                            let tlStart = placement.timelineStart + (clampedStart - clip.sourceStart) / rate
-                            let tlEnd = max(tlStart + 0.2, placement.timelineStart + (clampedEnd - clip.sourceStart) / rate)
+                            guard let span = current.sceneInterval(start: cue.startTime, end: cue.endTime) else { return nil }
+                            let tlStart = placement.timelineStart + span.lowerBound
+                            let tlEnd = placement.timelineStart + span.upperBound
                             return EditableSubtitleCue(
                                 startTime: tlStart,
                                 endTime: tlEnd,
@@ -2347,6 +2349,32 @@ final class VideoEditorModel {
                     mappedOriginal.append(contentsOf: remap(sourceCues.original))
                 }
 
+                if translationOnly {
+                    guard !mappedTranslated.isEmpty else {
+                        self.errorMessage = "V1 클립에서 \(preferredLang.uppercased()) 번역 결과를 찾지 못했습니다. 번역 언어와 .videolingo 폴더를 확인하세요."
+                        return
+                    }
+                    mappedTranslated.sort { $0.startTime < $1.startTime }
+                    let existing = self.project.subtitleTracks.first { track in
+                        track.cues.count == mappedTranslated.count && zip(track.cues, mappedTranslated).allSatisfy {
+                            $0.text == $1.text && abs($0.startTime - $1.startTime) < 0.001 && abs($0.endTime - $1.endTime) < 0.001
+                        }
+                    }
+                    let track = existing ?? EditableSubtitleTrack(name: "\(preferredLang.uppercased()) 번역 자막",
+                        language: preferredLang, isVisible: true, cues: mappedTranslated)
+                    if self.project.subtitleTracks.first?.id != track.id || !track.isVisible {
+                        self.mutateProject { project in
+                            project.subtitleTracks.removeAll { $0.id == track.id }
+                            var primary = track
+                            primary.isVisible = true
+                            project.subtitleTracks.insert(primary, at: 0)
+                        }
+                    }
+                    self.selectedTrackID = track.id
+                    self.selectedCueID = track.cues.first?.id
+                    self.statusMessage = "번역 \(track.cues.count)줄을 편집 대사로 선택했습니다."
+                    return
+                }
                 guard !mappedTranslated.isEmpty || !mappedOriginal.isEmpty else { return }
 
                 var addedCount = 0
@@ -2434,13 +2462,19 @@ final class VideoEditorModel {
         preferredTranslationModel: String
     ) -> (translated: [EditableSubtitleCue], original: [EditableSubtitleCue]) {
         let lang = preferredLanguage.trimmingCharacters(in: .whitespacesAndNewlines)
+        func exported(_ language: String?) -> [EditableSubtitleCue] {
+            MediaSidecarStore.exportedCues(for: mediaURL, language: language, model: preferredTranslationModel).map {
+                EditableSubtitleCue(startTime: $0.startTime, endTime: $0.endTime, text: $0.text)
+            }
+        }
+        let target = lang.isEmpty ? "ko" : lang
         // 1) .videolingo 사이드카(번역 + 원문 STT) 우선 탐색
         if let sidecar = try? MediaSidecarStore.discoverResults(
             for: mediaURL,
             preferredLanguage: lang.isEmpty ? "ko" : lang,
             preferredTranslationModel: preferredTranslationModel
         ), !sidecar.transcripts.isEmpty {
-            let translationMap = Dictionary(uniqueKeysWithValues: sidecar.translations.map { ($0.transcriptID, $0) })
+            let translationMap = Dictionary(sidecar.translations.map { ($0.transcriptID, $0) }, uniquingKeysWith: { _, latest in latest })
             let aligned = SentenceAlignmentGrouper.group(
                 transcript: sidecar.transcripts,
                 translations: translationMap
@@ -2465,8 +2499,10 @@ final class VideoEditorModel {
                     speaker: item.speaker
                 )
             }
-            return (translated, original)
+            return (translated.isEmpty ? exported(target) : translated, original)
         }
+        let saved = (exported(target), exported(nil))
+        if !saved.0.isEmpty || !saved.1.isEmpty { return saved }
 
         // 2) 영상 옆 같은 이름의 .srt / .vtt 파일 자동 감지
         let base = mediaURL.deletingPathExtension()

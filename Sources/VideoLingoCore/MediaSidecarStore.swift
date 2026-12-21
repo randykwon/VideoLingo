@@ -135,6 +135,30 @@ public final class MediaSidecarStore: @unchecked Sendable {
         )
     }
 
+    /// A copied result folder can retain the time-coded exports without its STT JSON.
+    public static func exportedCues(for mediaURL: URL, language: String?, model: String) -> [TranscriptCue] {
+        let prefix = language.map { "translation-\(slug($0))-" } ?? "stt-"
+        let preferred = prefix + slug(model)
+        let files = resultDirectoryCandidates(for: mediaURL).flatMap {
+            (try? FileManager.default.contentsOfDirectory(at: $0, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        }.filter { $0.pathExtension == "srt" && $0.lastPathComponent.hasPrefix(prefix) }
+        let ordered = files.sorted { lhs, rhs in
+            let a = lhs.deletingPathExtension().lastPathComponent == preferred
+            let b = rhs.deletingPathExtension().lastPathComponent == preferred
+            if a != b { return a }
+            func date(_ file: URL) -> Date {
+                (try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            }
+            return date(lhs) > date(rhs)
+        }
+        for file in ordered {
+            guard let text = try? String(contentsOf: file, encoding: .utf8) else { continue }
+            let cues = SubtitleParser.parse(text)
+            if !cues.isEmpty { return cues }
+        }
+        return []
+    }
+
     public static func discoverResults(
         for mediaURL: URL,
         preferredLanguage: String,
@@ -154,7 +178,7 @@ public final class MediaSidecarStore: @unchecked Sendable {
             .filter { $0.pathExtension == "json" && $0.lastPathComponent.hasPrefix("translation-") }
             .compactMap { try? WireCodec.decode(TranslationDocument.self, from: Data(contentsOf: $0)) }
             .filter { $0.jobID == transcriptDocument.jobID && $0.language == preferredLanguage }
-        let translationDocument = translationDocuments.first(where: { $0.modelID == preferredTranslationModel })
+        let translationDocument = translationDocuments.filter { $0.modelID == preferredTranslationModel }.max(by: { $0.updatedAt < $1.updatedAt })
             ?? translationDocuments.max(by: { $0.updatedAt < $1.updatedAt })
 
         return DiscoveredMediaSidecar(
@@ -373,7 +397,9 @@ public final class MediaSidecarStore: @unchecked Sendable {
         directoryURL.appending(path: "\(translationStem(language: language, modelID: modelID)).srt")
     }
 
-    private func slug(_ value: String) -> String {
+    private func slug(_ value: String) -> String { Self.slug(value) }
+
+    private static func slug(_ value: String) -> String {
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_"))
         let scalars = value.lowercased().unicodeScalars.map { allowed.contains($0) ? Character(String($0)) : "-" }
         return String(scalars).replacingOccurrences(of: "--", with: "-").trimmingCharacters(in: CharacterSet(charactersIn: "-"))
