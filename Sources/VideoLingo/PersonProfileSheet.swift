@@ -133,7 +133,11 @@ struct PersonProfileSheet: View {
                 .controlSize(.small)
             }
         case .done(let matches):
-            ForEach(matches) { match in row(match) }
+            // 고르면 목록을 접어 채워진 입력란이 바로 보이게 합니다.
+            ForEach(matches.filter { picked == nil || $0.id == picked }) { match in row(match) }
+            if picked != nil, matches.count > 1 {
+                Button("다른 결과 \(matches.count - 1)명 보기") { picked = nil }.controlSize(.small)
+            }
         }
     }
 
@@ -175,12 +179,13 @@ struct PersonProfileSheet: View {
         hints = read
         // 읽는 동안 사용자가 이미 이름을 썼으면 그대로 둡니다.
         if person.profile == nil, query.isEmpty, name.isEmpty, case .idle = search, let first = read.first {
+            // 화면의 이름이 이 사람 이름이 아닐 수 있으니(관객 등) 찾기만 하고 이름 칸은 채우지 않습니다.
             query = first
-            find(first)
+            find(first, fillsName: false)
         }
     }
 
-    private func find(_ raw: String) {
+    private func find(_ raw: String, fillsName: Bool = true) {
         guard let text = PersonLookup.query(raw) else { return }
         task?.cancel()
         searched = text
@@ -192,7 +197,7 @@ struct PersonProfileSheet: View {
                 guard !Task.isCancelled else { return }
                 search = .done(found)
                 // 못 찾았으면 찾던 이름을 입력란에 옮겨 바로 이어 쓸 수 있게 합니다.
-                if found.isEmpty, name.isEmpty { name = text }
+                if found.isEmpty, fillsName, name.isEmpty { name = text }
             } catch {
                 guard !Task.isCancelled else { return }
                 search = .failed

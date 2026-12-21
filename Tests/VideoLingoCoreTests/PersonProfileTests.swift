@@ -67,8 +67,9 @@ private let entities = Data(#"""
     #expect(again[0].profile == info && again[0].name == "인물 7")
     var archive = PersonScanVersionArchive()
     let v = archive.appendVersion(recognitionMode: .face, sensitivity: 0.24, capturePadSeconds: 0, captureMinDuration: 1, captureBoundaryMode: .fixedTime, people: [a, b])
-    #expect(archive.setProfile(versionID: v.id, personID: b.id, name: "허채민", profile: PersonProfile(note: "직접")))
-    #expect(!archive.setProfile(versionID: v.id, personID: UUID(), name: "x", profile: nil))
+    let saved = archive.setProfile(versionID: v.id, personID: b.id, name: "허채민", profile: PersonProfile(note: "직접"))
+    let stranger = archive.setProfile(versionID: v.id, personID: UUID(), name: "x", profile: nil)
+    #expect(saved && !stranger)
     let back = try PersonScanVersionArchive.decode(PersonScanVersionArchive.encode(archive))
     #expect(back.versions[0].people[1].name == "허채민" && back.versions[0].people[1].profile?.note == "직접")
     // 정보가 없던 예전 기록도 그대로 열립니다.

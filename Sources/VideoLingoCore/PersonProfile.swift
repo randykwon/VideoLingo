@@ -192,6 +192,8 @@ public enum PersonLookup {
                 link: link ?? "https://www.wikidata.org/wiki/\(id)", source: page == nil ? "위키데이터" : "위키백과"
             ), imageFile: item.values("P18").first?.text, articleTitle: article)))
         }
+        // 이름이 똑같은 사람이 여럿이면 일부만 같은 사람은 뺍니다("유이" → "유이스 야흐").
+        if found.count(where: { $0.rank < 2 }) >= 3 { found.removeAll { $0.rank == 2 } }
         var seen = Set<String>()
         return (found.enumerated().sorted { ($0.element.rank, $0.offset) < ($1.element.rank, $1.offset) }.map(\.element.match),
                 labelIDs.filter { seen.insert($0).inserted })
