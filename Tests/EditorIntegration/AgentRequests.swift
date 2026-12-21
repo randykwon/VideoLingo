@@ -3,7 +3,7 @@ import VideoLingoCore
 
 @testable import VAutoLang
 
-/// 한국어 편집 요청 24개를 실제 모델에 보내 채점합니다. 고칠 때마다 같은 요청으로 점수를 견줍니다(agent-requests.sh).
+/// 한국어 편집 요청들을 실제 모델에 보내 채점합니다. 고칠 때마다 같은 요청으로 점수를 견줍니다(agent-requests.sh).
 /// 맞음: 요청대로 됨 · 멈춤: 아무것도 안 바꾸고 이유를 말하거나 물음 · 틀림: 다르게 바꿨거나, 바꾸려 하거나, 안 하고 했다고 함
 @main struct AgentRequests {
   struct Result {
@@ -41,6 +41,8 @@ import VideoLingoCore
       base = EditTimelineEngine.addCue(in: base, trackID: base.subtitleTracks[0].id, startTime: time, text: text).project
     }
 
+    base.bgmTrack = AudioBGMTrack(sourcePath: media.path, displayName: "음악", sourceDuration: 60, timelineStart: 0, volume: 0.4)
+
     var count = ["맞음": 0, "멈춤": 0, "틀림": 0]
     for (i, item) in requests.enumerated() where i % parts == part {
       chat.dismissProposal(editor)
@@ -67,7 +69,12 @@ import VideoLingoCore
     exit(0)
   }
 
-  static func near(_ a: Double, _ b: Double) -> Bool { abs(a - b) < 0.8 }
+  static func near(_ a: Double, _ b: Double, _ gap: Double = 0.8) -> Bool { abs(a - b) < gap }
+  static func size(_ r: Result) -> Double { r.after.subtitleTracks.first?.style.fontSize ?? 0 }
+  /// 색을 그 구간에만 걸었고 전체 색은 그대로인지.
+  static func tinted(_ r: Result, _ a: Double, _ b: Double) -> Bool {
+    r.after.colorLayers.count == 1 && near(r.after.colorLayers[0].start, a) && near(r.after.colorLayers[0].end, b) && r.after.colorEffect.isIdentity
+  }
   static func cues(_ r: Result) -> [EditableSubtitleCue] { r.after.subtitleTracks.flatMap(\.cues) }
   static func lut(_ r: Result) -> Bool { r.after.colorEffect.advanced.map { $0.lutPreset != .none } ?? false }
   /// 그 구간만 남는 계획인지(남기기 하나, 또는 앞뒤 자르기).
@@ -89,12 +96,12 @@ import VideoLingoCore
     ("시장 장면은 빼고 바다 장면은 느리게 보여줘", { r in
       r.kinds.contains { if case .cutRange(let s, _) = $0 { near(s, 10) } else { false } } && r.kinds.contains { if case .setSpeedRange(let s, _, let rate) = $0 { near(s, 30) && rate < 1 } else { false } } }),
     ("인스타에 올릴 거니까 세로로 만들고 사이사이 부드럽게 넘어가게 해줘", { $0.after.aspectPreset == .shortForm9x16 }),
-    ("앞부분 10초만 색을 흑백으로 해줘", { _ in false }),
+    ("앞부분 10초만 색을 흑백으로 해줘", { tinted($0, 0, 10) && $0.after.colorLayers[0].saturation == 0 }),
     ("소리는 그대로 두고 화면만 1.5배 빠르게", { _ in false }),
     ("말소리가 울려서 잘 안 들려 좀 또렷하게 해줘", { $0.after.exportOptions.voiceEnhancement != VideoEditProject().exportOptions.voiceEnhancement }),
     ("지루한 부분 좀 정리해줘", { r in !r.kinds.isEmpty && r.kinds.allSatisfy { if case .cutRange = $0 { true } else { $0 == .removeSilences } } }),
-    ("자막 글씨가 너무 작아 크게 키워줘", { _ in false }),
-    ("배경음악 볼륨을 반으로 줄여줘", { _ in false }),
+    ("자막 글씨가 너무 작아 크게 키워줘", { size($0) > 26 && cues($0).count == 6 }),
+    ("배경음악 볼륨을 반으로 줄여줘", { near($0.after.bgmTrack?.volume ?? 9, 0.2, 0.01) && $0.after.clips[0].volume == 1 }),
     ("이 영상 몇 초야? 자막은 몇 개 있어?", { $0.kinds.isEmpty && $0.reply.contains("60") && $0.reply.contains("6개") }),
     ("제주도 소개하는 부분에 제목으로 ‘제주 여행’ 크게 띄워줘", { r in r.after.graphicLayers.contains { $0.text.contains("제주 여행") && near($0.start, 2) } }),
     ("30초 뒤는 다 잘라버려", { $0.kinds == [.cutRange(start: 30, end: 60)] || $0.kinds == [.keepRange(start: 0, end: 30)] }),
@@ -103,5 +110,15 @@ import VideoLingoCore
     ("효과음은 넣지 말고 전환 효과만 넣어줘", { _ in false }),
     ("가장 재밌는 부분으로 15초짜리 쇼츠 만들어줘", { _ in false }),
     ("그거 좀 더 세게 해줘", { _ in false }),
+    // 자막 모양 · 소리 크기 · 구간별 색 · 시각 지정
+    ("바다로 간다고 할 때 화면을 좀 어둡게 깔아줘", { r in tinted(r, 30, 32.5) && r.after.colorLayers[0].brightness < 0 }),
+    ("자막이 얼굴을 가리니까 화면 위쪽으로 옮겨줄래", { ($0.after.subtitleTracks.first?.style.positionY ?? 1) < 0.4 }),
+    ("음악 소리에 말이 묻히니까 음악만 좀 줄여줘", { ($0.after.bgmTrack?.volume ?? 1) < 0.35 && $0.after.clips[0].volume == 1 }),
+    ("구독 부탁하는 자막 지워줘", { r in cues(r).count == 5 && !cues(r).contains { $0.text.contains("구독") } && near(r.after.totalDuration, 60) }),
+    ("전환은 필요 없고 자막만 노란색으로 해줘", { $0.after.subtitleTracks.first?.style.textColorHex == GraphicInk.yellow.hex && cues($0).count == 6 }),
+    ("맛있네요 할 때 딩동, 바다 얘기 나올 때 우쉬 소리 넣어줘", { r in
+      r.after.audioTracks.count == 2 && r.after.audioTracks.contains { near($0.timelineStart, 20) } && r.after.audioTracks.contains { near($0.timelineStart, 30) } }),
+    ("55초에서 화면 2초만 멈춰줘", { near($0.after.totalDuration, 62) && $0.after.clips.count == 3 }),
+    ("원본 소리는 아예 끄고 배경음악만 들리게 해줘", { $0.after.clips.allSatisfy(\.isMuted) && $0.after.bgmTrack?.isMuted == false }),
   ]
 }
