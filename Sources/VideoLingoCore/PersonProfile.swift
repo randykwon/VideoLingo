@@ -61,7 +61,7 @@ public enum PersonLookup {
         let compact = text.lowercased().filter { !$0.isWhitespace && !$0.isPunctuation }
         guard compact.count <= 60,
               named || compact.range(of: "인물|출연자|등장인물|출연진|사람|얼굴", options: .regularExpression) != nil,
-              compact.range(of: "자막(?!에서|으로|보고|을보고)|타이틀|제목|효과|스티커|이름표|잘라|지워|삭제|모자이크|하지마|비율|색감|장면", options: .regularExpression) == nil
+              compact.range(of: "자막(?!에서|보고|을보고|으로(?:인물|이름|사람|찾))|타이틀|제목|효과|스티커|이름표|잘라|지워|삭제|모자이크|하지마|비율|색감|장면", options: .regularExpression) == nil
         else { return false }
         let ask = "(?:찾|검색|조회|매핑|맵핑|입력|추가|등록|붙여|알려|채워|수정)[가-힣]*$"
         let what = "정보|프로필|메타|이름|누구|누군지"
@@ -183,7 +183,10 @@ public enum PersonLookup {
         }
         let ranked = order.enumerated().map { (name: $0.element, score: score($0.element), offset: $0.offset) }
             .sorted { ($0.score, Double(mine[$0.name]!), -$0.offset) > ($1.score, Double(mine[$1.name]!), -$1.offset) }
-        var out = ranked.map { NameHint(name: $0.name, isLikely: mine[$0.name]! >= 2 && $0.score >= 1.5) }
+        var out = ranked.map { item -> NameHint in
+            let here = Double(mine[item.name]!) / Double(max(1, own.count)), elsewhere = Double(theirs[item.name] ?? 0) / Double(max(1, others.count))
+            return NameHint(name: item.name, isLikely: mine[item.name]! >= 2 && (others.isEmpty || (item.score >= 1.5 && here >= elsewhere * 1.8)))
+        }
         for name in names(in: title) where !out.contains(where: { $0.name == name }) { out.append(NameHint(name: name, isLikely: false)) }
         return Array(out.prefix(limit))
     }
