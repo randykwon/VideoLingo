@@ -306,3 +306,14 @@ private func direct(_ q: String, playhead: Double = 0) -> [EditAgentAction.Kind]
     #expect(run(q, .cutRange(start: 10, end: 12.5), .cutRange(start: 30, end: 32.5)).actions.isEmpty)
     #expect(run(q, .cutRange(start: 10, end: 12.5), .setSpeedRange(start: 30, end: 32.5, rate: 0.5)).actions.count == 2)
 }
+
+@Test func cutsFollowTheNamedLine() {
+    let q = "흑돼지 부분 자르고 자막은 작게", small = EditAgentAction.Kind.styleSubtitles(.init(size: 0.75))
+    #expect(run(q, .cutRange(start: 20, end: 22.5), small).actions.isEmpty)
+    #expect(run(q, .cutRange(start: 10, end: 12.5), small).actions.count == 2)
+    #expect(run("흑돼지 얘기 뒤로 지워줘", .cutRange(start: 12.5, end: 60)).actions.count == 1)
+    #expect(run("흑돼지 장면은 빼고 바다 장면은 느리게", .cutRange(start: 10, end: 12.5), .keepRange(start: 30, end: 32.5)).actions.isEmpty)
+    #expect(run("흑돼지 얘기 나오는 부분만 남기고 다 지워줘", .keepRange(start: 10, end: 12.5)).actions.count == 1)
+    #expect(EditAgentIntent.place("첫 자막 빨간색으로", project: trip()) == 2 && EditAgentIntent.place("마지막 자막 노란색으로", project: trip()) == 52)
+    #expect(direct("전체적으로 어둡게 하고 음악은 줄여")?.contains(.setVolume(.init(.music, .scale(0.6)))) == true)
+}

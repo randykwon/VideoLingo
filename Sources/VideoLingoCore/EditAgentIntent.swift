@@ -86,7 +86,7 @@ public enum EditAgentIntent {
             .replacingOccurrences(of: #"(?<=게\s?)할\s*수\s*(?:있어|있나|있을까)요?\s*\??\s*$"#, with: "해줘", options: .regularExpression)
         let c = compact(request)
         guard c.count <= 60, !request.contains(where: { "‘’“”\"'?".contains($0) }), !has(c, prohibition + "|말고|빼고|제외|방법|어떻게|어때|할까|되나|돼$"),
-              has(c, #"(?:줘|주세요|줄래|해라|하자|부탁해|게|로|기|해|요|아|어|커|제거|삭제|색|흑백)[.!~]*$"#) else { return nil }
+              has(c, #"(?:줘|주세요|줄래|해라|하자|부탁해|게|로|기|해|요|아|어|커|제거|삭제|색|흑백|여)[.!~]*$"#) else { return nil }
         let parts = clauses(request)
         var out: [EditAgentAction] = [], topic = "", own = false
         func add(_ actions: [EditAgentAction]) {
@@ -293,6 +293,8 @@ public enum EditAgentIntent {
         let wanted = Set(EditAgentRelevance.evidence.filter { has(wantedText, $0.value) }.map(\.key))
         // 숫자로 말한 구간은 그대로 지켜야 합니다. 내용으로 말한 구간은 앞뒤를 가리키는 말이 없을 때만 견줍니다.
         let said = parts.compactMap { saidRange(compact($0), total: total) }
+        // 대사로 가리킨 곳. 그 앞뒤를 말한 것이면 견주지 않습니다.
+        let namedCut = targets(cutParts.filter { !has(compact($0), "앞|뒤|이후|다음|직전|전까지|부터|까지|사이|전에") }, lines: lines, total: total)
         let saidCut = cutParts.compactMap { saidRange(compact($0), total: total) }.first
         let colored = targets(parts.filter { has(compact($0), EditAgentRelevance.evidence["adjust_color"]!) && !has(compact($0), "뒤(?!에?[0-9])|이후|전까지|부터(?!.*까지)|부터.*끝까지") }, lines: lines, total: total)
         let slow = has(c, "느리|느려|천천|슬로"), fast = has(c, "빠르|빨리|빨라")
@@ -359,6 +361,8 @@ public enum EditAgentIntent {
                     add(action, "남겨 달라고 하신 \(span(hit.lowerBound, hit.upperBound))를 지우는 계획입니다. 남길 때는 keep_range를 씁니다.", stop: true)
                 } else if let saidCut, !actions.contains(where: { if case .cutRange(let s, let e) = $0.kind { overlap(saidCut, s..<max(s, e)) > 0.8 } else { false } }) {
                     add(action, "\(span(saidCut.lowerBound, saidCut.upperBound))를 지워 달라고 하셨는데 \(span(a, b))를 지우는 계획입니다.", stop: true)
+                } else if saidCut == nil, let want = namedCut.first, !removed.contains(where: { r in namedCut.contains { overlap($0, r) > 0.3 } }) {
+                    add(action, "\(span(want.lowerBound, want.upperBound))에 나오는 부분을 지워 달라고 하셨는데 \(span(a, b))를 지우는 계획입니다.", stop: true)
                 } else if has(c, "앞(?:부분)?(?:은|을|만)?(?:다|전부|모두|싹)?(?:\(cutWords))"), let first = removed.first, first.lowerBound > 0.5 {
                     add(action, "앞부분을 지워 달라고 하셨는데 \(span(a, b))를 지우는 계획입니다.", stop: true)
                 } else if has(c, "(?:뒤|뒷)(?:부분)?(?:은|는|을|만)?(?:다|전부|모두|싹)?(?:\(cutWords))"), let last = removed.last, last.upperBound < total - 0.5 {
@@ -369,6 +373,8 @@ public enum EditAgentIntent {
             case .keepRange(let a, let b):
                 if onlySplits(c) {
                     add(action, "나눠 달라고 하셨는데 \(span(a, b))만 남기는 계획입니다. 나눌 때는 split_at을 씁니다.", stop: true)
+                } else if !cutParts.isEmpty, !has(c, "만|남|뽑|살려|살리|나머지|요약|하이라이트") {
+                    add(action, "일부를 지워 달라고 하셨는데 \(span(a, b))만 남기고 다 지우는 계획입니다. 지울 때는 cut_range를 씁니다.", stop: true)
                 } else if keep.isEmpty, let hit = cut.first(where: { overlap($0, a..<max(a, b)) > 0.5 && overlap(a..<max(a, b), $0) > 0.5 }) {
                     add(action, "지워 달라고 하신 \(span(hit.lowerBound, hit.upperBound))만 남기는 계획입니다. 지울 때는 cut_range를 씁니다.", stop: true)
                 }
@@ -582,6 +588,8 @@ public enum EditAgentIntent {
         guard !has(c, "여기|현재|지금") else { return [] }
         let times = c.matches(of: /([0-9]+(?:\.[0-9]+)?)초(?:에|쯤|지점|부분)/).compactMap { Double($0.1) }.filter { $0 <= total }
         if !times.isEmpty { return Array(Set(times)).sorted() }
+        // "첫 자막 빨간색으로"
+        if has(c, EditSubtitleStyle.colorWords), let line = has(c, "(?:마지막|맨끝)자막") ? lines.last : has(c, "(?:첫|첫번째|맨처음|처음)자막") ? lines.first : nil { return [line.start] }
         // 맨 끝에는 클립이 없으므로 바로 앞을 씁니다.
         if has(c, "(?:끝|마지막)(?:에|을|부분|장면)") { return [max(0, total - 0.05)] }
         if has(c, "맨앞|맨처음|시작(?:에|할때|부분|하자)|첫(?:화면|장면|부분)|처음에") { return [0] }
