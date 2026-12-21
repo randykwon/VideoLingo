@@ -31,7 +31,11 @@ enum EditAgentService {
     }
 
     static func historyBudget(_ editor: VideoEditorModel) -> Int {
-        historyBudget(contextSize: editor.aiEditPreference.mode == .managedLocal ? ManagedRuntimeManager.shared.editingContext : nil)
+        switch editor.aiEditPreference.mode {
+        case .managedLocal: historyBudget(contextSize: ManagedRuntimeManager.shared.editingContext)
+        case .customEndpoint where !["127.0.0.1", "localhost"].contains(URL(string: editor.aiEditPreference.customEndpoint)?.host() ?? ""): historyBudget(contextSize: nil)
+        default: historyBudget(contextSize: 32768)
+        }
     }
 
     /// 편집 도구 없이 짧은 JSON 답만 받습니다(기억·요약 정리 등).
@@ -49,6 +53,7 @@ enum EditAgentService {
         appModel: AppModel,
         conversation: ChatRecord,
         recalled: String? = nil,
+        answersOnly: Bool = false,
         extraBlocks: [String] = [],
         onLookup: (@MainActor ([String]) -> Void)? = nil
     ) async throws -> EditAgentResponse {
@@ -61,9 +66,11 @@ enum EditAgentService {
         // 조회 → 편집: 모델이 내용 조회 도구를 부르면 결과를 붙여 다시 묻습니다(최대 2번 조회 후 마지막은 편집만).
         let client = ExternalLLMClient(configuration: llm.configuration, timeout: 120, maxAttempts: 2)
         var readResults: [String] = []
+        var raw = ""
         let request = String(userRequest.split(separator: "\n").first ?? "")
         // 대화가 길면 앞부분은 요약으로 넘기고, 그래도 모델 입력 한도를 넘으면 최근 말만 남겨 한 번 더 맞춥니다.
-        let budget = historyBudget(contextSize: llm.contextSize)
+        let isLocal = ["127.0.0.1", "localhost"].contains(llm.configuration.endpoint.host ?? "")
+        let budget = historyBudget(contextSize: llm.contextSize ?? (isLocal ? 32768 : nil))
         func fit(system: String, blocks: [String]) async throws -> String {
             func prompt(_ budget: Int) -> String {
                 EditAgentPromptBuilder.buildUserPrompt(
@@ -80,7 +87,15 @@ enum EditAgentService {
                 return try await llm.fittedPrompt(system: system, user: prompt(500))
             }
         }
-        var raw = ""
+        if answersOnly {
+            raw = try await client.complete(instructions: ChatRecall.answerInstructions, prompt: try await fit(system: ChatRecall.answerInstructions, blocks: extraBlocks),
+                                            maximumTokens: 400, schema: ChatRecall.answerSchema)
+            try Task.checkCancellation()
+            var answer = EditAgentPromptBuilder.parseLLMResponse(raw, engineLabel: llm.displayLabel, duration: target.project.totalDuration, playhead: target.time)
+                ?? EditAgentResponse(reply: raw, actions: [], source: .llmAgent(llm.displayLabel))
+            answer.actions = []
+            return answer
+        }
         let maxRounds = 3
         for round in 1...maxRounds {
             let allowReads = round < maxRounds

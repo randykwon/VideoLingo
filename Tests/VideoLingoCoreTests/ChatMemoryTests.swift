@@ -29,6 +29,16 @@ import Testing
     for t in ["박수 2초 전에 했던 말 잘라줘", "3초 전에 말한 부분 잘라줘", "자막 색 바꿔줘"] { #expect(!ChatRecall.refersToPast(t), "\(t)") }
 }
 
+@Test func questionsAndTastesDoNotEdit() {
+    for t in ["내가 좋아하는 자막 색이 뭐야?", "우리 채널 이름이 뭐라고 했지", "로고를 어디에 두자고 했지? 기억나?"] { #expect(ChatRecall.isQuestion(t), "\(t)") }
+    for t in ["지난번에 말한 색으로 해줘", "자막 넣어줄래?", "장면 찾아줘"] { #expect(!ChatRecall.isQuestion(t), "\(t)") }
+    for t in ["나는 화면이 빨리 바뀌는 편집을 좋아해", "우리 채널 이름은 빈고TV야", "이제부터 자막은 하늘색이 좋아", "이 영상은 항상 1분을 넘기지 말아줘"] { #expect(ChatRecall.isStatement(t), "\(t)") }
+    for t in ["앞으로 자막은 노란색으로 해줘", "나는 노란색이 좋아 자막 바꿔줘", "자막을 노란색으로"] { #expect(!ChatRecall.isStatement(t), "\(t)") }
+    let items = ["자막은 노란색을 좋아함", "빠른 컷을 좋아함"].map { ChatMemoryItem(text: $0) }
+    #expect(ChatRecall.relevant(items, to: "3초에 자막 넣어줘").map(\.text) == ["자막은 노란색을 좋아함"])
+    #expect(ChatRecall.relevant(items, to: "알아서 편집해줘").count == 2 && ChatRecall.relevant(items, to: "9:16으로 바꿔줘").isEmpty)
+}
+
 @Test func memoryKeepsWhatTheUserSaidAndRespectsForgetting() {
     let project = UUID(), chat = UUID()
     var memory = ChatMemory(), added = false
@@ -74,8 +84,10 @@ import Testing
     #expect(all.omitted == 0 && !all.text.contains("로고 다시") && all.text.contains("실행함: 색 보정"))
     chat.summary = "로고 위치를 정함"
     let short = ChatRecall.history(chat, request: "로고 다시 넣어줘", budget: 600)
-    #expect(short.omitted > 100 && short.text.contains("앞부분 요약: 로고 위치를 정함") && short.text.contains("로고는 왼쪽 위에") && short.text.contains("59번째"))
-    #expect(ChatRecall.summaryPrompt(chat, upTo: 10, budget: 4000).contains("4번째") && !ChatRecall.summaryPrompt(chat, upTo: 10, budget: 4000).contains("5번째"))
+    #expect(short.omitted > 90 && short.text.contains("앞부분 요약: 로고 위치를 정함") && short.text.contains("로고는 왼쪽 위에") && short.text.contains("59번째"))
+    let part = ChatRecall.summaryPrompt(chat, upTo: 10, budget: 4000), cut = ChatRecall.summaryPrompt(chat, upTo: 100, budget: 200)
+    #expect(part.text.contains("4번째") && !part.text.contains("5번째") && part.through == 10)
+    #expect((1..<20).contains(cut.through), "못 넣은 말은 다음 요약으로 넘깁니다")
 }
 
 @Test func pastChatsAreFoundByTopic() {

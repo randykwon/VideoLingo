@@ -449,15 +449,16 @@ import VideoLingoCore
     }
 
     private func summarize(editor: VideoEditorModel, app: AppModel) async {
-        let budget = EditAgentService.historyBudget(editor)
-        let end = ChatRecall.history(record, request: "", budget: budget).omitted
-        // 조금씩 넘칠 때마다 요약하지 않고 여섯 마디가 모이면 합니다.
-        guard end - record.summarized >= 6 else { return }
+        let end = ChatRecall.history(record, request: "", budget: EditAgentService.historyBudget(editor)).omitted
         let id = record.id
-        guard let raw = try? await EditAgentService.complete(instructions: ChatRecall.summaryInstructions, prompt: ChatRecall.summaryPrompt(record, upTo: end, budget: max(4000, budget)),
-                                                             schema: ChatRecall.summarySchema, editor: editor, app: app),
-              !Task.isCancelled, let text = ChatRecall.summary(from: raw), record.id == id else { return }
-        updateChat(id) { $0.summary = text; $0.summarized = end }
+        // 조금씩 넘칠 때마다 요약하지 않고 여섯 마디가 모이면 합니다.
+        while !Task.isCancelled, record.id == id, end - record.summarized >= 6 {
+            let part = ChatRecall.summaryPrompt(record, upTo: end, budget: 5000)
+            guard let raw = try? await EditAgentService.complete(instructions: ChatRecall.summaryInstructions, prompt: part.text, maximumTokens: 900,
+                                                                 schema: ChatRecall.summarySchema, editor: editor, app: app),
+                  !Task.isCancelled, let text = ChatRecall.summary(from: raw), record.id == id else { return }
+            updateChat(id) { $0.summary = text; $0.summarized = part.through }
+        }
     }
 
     func mic(_ editor: VideoEditorModel, app: AppModel) {
@@ -664,11 +665,17 @@ import VideoLingoCore
             run(command, state: state); return
         }
         // "지난번에 말한 대로 해줘"처럼 지난 이야기를 가리키면 정해진 말 풀이 대신 기억과 지난 대화를 붙여 모델에게 맡깁니다.
-        if ChatRecall.refersToPast(text) {
-            askModel(text, editor: e, app: app, target: target, state: state, recalls: true); return
+        let known = PersonIndex.entries(people: e.recognizedPeople, in: e.project)
+        let asksPast = ChatRecall.refersToPast(text)
+        if asksPast || (ChatRecall.isQuestion(text) && !memories.isEmpty && !ChatRecall.relevant(memories, to: text).isEmpty && PersonIndex.mentioned(in: text, entries: known).isEmpty) {
+            askModel(text, editor: e, app: app, target: target, state: state, recalls: true, answersOnly: ChatRecall.isQuestion(text)); return
+        }
+        // 취향만 말했으면 편집하지 않고 새겨 둡니다.
+        if ChatRecall.isStatement(text) {
+            say(isPrivate ? "알겠습니다. 이 대화에서만 참고하겠습니다." : store.memory.isOn ? "알겠습니다. 앞으로 편집할 때 참고하도록 기억하겠습니다." : "알겠습니다. 이 대화에서 참고하겠습니다. 새 채팅에서도 쓰려면 ‘기억 관리’에서 기억을 켜 주세요.")
+            tidyUp(editor: e, app: app); return
         }
         // 인물이 누구인지 찾기: 결과는 사용자가 확인해 고르므로 창이나 목록으로 안내합니다.
-        let known = PersonIndex.entries(people: e.recognizedPeople, in: e.project)
         let named = PersonIndex.mentioned(in: text, entries: known)
         if let change = PersonLookup.rename(text, entries: known), let person = e.recognizedPeople.first(where: { $0.id == change.id }) {
             e.setPersonProfile(person.id, name: change.name, profile: person.profile)
@@ -832,14 +839,14 @@ import VideoLingoCore
         return "- 인물 색인: \(e.recognizedPeople.count)명" + (known.isEmpty ? ", 이름을 아는 사람 없음" : ", 이름을 아는 사람: " + known.joined(separator: ", "))
     }
 
-    private func askModel(_ text: String, editor e: VideoEditorModel, app: AppModel, target: EditRequestTarget, state: Memory, recalls: Bool = false) {
+    private func askModel(_ text: String, editor e: VideoEditorModel, app: AppModel, target: EditRequestTarget, state: Memory, recalls: Bool = false, answersOnly: Bool = false) {
         let id = UUID()
         requestID = id
         busy = true
         statusText = "AI 편집 에이전트가 요청을 분석하고 있습니다…"
         let learnedBlock = isPrivate ? nil : EditAgentExampleBank.promptBlock(EditAgentExampleBank.relevant(to: text, in: examples))
         let hits = recalls && !isPrivate && store.memory.searchesPast ? ChatRecall.search(store.chats, query: text, excluding: record.id) : []
-        let recalled = ChatRecall.block(memories: memories, hits: hits)
+        let recalled = ChatRecall.block(memories: ChatRecall.relevant(memories, to: text), hits: hits)
         let conversation = record
 
         agentTask?.cancel()
@@ -852,6 +859,7 @@ import VideoLingoCore
                     appModel: app,
                     conversation: conversation,
                     recalled: recalls ? recalled : nil,
+                    answersOnly: answersOnly,
                     extraBlocks: [Self.peopleBlock(e), learnedBlock, recalled].compactMap { $0 },
                     onLookup: { [weak self] tools in
                         guard let self, self.requestID == id else { return }

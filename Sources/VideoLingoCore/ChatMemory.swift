@@ -182,8 +182,7 @@ public enum ChatMemoryCommand: Equatable, Sendable {
         }
 
         let polite = "\\s*(?:줘|주세요|줄래|둬|두세요|놔|버려|버려줘|버려 줘)?$"
-        if has("^(?:전부|모두|다|싹)?(?:기억을?)?(?:전부|모두|다|싹)?(?:잊어|(?:기억을?|기억에서)(?:지워|삭제해|삭제))") , !has("자막|클립|영상|효과|음악") || has("^기억"),
-           ChatRecall.words(t.replacingOccurrences(of: "기억", with: "")).isEmpty { return .forget("") }
+        if has("^(?:(?:전부|모두|다|싹)*잊어|(?:전부|모두|다|싹)*(?:모든)?기억(?:을|에서)?(?:전부|모두|다|싹)*(?:잊어|지워|삭제))(?:해|버려|줘|주세요|버려줘)*$") { return .forget("") }
         if let q = first("^(.+?)(?:에 대한|에 대해|라는|이라는|다는|은|는|을|를|도)?\\s*(?:거|것|걸|건)?(?:은|는|을|를)?\\s*(?:기억(?:은|을)?\\s*)?(?:이제\\s*)?(?:잊어|기억하지\\s*마|기억에서\\s*(?:지워|삭제해?|빼))\(polite)")
             ?? first("^(.+?)(?:에 대한|라는|이라는|다는)?\\s*기억(?:은|을)?\\s*(?:지워|삭제해?|빼)\(polite)") {
             return .forget(q)
@@ -248,6 +247,40 @@ public enum ChatRecall {
         let c = text.filter { !$0.isWhitespace }
         return c.range(of: "지난번|저번|(?:지난|이전|예전|다른|옛날)(?:대화|채팅)|예전에|(?<![초분])전에(?:도|는)?(?:내가|제가)?(?:말|했|한것|한거|얘기|이야기|부탁|요청|알려|정한|정했)|기억나|기억(?:하지|하니|해)\\?|내가(?:좋아하|싫어하|선호하|말했|말한|뭐라고)|내취향|(?:늘|평소|원래|항상)(?:하던|처럼|대로|쓰던)|하던대로", options: .regularExpression) != nil
     }
+
+    /// 편집해 달라는 말이 아니라 답을 바라는 물음인지.
+    public static func isQuestion(_ text: String) -> Bool {
+        let c = text.filter { !$0.isWhitespace }
+        guard c.range(of: "(?:줘|주세요|줄래|해라|하자)[.!?]*$", options: .regularExpression) == nil else { return false }
+        return c.hasSuffix("?") || c.range(of: "(?:뭐|뭘|무엇|무슨|어디|언제|누구|몇|어떤|어떻게|왜).*(?:지|어|야|니|까|나|요|라고|더라)[.!]*$|(?:기억나|했지|였지|했더라|였더라)[.!]*$", options: .regularExpression) != nil
+    }
+
+    /// "나는 빠른 컷을 좋아해"처럼 취향만 말하고 지금 편집을 부탁하지는 않은 말인지.
+    public static func isStatement(_ text: String) -> Bool {
+        guard isLasting(text), !isQuestion(text) else { return false }
+        let c = text.filter { !$0.isWhitespace }.trimmingCharacters(in: CharacterSet(charactersIn: ".!~"))
+        if c.range(of: "(?:말아|말아줘|말아주세요|마|마세요|말것)$", options: .regularExpression) != nil { return true }
+        return c.range(of: "(?:줘|주세요|줄래|해라|하자|바꿔|넣어|만들어|적용|해봐|부탁해)", options: .regularExpression) == nil
+    }
+
+    /// 이번 요청에 쓸 기억. 관련 없는 취향까지 넘기면 작은 모델이 시키지 않은 편집을 더합니다.
+    public static func relevant(_ items: [ChatMemoryItem], to request: String) -> [ChatMemoryItem] {
+        let c = request.filter { !$0.isWhitespace }
+        if c.range(of: "편집해|편집하|편집을|만들|다듬|꾸며|알아서|하던|평소|취향|좋아하|싫어하|선호|스타일|느낌|추천|기억하", options: .regularExpression) != nil { return items }
+        let asked = words(request)
+        return items.filter { item in
+            let body = compact(item.text), mine = words(item.text)
+            return asked.contains { body.contains($0) } || mine.contains { compact(request).contains($0) }
+        }
+    }
+
+    /// 물음에 답만 할 때의 지시. 편집 도구를 주지 않으므로 타임라인이 바뀌지 않습니다.
+    public static let answerInstructions = """
+    /no_think
+    당신은 영상 편집 앱의 도우미입니다. 아래 기억·지난 대화·지금까지의 대화·프로젝트 상태만 근거로 사용자의 물음에 한국어로 짧게 답하세요. 편집은 하지 않습니다. 어긋나는 내용이 있으면 가장 최근 것을 따르세요. 근거가 없으면 모른다고 하세요.
+    JSON으로만 답하세요: {"reply":"…"}
+    """
+    public static let answerSchema = LLMResponseSchema(name: "chat_answer", schemaJSON: #"{"type":"object","additionalProperties":false,"required":["reply"],"properties":{"reply":{"type":"string"}}}"#)
 
     // MARK: 지금 대화
 
@@ -408,15 +441,19 @@ public enum ChatRecall {
     JSON으로만 답하세요: {"summary":"…"}
     """
 
-    public static func summaryPrompt(_ record: ChatRecord, upTo end: Int, budget: Int) -> String {
+    /// `through`는 이번에 요약에 넣은 마지막 마디의 다음 번호입니다. 길면 여러 번 나눠 요약합니다.
+    public static func summaryPrompt(_ record: ChatRecord, upTo end: Int, budget: Int) -> (text: String, through: Int) {
         var out = record.summary.isEmpty ? "" : "지금까지의 요약:\n\(record.summary)\n\n"
         out += "이어진 대화:\n"
-        for turn in record.turns[min(record.summarized, end)..<end] {
-            let text = line(turn, limit: 240)
-            if out.count + text.count > budget { break }
+        var n = min(record.summarized, end)
+        let first = n
+        while n < end {
+            let text = line(record.turns[n], limit: 240)
+            if n > first, out.count + text.count > budget { break }
             out += text + "\n"
+            n += 1
         }
-        return out
+        return (out, n)
     }
 
     public static func summary(from raw: String) -> String? {
