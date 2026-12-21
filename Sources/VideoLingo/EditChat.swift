@@ -651,8 +651,8 @@ import VideoLingoCore
     func submit(_ e: VideoEditorModel, app: AppModel) {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, voice.state == .idle, !busy, !e.isRunningAIEdit, !e.isExporting else { return }
-        let compact = text.filter { !$0.isWhitespace && !".!?".contains($0) }
-        if compact.firstMatch(of: /^(?:사진|이미지)(?:으로|로)(?:이)?(?:인물|사람|얼굴)(?:을)?(?:찾기|검색|찾아줘|찾아주세요|검색해줘)$/) != nil {
+        let photoCommand = text.filter { !$0.isWhitespace && !".!?".contains($0) }
+        if photoCommand.firstMatch(of: /^(?:사진|이미지)(?:으로|로)(?:이)?(?:인물|사람|얼굴)(?:을)?(?:찾기|검색|찾아줘|찾아주세요|검색해줘)$/) != nil {
             draft = ""
             choosePersonPhoto(e)
             return
@@ -1123,7 +1123,7 @@ extension EditChat {
                     photoScanRun = nil
                 }
             }
-            func valid() -> Bool {
+            @MainActor func valid() -> Bool {
                 guard requestID == id, !Task.isCancelled, editor.project.id == project.id else { return false }
                 guard editor.project.clips == project.clips, editor.project.overlayClips == project.overlayClips else {
                     say("타임라인이 바뀌었습니다. 사진으로 다시 찾아 주세요.")
