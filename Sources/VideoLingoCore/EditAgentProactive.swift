@@ -255,7 +255,8 @@ public enum EditAgentVerifier {
         if cutRequested, rangeSucceeded, after.totalDuration >= before.totalDuration - 0.05 {
             notes.append("자르기를 했는데 전체 길이가 줄지 않았습니다.")
         }
-        if before.totalDuration > 3, after.totalDuration < max(1, before.totalDuration * 0.15) {
+        let remade = enabled.contains { if case .randomCut = $0.kind { return true }; return false }
+        if !remade, before.totalDuration > 3, after.totalDuration < max(1, before.totalDuration * 0.15) {
             notes.append("영상이 \(EditAgentAnalyst.sec(before.totalDuration))초 → \(EditAgentAnalyst.sec(after.totalDuration))초로 거의 다 잘렸습니다. 의도가 아니면 되돌리세요.")
         }
         let tinyBefore = before.clips.filter { $0.effectiveDuration < 0.3 }.count

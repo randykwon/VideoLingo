@@ -144,6 +144,7 @@ enum EditAgentService {
         var didMutateDraft = false
         var needsRebuild = false
         var selectedClipIDToSet: UUID?
+        var seekToStart = false
         var selectedTrackAndCueToSet: (UUID, UUID?)?
 
         // 비동기/후행 실행할 작업 큐
@@ -163,8 +164,26 @@ enum EditAgentService {
             return proj.clips.isEmpty ? nil : 0
         }
 
-        for action in enabled {
+        // 새 영상 만들기는 다른 편집(전환·색감 등)의 바탕이므로 가장 먼저 합니다.
+        let ordered = enabled.filter { if case .randomCut = $0.kind { return true }; return false }
+            + enabled.filter { if case .randomCut = $0.kind { return false }; return true }
+        for action in ordered {
             switch action.kind {
+            case .randomCut(let cut):
+                var rng = SystemRandomNumberGenerator()
+                switch cut.build(from: draft, using: &rng, isUsable: { FileManager.default.isReadableFile(atPath: $0) }) {
+                case .success(let made):
+                    draft = made.project
+                    selectedClipIDToSet = made.project.clips.first?.id
+                    seekToStart = true
+                    didMutateDraft = true
+                    needsRebuild = true
+                    steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: true, detail: made.detail))
+                case .failure(let error):
+                    steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: false, detail: error.message))
+                    return steps
+                }
+
             case .setAspectRatio(let preset):
                 draft.aspectPreset = preset
                 didMutateDraft = true
@@ -438,7 +457,7 @@ enum EditAgentService {
             return [.init(summary: "작업이 취소되었거나 타임라인이 변경되었습니다.", succeeded: false)]
         }
         if didMutateDraft {
-            guard editor.commitProject(draft, rebuildComposition: needsRebuild) else {
+            guard editor.commitProject(draft, rebuildComposition: needsRebuild, targetTime: seekToStart ? 0 : nil) else {
                 return [.init(summary: "편집을 적용하지 못했습니다. 잠긴 트랙과 연결 음성 범위를 확인하세요.", succeeded: false)]
             }
             if editor.selectedGraphicID == target.graphic { editor.selectedGraphicID = graphicID }

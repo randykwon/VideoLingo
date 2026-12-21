@@ -41,6 +41,7 @@ public struct EditAgentAction: Sendable, Equatable, Identifiable {
         case autoZoom(style: String)
         case graphic(GraphicCommand)
         case addSticker(id: String, time: Double?, duration: Double, position: String)
+        case randomCut(RandomTrackCut)
         case removeSilences
         case seek(time: Double)
         case play
@@ -73,7 +74,7 @@ public struct EditAgentAction: Sendable, Equatable, Identifiable {
     /// 대량 컷 등 사용자가 검토하는 것이 안전한 작업인지 여부.
     public var isDestructiveCut: Bool {
         switch kind {
-        case .cutRange, .keepRange, .removeSilences:
+        case .cutRange, .keepRange, .removeSilences, .randomCut:
             return true
         default:
             return false
@@ -140,6 +141,8 @@ public struct EditAgentAction: Sendable, Equatable, Identifiable {
             return "\(formatSec(time)) 위치에서 클립 분할"
         case .addSubtitleAtPlayhead(let text):
             return "현재 위치에 자막 ‘\(text)’ 추가"
+        case .randomCut(let cut):
+            return cut.summary
         case .removeSilences:
             return "무음 구간 자동 감지 및 제거"
         case .seek(let time):
@@ -234,6 +237,15 @@ public enum EditAgentLocalParser {
                 return parse("밝게 해줘", duration: 0, playhead: 0)
             }
             return answer("금지하거나 제외한 부분은 변경하지 않았습니다. 추가로 실행할 작업이 있다면 따로 알려 주세요.")
+        }
+        switch RandomTrackCut.read(text) {
+        case .ready(let cut)? where !RandomTrackCut.asksForMore(text):
+            return answer(cut.summary, [.init(kind: .randomCut(cut))])
+        case .needsDuration? where !RandomTrackCut.asksForMore(text):
+            var response = answer("몇 분짜리로 만들까요?")
+            response.question = .init(question: "몇 분짜리로 만들까요?", options: ["30초", "1분", "3분", "5분"])
+            return response
+        default: break
         }
         if scoped(text), compact.range(of: "밝|색감|색보정|채도|대비|잡음|노이즈|화면비|전환|필터|LUT|루트|색상", options: .regularExpression) != nil {
             return answer("이 도구는 영상 전체에 적용됩니다. 지정한 구간 밖을 보호하기 위해 적용하지 않았습니다.")
@@ -621,6 +633,7 @@ public enum EditAgentPromptBuilder {
             "- 출력 설정: \(project.resolutionPreset.rawValue), \(project.exportOptions.frameRate.rawValue)",
             "- 색감: LUT=\(adv?.lutPreset.rawValue ?? "none"), 밝기=\(String(format: "%.2f", project.colorEffect.brightness)), 대비=\(String(format: "%.2f", project.colorEffect.contrast)), 채도=\(String(format: "%.2f", project.colorEffect.saturation))",
             "- AI 음성 보정: 잡음제거=\(voice.enableNoiseReduction), 대사복원=\(voice.enableVoiceRestoration), 잔향제거=\(voice.enableDereverb)",
+            "- 영상 트랙: " + (["V1 클립 \(project.clips.count)개"] + project.videoLanes.enumerated().map { "V\($0.offset + 2) 클립 \($0.element.items.count)개" }).joined(separator: ", "),
             "- 자막 큐 수: \(subtitleCount)개, BGM/오디오 트랙: \(project.mixTracks.count)개"
         ]
 
@@ -798,6 +811,10 @@ public enum EditAgentPromptBuilder {
             let fps = strVal("frameRate").flatMap { VideoEditFrameRatePreset(rawValue: $0) }
             guard res != nil || fps != nil else { return nil }
             return EditAgentAction(kind: .setExportPreset(resolution: res, frameRate: fps))
+        case "random_cut":
+            guard let d = doubleVal("duration"), d >= 1 else { return nil }
+            let numbers = (strVal("tracks") ?? "").compactMap(\.wholeNumberValue).filter { $0 >= 1 }
+            return EditAgentAction(kind: .randomCut(RandomTrackCut(tracks: numbers, duration: d, clipLength: doubleVal("clipLength"))))
         case "cut_range":
             guard let s = doubleVal("start"), let e = doubleVal("end"), e - s >= 0.2, s >= 0, e <= max(duration, e) else { return nil }
             return EditAgentAction(kind: .cutRange(start: s, end: min(duration, e)))

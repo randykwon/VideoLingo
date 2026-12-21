@@ -578,6 +578,11 @@ import VideoLingoCore
         }
         // 모델이 내용으로 정한 자르기 경계는 말이 끊기지 않게 문장 경계로 맞춥니다(사용자가 숫자로 지정한 경우는 그대로).
         var response = response
+        if case .llmAgent = response.source {
+            let kept = EditAgentRelevance.filtered(response, request: request)
+            guard !kept.actions.isEmpty else { say(kept.reply); return }
+            response = kept
+        }
         if case .llmAgent = response.source, !request.contains(where: \.isNumber) {
             let snapped = EditAgentRepair.snapToSpeech(response.actions, project: target.project)
             response.actions = snapped.actions
@@ -588,7 +593,10 @@ import VideoLingoCore
         // 단순 제어(재생/정지/이동/실행취소)만 있으면 모드와 무관하게 즉시 실행
         let controlOnly = response.actions.allSatisfy { !$0.mutatesProject }
         let warnings = EditAgentVerifier.preflight(response.actions, project: target.project)
-        let needsReview = !warnings.isEmpty || response.actions.contains(where: \.isDestructiveCut)
+        // 사용자가 직접 분명하게 말한 랜덤 영상 만들기는 바로 합니다(한 번에 되돌릴 수 있음).
+        var spokenRandomCut = false
+        if response.source == .localFastParser, response.actions.count == 1, case .randomCut = response.actions[0].kind { spokenRandomCut = true }
+        let needsReview = !warnings.isEmpty || (!spokenRandomCut && response.actions.contains(where: \.isDestructiveCut))
         if (autoApply && !needsReview) || controlOnly {
             pendingAgent = nil
             local = nil
@@ -708,6 +716,7 @@ struct EditChatPane: View {
         ("편집 감독", "편집 감독, 숏폼으로 기획해 줘"),
         ("검수", "품질 검수해 줘"),
         ("장면 검색", "바다 장면 찾아줘"),
+        ("랜덤 영상", "V1, V2, V3에서 랜덤하게 뽑아서 3분짜리 영상 만들어줘"),
         ("편집 기억", "편집 기억 보기"),
         ("테마 제작", "뮤직비디오를 만들어줘"),
         ("CF", "CF처럼 영상을 만들어줘"),

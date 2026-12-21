@@ -73,6 +73,12 @@ public enum EditAgentRepair {
         if wantsCut, !tools.isEmpty, !tools.contains(where: { cutTools.contains($0) || EditAgentCatalog.readToolNames.contains($0) }) {
             notes.append("요청은 자르기인데 자르는 도구가 없습니다. 구간을 자르려면 cut_range, 어느 곳인지 모르면 ask_user를 쓰세요.")
         }
+        if case .ready? = RandomTrackCut.read(request), !tools.contains(where: { ["random_cut", "ask_user"].contains($0) || EditAgentCatalog.readToolNames.contains($0) }) {
+            notes.append("요청은 트랙에서 랜덤으로 뽑아 새 영상을 만드는 것인데 random_cut이 없습니다. random_cut을 넣으세요.")
+        }
+        for tool in EditAgentRelevance.unrequested(tools: tools, request: request) {
+            notes.append("\(tool)은 요청에 없는 작업입니다. 빼세요.")
+        }
         return notes
     }
 
@@ -134,6 +140,7 @@ public struct EditAgentExample: Codable, Sendable, Equatable {
 public enum EditAgentExampleBank {
     public static let storageKey = "editAgent.examples.v1"
     public static let capacity = 40
+    static let generic = ["만들", "영상", "비디오", "편집", "해주", "바꿔", "바꾸", "넣어", "추가", "다시", "전부", "모두", "하게", "으로", "에서"]
 
     /// 새 예시를 넣습니다. 같은 요청은 새것으로 바꾸고, 넘치면 오래된 것부터 뺍니다.
     public static func adding(_ example: EditAgentExample, to bank: [EditAgentExample]) -> [EditAgentExample] {
@@ -151,9 +158,11 @@ public enum EditAgentExampleBank {
 
     /// 요청과 낱말이 많이 겹치는 예시를 고릅니다(최근 것 우선).
     public static func relevant(to request: String, in bank: [EditAgentExample], limit: Int = 3) -> [EditAgentExample] {
-        let query = EditAgentGrounding.tokens(request)
+        // "만들어", "영상"처럼 어디에나 나오는 말만 겹친 예시는 비슷한 요청이 아닙니다.
+        let query = EditAgentGrounding.tokens(request).filter { word in !generic.contains { word.hasPrefix($0) } }
         guard !query.isEmpty else { return [] }
         return bank.enumerated()
+            .filter { EditAgentRelevance.unrequested(tools: EditAgentRelevance.tools(inActionsJSON: $0.element.actionsJSON), request: $0.element.request).isEmpty }
             .map { (score: EditAgentGrounding.score($0.element.request, query), order: $0.offset, item: $0.element) }
             .filter { $0.score >= 2 }
             .sorted { $0.score != $1.score ? $0.score > $1.score : $0.order > $1.order }
@@ -181,5 +190,309 @@ public enum EditAgentExampleBank {
 
     static func normalized(_ s: String) -> String {
         s.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).joined()
+    }
+}
+
+// MARK: - 여러 트랙에서 랜덤으로 뽑아 새 영상 만들기
+
+/// "V1, V2, V3에서 랜덤하게 뽑아 3분짜리 만들어줘" 같은 요청입니다.
+public struct RandomTrackCut: Sendable, Equatable {
+    /// 1 = V1, 2 = V2 … 비어 있으면 모든 영상 트랙.
+    public var tracks: [Int]
+    /// 완성 길이(초).
+    public var duration: Double
+    /// 컷 하나의 평균 길이(초). nil이면 5초 안팎.
+    public var clipLength: Double?
+
+    public init(tracks: [Int] = [], duration: Double, clipLength: Double? = nil) {
+        self.tracks = Array(Set(tracks)).sorted()
+        self.duration = min(7200, max(1, duration.isFinite ? duration : 60))
+        self.clipLength = clipLength.map { min(120, max(0.5, $0.isFinite ? $0 : 5)) }
+    }
+
+    public var summary: String {
+        let names = tracks.isEmpty ? "모든 영상 트랙" : tracks.map { "V\($0)" }.joined(separator: "·")
+        let pace = clipLength.map { String(format: " (컷 약 %g초)", $0) } ?? ""
+        return "\(names)에서 랜덤으로 뽑아 \(Self.clock(duration)) 영상 만들기\(pace)"
+    }
+
+    static func clock(_ seconds: Double) -> String {
+        let s = Int(seconds.rounded())
+        if s < 60 { return "\(s)초" }
+        return s % 60 == 0 ? "\(s / 60)분" : "\(s / 60)분 \(s % 60)초"
+    }
+
+    // MARK: 요청 해석
+
+    public enum Reading: Sendable, Equatable {
+        case ready(RandomTrackCut)
+        /// 랜덤 영상 요청은 맞는데 길이가 없음.
+        case needsDuration
+    }
+
+    /// 랜덤 추출 요청이면 해석합니다. '랜던'처럼 흔한 오타와 받아쓰기 표기도 받아들입니다.
+    public static func read(_ text: String) -> Reading? {
+        let s = text.lowercased().filter { !$0.isWhitespace }
+        guard s.range(of: "[랜렌][덤던]|램덤|무작위|임의로|random", options: .regularExpression) != nil,
+              s.range(of: "만들|뽑|섞|편집|구성|추출|골라|이어|생성", options: .regularExpression) != nil else { return nil }
+        let clip = seconds(in: s, followedBy: "씩")
+        let rest = clip.map { s.replacingOccurrences(of: $0.matched, with: "") } ?? s
+        guard let total = seconds(in: rest, followedBy: "") else { return .needsDuration }
+        return .ready(RandomTrackCut(tracks: trackNumbers(in: s), duration: total.value, clipLength: clip?.value))
+    }
+
+    /// 랜덤 추출 말고 다른 편집도 함께 부탁했는지(그러면 언어 모델이 나눠 처리합니다).
+    public static func asksForMore(_ text: String) -> Bool {
+        let s = text.lowercased().filter { !$0.isWhitespace }
+        return s.range(of: "자막|음악|bgm|효과|스티커|색감|색보정|전환|템플릿|세로|9:16|16:9|정사각|쇼츠|숏폼|릴스|배속|줌|잡음|그래픽|필터", options: .regularExpression) != nil
+    }
+
+    static func trackNumbers(in compact: String) -> [Int] {
+        let s = compact.replacingOccurrences(of: "브이", with: "v")
+        if let m = s.firstMatch(of: /v([1-9])(?:부터|~|-)v?([1-9])(?![0-9분초])/), let a = Int(m.1), let b = Int(m.2), a < b {
+            return Array(a...b)
+        }
+        if let m = s.firstMatch(of: /v([1-9])에서v?([1-9])까지/), let a = Int(m.1), let b = Int(m.2), a < b { return Array(a...b) }
+        var found = s.matches(of: /v([1-9])(?![0-9])/).compactMap { Int($0.1) }
+        // "v1,2,3"처럼 V를 한 번만 쓴 경우.
+        if let m = s.firstMatch(of: /v([1-9](?:[,·\/][1-9](?![0-9분초:]))+)/) {
+            found += m.1.compactMap { $0.wholeNumberValue }
+        }
+        return Array(Set(found)).sorted()
+    }
+
+    private static func seconds(in s: String, followedBy suffix: String) -> (value: Double, matched: String)? {
+        let number = "([0-9]+(?:\\.[0-9]+)?|[일이삼사오육칠팔구십]+)"
+        let pattern = "(?:\(number)시간)?(?:\(number)분(반)?)?(?:\(number)초)?\(suffix)"
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let ns = s as NSString
+        for m in regex.matches(in: s, range: NSRange(location: 0, length: ns.length)) {
+            func value(_ i: Int) -> Double? {
+                let r = m.range(at: i)
+                return r.location == NSNotFound ? nil : amount(ns.substring(with: r))
+            }
+            guard value(1) != nil || value(2) != nil || value(4) != nil else { continue }
+            let half = m.range(at: 3).location == NSNotFound ? 0.0 : 30
+            let total = (value(1) ?? 0) * 3600 + (value(2) ?? 0) * 60 + half + (value(4) ?? 0)
+            if total > 0 { return (total, ns.substring(with: m.range)) }
+        }
+        return nil
+    }
+
+    private static func amount(_ s: String) -> Double? {
+        if let d = Double(s) { return d }
+        let digits: [Character: Double] = ["일": 1, "이": 2, "삼": 3, "사": 4, "오": 5, "육": 6, "칠": 7, "팔": 8, "구": 9]
+        var total = 0.0, last = 0.0
+        for c in s {
+            if c == "십" { total += max(1, last) * 10; last = 0 } else { last = digits[c] ?? 0 }
+        }
+        return total + last > 0 ? total + last : nil
+    }
+
+    // MARK: 만들기
+
+    public struct Output: Sendable {
+        public var project: VideoEditProject
+        /// 트랙 번호 → 뽑은 컷 수.
+        public var counts: [Int: Int]
+        public var notes: [String]
+        public var detail: String {
+            let parts = counts.keys.sorted().map { "V\($0) \(counts[$0] ?? 0)컷" }
+            return (["\(RandomTrackCut.clock(project.totalDuration)) · " + parts.joined(separator: " · ")] + notes).joined(separator: "\n")
+        }
+    }
+
+    public struct Failure: Error, Equatable { public let message: String }
+
+    private struct Span { var path: String; var name: String; var total: Double; var start: Double; var end: Double
+        var length: Double { end - start }
+    }
+
+    /// 트랙마다 고르게, 같은 원본 구간은 두 번 쓰지 않고 뽑아 V1에 이어 붙인 새 타임라인을 만듭니다.
+    public func build<R: RandomNumberGenerator>(from project: VideoEditProject, using rng: inout R,
+                                                isUsable: (String) -> Bool = { _ in true }) -> Result<Output, Failure> {
+        let lanes = project.videoLanes
+        let wanted = tracks.isEmpty ? Array(1...(lanes.count + 1)) : tracks
+        var pool: [Int: [Span]] = [:]
+        var notes: [String] = []
+        var offline = Set<String>()
+        for number in wanted {
+            var spans: [Span] = []
+            if number == 1 {
+                spans = project.clips.filter { $0.freezeFrame == nil }.map {
+                    Span(path: $0.sourcePath, name: $0.displayName, total: $0.sourceDuration, start: $0.sourceStart, end: $0.sourceEnd)
+                }
+            } else if lanes.indices.contains(number - 2) {
+                spans = lanes[number - 2].items.filter { !$0.isImage }.map {
+                    Span(path: $0.sourcePath, name: URL(fileURLWithPath: $0.sourcePath).lastPathComponent,
+                         total: $0.sourceDuration, start: $0.sourceStart, end: $0.sourceEnd)
+                }
+            }
+            spans = spans.filter {
+                if isUsable($0.path) { return true }
+                offline.insert(URL(fileURLWithPath: $0.path).lastPathComponent)
+                return false
+            }
+            if spans.isEmpty { notes.append("V\(number)에는 뽑을 영상이 없어 건너뛰었어요.") } else { pool[number] = Self.merged(spans) }
+        }
+        if !offline.isEmpty { notes.append("원본을 찾을 수 없는 영상은 뺐어요: " + offline.sorted().joined(separator: ", ")) }
+        guard !pool.isEmpty else {
+            return .failure(.init(message: (["뽑을 영상이 없습니다. 트랙에 영상을 먼저 올려 주세요."] + notes).joined(separator: "\n")))
+        }
+
+        let average = min(clipLength ?? 5, max(0.5, duration / Double(max(1, pool.count))))
+        var picks: [(track: Int, span: Span)] = []
+        var counts: [Int: Int] = [:]
+        var left = duration
+        while left > 0.05 {
+            // 가장 적게 뽑은 트랙부터(동률이면 무작위), 방금 쓴 트랙은 되도록 피합니다.
+            let live = pool.filter { !$0.value.isEmpty }.map(\.key)
+            guard !live.isEmpty else { break }
+            let others = live.filter { $0 != picks.last?.track }
+            let choices = others.isEmpty ? live : others
+            let fewest = choices.map { counts[$0] ?? 0 }.min() ?? 0
+            guard let track = choices.sorted().filter({ (counts[$0] ?? 0) == fewest }).randomElement(using: &rng),
+                  let spans = pool[track] else { break }
+
+            var want = clipLength ?? average * Double.random(in: 0.65...1.35, using: &rng)
+            if left - want < 1 { want = left }
+            // 충분히 긴 자리 중 길이에 비례해 고르고, 없으면 가장 긴 자리를 통째로 씁니다.
+            let fits = spans.filter { $0.length >= want }
+            var chosen = spans.max { $0.length < $1.length } ?? spans[0]
+            if !fits.isEmpty {
+                var roll = Double.random(in: 0..<fits.reduce(0) { $0 + $1.length }, using: &rng)
+                chosen = fits[fits.count - 1]
+                for span in fits {
+                    if roll < span.length { chosen = span; break }
+                    roll -= span.length
+                }
+            }
+            let length = min(want, chosen.length)
+            let start = chosen.start + (chosen.length > length ? Double.random(in: 0...(chosen.length - length), using: &rng) : 0)
+            var pick = chosen
+            pick.start = start
+            pick.end = start + length
+            picks.append((track, pick))
+            counts[track, default: 0] += 1
+            left -= length
+            // 같은 원본이 여러 트랙에 있어도 같은 장면이 두 번 나오지 않게 모든 트랙에서 뺍니다.
+            for key in pool.keys { pool[key] = Self.removing(pick, from: pool[key] ?? []) }
+        }
+        guard !picks.isEmpty else { return .failure(.init(message: "뽑을 만큼 긴 영상이 없습니다.")) }
+        if left > 0.5 {
+            notes.append("고른 트랙의 영상이 모자라 \(Self.clock(duration)) 대신 \(Self.clock(duration - left))로 만들었어요(같은 장면은 반복하지 않았어요).")
+        }
+
+        var output = project
+        var cues: [UUID: [EditableSubtitleCue]] = [:]
+        let tracksWithCues = project.subtitleTracks.map { ($0, FootageIndexer.sourceCues(for: project, track: $0)) }
+        var t = 0.0
+        output.clips = picks.map { item in
+            let span = item.span
+            for (track, bySource) in tracksWithCues {
+                for cue in bySource[span.path] ?? [] where cue.end > span.start + 0.05 && cue.start < span.end - 0.05 {
+                    let a = t + max(cue.start, span.start) - span.start, b = t + min(cue.end, span.end) - span.start
+                    guard b - a >= 0.2 else { continue }
+                    cues[track.id, default: []].append(EditableSubtitleCue(startTime: a, endTime: b, text: cue.text, speaker: cue.speaker))
+                }
+            }
+            t += span.length
+            return VideoClipSegment(sourcePath: span.path, displayName: span.name, sourceDuration: span.total,
+                                    sourceStart: span.start, sourceEnd: span.end)
+        }
+        for i in output.subtitleTracks.indices {
+            output.subtitleTracks[i].cues = (cues[output.subtitleTracks[i].id] ?? []).sorted { $0.startTime < $1.startTime }
+        }
+        // 옛 타임라인 시각에 묶인 것들은 새 영상과 맞지 않습니다. 남겨 두면 V2 이상이 새 V1을 가립니다.
+        output.overlayClips = []
+        output.multicamSession = nil
+        output.dubbingTrack = nil
+        output.dynamicReframe = nil
+        output.graphicLayers = []
+        output.trackedAttachments = []
+        output.audioTracks.removeAll { $0.linkedVideoID != nil || (!$0.isLooping && $0.effectiveDuration < 30) }
+        return .success(Output(project: output, counts: counts, notes: notes))
+    }
+
+    /// 같은 원본에서 겹치는 구간을 하나로 합칩니다.
+    private static func merged(_ spans: [Span]) -> [Span] {
+        var out: [Span] = []
+        for span in spans.sorted(by: { ($0.path, $0.start) < ($1.path, $1.start) }) {
+            if let last = out.last, last.path == span.path, span.start <= last.end + 0.001 {
+                out[out.count - 1].end = max(last.end, span.end)
+            } else { out.append(span) }
+        }
+        return out.filter { $0.length >= 0.4 }
+    }
+
+    private static func removing(_ used: Span, from spans: [Span]) -> [Span] {
+        spans.flatMap { span -> [Span] in
+            guard span.path == used.path, used.start < span.end, used.end > span.start else { return [span] }
+            var a = span, b = span
+            a.end = used.start
+            b.start = used.end
+            return [a, b].filter { $0.length >= 0.4 }
+        }
+    }
+}
+
+// MARK: - 요청에 없는 꾸미기 걸러내기
+
+/// 작은 모델은 모르는 요청을 받으면 엉뚱한 스티커·템플릿을 넣곤 합니다. 요청에 근거가 없으면 빼고, 예시로도 배우지 않습니다.
+public enum EditAgentRelevance {
+    private static let evidence: [String: String] = [
+        "add_sticker": "스티커|이모지|이모티콘|박수|하트|불꽃|폭죽",
+        "set_aspect_ratio": "비율|세로|가로|정사각|9:16|16:9|1:1|쇼츠|숏츠|숏폼|릴스|틱톡|인스타|유튜브",
+        "apply_design_template": "템플릿|디자인|예능|시네마|브이로그|다큐|리뷰|레트로|vhs|쇼츠|숏츠|숏폼|릴스|틱톡",
+        "insert_sfx": "효과음|소리|사운드|sfx|우쉬|딩동|붐|셔터|글리치|비프|팝",
+        "apply_lut": "색|lut|루트|필름|흑백|톤|시네마|파스텔|필터",
+    ]
+    private static let openEnded = "알아서|멋|재미|재밌|꾸며|꾸미|예쁘|이쁘|스타일|느낌|화려|분위기|완성|다듬|연출|효과|처럼|같이|추천"
+
+    /// 요청에 근거가 없는 꾸미기 도구 이름들.
+    public static func unrequested(tools: [String], request: String) -> [String] {
+        let s = request.lowercased().filter { !$0.isWhitespace }
+        guard s.count > 8, s.range(of: openEnded, options: .regularExpression) == nil else { return [] }
+        return tools.filter { tool in
+            guard let pattern = evidence[tool] else { return false }
+            return s.range(of: pattern, options: .regularExpression) == nil
+        }
+    }
+
+    static func tools(inActionsJSON json: String) -> [String] {
+        guard let data = json.data(using: .utf8),
+              let items = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return [] }
+        return items.compactMap { ($0["tool"] as? String)?.lowercased() }
+    }
+
+    static func tool(of action: EditAgentAction) -> String? {
+        switch action.kind {
+        case .addSticker: "add_sticker"
+        case .setAspectRatio: "set_aspect_ratio"
+        case .applyDesignTemplate: "apply_design_template"
+        case .insertSFX: "insert_sfx"
+        case .applyLUTPreset: "apply_lut"
+        default: nil
+        }
+    }
+
+    /// 고치기까지 했는데도 남은 엉뚱한 작업을 실행 전에 뺍니다.
+    public static func filtered(_ response: EditAgentResponse, request: String) -> EditAgentResponse {
+        var out = response
+        let bad = Set(unrequested(tools: response.actions.compactMap(tool(of:)), request: request))
+        guard !bad.isEmpty else { return response }
+        let dropped = response.actions.filter { tool(of: $0).map(bad.contains) ?? false }
+        out.actions.removeAll { action in dropped.contains { $0.id == action.id } }
+        // 일부가 엉뚱했던 답은 배우지 않습니다.
+        out.rawJSON = nil
+        let note = "요청에 없던 작업은 뺐어요: " + dropped.map(\.summary).joined(separator: ", ")
+        if out.actions.isEmpty {
+            var empty = EditAgentResponse(reply: "이 요청에 맞는 편집 방법을 찾지 못해 아무것도 바꾸지 않았습니다. 트랙·길이·구간처럼 바꿀 것을 조금 더 구체적으로 알려 주세요.",
+                                          actions: [], source: response.source)
+            empty.lookups = response.lookups
+            return empty
+        }
+        out.adjustments.append(note)
+        return out
     }
 }

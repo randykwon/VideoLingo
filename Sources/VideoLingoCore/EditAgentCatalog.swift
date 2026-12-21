@@ -90,6 +90,10 @@ public enum EditAgentCatalog {
         .init("list_clips", .read, "타임라인 클립 목록(번호·시각·원본 파일·배속·효과)을 받습니다.", example: "{}"),
         .init("review_edit", .read, "지금 편집을 점검해 다듬을 곳(늦은 첫머리, 말 없는 빈 구간, 군말, 같은 말 반복, 오래 그대로인 화면, 읽기 어려운 자막)과 시각을 받습니다. '알아서 다듬어줘'·'뭐 고칠까?' 같은 요청에 먼저 쓰세요.", example: "{}"),
         // 타임라인
+        .init("random_cut", .edit, "여러 영상 트랙(V1·V2·V3…)에서 장면을 랜덤으로 뽑아 지정한 길이의 새 영상을 만듭니다. '랜덤·무작위로 뽑아/섞어 N분 영상' 요청에 쓰세요.",
+              args: [.init("duration", .number(min: 1, max: 7200)), .init("tracks", .text, required: false),
+                     .init("clipLength", .number(min: 0.5, max: 120), required: false)],
+              example: #"{"duration":180,"tracks":"1,2,3"}"#),
         .init("cut_range", .edit, "구간을 잘라냅니다.", args: [.init("start", .number(min: 0, max: 86400)), .init("end", .number(min: 0, max: 86400))],
               example: #"{"start":0,"end":3}"#),
         .init("keep_range", .edit, "이 구간만 남기고 나머지를 잘라냅니다.", args: [.init("start", .number(min: 0, max: 86400)), .init("end", .number(min: 0, max: 86400))],
@@ -195,12 +199,14 @@ public enum EditAgentCatalog {
         3) 질문이거나 할 편집이 없으면 actions를 []로 두고 reply로 답하세요.
         4) 시각은 0 이상, 전체 길이 이하. 같은 도구를 같은 값으로 두 번 넣지 마세요.
         5) 가리키는 곳이 둘 이상이라 어느 것인지 모르겠거나, 자를지 줄일지처럼 뜻이 갈리면 추측하지 말고 ask_user 하나만 넣으세요. 분명하면 묻지 말고 바로 편집하세요.
-        6) [이 사용자가 전에 … 유지한 비슷한 요청]이 있으면 그 사용자의 취향(도구·강도·스타일)을 따르세요.
+        6) 요청에 없는 스티커·템플릿·비율·효과음을 멋대로 넣지 마세요. 맞는 도구가 없으면 actions를 []로 두고 reply로 알려 주세요.
+        6-1) [이 사용자가 전에 … 유지한 비슷한 요청]이 있으면 그 사용자의 취향(도구·강도·스타일)을 따르세요.
 
         예시 ([대사]에 "[5.7~7.3초] 현장의 목소리를 들어 보겠습니다"가 있을 때):
         - "현장 목소리 자막 짧게 바꿔줘" → {"reply":"5.7초 자막을 줄였어요","actions":[{"tool":"edit_subtitle","args":{"time":5.7,"text":"현장 목소리 듣기"}}]}
         - "앞 3초 자르고 10~12초 2배속" → {"reply":"앞 3초를 자르고 10~12초를 2배속했어요","actions":[{"tool":"cut_range","args":{"start":0,"end":3}},{"tool":"set_speed_range","args":{"start":10,"end":12,"rate":2}}]}
         - "현장 얘기 나올 때 박수 스티커" → {"reply":"5.7초에 박수 스티커를 넣었어요","actions":[{"tool":"add_sticker","args":{"sticker":"clap","time":5.7}}]}
+        - "V1, V2에서 랜덤으로 1분 영상 만들고 디졸브 넣어줘" → {"reply":"V1·V2에서 뽑아 1분 영상을 만들고 디졸브를 넣어요","actions":[{"tool":"random_cut","args":{"duration":60,"tracks":"1,2"}},{"tool":"apply_transitions","args":{"type":"crossDissolve"}}]}
         \(allowReads
             ? "7) 내용으로 가리키는 지시인데 아래 [대사]에 근거가 없으면 search_transcript·find_shots·list_clips만, 무엇을 고칠지 정해 달라는 요청(알아서 다듬기)이면 review_edit만 넣어 보내세요. 결과를 받은 뒤 편집 도구를 고릅니다. 조회와 편집 도구를 섞지 마세요."
             : "7) [조회 결과]를 근거로 바로 편집 도구를 고르세요. 찾지 못했으면 actions를 []로 두고 이유를 reply로 알려 주세요.")
