@@ -457,7 +457,7 @@ import VideoLingoCore
             guard let raw = try? await EditAgentService.complete(instructions: ChatRecall.summaryInstructions, prompt: part.text, maximumTokens: 900,
                                                                  schema: ChatRecall.summarySchema, editor: editor, app: app),
                   !Task.isCancelled, let text = ChatRecall.summary(from: raw), record.id == id else { return }
-            updateChat(id) { $0.summary = text; $0.summarized = part.through }
+            updateChat(id) { $0.summary = ChatRecall.joined($0.summary, text); $0.summarized = part.through }
         }
     }
 
@@ -841,20 +841,23 @@ import VideoLingoCore
 
     private func askModel(_ text: String, editor e: VideoEditorModel, app: AppModel, target: EditRequestTarget, state: Memory, recalls: Bool = false, answersOnly: Bool = false) {
         let id = UUID()
-        requestID = id
-        busy = true
-        statusText = "AI 편집 에이전트가 요청을 분석하고 있습니다…"
         let learnedBlock = isPrivate ? nil : EditAgentExampleBank.promptBlock(EditAgentExampleBank.relevant(to: text, in: examples))
         let hits = recalls && !isPrivate && store.memory.searchesPast ? ChatRecall.search(store.chats, query: text, excluding: record.id) : []
         let recalled = ChatRecall.block(memories: ChatRecall.relevant(memories, to: text), hits: hits)
         let conversation = record
+        if answersOnly, recalled == nil, conversation.turns.count <= 1 {
+            say(isPrivate ? "시크릿 채팅에서는 기억과 지난 대화를 쓰지 않습니다. 새 채팅에서 물어봐 주세요." : "그 내용은 기억이나 지난 대화에서 찾지 못했습니다. 알려 주시면 기억하겠습니다."); return
+        }
+        requestID = id
+        busy = true
+        statusText = "AI 편집 에이전트가 요청을 분석하고 있습니다…"
 
         agentTask?.cancel()
         agentTask = Task { [weak self, weak e, weak app] in
             guard let self, let e, let app else { return }
             do {
                 var response = try await EditAgentService.planWithLLM(
-                    userRequest: text + (state.recent.isEmpty || answersOnly ? "" : "\n최근 확정 변경: " + state.recent.joined(separator: ", ")), target: target,
+                    userRequest: text, target: target,
                     editor: e,
                     appModel: app,
                     conversation: conversation,
@@ -903,6 +906,14 @@ import VideoLingoCore
         askedRequest = nil
         if response.actions.isEmpty {
             say(response.reply)
+            return
+        }
+        // 모델이 대상을 멋대로 좁히지 않게, 사용자가 말한 사람이나 '이 사람'일 때만 그 사람만 찾습니다.
+        if let n = response.actions.firstIndex(where: { if case .findPeopleInfo = $0.kind { true } else { false } }) {
+            let named = PersonIndex.mentioned(in: request, entries: PersonIndex.entries(people: editor.recognizedPeople, in: editor.project))
+            let who = !named.isEmpty ? named.map(\.name).joined(separator: ", ") : PersonLookup.asksAboutScreen(request) ? "화면" : nil
+            // 사람을 찾아 달라는 말에 편집을 끼워 넣지 않습니다.
+            runAgentActions([EditAgentAction(id: response.actions[n].id, kind: .findPeopleInfo(who: who))], replyPrefix: "", on: editor, app: app, target: target)
             return
         }
         // 모델이 내용으로 정한 자르기 경계는 말이 끊기지 않게 문장 경계로 맞춥니다(사용자가 숫자로 지정한 경우는 그대로).

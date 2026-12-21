@@ -14,7 +14,7 @@ import Testing
 }
 
 @Test func askingForNamesIsUnderstood() {
-    for t in ["각 인물의 이름을 찾아줘", "인물 이름 찾아줘", "인물들 이름을 찾아줘", "인물 이름 찾기", "이 사람 누구야?", "화면에 나오는 사람 이름 알려줘", "자막에서 인물 이름 찾아줘", "이 사람 이름이 뭐야"] {
+    for t in ["각 인물의 이름을 찾아줘", "인물 이름 찾아줘", "인물들 이름을 찾아줘", "인물 이름 찾기", "이 사람 누구야?", "화면에 나오는 사람 이름 알려줘", "자막에서 인물 이름 찾아줘", "이 사람 이름이 뭐야", "정보 찾기를 자동으로 해줘", "정보 찾기"] {
         #expect(PersonLookup.isRequest(t), "\(t)")
     }
     for t in ["인물 2 이름 찾아줘", "인물2 이름이 뭐야", "인물 2 누구야?"] { #expect(PersonLookup.isRequest(t, named: true), "\(t)") }

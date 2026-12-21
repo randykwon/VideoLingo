@@ -662,7 +662,7 @@ public enum EditAgentPromptBuilder {
         }
 
         if let conversation, !conversation.isEmpty {
-            lines.append("## 지금까지의 대화 (‘그거’, ‘아까처럼’은 여기서 찾으세요)")
+            lines.append("## 지금까지의 대화 (‘그거’, ‘아까처럼’은 여기서 찾으세요. ‘실행함’은 이미 끝난 일이니 다시 넣지 마세요)")
             lines.append(conversation)
         } else if !recentHistory.isEmpty {
             lines.append("[최근 대화]")

@@ -313,7 +313,7 @@ public enum ChatRecall {
         }
         guard start > 0 else { return (kept.joined(separator: "\n"), 0) }
         var head: [String] = []
-        if !record.summary.isEmpty { head.append("- 앞부분 요약: \(record.summary)") }
+        if !record.summary.isEmpty { head.append("- 앞부분 요약: \(record.summary.prefix(max(200, budget / 4)))") }
         let words = words(request)
         let related = turns[..<start].filter { t in t.user && words.contains { compact(t.text).contains($0) } }.suffix(3)
         let tail = related.map { "- (이번 말과 관련 있는 앞선 말) 사용자: \($0.text.prefix(160))" }
@@ -440,14 +440,13 @@ public enum ChatRecall {
 
     public static let summaryInstructions = """
     /no_think
-    영상 편집 대화의 앞부분을 뒤에서 이어 쓸 수 있게 한국어로 요약합니다. 사용자가 원한 것, 실제로 실행한 편집, 정한 기준과 이름·색·숫자를 남기고 인사말은 뺍니다. ‘지금까지의 요약’이 있으면 그 내용을 빠뜨리지 말고 이어진 대화를 더해 하나로 다시 쓰세요. 비슷한 요청이 되풀이되면 한 번만 적으세요. 대화에 없는 내용은 쓰지 마세요. 500자 이내.
+    영상 편집 대화의 앞부분을 뒤에서 이어 쓸 수 있게 한국어로 요약합니다. 사용자가 원한 것, 실제로 실행한 편집, 정한 기준과 이름·색·숫자를 남기고 인사말은 뺍니다. 비슷한 요청이 되풀이되면 한 번만 적으세요. 대화에 없는 내용은 쓰지 마세요. 200자 이내.
     JSON으로만 답하세요: {"summary":"…"}
     """
 
     /// `through`는 이번에 요약에 넣은 마지막 마디의 다음 번호입니다. 길면 여러 번 나눠 요약합니다.
     public static func summaryPrompt(_ record: ChatRecord, upTo end: Int, budget: Int) -> (text: String, through: Int) {
-        var out = record.summary.isEmpty ? "" : "지금까지의 요약:\n\(record.summary)\n\n"
-        out += "이어진 대화:\n"
+        var out = "대화:\n"
         var n = min(record.summarized, end)
         let first = n
         while n < end {
@@ -459,10 +458,16 @@ public enum ChatRecall {
         return (out, n)
     }
 
+    /// 나눠 만든 요약을 잇습니다. 작은 모델에게 전체를 다시 쓰게 하면 처음 내용을 잃으므로, 넘칠 때만 가운데를 줄입니다.
+    public static func joined(_ old: String, _ new: String) -> String {
+        let all = old.isEmpty ? new : old + " / " + new
+        return all.count <= 1500 ? all : all.prefix(700) + " … " + all.suffix(780)
+    }
+
     public static func summary(from raw: String) -> String? {
         guard let start = raw.firstIndex(of: "{"), let end = raw.lastIndex(of: "}"), start < end,
               let object = try? JSONSerialization.jsonObject(with: Data(raw[start...end].utf8)) as? [String: Any],
               let text = (object["summary"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
-        return String(text.prefix(800))
+        return String(text.prefix(400))
     }
 }

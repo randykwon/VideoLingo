@@ -59,6 +59,8 @@ public enum PersonLookup {
     /// "인물 1 정보 찾아줘", "각 인물의 이름을 찾아줘", "이 사람 누구야?"인지. `named`는 색인한 이름을 부른 말인지입니다.
     public static func isRequest(_ text: String, named: Bool = false) -> Bool {
         let compact = text.lowercased().filter { !$0.isWhitespace && !$0.isPunctuation }
+        // 인물 목록의 단추 이름인 '정보 찾기'를 그대로 말한 경우.
+        if compact.count <= 30, compact.range(of: "^(?:자동으로|알아서)?정보(?:를)?찾기(?:를|도|좀)?(?:자동|알아서|해|시작|부탁|$)", options: .regularExpression) != nil { return true }
         guard compact.count <= 60,
               named || compact.range(of: "인물|출연자|등장인물|출연진|사람|얼굴", options: .regularExpression) != nil,
               compact.range(of: "자막(?!에서|보고|을보고|으로(?:인물|이름|사람|찾))|타이틀|제목|효과|스티커|이름표|잘라|지워|삭제|모자이크|하지마|비율|색감|장면", options: .regularExpression) == nil
@@ -72,7 +74,7 @@ public enum PersonLookup {
     /// "이 사람 누구야?"처럼 지금 화면에 보이는 사람을 묻는지.
     public static func asksAboutScreen(_ text: String) -> Bool {
         let compact = text.filter { !$0.isWhitespace }
-        return compact.range(of: "이사람|저사람|이인물|지금|여기|현재|화면에(?:나오|있|보이)", options: .regularExpression) != nil
+        return compact.range(of: "이사람(?!들)|저사람(?!들)|이인물(?!들)|지금|여기|현재|화면에(?:나오|있|보이)", options: .regularExpression) != nil
     }
 
     /// "인물 2 이름을 하하로 바꿔줘", "인물 2는 하하야"에서 누구를 무엇으로 바꿀지.

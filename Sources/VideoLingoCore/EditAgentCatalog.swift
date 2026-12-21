@@ -171,8 +171,8 @@ public enum EditAgentCatalog {
         // 제어
         .init("seek", .control, "그 시각으로 이동합니다.", args: [.init("time", .number(min: 0, max: 86400))], example: #"{"time":10}"#),
         .init("index_people", .control, "타임라인에 나오는 인물을 얼굴로 구분해 누가 몇 분 몇 초에 나오는지 색인합니다. 편집은 바꾸지 않습니다."),
-        .init("find_people_info", .control, "영상에 나오는 인물이 누구인지 이름과 공개 정보(직업·출생 등)를 스스로 찾아 줍니다. '정보 찾기를 자동으로 해줘'·'출연자들이 누군지 알아봐줘'처럼 사람에 대한 정보를 찾아 달라는 요청에 쓰세요(색인이 없으면 알아서 만듭니다). who는 특정 인물 이름('인물 2')이나 '화면'이고, 여러 사람이나 전체면 빼세요.",
-              args: [.init("who", .text, required: false)], example: #"{"who":"인물 2"}"#),
+        .init("find_people_info", .control, "영상에 나오는 인물이 누구인지 이름과 공개 정보(직업·출생 등)를 스스로 찾아 줍니다. '정보 찾기를 자동으로 해줘'·'출연자들이 누군지 알아봐줘'처럼 사람에 대한 정보를 찾아 달라는 요청에 쓰세요(색인이 없으면 알아서 만듭니다). who는 사용자가 한 사람을 콕 집었을 때만 그 이름을 넣고, 아니면 빼세요.",
+              args: [.init("who", .text, required: false)], example: "{}"),
         .init("play", .control, "재생합니다."),
         .init("pause", .control, "멈춥니다."),
         .init("undo", .control, "직전 편집을 되돌립니다."),
