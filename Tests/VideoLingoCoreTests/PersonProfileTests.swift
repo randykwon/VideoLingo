@@ -116,3 +116,20 @@ private let entities = Data(#"""
     let old = try JSONDecoder().decode(RecognizedPerson.self, from: Data(##"{"name":"민지","colorHex":"#fff"}"##.utf8))
     #expect(old.profile == nil)
 }
+
+@Test func subtitleCandidatesPreferSpeakerAtAppearanceAndIgnoreSoundLabels() {
+    var p = VideoEditProject(clips: [.init(sourcePath: "/video", sourceDuration: 12)])
+    p.subtitleTracks = [.init(cues: [
+        .init(startTime: 0, endTime: 2, text: "[박수] 안녕하세요", speaker: "유재석"),
+        .init(startTime: 4, endTime: 6, text: "김민수는 왔어요", speaker: "박지민"),
+        .init(startTime: 6, endTime: 7, text: "[박지민] 감사합니다"),
+        .init(startTime: 8, endTime: 10, text: "Grace Hopper")
+    ])]
+    let names = PersonLookup.subtitleNames(in: p, spans: [.init(track: 2, start: 4.5, end: 7)])
+    #expect(Array(names.prefix(2)) == ["박지민", "김민수"])
+    #expect(names.contains("유재석"))
+    #expect(names.contains("Grace Hopper"))
+    #expect(!names.contains("박수"))
+    #expect(PersonLookup.webNameHits(names, descriptions: ["박지민수", "Grace Hopper - archive", "김민수 | 소개"]) == ["김민수", "Grace Hopper"])
+    #expect(PersonLookup.webNameHits(names, descriptions: ["지민", "unknown"]) == [])
+}

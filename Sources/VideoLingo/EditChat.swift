@@ -1026,7 +1026,7 @@ import VideoLingoCore
             let subjects = Set(self.lookedUp)
             let people = looked ? PersonIndex.entries(people: editor.recognizedPeople.filter { subjects.contains($0.id) }, in: editor.project)
                 : indexed ? PersonIndex.entries(people: editor.recognizedPeople, in: editor.project) : []
-            let hint = looked ? (people.isEmpty ? "" : "\n자막·영상 제목·대화에 나온 이름으로 찾았습니다. 자막 이름은 말하는 사람일 수 있으니 사진과 견줘 보고 맞으면 ‘맞아요’를 눌러 저장하세요. 단서가 없는 사람은 ‘직접 입력’에서 이름을 넣을 수 있습니다.")
+            let hint = looked ? (people.isEmpty ? "" : "\n자막 이름과 웹 검색 결과는 단서입니다. 사진을 확인하고 맞으면 ‘맞아요’를 눌러 저장하세요. 단서가 없는 사람은 ‘직접 입력’에서 이름을 넣을 수 있습니다.")
                 : people.isEmpty ? "" : "\n시각을 누르면 그 장면으로 갑니다. ‘\(people[0].name) 나오는 장면 찾아줘’처럼 물어볼 수도 있습니다. 어둡거나 흐린 얼굴은 나뉘거나 섞일 수 있습니다. 이름 바꾸기·합치기\(FaceModelManager.shared.hasInstalledCoreMLModel ? "" : "와 더 정확한 얼굴 모델 설치")는 전문가 화면의 ‘인물’ 탭에서 합니다."
             // "앞으로 자막은 노란색으로 해줘"처럼 앞으로도 쓸 말이면 기억도 한다고 알립니다.
             let lasting = !self.isPrivate && self.store.memory.isOn && self.record.turns.last.map { $0.user && ChatRecall.isLasting($0.text) } == true
@@ -1200,6 +1200,7 @@ private struct ChatPhotoSearch: View {
             }
             Button("사진 붙여넣기", systemImage: "doc.on.clipboard") { chat.pastePersonPhoto(editor) }
             Spacer(minLength: 0)
+            PersonWebOptions(editor: editor)
         }
         .buttonStyle(.borderless).controlSize(.small)
         .help("사진을 선택하거나 이곳에 놓으세요. 이 Mac에서만 얼굴을 비교합니다.")

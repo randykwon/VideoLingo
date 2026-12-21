@@ -14,6 +14,7 @@ struct PersonProfileSheet: View {
     @State private var query = ""
     @State private var search = Search.idle
     @State private var searched = ""
+    @State private var webNote = ""
     @State private var hints: [PersonLookup.NameHint]?
     @State private var picked: String?
     @State private var name = ""
@@ -27,7 +28,10 @@ struct PersonProfileSheet: View {
         VStack(spacing: 0) {
             Form {
                 Section { finder } footer: {
-                    Text("이름만 위키백과·위키데이터로 보냅니다. 얼굴 사진은 보내지 않고, 이름 후보는 화면 자막과 파일 이름에서 이 Mac이 읽습니다. 동명이인이 많으니 맞는 사람인지 확인하세요.")
+                    HStack {
+                        Text("이름은 위키백과·위키데이터에서 검색합니다. 웹 이미지 검색을 켜면 영상 속 대표 얼굴을 Google에 보냅니다.")
+                        PersonWebOptions(editor: editor)
+                    }
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Section("붙일 정보 (직접 입력·수정 가능)") {
@@ -94,10 +98,11 @@ struct PersonProfileSheet: View {
                 }
             }
         }
+        if !webNote.isEmpty { Text(webNote).font(.caption).foregroundStyle(.secondary) }
         if let hints {
             if !hints.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("화면 글자·파일 이름에서 찾은 이름 후보 (★ 이 사람이 나올 때 유독 자주 뜬 이름)").font(.caption).foregroundStyle(.secondary)
+                    Text("자막·화면 글자·파일 이름 후보 (★ 우선 확인)").font(.caption).foregroundStyle(.secondary)
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: 4, alignment: .leading)], alignment: .leading, spacing: 4) {
                         ForEach(hints, id: \.name) { hint in
                             Button((hint.isLikely ? "★ " : "") + hint.name) { query = hint.name; find(hint.name) }.controlSize(.small).lineLimit(1)
@@ -181,7 +186,21 @@ struct PersonProfileSheet: View {
         } else if let known, person.profile == nil {
             find(known)
         }
-        let read = await PersonLookupService.hints(for: person, among: editor.recognizedPeople)
+        let project = editor.project
+        let names = await Task.detached(priority: .utility) {
+            let spans = PersonIndex.entries(people: [person], in: project).first?.spans ?? []
+            return PersonLookup.subtitleNames(in: project, spans: spans)
+        }.value
+        guard !Task.isCancelled else { return }
+        var read: [PersonLookup.NameHint] = []
+        if names.isEmpty {
+            read = await PersonLookupService.hints(for: person, among: editor.recognizedPeople)
+        } else {
+            let web = person.profile == nil && startName == nil ? await PersonWebSearch.check(person, candidates: names) : PersonWebSearch.Result()
+            webNote = web.note
+            let ordered = web.names + names.filter { !web.names.contains($0) }
+            read = ordered.map { .init(name: $0, isLikely: web.names.contains($0) || $0 == ordered.first) }
+        }
         guard !Task.isCancelled else { return }
         hints = read
         // 읽는 동안 사용자가 이미 이름을 썼으면 그대로 둡니다.
@@ -218,5 +237,63 @@ struct PersonProfileSheet: View {
         let note = profile.note
         profile = match.profile
         profile.note = note
+    }
+}
+
+
+struct PersonWebOptions: View {
+    let editor: VideoEditorModel
+    @AppStorage(PersonWebSearch.preference) private var enabled = false
+    @State private var open = false
+    @State private var key = ""
+    @State private var note = ""
+
+    var body: some View {
+        Button {
+            open = true
+        } label: {
+            Label("웹 이미지 검색 설정", systemImage: enabled ? "globe.americas.fill" : "globe")
+                .labelStyle(.iconOnly)
+        }
+        .help("인물 이름 찾기 · 웹 이미지 검색 설정")
+        .popover(isPresented: $open) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("인물 이름 찾기").font(.headline)
+                Text("자막 속 이름으로 공개 사진을 찾아 Mac에서 얼굴을 비교합니다.")
+                Toggle("Google 웹 이미지 검색도 사용", isOn: Binding(
+                    get: { enabled },
+                    set: { value in
+                        if value && APIKeyStore.read(rawAccount: PersonWebSearch.keyAccount).isEmpty {
+                            note = "먼저 Google Cloud Vision API 키를 저장해 주세요."
+                        } else {
+                            enabled = value
+                            editor.editChat.suggestions = [:]
+                            note = ""
+                        }
+                    }
+                ))
+                Text("켜면 이 Mac의 모든 프로젝트에서 인물 이름을 찾을 때마다 영상 속 대표 얼굴 사진을 Google Cloud Vision에 보냅니다. API 이용료가 발생할 수 있습니다. 채팅에 직접 첨부한 사진은 보내지 않습니다.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                SecureField("Google Cloud Vision API 키", text: $key)
+                HStack {
+                    Button("키체인에 저장") { save(key) }.disabled(key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Button("키 삭제") { save("") }
+                    Link("설정 안내", destination: URL(string: "https://cloud.google.com/vision/docs/detecting-web")!)
+                }
+                if !note.isEmpty { Text(note).font(.caption) }
+            }
+            .padding().frame(width: 340)
+            .onDisappear { key = "" }
+        }
+    }
+
+    private func save(_ value: String) {
+        do {
+            try APIKeyStore.write(value, rawAccount: PersonWebSearch.keyAccount)
+            if value.isEmpty { enabled = false }
+            key = ""
+            note = value.isEmpty ? "키를 삭제했습니다." : "키를 저장했습니다. 웹 이미지 검색을 켜 주세요."
+            editor.editChat.suggestions = [:]
+        } catch { note = "키체인에 저장하지 못했습니다." }
     }
 }

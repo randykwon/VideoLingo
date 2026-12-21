@@ -102,6 +102,9 @@ struct PersonIndexList: View {
     }
 
     @ViewBuilder private func suggestion(_ found: PersonSuggestion, for entry: PersonIndex.Entry) -> some View {
+        if !found.evidence.isEmpty {
+            Text(found.evidence).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
         if let match = found.match {
             HStack(alignment: .top, spacing: 8) {
                 AsyncImage(url: PersonLookupService.imageURL(match.imageFile)) { $0.resizable().aspectRatio(contentMode: .fill) } placeholder: {

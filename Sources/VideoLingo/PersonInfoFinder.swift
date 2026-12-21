@@ -8,10 +8,11 @@ struct PersonSuggestion: Equatable {
     var names: [String] = []
     /// 못 찾은 까닭.
     var reason = ""
+    var evidence = ""
 }
 
 /// "정보 찾기를 자동으로 해줘": 인물마다 화면 자막·영상 제목·대화에서 이름을 추리고, 그 이름으로 공개 정보를 찾습니다.
-/// 얼굴 사진은 밖으로 보내지 않으며, 이름 단서가 없으면 추측하지 않습니다.
+/// 사용자가 켠 경우에만 영상 속 대표 얼굴 사진으로 웹 검색을 합니다.
 @MainActor enum PersonInfoFinder {
     /// 한 번에 살펴볼 인물 수(한 사람당 몇 초씩 걸립니다).
     static let batch = 8
@@ -48,7 +49,7 @@ struct PersonSuggestion: Equatable {
             looked += 1
             func status(_ what: String) { chat.statusText = "\(n + 1)/\(targets.count) · \(person.name) \(what)" }
             status("이름 단서를 읽는 중…")
-            let result = await suggestion(for: person, on: editor, app: app, status: status)
+            let result = await suggestion(for: person, spans: target.spans, on: editor, app: app, status: status)
             guard !Task.isCancelled, editor.project.id == project else { return [.init(summary: summary, succeeded: false, detail: "찾기를 중지했습니다.")] }
             chat.suggestions[person.id] = result.suggestion
             if result.suggestion.match != nil { found += 1 }
@@ -59,12 +60,19 @@ struct PersonSuggestion: Equatable {
         return [.init(summary: "\(looked)명 중 \(found)명의 정보 후보를 찾음", succeeded: true, detail: offline ? "일부는 인터넷 응답이 없어 찾지 못했습니다." : nil)]
     }
 
-    private static func suggestion(for person: RecognizedPerson, on editor: VideoEditorModel, app: AppModel, status: (String) -> Void) async -> (suggestion: PersonSuggestion, offline: Bool) {
+    private static func suggestion(for person: RecognizedPerson, spans: [PersonIndex.Span], on editor: VideoEditorModel, app: AppModel, status: (String) -> Void) async -> (suggestion: PersonSuggestion, offline: Bool) {
         let path = person.appearances.first?.sourcePath ?? ""
         let title = URL(filePath: path).deletingPathExtension().lastPathComponent
+        let project = editor.project
+        let subtitles = await Task.detached(priority: .utility) {
+            PersonLookup.subtitleNames(in: project, spans: spans)
+        }.value
+        guard !Task.isCancelled else { return (.init(), false) }
         var names: [String] = [], spare: [String] = []
         if let given = PersonLookup.query(person.name) {
             names = [given]
+        } else if !subtitles.isEmpty {
+            names = subtitles
         } else {
             let hints = await PersonLookupService.hints(for: person, among: editor.recognizedPeople)
             guard !Task.isCancelled else { return (.init(), false) }
@@ -85,25 +93,44 @@ struct PersonSuggestion: Equatable {
             names = names.filter { !taken.contains($0) }
             if names.isEmpty { return (.init(names: spare, reason: "사람 이름으로 볼 만한 단서가 없습니다."), false) }
         }
-        var offline = false
-        for name in names.prefix(3) {
-            status("‘\(name)’ 공개 정보를 찾는 중…")
-            do {
-                let matches = Array(PersonAutoLookup.exact(try await PersonLookupService.search(name), name: name).prefix(6))
-                guard !Task.isCancelled else { return (.init(), false) }
-                guard !matches.isEmpty else { continue }
-                var best = matches[0]
-                if matches.count > 1 {
-                    let raw = try? await EditAgentService.complete(instructions: PersonAutoLookup.pickInstructions, prompt: PersonAutoLookup.pickPrompt(title: title, name: name, matches: matches),
-                                                                   maximumTokens: 30, schema: PersonAutoLookup.pickSchema, editor: editor, app: app)
-                    guard !Task.isCancelled else { return (.init(), false) }
-                    if let n = raw.flatMap({ PersonAutoLookup.pick(from: $0, count: matches.count) }) { best = matches[n] }
-                }
-                return (.init(match: best, names: spare.filter { $0 != name }), false)
-            } catch {
-                offline = true
-            }
+        status("웹 이미지와 이름 후보를 대조하는 중…")
+        let web = await PersonWebSearch.check(person, candidates: names)
+        names = web.names + names.filter { !web.names.contains($0) }
+        var reference: PersonRecognitionService.Reference?
+        if person.recognitionKind != .voice, let photo = person.thumbnailJPEGData,
+           let faces = try? await PersonRecognitionService.shared.references(.clipboard(photo)), faces.count == 1 {
+            reference = faces.first
         }
-        return (.init(names: names + spare.filter { !names.contains($0) }, reason: offline ? "인터넷 응답이 없습니다." : "이름 후보의 공개 정보를 찾지 못했습니다."), offline)
+        var offline = false
+        var first: PersonLookup.Match?
+        var best: (match: PersonLookup.Match, distance: Float)?
+        for name in names.prefix(3) {
+            guard !Task.isCancelled else { return (.init(), false) }
+            status("‘\(name)’ 공개 사진과 정보를 확인하는 중…")
+            do {
+                let matches = Array(PersonAutoLookup.exact(try await PersonLookupService.search(name), name: name).prefix(4))
+                guard !matches.isEmpty else { continue }
+                if first == nil {
+                    first = matches.first
+                    if matches.count > 1, reference == nil {
+                        let raw = try? await EditAgentService.complete(instructions: PersonAutoLookup.pickInstructions, prompt: PersonAutoLookup.pickPrompt(title: title, name: name, matches: matches),
+                                                                      maximumTokens: 30, schema: PersonAutoLookup.pickSchema, editor: editor, app: app)
+                        if let n = raw.flatMap({ PersonAutoLookup.pick(from: $0, count: matches.count) }) { first = matches[n] }
+                    }
+                }
+                guard let reference else { break }
+                for match in matches {
+                    if let distance = await PersonWebSearch.similarPortrait(match, reference: reference, threshold: Float(editor.faceClusterSensitivity)),
+                       distance < (best?.distance ?? 2) { best = (match, distance) }
+                }
+                if best != nil && web.names.contains(name) { break }
+            } catch { offline = true }
+        }
+        let chosen = best?.match ?? first
+        let note = [subtitles.isEmpty ? "" : "자막 후보 · " + subtitles.prefix(4).joined(separator: ", "),
+                    web.note, best != nil ? "공개 사진과 유사한 얼굴" : "얼굴 일치 미확인"].filter { !$0.isEmpty }.joined(separator: "\n")
+        let alternatives = (names + spare.filter { !names.contains($0) }).filter { $0 != chosen?.name }
+        return (.init(match: chosen, names: alternatives, reason: chosen != nil ? "" :
+            (offline ? "인터넷 응답이 없습니다." : "이름 후보의 공개 정보를 찾지 못했습니다."), evidence: note), offline)
     }
 }

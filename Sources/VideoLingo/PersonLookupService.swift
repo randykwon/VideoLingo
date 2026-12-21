@@ -122,3 +122,86 @@ actor ScreenTextReader {
         }
     }
 }
+
+
+/// Only the video index thumbnail is eligible for reverse search. Chat attachments are never used.
+enum PersonWebSearch {
+    static let keyAccount = "person-google-cloud-vision"
+    static let preference = "person.allowGoogleWebDetection"
+
+    struct Result: Sendable {
+        var names: [String] = []
+        var note = ""
+    }
+
+    static func parse(_ data: Data, candidates: [String]) throws -> [String] {
+        struct Response: Decodable {
+            struct Item: Decodable {
+                struct Detection: Decodable {
+                    struct Entity: Decodable { let description: String? }
+                    struct Page: Decodable { let pageTitle: String? }
+                    let webEntities: [Entity]?
+                    let pagesWithMatchingImages: [Page]?
+                }
+                struct Failure: Decodable { let code: Int? }
+                let error: Failure?
+                let webDetection: Detection?
+            }
+            let responses: [Item]
+        }
+        guard let item = try JSONDecoder().decode(Response.self, from: data).responses.first,
+              item.error == nil else { throw URLError(.badServerResponse) }
+        let labels = item.webDetection?.webEntities?.compactMap(\.description) ?? []
+        let titles = item.webDetection?.pagesWithMatchingImages?.compactMap(\.pageTitle) ?? []
+        return PersonLookup.webNameHits(candidates, descriptions: labels + titles)
+    }
+
+    static func check(_ person: RecognizedPerson, candidates: [String]) async -> Result {
+        guard UserDefaults.standard.bool(forKey: preference), person.recognitionKind != .voice,
+              !Task.isCancelled, let jpeg = person.thumbnailJPEGData, !jpeg.isEmpty else { return Result() }
+        let key = APIKeyStore.read(rawAccount: keyAccount)
+        guard !key.isEmpty else { return Result(note: "웹 이미지 검색 키를 설정해 주세요.") }
+        do {
+            var request = URLRequest(url: URL(string: "https://vision.googleapis.com/v1/images:annotate")!, timeoutInterval: 16)
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
+            let one: [String: Any] = ["image": ["content": jpeg.base64EncodedString()],
+                                      "features": [["type": "WEB_DETECTION", "maxResults": 20]]]
+            request.httpBody = try JSONSerialization.data(withJSONObject: ["requests": [one]])
+            let session = URLSession(configuration: .ephemeral)
+            defer { session.finishTasksAndInvalidate() }
+            let (data, response) = try await session.data(for: request)
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+            let hits = try parse(data, candidates: candidates)
+            return Result(names: hits, note: hits.isEmpty ? "웹 이미지 검색에서 후보 이름을 찾지 못했습니다." :
+                "웹 이미지 검색에 나온 이름 · " + hits.joined(separator: ", "))
+        } catch {
+            return Result(note: "웹 이미지 검색 실패 · API 키와 연결을 확인하세요.")
+        }
+    }
+
+    /// Compare public portraits locally. A photo with multiple faces is ambiguous.
+    static func similarPortrait(_ match: PersonLookup.Match, reference: PersonRecognitionService.Reference,
+                                threshold: Float) async -> Float? {
+        guard !Task.isCancelled, let file = match.imageFile, !file.isEmpty,
+              let url = URL(string: "https://commons.wikimedia.org/wiki/Special:FilePath")?.appending(path: file)
+                .appending(queryItems: [.init(name: "width", value: "500")]) else { return nil }
+        do {
+            var request = URLRequest(url: url, timeoutInterval: 8)
+            request.setValue("VideoEditorPersonLookup/1.0", forHTTPHeaderField: "User-Agent")
+            let (bytes, response) = try await URLSession.shared.bytes(for: request)
+            guard (response as? HTTPURLResponse)?.statusCode == 200, response.mimeType?.hasPrefix("image/") == true,
+                  response.expectedContentLength < 4_000_000 else { return nil }
+            var data = Data()
+            for try await byte in bytes {
+                guard data.count < 4_000_000 else { return nil }
+                data.append(byte)
+            }
+            let faces = try await PersonRecognitionService.shared.references(.clipboard(data))
+            guard faces.count == 1, let face = faces.first, face.backend == reference.backend else { return nil }
+            let distance = PersonStoryEngine.cosineDistance(face.sample.embedding, reference.sample.embedding)
+            return distance <= min(0.48, max(0.04, threshold)) ? distance : nil
+        } catch { return nil }
+    }
+}
