@@ -299,3 +299,10 @@ private func direct(_ q: String, playhead: Double = 0) -> [EditAgentAction.Kind]
     #expect(run("자막 전부 없애고 새로 ‘끝’이라고 58초에 넣어줘", .addSubtitleAtPlayhead(text: "전부 없애고 새로 ‘끝’이라고 58초")).actions.isEmpty)
     #expect(direct("자막 바탕 투명하게") == [.styleSubtitles(.init(background: false))])
 }
+
+@Test func contradictoryCutsStop() {
+    let q = "흑돼지 장면은 빼고 바다 장면은 느리게 보여줘"
+    #expect(run(q, .cutRange(start: 10, end: 12.5), .cutRange(start: 30, end: 32.5), .keepRange(start: 30, end: 32.5)).actions.isEmpty)
+    #expect(run(q, .cutRange(start: 10, end: 12.5), .cutRange(start: 30, end: 32.5)).actions.isEmpty)
+    #expect(run(q, .cutRange(start: 10, end: 12.5), .setSpeedRange(start: 30, end: 32.5, rate: 0.5)).actions.count == 2)
+}

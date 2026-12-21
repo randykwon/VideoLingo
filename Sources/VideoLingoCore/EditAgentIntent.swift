@@ -351,6 +351,10 @@ public enum EditAgentIntent {
             case .cutRange(let a, let b):
                 if total > 1, removed.reduce(0, { $0 + $1.upperBound - $1.lowerBound }) >= total - 0.5 {
                     add(action, "영상을 거의 다 지우는 계획입니다.", stop: true)
+                } else if actions.contains(where: { if case .keepRange(let s, let e) = $0.kind, $0.isEnabled { overlap(a..<max(a, b), s..<max(s, e)) > 0.5 } else { false } }) {
+                    add(action, "\(span(a, b))를 지우면서 남기기도 하는 앞뒤가 안 맞는 계획입니다.", stop: true)
+                } else if cut.allSatisfy({ overlap(a..<max(a, b), $0) < 0.1 }), let hit = paced.first(where: { overlap($0, a..<max(a, b)) > 0.5 }) {
+                    add(action, "속도를 바꿔 달라고 하신 \(span(hit.lowerBound, hit.upperBound))를 지우는 계획입니다.", stop: true)
                 } else if let hit = keep.first(where: { overlap($0, a..<max(a, b)) > 0.5 }) {
                     add(action, "남겨 달라고 하신 \(span(hit.lowerBound, hit.upperBound))를 지우는 계획입니다. 남길 때는 keep_range를 씁니다.", stop: true)
                 } else if let saidCut, !actions.contains(where: { if case .cutRange(let s, let e) = $0.kind { overlap(saidCut, s..<max(s, e)) > 0.8 } else { false } }) {
