@@ -275,7 +275,7 @@ public enum EditAgentIntent {
         let cool = has(c, "시원한|시원하|차가운|차갑")
         let lutSpot = parts.filter { has(compact($0), "색|필터|느낌|톤|룩") }.compactMap { colorSpan($0, project: project, playhead: playhead) }.first
         // "끄지 말고 조금만 줄여줘"는 끄지만 말라는 말입니다.
-        let onlyMuteBanned = prohibited(request).contains { has(compact($0), "(?:끄|없애|지우)지|끄기") }
+        let onlyMuteBanned = prohibited(request).contains { has(compact($0), "(?:끄|없애|지우)(?:지|기|하지마)") }
         // 색을 말한 절이 모두 구간을 가리키면 영상 전체 색을 건드리면 안 됩니다.
         let tonedParts = parts.filter { has(compact($0), EditAgentRelevance.evidence["adjust_color"]!) && !has(compact($0), "자막|글씨|글자") }
         let tonedSpot = !tonedParts.isEmpty && tonedParts.allSatisfy { colorSpan($0, project: project, playhead: playhead) != nil }
