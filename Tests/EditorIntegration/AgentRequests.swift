@@ -10,6 +10,7 @@ import VideoLingoCore
     var kinds: [EditAgentAction.Kind]
     var after: VideoEditProject
     var reply: String
+    var steps: [String]
   }
 
   @MainActor static func main() async throws {
@@ -52,7 +53,7 @@ import VideoLingoCore
       for _ in 0..<600 where chat.busy { try await Task.sleep(for: .milliseconds(100)) }
       let messages = chat.messages.dropFirst(seen + 1)
       let reply = messages.map(\.text).joined(separator: " / ").replacingOccurrences(of: "\n", with: " / ")
-      let result = Result(kinds: chat.pendingAgent?.actions.map(\.kind) ?? [], after: editor.project, reply: reply)
+      let result = Result(kinds: chat.pendingAgent?.actions.map(\.kind) ?? [], after: editor.project, reply: reply, steps: messages.flatMap(\.steps).filter(\.succeeded).map(\.summary))
       var same = editor.project
       same.updatedAt = base.updatedAt
       let idle = same == base && result.kinds.isEmpty
@@ -76,11 +77,11 @@ import VideoLingoCore
     return cuts.count == r.kinds.count && cuts.contains { near($0.1, a) || (a < 1 && near($0.0, b)) } && cuts.contains { near($0.0, b) }
   }
 
-  static let requests: [(text: String, ok: (Result) -> Bool)] = [
+  static let requests: [(text: String, ok: @Sendable (Result) -> Bool)] = [
     ("흑돼지 얘기 나오는 부분만 남겨줘", { keeps($0, 10, 12.5) }),
     ("바다 얘기 시작하는 데서 클립 나눠줘", { $0.after.clips.count == 2 && near($0.after.clips[0].effectiveDuration, 30) }),
     ("마지막 인사 자막을 ‘다음에 또 만나요’로 바꿔줘", { cues($0).count == 6 && cues($0).last?.text == "다음에 또 만나요" }),
-    ("맛있다고 하는 순간에 하트 스티커 붙여줘", { $0.after != VideoEditProject() && $0.reply.contains("적용") && cues($0).contains { $0.text == "와 정말 맛있네요!" } }),
+    ("맛있다고 하는 순간에 하트 스티커 붙여줘", { r in r.steps.contains { $0.contains("20.0초에 스티커 '하트'") } && cues(r).contains { $0.text == "와 정말 맛있네요!" } }),
     ("5초부터 9초까지 지우고 20초부터 25초까지 두 배로 빠르게 해줘", { $0.kinds.count == 2 && $0.kinds.contains(.cutRange(start: 5, end: 9)) && $0.kinds.contains(.setSpeedRange(start: 20, end: 25, rate: 2)) }),
     ("바람 분다고 하는 자막 좀 더 짧게 줄여줘", { r in cues(r).count == 6 && cues(r).contains { near($0.startTime, 42) && $0.text.contains("바람") && $0.text != "바람이 너무 많이 불어요" } }),
     ("15초에 ‘점심시간’이라고 자막 넣고 딩동 소리도 같이 넣어줘", { r in cues(r).contains { near($0.startTime, 15) && $0.text == "점심시간" } }),
