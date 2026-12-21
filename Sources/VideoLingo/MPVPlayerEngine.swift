@@ -218,6 +218,8 @@ final class MPVPlayerEngine: @unchecked Sendable {
     private var lastObservedPlaying: Bool = false
     private var lastObservedEOF: Bool = false
     private var lastNotifiedTimeWall: TimeInterval = 0
+    /// 파일을 한 번이라도 연 뒤인지. 그 뒤로는 화면이 잠시 없어도 다음 컷의 파일을 바로 엽니다.
+    private var hasDispatchedLoad = false
 
     /// 메인 스레드에서 호출되는 상태 콜백 (currentTime, duration, isPlaying).
     var onStateChange: (@MainActor @Sendable (TimeInterval, TimeInterval, Bool) -> Void)?
@@ -302,7 +304,8 @@ final class MPVPlayerEngine: @unchecked Sendable {
             lastObservedDuration = 0
             lastObservedPlaying = autoPlay
             lastObservedEOF = false
-            return renderContext != nil
+            // 화면이 없다고 미루면 이전 파일이 계속 돌아 컷 경계에서 재생이 멈춥니다.
+            return renderContext != nil || hasDispatchedLoad
         }
         applyVolumeInternal(volume)
         applySpeedInternal(speed)
@@ -314,6 +317,7 @@ final class MPVPlayerEngine: @unchecked Sendable {
     func stop() {
         stateLock.withLock {
             pendingURL = nil
+            hasDispatchedLoad = false
             lastObservedPlaying = false
             lastObservedEOF = false
         }
@@ -421,6 +425,9 @@ final class MPVPlayerEngine: @unchecked Sendable {
     // MARK: - OpenGL Render Context Lifecycle (CAOpenGLLayer 연동)
 
     func attachRenderContext(cglContext: CGLContextObj, layer: MPVOpenGLLayer) {
+        // 화면을 바꿀 때 새 화면이 옛 화면보다 먼저 붙을 수 있습니다. mpv는 화면을 하나만 허용하므로 옛것을 먼저 뗍니다.
+        let previous = stateLock.withLock { renderContext != nil && attachedLayer !== layer ? attachedLayer : nil }
+        if let previous { detachRenderContext(cglContext: previous.cglContextForCleanup, layer: previous) }
         let h: MPVLibrary.MPVHandle? = stateLock.withLock {
             guard !isShuttingDown, renderContext == nil else { return nil }
             attachedLayer = layer
@@ -465,6 +472,11 @@ final class MPVPlayerEngine: @unchecked Sendable {
         let hasPending: Bool = stateLock.withLock {
             guard !isShuttingDown else { return false }
             renderContext = createdRC
+            if hasDispatchedLoad {
+                // 화면이 바뀌면 파일을 다시 엽니다. 처음 연 위치가 아니라 지금 위치와 재생 상태로 이어 갑니다.
+                pendingStartTime = lastObservedTime
+                pendingAutoPlay = lastObservedPlaying
+            }
             return pendingURL != nil
         }
 
@@ -473,8 +485,10 @@ final class MPVPlayerEngine: @unchecked Sendable {
         }
     }
 
-    func detachRenderContext(cglContext: CGLContextObj?) {
+    func detachRenderContext(cglContext: CGLContextObj?, layer: MPVOpenGLLayer) {
         let rc: MPVLibrary.MPVRenderContext? = stateLock.withLock {
+            // 이미 다른 화면으로 넘어갔으면 그 화면을 떼지 않습니다(해제 중인 레이어는 약한 참조가 nil).
+            guard attachedLayer == nil || attachedLayer === layer else { return nil }
             let existing = renderContext
             renderContext = nil
             attachedLayer = nil
@@ -623,6 +637,7 @@ final class MPVPlayerEngine: @unchecked Sendable {
     private func dispatchLoadPendingFile() {
         let snapshot: (URL, TimeInterval, Bool)? = stateLock.withLock {
             guard !isShuttingDown, let url = pendingURL else { return nil }
+            hasDispatchedLoad = true
             return (url, pendingStartTime, pendingAutoPlay)
         }
         guard let (url, startTime, autoPlay) = snapshot else { return }
@@ -786,7 +801,7 @@ final class MPVOpenGLLayer: CAOpenGLLayer, @unchecked Sendable {
     }
 
     override func releaseCGLContext(_ ctx: CGLContextObj) {
-        engine?.detachRenderContext(cglContext: ctx)
+        engine?.detachRenderContext(cglContext: ctx, layer: self)
         if cglContextForCleanup == ctx {
             cglContextForCleanup = nil
         }
@@ -861,7 +876,7 @@ struct MPVPlayerSurface: NSViewRepresentable {
         if view.glLayer.engine !== engine {
             let oldEngine = view.glLayer.engine
             let existingCtx = view.glLayer.cglContextForCleanup
-            oldEngine?.detachRenderContext(cglContext: existingCtx)
+            oldEngine?.detachRenderContext(cglContext: existingCtx, layer: view.glLayer)
             view.glLayer.engine = engine
             if let existingCtx {
                 engine.attachRenderContext(cglContext: existingCtx, layer: view.glLayer)

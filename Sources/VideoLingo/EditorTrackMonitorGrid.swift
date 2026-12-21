@@ -80,8 +80,9 @@ private struct TrackMonitorTile: View {
 
     @ViewBuilder private func content(_ active: VideoOverlayClip?) -> some View {
         if lane == nil {
-            if editor.isUsingMPVEngine {
-                placeholder("V1은 고급 코덱 재생 중이라 이 칸에 함께 그릴 수 없습니다. 칸을 눌러 크게 보세요.")
+            if editor.isUsingMPVEngine, let mpv = editor.mpvEngine {
+                // 격자를 보는 동안에는 단일 화면이 없으므로 mpv 화면을 이 칸에 붙입니다.
+                MPVPlayerSurface(engine: mpv).allowsHitTesting(false)
             } else {
                 TrackMonitorPlayerLayer(player: editor.player).allowsHitTesting(false)
             }
