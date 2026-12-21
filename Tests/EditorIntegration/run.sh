@@ -17,12 +17,17 @@ ffmpeg -v error -f lavfi -i color=black:s=320x180:r=12:d=3 \
 ffmpeg -v error -f lavfi -i testsrc2=duration=4:size=1920x1080:rate=60 \
     -f lavfi -i sine=frequency=440:duration=4 -c:v libx264 -preset ultrafast -crf 24 -c:a aac "$scratch/PreviewPlayback.mp4"
 ffmpeg -v error -i "$scratch/PreviewPlayback.mp4" -c copy "$scratch/MPVPlayback.mkv"
-for check in PreviewPlayback MPVPlayback LibraryChanges VideoLaneDrag EditHistoryRestart SceneCheck RandomCut PersonIndexChat ChatHistory; do
+ffmpeg -v error -f lavfi -i color=black:s=320x180 -frames:v 1 "$scratch/blank.png"
+for check in PhotoChat PreviewPlayback MPVPlayback LibraryChanges VideoLaneDrag EditHistoryRestart SceneCheck RandomCut PersonIndexChat ChatHistory; do
     fixture="$scratch/example.mp4"
     if [[ -f "$scratch/$check.mp4" ]]; then fixture="$scratch/$check.mp4"; fi
     if [[ "$check" == MPVPlayback ]]; then fixture="$scratch/MPVPlayback.mkv"; fi
     swiftc -parse-as-library -swift-version 6 -target "$(uname -m)-apple-macos26.0" -I "$d" -F "$d" \
         -Xlinker -rpath -Xlinker "$d" -Xlinker -rpath -Xlinker "$app" \
         -framework VideoLingoCore "$app/VAutoLang.debug.dylib" "$check.swift" -o "$scratch/$check"
+    if [[ "$check" == PhotoChat ]]; then
+        "$scratch/$check" "$fixture" "$scratch/blank.png" -editChat.speakReplies NO
+        continue
+    fi
     "$scratch/$check" "$fixture" -editor.backgroundSheets YES -editChat.speakReplies NO -desk.v1Height 56 -desk.quality 720
 done
