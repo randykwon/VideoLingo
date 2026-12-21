@@ -248,3 +248,17 @@ private func direct(_ q: String, playhead: Double = 0) -> [EditAgentAction.Kind]
     #expect(run("음악은 끄지 말고 조금만 줄여줘", .setVolume(.init(.music, .scale(0.75)))).actions.count == 1)
     #expect(run("음악은 끄지 말고 조금만 줄여줘", .setVolume(.init(.music, .mute(true)))).actions.isEmpty)
 }
+
+@Test func secondHeldOutMistakesStayFixed() {
+    #expect(direct("맛있네요 자막만 핑크색으로 바꿔줘") == nil)
+    #expect(run("맛있네요 자막만 핑크색으로 바꿔줘", .styleSubtitles(.init(color: .pink))).actions.isEmpty)
+    #expect(direct("자막을 중간쯤으로 올려줘") == [.styleSubtitles(.init(position: .middle))])
+    #expect(direct("앞에 5초는 따뜻하게 뒤에 5초는 차갑게") == [.colorRange(.init(start: 0, end: 5, warmth: 0.35)), .colorRange(.init(start: 55, end: 60, warmth: -0.35))])
+    #expect(EditAgentLocalParser.parse("바람 불 때 우쉬 소리 넣고 화면도 어둡게", duration: 60, playhead: 0) == nil)
+    #expect(EditAgentIntent.pointsElsewhere("음악 때문에 안 들려") == false)
+    #expect(run("35초에 1초만 화면 멈추고 셔터 소리도", .insertFreezeFrame(duration: 0.5, time: 35)).actions.map(\.kind) == [.insertFreezeFrame(duration: 1, time: 35)])
+    #expect(run("자막이 잘 안 보여", .styleSubtitles(.init(size: 1.35)), .styleSubtitles(.init(size: 1.35))).actions.count == 1)
+    #expect(run("시장 얘기할 때 화면 확대해줘", .autoZoom(style: "smooth")).actions.isEmpty)
+    #expect(run("대사 강조 지점에 자동 줌 넣어줘", .autoZoom(style: "smooth")).actions.count == 1)
+    #expect(run("음악은 절대 건드리지 말고 자막만 크게", .setVolume(.init(.music, .scale(0.5)))).actions.isEmpty)
+}

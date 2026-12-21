@@ -51,7 +51,7 @@ public struct EditSubtitleStyle: Sendable, Equatable {
     }
 
     static let sizeWords = "크게|작게|키워|키우|크기|작아|커서|너무커|큼직|커지|작아지"
-    static let positionWords = "위로|위쪽|위에|상단|맨위|아래|하단|가운데|중앙|위치|올려|내려"
+    static let positionWords = "위로|위쪽|위에|상단|맨위|아래|하단|가운데|중앙|중간|위치|올려|내려"
     static let colorWords = "색|노란|노랑|노랗|빨간|빨강|빨갛|파란|파랑|파랗|민트|초록|흰|하얀|하얗|핑크|분홍|보라|검정|검은|까만"
 
     static func ink(_ c: String) -> GraphicInk? {
@@ -78,9 +78,9 @@ public struct EditSubtitleStyle: Sendable, Equatable {
         else if !up, small != large { style.size = small ? 1.35 : 0.75 }
         let raise = has(c, "위로|위쪽|위에|상단|맨위|올려"), lower = has(c, "아래|하단|내려")
         // "너무 아래에 있어"는 올려 달라는 말입니다.
-        if has(c, "너무(?:아래|밑|낮)") { style.position = has(c, "가운데|중앙") ? .middle : .higher }
-        else if has(c, "너무(?:위|높)") { style.position = has(c, "가운데|중앙") ? .middle : .lower }
-        else if has(c, "가운데|중앙") { style.position = .middle }
+        if has(c, "너무(?:아래|밑|낮)") { style.position = has(c, "가운데|중앙|중간") ? .middle : .higher }
+        else if has(c, "너무(?:위|높)") { style.position = has(c, "가운데|중앙|중간") ? .middle : .lower }
+        else if has(c, "가운데|중앙|중간") { style.position = .middle }
         else if raise != lower { style.position = raise ? (little ? .higher : .top) : (little ? .lower : .bottom) }
         if has(c, "배경|박스|상자") {
             if has(c, "없애|빼|투명|끄|꺼|제거") { style.background = false } else if has(c, "깔아|켜|보이게") { style.background = true } else { return nil }
@@ -100,7 +100,7 @@ public struct EditSubtitleStyle: Sendable, Equatable {
         guard let last = words.last else { return false }
         if words.count > 1, has(words[words.count - 2], "^화면|^영상"), has(last, "^(?:나오는|보이는|있는|달린|뜨는)$") { return false }
         // 꾸미는 말("인사말", "흑돼지 나오는")이 바로 앞에 있으면 그 자막만 가리키는 것으로 봅니다.
-        return !has(last, "^(?:모든|모두|전체|전부|전체적으로|영상|화면|화면에|영상에|그냥|그리고|좀|조금|근데|일단|먼저|제발|밑에|아래|하단|이제|그럼|혹시|기존|큰|작은)$|(?:니까|어서|아서|여서|워서|면|게|고|데|로|은|만|도|줘|요|색|란|간|얀)$|^(?:노란|빨간|파란|하얀|흰|검은|분홍)")
+        return !has(last, "^(?:모든|모두|전체|전부|전체적으로|영상|화면|화면에|영상에|그냥|그리고|좀|조금|근데|일단|먼저|제발|밑에|아래|하단|이제|그럼|혹시|기존|큰|작은)$|(?:니까|어서|아서|여서|워서|면|게|고|데|로|은|만|도|줘|색|란|간|얀)$|^(?:노란|빨간|파란|하얀|흰|검은|분홍)")
     }
 
     /// 두 말을 하나로 합칩니다("크게 하고 노랗게").
@@ -320,6 +320,7 @@ public struct EditColorRange: Sendable, Equatable {
         var out = EditColorRange(start: 0, end: 0)
         if has(c, "흑백|모노") { out.saturation = -1 }
         else if has(c, "채도") { out.saturation = has(c, "높|올|강") ? 0.3 * step : has(c, "낮|내|줄|빼") ? -0.3 * step : nil }
+        else if has(c, "진하|진한") { out.saturation = 0.3 * step } else if has(c, "연하게|옅") { out.saturation = -0.3 * step }
         if has(c, "밝게|밝고|환하게|밝기(?:를)?(?:올|높)") { out.brightness = 0.1 * step } else if has(c, "어둡게|어둡고|밝기(?:를)?(?:내|낮|줄)") { out.brightness = -0.1 * step }
         if has(c, "선명|쨍|화사") { out.contrast = 0.1 * step; out.saturation = out.saturation ?? 0.2 * step }
         if has(c, "대비") { out.contrast = has(c, "대비(?:를)?(?:높|올|강|세)") ? 0.15 * step : -0.15 * step }
