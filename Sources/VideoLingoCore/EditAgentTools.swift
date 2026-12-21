@@ -243,6 +243,8 @@ public enum EditAgentLocalParser {
             if compact.wholeMatch(of: /(?:잡음|노이즈)제거(?:하지)?말고밝기만(?:올려|높여)(?:줘|주세요)?/) != nil {
                 return parse("밝게 해줘", duration: 0, playhead: 0)
             }
+            // "효과음은 말고 전환만"처럼 할 일도 함께 말했으면 모델에게 맡깁니다(금지한 작업은 실행 전에 뺍니다).
+            if EditAgentIntent.isMixed(text) { return nil }
             return answer("금지하거나 제외한 부분은 변경하지 않았습니다. 추가로 실행할 작업이 있다면 따로 알려 주세요.")
         }
         if PersonIndex.isRequest(text) {
@@ -258,7 +260,7 @@ public enum EditAgentLocalParser {
         default: break
         }
         // 여러 트랙에서 뽑아 새로 만드는 요청의 '장면'은 구간 지정이 아닙니다.
-        if RandomTrackCut.read(text) == nil, scoped(text), compact.range(of: "밝|색감|색보정|채도|대비|잡음|노이즈|화면비|전환|필터|LUT|루트|색상", options: .regularExpression) != nil {
+        if RandomTrackCut.read(text) == nil, scoped(text), compact.range(of: "밝|색감|흑백|색보정|채도|대비|잡음|노이즈|화면비|전환|필터|LUT|루트|색상", options: .regularExpression) != nil {
             return answer("이 도구는 영상 전체에 적용됩니다. 지정한 구간 밖을 보호하기 위해 적용하지 않았습니다.")
         }
         return nil
@@ -266,8 +268,8 @@ public enum EditAgentLocalParser {
 
     public static func scoped(_ text: String) -> Bool {
         let compact = text.filter { !$0.isWhitespace }
-        if compact.contains("모든클립") || compact.contains("전체클립") { return false }
-        return compact.range(of: #"장면|클립|구간|여기만|부분만|초부터|초까지|번째컷|첫컷|선택한"#, options: .regularExpression) != nil
+        if ["모든클립", "전체클립", "영상전체", "전체적으로"].contains(where: compact.contains) { return false }
+        return compact.range(of: #"장면|클립|구간|여기만|부분만|초부터|초까지|번째컷|첫컷|선택한|(?:앞|뒤|처음|끝|마지막|시작)(?:부분)?(?:의)?[0-9]+초|[0-9]+초(?:동안)?만|(?:앞|뒷|끝|첫|마지막)부분(?:은|만|을|에)"#, options: .regularExpression) != nil
     }
 
     public static func violatesScope(_ actions: [EditAgentAction], request: String) -> Bool {
@@ -296,6 +298,19 @@ public enum EditAgentLocalParser {
         let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         if let result = intercept(trimmed) { return result }
+        if EditAgentIntent.isMixed(trimmed) { return nil }
+
+        // "맛있다고 할 때 제목 띄워줘"처럼 다른 곳을 가리키면 재생 위치에 바로 넣지 않고 모델이 시각을 찾게 합니다.
+        let elsewhere = EditAgentIntent.pointsElsewhere(trimmed)
+        func usable(_ actions: [EditAgentAction]) -> Bool {
+            !elsewhere || !actions.contains {
+                switch $0.kind {
+                case .addSubtitleAtPlayhead, .insertSFX, .insertFreezeFrame, .graphic: true
+                case .editSubtitle(let time, _): abs(time - playhead) < 0.001
+                default: false
+                }
+            }
+        }
 
         // 1) 접속사/쉼표/"~고 "로 복합 절을 먼저 분할해 모든 절이 로컬 도구로 해석되면 일괄 반환
         let clauses = splitClauses(trimmed)
@@ -310,7 +325,7 @@ public enum EditAgentLocalParser {
                     break
                 }
             }
-            if allMatched && !allActions.isEmpty {
+            if allMatched && !allActions.isEmpty && usable(allActions) {
                 let summaryText = allActions.map(\.summary).joined(separator: ", ")
                 return EditAgentResponse(
                     reply: "\(allActions.count)개 편집 작업을 실행합니다: \(summaryText)",
@@ -323,7 +338,7 @@ public enum EditAgentLocalParser {
         }
 
         // 2) 단일 절 명령 처리
-        if let single = parseSingleClause(trimmed, duration: duration, playhead: playhead, selection: selection) {
+        if let single = parseSingleClause(trimmed, duration: duration, playhead: playhead, selection: selection), usable(single) {
             return EditAgentResponse(
                 reply: single.count == 1 ? single[0].summary : "\(single.count)개 작업을 준비했습니다.",
                 actions: single,

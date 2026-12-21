@@ -1,0 +1,306 @@
+import Foundation
+
+/// 모델이나 말 풀이가 만든 계획이 사용자가 한 말과 맞는지 실행 전에 따지고, 실행 뒤에는 실제로 바뀐 것만 말하게 합니다.
+/// 모델을 믿지 않고 요청 글·대사·타임라인만 보고 정하므로 모델이 바뀌어도 그대로 씁니다.
+public enum EditAgentIntent {
+    public struct Problem: Sendable, Equatable {
+        public let actionID: UUID
+        public let message: String
+        /// 이것 하나만 빼고 나머지를 하면 뜻이 달라지는 경우. 계획 전체를 멈춥니다.
+        public let stopsAll: Bool
+    }
+
+    // MARK: 요청 읽기
+
+    /// 따옴표 안은 자막에 쓸 글이지 지시가 아니므로 비웁니다.
+    static func unquoted(_ text: String) -> String {
+        text.replacingOccurrences(of: #"‘[^’]*’|“[^”]*”|"[^"]*"|'[^']*'"#, with: "‘’", options: .regularExpression)
+    }
+
+    static func has(_ text: String, _ pattern: String) -> Bool {
+        text.range(of: pattern, options: .regularExpression) != nil
+    }
+
+    private static func compact(_ text: String) -> String { text.lowercased().filter { !$0.isWhitespace } }
+
+    /// "~하고", 쉼표로 이어진 말을 나눕니다. "~말고"는 앞쪽이 하지 말라는 말이라는 표시를 남깁니다.
+    static func clauses(_ text: String) -> [String] {
+        unquoted(text)
+            .replacingOccurrences(of: #"(?:지\s*)?말고|지\s*않고"#, with: " 하지마⟂", options: .regularExpression)
+            .replacingOccurrences(of: #"\s그리고\s|\s하고\s|(?<=[가-힣])고\s+|지만\s+|,\s*"#, with: "⟂", options: .regularExpression)
+            .components(separatedBy: "⟂").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+    }
+
+    private static let prohibition = #"지(?:는)?(?:마|말|않)|하지마|금지|건드리지|안돼|안해|안(?:바꿔|넣어|지워|잘라|올려)"#
+
+    static func prohibited(_ text: String) -> [String] { clauses(text).filter { has(compact($0), prohibition) } }
+
+    /// 하지 말라는 말과 해 달라는 말이 함께 있는지. 한쪽만 보고 답하면 안 되므로 모델에게 맡깁니다.
+    public static func isMixed(_ text: String) -> Bool {
+        let all = clauses(text)
+        let wanted = all.filter { !has(compact($0), prohibition) }
+        guard wanted.count < all.count || has(compact(unquoted(text)), "빼고|제외") else { return false }
+        return wanted.contains {
+            let c = compact($0)
+            return has(c, #"(?:줘|주세요|줄래|해라|하자|부탁해|부탁드려요)[.!~]*$"#) && !has(c, "그대로(?:둬|두|놔|해)|놔둬|유지해")
+        }
+    }
+
+    /// 화면이나 대사로 가리킨 곳("맛있다고 하는 순간에")인지. 재생 위치에 바로 넣으면 엉뚱한 곳에 들어갑니다.
+    public static func pointsElsewhere(_ text: String) -> Bool {
+        let c = compact(unquoted(text))
+        guard !has(c, "^(?:자막|여기|현재|지금|이장면|이부분)|여기에|현재위치|재생위치") else { return false }
+        return has(c, "(?:부분|장면|대목|순간|구간|얘기|이야기|때)(?:에|에서|쯤|마다)|(?:할|올|날)때")
+            || has(c, "^(?!이|현재|지금).{2,}자막(?:을|를|은).*(?:바꿔|고쳐|수정|변경)")
+    }
+
+    /// 앞서 나눈 말이 없는데 "그거 좀 더 세게"처럼 가리키기만 한 말인지.
+    public static func pointsAtNothing(_ text: String) -> Bool {
+        has(compact(text), "^(?:그거|그것|그건|아까(?:그거|그것|꺼|거)?|방금(?:그거|그것|꺼|거)?)(?:을|를|은|는|도|만)?(?:좀|조금|더|덜|다시|많이|살짝)*(?:세게|강하게|약하게|크게|작게|길게|짧게|빠르게|느리게|밝게|어둡게|진하게|연하게|해)")
+    }
+
+    // MARK: 낱말 바꾸기
+
+    /// "흑돼지를 흑우로 바꿔줘": 자막에 그 낱말이 있으면 문장은 두고 그 낱말만 바꿉니다.
+    public static func wordReplacement(_ request: String, project: VideoEditProject) -> [EditAgentAction]? {
+        let word = #"['"‘“]?([^\s,'"‘’“”]+?)['"’”]?"#
+        guard let match = try? Regex(#"^\s*(?:자막(?:에서|에|의)\s*)?"# + word + #"(?:을|를)\s+['"‘“]?([^,'"‘’“”]+?)['"’”]?(?:으로|로)\s*(?:모두\s*|다\s*|전부\s*)?(?:바꿔|고쳐|수정해|변경해|교체해)\s*(?:줘|주세요)?[.!]?\s*$"#).wholeMatch(in: request),
+              let from = match.output[1].substring.map(String.init), let to = match.output[2].substring.map(String.init),
+              from != to, !has(from, "자막|문구|글자|글씨|제목|내용") else { return nil }
+        let track = project.subtitleTracks.first { $0.isVisible && !$0.cues.isEmpty } ?? project.subtitleTracks.first { !$0.cues.isEmpty }
+        let actions = (track?.cues ?? []).filter { $0.text.contains(from) }.map {
+            EditAgentAction(kind: .editSubtitle(time: $0.startTime, text: $0.text.replacingOccurrences(of: from, with: to)))
+        }
+        return actions.isEmpty ? nil : actions
+    }
+
+    // MARK: 저절로 바로잡기
+
+    /// 뜻이 하나로 정해지는 실수만 고칩니다.
+    public static func corrected(_ actions: [EditAgentAction], request: String, project: VideoEditProject) -> [EditAgentAction] {
+        let c = compact(unquoted(request))
+        let cues = project.subtitleTracks.flatMap(\.cues)
+        let resets = has(c, "초기화|원래|되돌|리셋|해제|기본|없애|꺼|끄")
+        return actions.map { action in
+            switch action.kind {
+            case .adjustColor(let b, let k, let s, let w, true) where !resets && (b ?? k ?? s ?? w) != nil:
+                return .init(id: action.id, kind: .adjustColor(brightnessDelta: b, contrastDelta: k, saturationDelta: s, warmthDelta: w, reset: false), isEnabled: action.isEnabled)
+            case .configureVoiceEnhancement(let n, let v, let d, let s, true) where !resets && (n ?? v ?? d) != nil:
+                return .init(id: action.id, kind: .configureVoiceEnhancement(noiseReduction: n, voiceRestoration: v, dereverb: d, strength: s, reset: false), isEnabled: action.isEnabled)
+            case .editSubtitle(let time, let text) where has(c, "넣|추가|달아|띄워") && !has(c, "바꿔|고쳐|수정|변경")
+                && !cues.contains(where: { $0.startTime <= time + 0.05 && $0.endTime >= time - 0.05 }):
+                return .init(id: action.id, kind: .addSubtitleAt(time: time, text: text), isEnabled: action.isEnabled)
+            default: return action
+            }
+        }
+    }
+
+    // MARK: 요청과 견주기
+
+    private static let keepWords = "만(?:딱|좀)?(?:남겨|남기|살려|살리|놔두|뽑아)|빼고(?:다|전부|모두|나머지|싹)"
+    private static let cutWords = "지워|지우|잘라|자르|삭제|없애|빼줘|빼고|빼버|날려"
+
+    public static func problems(_ actions: [EditAgentAction], request: String, project: VideoEditProject, playhead: Double) -> [Problem] {
+        let c = compact(unquoted(request))
+        let total = project.totalDuration
+        let lines = EditAgentGrounding.transcript(of: project)
+        let parts = clauses(request)
+        // "흑돼지만 빼고 다 지워"는 나누면 뜻이 뒤집히므로 통째로 봅니다.
+        let whole = has(c, "빼고(?:다|전부|모두|나머지|싹)")
+        let keep = targets(whole ? [request] : parts.filter { has(compact($0), keepWords) }, lines: lines, total: total)
+        let cut = whole ? [] : targets(parts.filter { has(compact($0), cutWords) && !has(compact($0), keepWords) }, lines: lines, total: total)
+        let banned = Set(prohibited(request).flatMap { clause in
+            EditAgentRelevance.evidence.filter { has(compact(clause), $0.value) }.map(\.key)
+        })
+        let wantedText = compact(parts.filter { !has(compact($0), prohibition) }.joined(separator: " "))
+        let wanted = Set(EditAgentRelevance.evidence.filter { has(wantedText, $0.value) }.map(\.key))
+        var out: [Problem] = []
+        func add(_ action: EditAgentAction, _ message: String, stop: Bool = false) {
+            out.append(.init(actionID: action.id, message: message, stopsAll: stop))
+        }
+        func span(_ a: Double, _ b: Double) -> String { "\(sec(a))~\(sec(b))초" }
+
+        let removed = union(actions.compactMap { if case .cutRange(let a, let b) = $0.kind, $0.isEnabled { a..<max(a, b) } else { nil } })
+        for action in actions where action.isEnabled {
+            if let tool = EditAgentRelevance.tool(of: action), banned.contains(tool), !wanted.contains(tool) {
+                add(action, "하지 말라고 하신 작업입니다: \(action.summary)")
+                continue
+            }
+            switch action.kind {
+            case .cutRange(let a, let b):
+                if total > 1, removed.reduce(0, { $0 + $1.upperBound - $1.lowerBound }) >= total * 0.95 {
+                    add(action, "영상을 거의 다 지우는 계획입니다.", stop: true)
+                } else if let hit = keep.first(where: { overlap($0, a..<max(a, b)) > 0.5 }) {
+                    add(action, "남겨 달라고 하신 \(span(hit.lowerBound, hit.upperBound))를 지우는 계획입니다. 남길 때는 keep_range를 씁니다.", stop: true)
+                } else if onlySplits(c) {
+                    add(action, "나눠 달라고 하셨는데 \(span(a, b))를 지우는 계획입니다. 나눌 때는 split_at을 씁니다.", stop: true)
+                }
+            case .keepRange(let a, let b):
+                if onlySplits(c) {
+                    add(action, "나눠 달라고 하셨는데 \(span(a, b))만 남기는 계획입니다. 나눌 때는 split_at을 씁니다.", stop: true)
+                } else if keep.isEmpty, let hit = cut.first(where: { overlap($0, a..<max(a, b)) > 0.5 && overlap(a..<max(a, b), $0) > 0.5 }) {
+                    add(action, "지워 달라고 하신 \(span(hit.lowerBound, hit.upperBound))만 남기는 계획입니다. 지울 때는 cut_range를 씁니다.", stop: true)
+                }
+            case .setSpeedRange where has(c, "(?:소리|음성|목소리|오디오|원음)(?:는|은|를|을)?(?:그대로|유지|건드리지|놔)"):
+                add(action, "배속을 바꾸면 소리도 함께 빨라지거나 느려집니다. 소리는 그대로 두고 화면만 바꾸는 기능은 아직 없습니다.", stop: true)
+            case .randomCut:
+                if RandomTrackCut.read(request) == nil, !has(c, "랜덤|랜던|무작위|아무|섞|트랙|v[1-9]|여러영상") {
+                    add(action, "내용을 보고 고르는 것이 아니라 무작위로 뽑는 계획입니다. 남길 구간이나 내용을 알려 주시거나 ‘랜덤으로’라고 말해 주세요.", stop: true)
+                }
+            case .addSubtitleAtPlayhead(let text), .addSubtitleAt(_, let text):
+                let new = compact(text)
+                if new.count >= 4, !compact(request).contains(new), !has(c, "복사|한번더|반복|다시넣|똑같이"),
+                   lines.contains(where: { let old = compact($0.text); return old == new || (new.count >= 6 && old.hasPrefix(new)) }) {
+                    add(action, "이미 있는 자막 ‘\(text.prefix(16))’을 또 넣는 작업입니다.")
+                }
+            case .editSubtitle(let time, _):
+                if !project.subtitleTracks.flatMap(\.cues).contains(where: { abs($0.startTime - time) < 1.5 || ($0.startTime...max($0.startTime, $0.endTime)).contains(time) }) {
+                    add(action, "\(sec(time))초에는 고칠 자막이 없습니다. [대사]에 있는 시작 시각을 쓰세요.")
+                }
+            case .adjustColor(nil, nil, nil, nil, let reset):
+                if !reset { add(action, "색을 얼마나 바꿀지 값이 없습니다.") }
+                else if !has(c, "초기화|원래|되돌|리셋|해제|기본|없애|꺼|끄") { add(action, "색 초기화는 요청에 없습니다. brightness·warmth 같은 값으로 조정하세요.") }
+            case .insertFreezeFrame, .insertSFX:
+                let name = if case .insertSFX = action.kind { "효과음" } else { "정지 화면" }
+                if let place = place(request, c, lines: lines, total: total), abs(place - playhead) > 0.5 {
+                    add(action, "\(name)은 지금 재생 위치에만 넣을 수 있습니다. \(sec(place))초로 옮긴 뒤 다시 말해 주세요.")
+                }
+            default: break
+            }
+        }
+        return out
+    }
+
+    /// 문제가 있는 작업을 빼거나 계획을 멈춥니다. 멈추면 actions가 비고 답에 이유가 들어갑니다.
+    public static func enforced(_ response: EditAgentResponse, request: String, project: VideoEditProject, playhead: Double) -> EditAgentResponse {
+        var out = response
+        out.actions = corrected(response.actions, request: request, project: project)
+        let found = problems(out.actions, request: request, project: project, playhead: playhead)
+        guard !found.isEmpty else { return out }
+        var seen = Set<String>()
+        // 도구 이름이 든 문장은 모델에게 하는 말이므로 사용자에게는 뺍니다.
+        let reasons = found.map { forUser($0.message) }.filter { seen.insert($0).inserted }
+        let bad = Set(found.map(\.actionID))
+        out.rawJSON = nil
+        out.actions.removeAll { bad.contains($0.id) }
+        if found.contains(where: \.stopsAll) || out.actions.isEmpty {
+            var stopped = EditAgentResponse(reply: "요청과 맞지 않아 아무것도 바꾸지 않았습니다.\n" + reasons.prefix(3).map { "• " + $0 }.joined(separator: "\n"),
+                                            actions: [], source: response.source)
+            stopped.lookups = response.lookups
+            return stopped
+        }
+        out.adjustments += reasons.prefix(3).map { "뺀 작업: " + $0 }
+        return out
+    }
+
+    static func forUser(_ message: String) -> String {
+        message.components(separatedBy: ". ").filter { !has($0, "[a-z]+_[a-z]+|brightness|\\[대사\\]") }
+            .joined(separator: ". ").trimmingCharacters(in: .whitespaces)
+    }
+
+    private static func onlySplits(_ c: String) -> Bool {
+        has(c, "나눠|나누|분할|쪼개") && !has(c, cutWords + "|남겨|남기")
+    }
+
+    /// 말로 가리킨 구간들: 적은 시각이 있으면 그것, 없으면 말한 낱말이 나오는 대사.
+    private static func targets(_ parts: [String], lines: [EditAgentGrounding.Line], total: Double) -> [Range<Double>] {
+        parts.flatMap { part -> [Range<Double>] in
+            let c = compact(unquoted(part))
+            if let m = c.firstMatch(of: /([0-9]+(?:\.[0-9]+)?)초?(?:부터|에서|~|-)([0-9]+(?:\.[0-9]+)?)초/), let a = Double(m.1), let b = Double(m.2), a < b, a < total {
+                return [a..<min(b, total)]
+            }
+            guard !c.contains(where: \.isNumber) else { return [] }
+            return mentioned(part, lines: lines).map { $0.start..<max($0.start + 0.01, $0.end) }
+        }
+    }
+
+    private static func mentioned(_ text: String, lines: [EditAgentGrounding.Line]) -> [EditAgentGrounding.Line] {
+        let words = unquoted(text).components(separatedBy: CharacterSet.alphanumerics.inverted).flatMap { word -> [String] in
+            guard word.count >= 2 else { return [] }
+            // 조사를 뗀 말도 봅니다("흑돼지만" → "흑돼지").
+            let bare = word.replacingOccurrences(of: "(?:에서|으로|이라고|라고|하는|부터|까지|이|가|을|를|은|는|만|도|에|로|의|랑|과|와)$", with: "", options: .regularExpression)
+            return bare.count >= 2 ? [bare] : []
+        }.filter { !has($0, "^(?:영상|자막|화면|클립|구간|부분|장면|나오|얘기|이야기|말하|전부|모두|나머지|남겨|남기|지워|잘라|삭제|시작|마지막|빼고|빼줘|처음|조금|해줘|주세요)") }
+        return lines.filter { line in words.contains { line.text.contains($0) } }
+    }
+
+    /// 재생 위치가 아닌 곳을 가리켰으면 그 시각.
+    private static func place(_ request: String, _ c: String, lines: [EditAgentGrounding.Line], total: Double) -> Double? {
+        guard !has(c, "여기|현재|지금") else { return nil }
+        if let m = c.firstMatch(of: /([0-9]+(?:\.[0-9]+)?)초(?:에|쯤|지점|부터|부분|뒤에)/), let t = Double(m.1) { return min(t, total) }
+        if has(c, "(?:영상|맨|제일)?(?:끝|마지막)(?:에|을|부분|장면|은|나|날)") { return total }
+        if has(c, "맨앞|맨처음|시작(?:에|할때|부분|하자)|첫(?:화면|장면|부분)|처음에") { return 0 }
+        return pointsElsewhere(request) ? mentioned(request, lines: lines).first?.start : nil
+    }
+
+    private static func overlap(_ a: Range<Double>, _ b: Range<Double>) -> Double {
+        let size = a.upperBound - a.lowerBound
+        return size > 0 ? max(0, min(a.upperBound, b.upperBound) - max(a.lowerBound, b.lowerBound)) / size : 0
+    }
+
+    private static func union(_ ranges: [Range<Double>]) -> [Range<Double>] {
+        ranges.sorted { $0.lowerBound < $1.lowerBound }.reduce(into: []) { out, r in
+            if let last = out.last, r.lowerBound <= last.upperBound { out[out.count - 1] = last.lowerBound..<max(last.upperBound, r.upperBound) } else { out.append(r) }
+        }
+    }
+
+    private static func sec(_ t: Double) -> String { String(format: "%.1f", max(0, t)) }
+
+    // MARK: 사실대로 말하기
+
+    private static let claim = "(?:줄였|바꿨|바꾸었|넣었|잘랐|잘라냈|잘라버렸|키웠|높였|낮췄|조정했|적용했|만들었|드렸|나눴|나누었|분리했|지웠|삭제했|추가했|맞췄|정리했|변경했|완료했|수정했|설정했|옮겼|붙였|남겼|처리했|제거했|띄웠|늘렸|편집했|끝냈|마무리했|느리게했|빠르게했|배속했|골랐)"
+
+    /// 모델의 말에서 "~했어요"라고 결과를 단정한 문장을 뺍니다. 결과는 앱이 직접 견줘 말합니다.
+    public static func withoutClaims(_ reply: String) -> String {
+        reply.replacingOccurrences(of: #"(?<=[.!?])\s+"#, with: "\n", options: .regularExpression).components(separatedBy: "\n")
+            .filter { !has(compact($0), claim) && !$0.trimmingCharacters(in: .whitespaces).isEmpty }.joined(separator: "\n")
+    }
+
+    /// 아무 작업도 없으면서 했다고 말하는 답인지.
+    public static func claimsWork(_ reply: String) -> Bool {
+        let c = compact(reply)
+        return has(c, claim) && !has(c, "못했|않았|없습니다|없어")
+    }
+
+    /// 실행 전 계획을 사실만으로 적습니다: 지워지는 대사와 예상 길이.
+    public static func planSummary(_ actions: [EditAgentAction], project: VideoEditProject) -> String {
+        let lines = EditAgentGrounding.transcript(of: project)
+        var ops: [AIEditOperation] = [], losing: [EditAgentGrounding.Line] = []
+        for action in actions where action.isEnabled {
+            switch action.kind {
+            case .cutRange(let a, let b):
+                ops.append(.init(kind: .cutRange(start: a, end: b), reason: ""))
+                losing += lines.filter { overlap($0.start..<max($0.start + 0.01, $0.end), a..<max(a, b)) > 0.5 }
+            case .keepRange(let a, let b):
+                ops.append(.init(kind: .keepRanges([.init(start: a, end: b)]), reason: ""))
+                losing += lines.filter { overlap($0.start..<max($0.start + 0.01, $0.end), a..<max(a, b)) < 0.5 }
+            case .setSpeedRange(let a, let b, let rate): ops.append(.init(kind: .setSpeed(start: a, end: b, rate: rate), reason: ""))
+            default: break
+            }
+        }
+        var out = ["편집 \(actions.filter(\.isEnabled).count)개를 준비했습니다."]
+        if !ops.isEmpty {
+            let plan = AIEditPlan(summary: "", operations: ops)
+            if AIEditConform(plan, project: project).issue == nil {
+                out.append("예상 길이: \(sec(project.totalDuration))초 → \(sec(AIEditPlanExecutor.apply(plan, to: project).project.totalDuration))초")
+            }
+        }
+        if !losing.isEmpty {
+            out.append("지워지는 대사 \(losing.count)줄: " + losing.prefix(3).map { "‘\($0.text.prefix(18))’" }.joined(separator: ", ") + (losing.count > 3 ? " …" : ""))
+        }
+        return out.joined(separator: "\n")
+    }
+
+    /// 실행 전후를 견줘 실제로 바뀐 것만 적습니다.
+    public static func outcome(before: VideoEditProject, after: VideoEditProject, succeeded: Int) -> String {
+        var same = after
+        same.updatedAt = before.updatedAt
+        guard same != before else { return "실행했지만 바뀐 내용이 없습니다." }
+        var facts: [String] = []
+        if abs(before.totalDuration - after.totalDuration) >= 0.05 { facts.append("길이 \(sec(before.totalDuration))초 → \(sec(after.totalDuration))초") }
+        if before.clips.count != after.clips.count { facts.append("클립 \(before.clips.count)개 → \(after.clips.count)개") }
+        let old = before.subtitleTracks.flatMap(\.cues).count, new = after.subtitleTracks.flatMap(\.cues).count
+        if old != new { facts.append("자막 \(old)개 → \(new)개") }
+        return "편집 \(succeeded)개를 적용했습니다." + (facts.isEmpty ? "" : " " + facts.joined(separator: " · "))
+    }
+}

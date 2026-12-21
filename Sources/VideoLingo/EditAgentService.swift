@@ -148,7 +148,14 @@ enum EditAgentService {
         let duration = target.project.totalDuration
         // "지난번처럼"은 지난 대화의 내용까지 봐야 무엇을 부탁했는지 알 수 있습니다.
         let evidence = userRequest + (recalled.map { " " + $0 } ?? "")
-        let problems = EditAgentRepair.problems(in: raw, duration: duration, playhead: target.time, allowReads: false, request: evidence)
+        // 형식뿐 아니라 사용자가 한 말과 맞는지도 따져, 어긋나면 이유를 알려 주고 다시 묻습니다.
+        func issues(_ raw: String) -> [String] {
+            let parsed = EditAgentPromptBuilder.parseLLMResponse(raw, engineLabel: "", duration: duration, playhead: target.time)?.actions ?? []
+            let fixed = EditAgentIntent.corrected(parsed, request: userRequest, project: target.project)
+            return EditAgentRepair.problems(in: raw, duration: duration, playhead: target.time, allowReads: false, request: evidence)
+                + EditAgentIntent.problems(fixed, request: userRequest, project: target.project, playhead: target.time).map(\.message)
+        }
+        let problems = issues(raw)
         if !problems.isEmpty {
             try Task.checkCancellation()
             onLookup?(["repair"])
@@ -160,10 +167,10 @@ enum EditAgentService {
                 schema: EditAgentCatalog.responseSchema(allowReads: false)
             ) {
                 try Task.checkCancellation()
-                let left = EditAgentRepair.problems(in: fixed, duration: duration, playhead: target.time, allowReads: false, request: evidence)
+                let left = issues(fixed)
                 if left.count < problems.count {
                     raw = fixed
-                    adjustments.append("처음 답에서 잘못된 도구 \(problems.count - left.count)개를 스스로 고쳤어요.")
+                    adjustments.append("처음 계획에서 어긋난 곳 \(problems.count - left.count)개를 스스로 고쳤어요.")
                 }
             }
         }

@@ -677,7 +677,9 @@ import VideoLingoCore
             // 하나라도 빼고 실행했으면 그대로 배우지 않습니다.
             let lesson = enabled.count == pending.actions.count && pending.rawJSON != nil ? pendingLesson : nil
             pendingLesson = nil
-            runAgentActions(enabled, replyPrefix: votes.isEmpty ? pending.reply : "선택한 감독 제안을 적용했습니다.", on: e, app: app, target: target, votes: votes, lesson: lesson)
+            var factual = false
+            if case .llmAgent = pending.source { factual = votes.isEmpty }
+            runAgentActions(enabled, replyPrefix: factual ? "" : votes.isEmpty ? pending.reply : "선택한 감독 제안을 적용했습니다.", on: e, app: app, target: target, votes: votes, lesson: lesson, factual: factual)
             return
         }
         if let local {
@@ -1124,10 +1126,21 @@ import VideoLingoCore
             return
         }
 
+        // "흑돼지를 흑우로 바꿔줘"는 자막에 있는 그 낱말만 바꿉니다.
+        if let actions = EditAgentIntent.wordReplacement(text, project: p) {
+            handleAgentResponse(.init(reply: "자막 \(actions.count)곳에서 낱말을 바꿨습니다.", actions: actions, source: .localFastParser), on: e, app: app, target: target, request: text)
+            return
+        }
+
         // 2) 고속 한국어 로컬 에이전트 파서 (24종 도구 + 복합 명령 즉시 해석)
         if let localResponse = EditAgentLocalParser.parse(text, duration: p.totalDuration, playhead: t, selection: span) {
             handleAgentResponse(localResponse, on: e, app: app, target: target, request: text)
             return
+        }
+
+        // 앞서 나눈 말도, 이 영상에서 한 편집도 없으면 '그거'가 무엇인지 추측하지 않고 묻습니다.
+        if EditAgentIntent.pointsAtNothing(text), record.turns.count <= 1, state.recent.isEmpty {
+            say("무엇을 말씀하시는지 아직 알 수 없습니다. 색감, 자막, 효과음처럼 바꿀 것을 함께 말해 주세요."); return
         }
 
         // 3) 복합/창의적 자연어 요청 -> LLM Tool-Calling 에이전트 호출
@@ -1232,7 +1245,9 @@ import VideoLingoCore
         }
         askedRequest = nil
         if response.actions.isEmpty {
-            say(response.reply)
+            // 한 일이 없는데 했다고 말하는 답은 그대로 전하지 않습니다.
+            let empty = !ChatRecall.isQuestion(request) && EditAgentIntent.claimsWork(response.reply)
+            say(empty ? "아무것도 바꾸지 않았습니다. 이 요청을 처리할 수 있는 편집 도구를 찾지 못했습니다. 다른 방법으로 말씀하시거나 ‘기능 위키’에서 할 수 있는 일을 확인해 주세요." : response.reply)
             return
         }
         // 모델이 대상을 멋대로 좁히지 않게, 사용자가 말한 사람이나 '이 사람'일 때만 그 사람만 찾습니다.
@@ -1249,13 +1264,20 @@ import VideoLingoCore
             guard !kept.actions.isEmpty else { say(kept.reply); return }
             response = kept
         }
+        // 남길 곳을 지우거나, 이미 있는 자막을 또 넣는 것처럼 요청과 어긋난 작업은 실행하지 않습니다.
+        response = EditAgentIntent.enforced(response, request: request, project: target.project, playhead: target.time)
+        guard !response.actions.isEmpty else { say(response.reply); return }
         if case .llmAgent = response.source, !request.contains(where: \.isNumber) {
             let snapped = EditAgentRepair.snapToSpeech(response.actions, project: target.project)
             response.actions = snapped.actions
             response.adjustments += snapped.notes
         }
         let lesson = response.rawJSON.flatMap(EditAgentExampleBank.actionsJSON(fromRaw:)).map { (request, $0) }
-        let replyText = ([response.reply] + response.adjustments.map { "✳︎ " + $0 }).joined(separator: "\n")
+        // 모델이 말한 결과 대신 앱이 확인한 사실로 답합니다. 고른 이유 같은 설명만 남깁니다.
+        var factual = false
+        if case .llmAgent = response.source { factual = true }
+        let said = factual ? EditAgentIntent.withoutClaims(response.reply) : response.reply
+        let replyText = ([said].filter { !$0.isEmpty } + response.adjustments.map { "✳︎ " + $0 }).joined(separator: "\n")
         // 단순 제어(재생/정지/이동/실행취소)만 있으면 모드와 무관하게 즉시 실행
         let controlOnly = response.actions.allSatisfy { !$0.mutatesProject }
         let warnings = EditAgentVerifier.preflight(response.actions, project: target.project)
@@ -1266,7 +1288,7 @@ import VideoLingoCore
         if (autoApply && !needsReview) || controlOnly {
             pendingAgent = nil
             local = nil
-            runAgentActions(response.actions, replyPrefix: replyText, on: editor, app: app, target: target, lesson: lesson)
+            runAgentActions(response.actions, replyPrefix: replyText, on: editor, app: app, target: target, lesson: lesson, factual: factual && !controlOnly)
         } else {
             local = nil
             editor.discardPendingAIPlan()
@@ -1274,7 +1296,7 @@ import VideoLingoCore
             pendingTarget = target
             pendingAgent = response
             pendingLesson = lesson
-            say(([replyText, "아래 체크리스트를 확인한 뒤 실행하세요."] + warnings).joined(separator: "\n"))
+            say(([factual ? EditAgentIntent.planSummary(response.actions, project: target.project) : "", replyText].filter { !$0.isEmpty } + ["아래 체크리스트를 확인한 뒤 실행하세요."] + warnings).joined(separator: "\n"))
         }
     }
 
@@ -1283,7 +1305,7 @@ import VideoLingoCore
         replyPrefix: String,
         on editor: VideoEditorModel,
         app: AppModel, target: EditRequestTarget? = nil, votes: [String:Int] = [:],
-        lesson: (request: String, json: String)? = nil
+        lesson: (request: String, json: String)? = nil, factual: Bool = false
     ) {
         let anchor = target ?? EditRequestTarget(editor)
         let id = UUID()
@@ -1319,7 +1341,7 @@ import VideoLingoCore
                     notes += qc.prefix(3)
                 }
                 steps += notes.map { EditAgentExecutionStep(summary: "확인 필요", succeeded: false, detail: $0) }
-                if notes.isEmpty { steps.append(EditAgentExecutionStep(summary: "결과 확인: 길이·자막·클립 이상 없음", succeeded: true)) }
+                if notes.isEmpty { steps.append(EditAgentExecutionStep(summary: "결과 확인: 깨진 클립·겹친 자막 없음", succeeded: true)) }
             }
             let looked = actions.contains { if case .findPeopleInfo = $0.kind { $0.isEnabled } else { false } }
             let headline: String
@@ -1330,6 +1352,7 @@ import VideoLingoCore
             } else {
                 headline = "\(okCount)개 완료, \(failCount)개 실패했습니다."
             }
+            let facts = factual && didMutateAny && !background && okCount > 0 ? EditAgentIntent.outcome(before: before, after: editor.project, succeeded: okCount) : nil
             let changed = !background && didMutateAny && okCount > 0 && before != editor.project && before.id == editor.project.id
             let indexed = failCount == 0 && actions.contains { $0.isEnabled && $0.kind == .indexPeople }
             let subjects = Set(self.lookedUp)
@@ -1339,7 +1362,8 @@ import VideoLingoCore
                 : people.isEmpty ? "" : "\n시각을 누르면 그 장면으로 갑니다. ‘\(people[0].name) 나오는 장면 찾아줘’처럼 물어볼 수도 있습니다. 어둡거나 흐린 얼굴은 나뉘거나 섞일 수 있습니다. 이름 바꾸기·합치기\(FaceModelManager.shared.hasInstalledCoreMLModel ? "" : "와 더 정확한 얼굴 모델 설치")는 전문가 화면의 ‘인물’ 탭에서 합니다."
             // "앞으로 자막은 노란색으로 해줘"처럼 앞으로도 쓸 말이면 기억도 한다고 알립니다.
             let lasting = !self.isPrivate && self.store.memory.isOn && self.record.turns.last.map { $0.user && ChatRecall.isLasting($0.text) } == true
-            self.say(headline + hint + (lasting ? "\n앞으로도 참고하도록 기억하겠습니다." : ""), steps: steps, canUndoAction: changed, people: people, findsNames: looked)
+            let told = facts.map { [failCount == 0 ? $0 : $0 + " \(failCount)개는 하지 못했습니다.", replyPrefix].filter { !$0.isEmpty }.joined(separator: "\n") } ?? headline
+            self.say(told + hint + (lasting ? "\n앞으로도 참고하도록 기억하겠습니다." : ""), steps: steps, canUndoAction: changed, people: people, findsNames: looked)
             if changed, let message = self.messages.last {
                 var state = self.memory(before.id)
                 if self.checkpoints.count >= 8, let oldest = self.messages.first(where: { self.checkpoints[$0.id] != nil })?.id ?? self.checkpoints.keys.first {

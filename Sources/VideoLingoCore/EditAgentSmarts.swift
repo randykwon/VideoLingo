@@ -485,7 +485,7 @@ public struct RandomTrackCut: Sendable, Equatable {
 
 /// 작은 모델은 모르는 요청을 받으면 엉뚱한 스티커·템플릿을 넣곤 합니다. 요청에 근거가 없으면 빼고, 예시로도 배우지 않습니다.
 public enum EditAgentRelevance {
-    private static let evidence: [String: String] = [
+    static let evidence: [String: String] = [
         "add_sticker": "스티커|이모지|이모티콘|박수|하트|불꽃|폭죽",
         "set_aspect_ratio": "비율|세로|가로|정사각|9:16|16:9|1:1|쇼츠|숏츠|숏폼|릴스|틱톡|인스타|유튜브",
         "apply_design_template": "템플릿|디자인|예능|시네마|브이로그|다큐|리뷰|레트로|vhs|쇼츠|숏츠|숏폼|릴스|틱톡",
@@ -494,6 +494,15 @@ public enum EditAgentRelevance {
         "auto_zoom": "줌|확대|강조|클로즈업|당겨|펀치",
         "apply_transitions": "전환|디졸브|페이드|트랜지션|와이프|슬라이드|이어|넘어가|사이",
         "apply_lut": "색|lut|루트|필름|흑백|톤|시네마|파스텔|필터",
+        "adjust_color": "색|밝|어둡|어두|톤|채도|대비|따뜻|차갑|차가|시원|화사|칙칙|선명|뽀샤|노출|필터",
+        "configure_voice": "소리|음성|목소리|잡음|노이즈|소음|울려|울림|잔향|에코|또렷|오디오|마이크|대사|들리|들려",
+        "split_at": "나눠|나누|분할|쪼개|끊|갈라|split|잘라|자르|컷",
+        "cut_range": "잘라|자르|지워|지우|삭제|빼|없애|컷|남기|남겨|줄여|줄이|짧|정리|다듬|요약|하이라이트|쇼츠|숏|만들|추려|뽑|초로|분으로|덜어|날려|늘어|지루|건너|스킵|골라|압축|타이트|군더더기|필요없|편집|살려",
+        "insert_freeze_frame": "멈|정지|프리즈|스틸|얼려|freeze|스톱",
+        "toggle_reverse": "거꾸로|역재생|되감|뒤로",
+        "set_stabilization": "흔들|안정|손떨림",
+        "set_export_preset": "해상도|4k|1080|720|2160|화질|프레임|fps|내보내|출력|uhd",
+        "add_subtitle": "자막|글자|글씨|텍스트|문구|캡션|제목|써|적어|라고|멘트|인사",
     ]
     private static let openEnded = "알아서|멋|재미|재밌|꾸며|꾸미|예쁘|이쁘|스타일|느낌|화려|분위기|완성|다듬|연출|효과|처럼|같이|추천"
 
@@ -523,6 +532,15 @@ public enum EditAgentRelevance {
         case .applySpeedCurvePreset: "apply_speed_curve"
         case .autoZoom: "auto_zoom"
         case .applyTransitionToAllClips: "apply_transitions"
+        case .adjustColor: "adjust_color"
+        case .configureVoiceEnhancement: "configure_voice"
+        case .splitAt: "split_at"
+        case .cutRange: "cut_range"
+        case .insertFreezeFrame: "insert_freeze_frame"
+        case .toggleReverseSelectedClip: "toggle_reverse"
+        case .setStabilizationSelectedClip: "set_stabilization"
+        case .setExportPreset: "set_export_preset"
+        case .addSubtitleAtPlayhead, .addSubtitleAt: "add_subtitle"
         default: nil
         }
     }
