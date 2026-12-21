@@ -285,7 +285,7 @@ public enum EditAgentLocalParser {
     public static func scoped(_ text: String) -> Bool {
         let compact = text.filter { !$0.isWhitespace }
         if ["모든클립", "전체클립", "영상전체", "전체적으로"].contains(where: compact.contains) { return false }
-        return compact.range(of: #"장면|클립|구간|여기만|부분만|초부터|초까지|번째컷|첫컷|선택한|(?:앞|뒤|처음|끝|마지막|시작|오프닝|인트로|엔딩|아웃트로)(?:부분)?(?:의|에)?[0-9]+초|[0-9]+초(?:동안)?만|(?:앞|뒷|끝|첫|마지막)부분(?:은|만|을|에)"#, options: .regularExpression) != nil
+        return compact.range(of: #"장면|클립|구간|여기만|부분만|[데곳때]만|초부터|초까지|번째컷|첫컷|선택한|(?:앞|뒤|처음|끝|마지막|시작|오프닝|인트로|엔딩|아웃트로)(?:부분)?(?:의|에)?[0-9]+초|[0-9]+초(?:동안)?만|(?:앞|뒷|끝|첫|마지막)부분(?:은|만|을|에)"#, options: .regularExpression) != nil
     }
 
     public static func violatesScope(_ actions: [EditAgentAction], request: String) -> Bool {
@@ -333,7 +333,13 @@ public enum EditAgentLocalParser {
         // 스티커는 빠른 풀이가 못 넣으므로, 함께 말했으면 하나를 빠뜨리지 않게 모델에게 맡깁니다.
         let sticker = EditAgentIntent.unquoted(trimmed).contains("스티커")
         func usable(_ actions: [EditAgentAction]) -> Bool {
-            !sticker && (!elsewhere || !actions.contains {
+            // "자막 전부 없애고 새로 ‘끝’이라고 넣어줘"를 통째로 글로 넣지 않습니다.
+            !sticker && !actions.contains {
+                switch $0.kind {
+                case .addSubtitleAtPlayhead(let text), .addSubtitleAt(_, let text): text.contains("‘") || text.contains("“")
+                default: false
+                }
+            } && (!elsewhere || !actions.contains {
                 switch $0.kind {
                 case .addSubtitleAtPlayhead, .insertSFX, .insertFreezeFrame, .graphic: true
                 case .editSubtitle(let time, _): abs(time - playhead) < 0.001

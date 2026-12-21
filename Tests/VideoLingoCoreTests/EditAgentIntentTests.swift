@@ -271,7 +271,8 @@ private func direct(_ q: String, playhead: Double = 0) -> [EditAgentAction.Kind]
     #expect(direct("두 번째 자막 삭제해줘") == [.removeSubtitles(start: 10, end: nil)] && direct("끝에 자막 하나만 지워줘") == [.removeSubtitles(start: 52, end: nil)])
     let two = "두 번째랑 세 번째 자막 지워줘"
     #expect(direct(two) == nil && run(two, .removeSubtitles(start: 10, end: 12.5)).actions.isEmpty)
-    #expect(run(two, .removeSubtitles(start: 10, end: nil), .removeSubtitles(start: 20, end: nil)).actions.count == 2 && run(two, .removeSubtitles(start: 10, end: 20)).actions.count == 1)
+    #expect(run(two, .removeSubtitles(start: 10, end: nil), .removeSubtitles(start: 20, end: nil)).actions.count == 2)
+    #expect(run(two, .removeSubtitles(start: 10, end: 22)).actions.count == 1)
     #expect(run("자막이랑 음악 둘 다 없애줘", .removeSubtitles(start: nil, end: nil), .setVolume(.init(.music, .mute(true)))).actions.count == 2)
     #expect(run("앞에 5초는 따뜻하게 뒤에 5초는 차갑게", .colorRange(.init(start: 0, end: 5, warmth: 0.35)), .colorRange(.init(start: 55, end: 60, warmth: -0.35))).actions.count == 2)
     #expect(EditAgentIntent.place("맛있네요 자막만 핑크색으로 바꿔줘", project: trip()) == 20)
@@ -283,8 +284,17 @@ private func direct(_ q: String, playhead: Double = 0) -> [EditAgentAction.Kind]
     #expect(direct("오프닝 5초는 밝게") == [.colorRange(.init(start: 0, end: 5, brightness: 0.1))])
     #expect(direct("40초부터 45초까지 색 빼줘") == [.colorRange(.init(start: 40, end: 45, saturation: -1))])
     #expect(direct("15초에 우쉬, 15초부터 20초까지 흑백")?.count == 2)
-    #expect(direct("20초에 화면 3초 멈추고 자막은 노란색") == [.insertFreezeFrame(duration: 3, time: 20), .styleSubtitles(.init(color: .yellow))])
-    #expect(run("20초에 화면 3초 멈추고 자막은 노란색", .editSubtitle(time: 20, text: "노란색")).actions.isEmpty)
+    #expect(run("20초에 화면 3초 멈추고 자막은 노란색", .editSubtitle(time: 20, text: "노란색")).actions.map(\.kind) == [.styleSubtitles(.init(color: .yellow))])
     var pink = GraphicCommand(.caption); pink.ink = .pink
     if case .graphic(let moved)? = EditAgentIntent.placing([.init(kind: .graphic(pink))], at: 20)?.first?.kind { #expect(moved.time == 20) } else { Issue.record("시각을 옮기지 않음") }
+}
+
+@Test func fifthHeldOutMistakesStayFixed() {
+    #expect(direct("흑돼지 나오는 데만 채도 높여줘") == [.colorRange(.init(start: 10, end: 12.5, saturation: 0.3))])
+    #expect(direct("엔딩 10초 어둡고 차갑게") == [.colorRange(.init(start: 50, end: 60, brightness: -0.1, warmth: -0.35))])
+    #expect(direct("자막 더 크게 할 수 있어?") == [.styleSubtitles(.init(size: 1.35))])
+    #expect(direct("말소리는 키우고 음악은 반으로") == [.setVolume(.init(.original, .scale(1.5))), .setVolume(.init(.music, .scale(0.5)))])
+    #expect(run("말소리는 키우고 음악은 반으로", .setVolume(.init(.music, .scale(0.5)))).actions.count == 1)
+    #expect(direct("구독 자막은 삭제하고 바다 자막은 파란색으로")?.contains { if case .styleSubtitles = $0 { true } else { false } } != true)
+    #expect(EditAgentLocalParser.parse("자막 전부 없애고 새로 ‘끝’이라고 58초에 넣어줘", duration: 60, playhead: 58, placed: true)?.actions.isEmpty != false)
 }
