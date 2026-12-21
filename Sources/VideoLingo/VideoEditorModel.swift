@@ -689,11 +689,23 @@ final class VideoEditorModel {
     @ObservationIgnored private let maxUndoCount = 50
 
     // 내부 리소스 관리
-    @ObservationIgnored var primarySourceURL: URL?
+    @ObservationIgnored var primarySourceURL: URL? {
+        didSet {
+            // 기록은 원본 영상별이므로, 원본이 바뀌면 이전 원본의 저장을 끝내고 기준 상태를 비웁니다.
+            guard oldValue != primarySourceURL else { return }
+            flushPendingSave()
+            historyBase = nil
+        }
+    }
     @ObservationIgnored private nonisolated(unsafe) var timeObserver: Any?
     @ObservationIgnored private nonisolated(unsafe) var endObserver: NSObjectProtocol?
     @ObservationIgnored private var compositionBuildTask: Task<Void, Never>?
     @ObservationIgnored private var saveTask: Task<Void, Never>?
+    /// 아직 디스크에 쓰지 않은 자동 저장입니다. 종료·영상 전환 때 버리지 않고 바로 씁니다.
+    @ObservationIgnored private var pendingSave: DeskSave?
+    /// 편집 기록에 마지막으로 남긴 상태이며, 다음 기록의 '편집 전'이 됩니다.
+    @ObservationIgnored private var historyBase: VideoEditProject?
+    var isShowingEditHistory = false
     @ObservationIgnored private var variantSave: Task<Void, Never>?
     @ObservationIgnored private var exportTask: Task<Void, Never>?
     @ObservationIgnored private var activeExporter: VideoEditExporter?
@@ -1017,6 +1029,7 @@ final class VideoEditorModel {
             return
         }
         detachTask?.cancel()
+        flushPendingSave() // 같은 원본을 다시 불러올 때도 대기 중인 편집을 잃지 않게 합니다.
         primarySourceURL = mediaURL
         mpvForcedPreference = nil
         activeMPVLoadedPath = nil
@@ -1049,6 +1062,7 @@ final class VideoEditorModel {
             fitTimelineToView()
             currentTime = 0
             statusMessage = "저장된 편집 프로젝트를 불러왔습니다."
+            historyBase = project
             ensurePrimaryClipInMediaBin()
             refreshOverlayPlayerPool()
             rebuildPreviewComposition(resumeAt: 0, autoPlay: false)
@@ -1085,6 +1099,7 @@ final class VideoEditorModel {
         statusMessage = tracks.flatMap(\.cues).isEmpty
             ? "영상을 편집 타임라인에 불러왔습니다."
             : "영상과 자막 \(project.totalCueCount)개를 불러왔습니다."
+        historyBase = project
         ensurePrimaryClipInMediaBin()
         refreshOverlayPlayerPool()
 
@@ -1111,6 +1126,8 @@ final class VideoEditorModel {
                         sourceStart: 0,
                         sourceEnd: resolvedDuration
                     )
+                    // 길이 확정은 편집이 아니므로, 아직 편집이 없으면 기록의 시작 상태로 삼습니다.
+                    if self.pendingSave == nil, self.historyBase == self.project { self.historyBase = updated }
                     self.project = updated
                     self.duration = updated.totalDuration
                     self.fitTimelineToView()
@@ -1266,7 +1283,7 @@ final class VideoEditorModel {
         detachTask?.cancel()
         pause()
         compositionBuildTask?.cancel()
-        saveTask?.cancel()
+        flushPendingSave()
         exportTask?.cancel()
         cueTranslationTask?.cancel()
         aiEditTask?.cancel()
@@ -3415,7 +3432,7 @@ final class VideoEditorModel {
         project = previous
         duration = previous.totalDuration
         updateUndoFlags()
-        scheduleAutoSave()
+        scheduleAutoSave(kind: .undo)
         if needsRebuild {
             rebuildPreviewComposition(resumeAt: min(currentTime, duration), autoPlay: isPlaying)
         }
@@ -3430,11 +3447,53 @@ final class VideoEditorModel {
         project = next
         duration = next.totalDuration
         updateUndoFlags()
-        scheduleAutoSave()
+        scheduleAutoSave(kind: .redo)
         if needsRebuild {
             rebuildPreviewComposition(resumeAt: min(currentTime, duration), autoPlay: isPlaying)
         }
         statusMessage = "다시 실행"
+    }
+
+    // MARK: - 편집 기록
+
+    /// 편집 기록의 한 시점으로 되돌립니다. 되돌리기 자체도 기록되고 ⌘Z로 취소할 수 있습니다.
+    func restoreHistory(_ entry: EditHistoryEntry, side: EditHistoryStore.Side) async throws {
+        guard let mediaURL = primarySourceURL else { return }
+        let file = projectFileURL(for: mediaURL)
+        let current = project
+        let saved = try await DeskHistory.shared.project(for: entry.id, side: side, file: file)
+        guard primarySourceURL == mediaURL, project == current else {
+            throw DeskHistoryError.changedWhileLoading
+        }
+        guard !EditHistoryStore.sameContent(saved, project) else {
+            statusMessage = "이미 선택한 시점과 같은 상태입니다."
+            return
+        }
+        guard permitsEdit(saved) else { throw DeskHistoryError.lockedTrack }
+        // 아직 저장 대기 중인 편집을 먼저 따로 기록해, 복원 전 상태도 다시 고를 수 있게 합니다.
+        try await savePendingNow()
+        guard primarySourceURL == mediaURL, project == current else {
+            throw DeskHistoryError.changedWhileLoading
+        }
+        pushUndoSnapshotBeforeDrag()
+        var next = saved
+        next.updatedAt = .now
+        project = next
+        duration = next.totalDuration
+        selectedClipID = next.clips.first?.id
+        selectedTrackID = next.subtitleTracks.first?.id
+        selectedCueID = next.subtitleTracks.first?.cues.first?.id
+        let time = entry.date.formatted(date: .abbreviated, time: .standard)
+        scheduleAutoSave(kind: .restore, note: side == .after ? "\(time) 시점으로 복원" : "\(time) 편집 직전으로 복원")
+        rebuildPreviewComposition(resumeAt: min(currentTime, duration), autoPlay: false)
+        statusMessage = "편집 기록에서 복원했습니다 (⌘Z로 취소)."
+        try await savePendingNow()
+    }
+
+    func editHistory() async throws -> [EditHistoryEntry] {
+        guard let mediaURL = primarySourceURL else { return [] }
+        try await savePendingNow()
+        return try await DeskHistory.shared.entries(file: projectFileURL(for: mediaURL))
     }
 
     func needsPreviewRebuild(from old: VideoEditProject, to new: VideoEditProject) -> Bool {
@@ -3919,17 +3978,39 @@ final class VideoEditorModel {
         return try? JSONDecoder().decode(VideoEditProject.self, from: data)
     }
 
-    func scheduleAutoSave() {
+    func scheduleAutoSave(kind: EditHistoryKind = .edit, note: String? = nil) {
         saveTask?.cancel()
         guard let mediaURL = primarySourceURL else { return }
-        let snapshot = project
-        let fileURL = projectFileURL(for: mediaURL)
+        pendingSave = DeskSave(
+            project: project, before: historyBase, kind: kind, note: note,
+            file: projectFileURL(for: mediaURL)
+        )
         saveTask = Task {
             try? await Task.sleep(for: .milliseconds(500))
             guard !Task.isCancelled else { return }
-            do { try await DeskHistory.shared.write(snapshot,to:fileURL) }
-            catch { self.statusMessage="자동 저장 실패 · "+error.localizedDescription }
+            do { try await self.savePendingNow() }
+            catch { self.statusMessage = "자동 저장 실패 · " + error.localizedDescription }
         }
+    }
+
+    private func takePendingSave() -> DeskSave? {
+        guard let save = pendingSave else { return nil }
+        pendingSave = nil
+        historyBase = save.project
+        return save
+    }
+
+    private func savePendingNow() async throws {
+        guard let save = takePendingSave() else { return }
+        try await DeskHistory.shared.write(save)
+    }
+
+    /// 앱 종료나 영상 전환 직전에 대기 중인 자동 저장을 바로 끝냅니다.
+    func flushPendingSave() {
+        saveTask?.cancel()
+        guard let save = takePendingSave() else { return }
+        do { try DeskHistory.save(save) }
+        catch { statusMessage = "자동 저장 실패 · " + error.localizedDescription }
     }
 
     // MARK: - LLM 기반 AI 자동 편집 (Phase 1 · Phase 2)

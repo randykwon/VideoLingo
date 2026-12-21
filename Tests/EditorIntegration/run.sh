@@ -7,7 +7,7 @@ app="$d/VAutoLang.app/Contents/MacOS"
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 ffmpeg -v error -f lavfi -i testsrc2=duration=12:size=320x180:rate=24 "$scratch/example.mp4"
-for check in LibraryChanges VideoLaneDrag; do
+for check in LibraryChanges VideoLaneDrag EditHistoryRestart; do
     swiftc -parse-as-library -swift-version 6 -target "$(uname -m)-apple-macos26.0" -I "$d" -F "$d" \
         -Xlinker -rpath -Xlinker "$d" -Xlinker -rpath -Xlinker "$app" \
         -framework VideoLingoCore "$app/VAutoLang.debug.dylib" "$check.swift" -o "$scratch/$check"

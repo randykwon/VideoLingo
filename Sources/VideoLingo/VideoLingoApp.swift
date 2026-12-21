@@ -47,6 +47,7 @@ enum VideoLingoEntryPoint {
 @MainActor
 private final class VideoLingoAppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
+        AppModel.flushEditorSaves()
         LibraryWebServer.shared.stop()
         ManagedRuntimeManager.shared.shutdown()
         LocalCodecStreamProxy.shared.shutdown()

@@ -82,30 +82,41 @@ public struct EditHistoryStore: Sendable {
     }
 
     /// 편집 전후 상태를 기록합니다. 내용이 같으면 아무것도 남기지 않습니다.
+    /// `before`를 모르면(원본이 막 바뀐 경우) 새 상태를 체크포인트로 남깁니다.
     /// `earlier`는 기록이 비어 있을 때만 먼저 가져오는 이전 자동 저장본(오래된 순)입니다.
     @discardableResult
     public func record(
-        before: VideoEditProject,
+        before: VideoEditProject?,
         after: VideoEditProject,
         kind: EditHistoryKind = .edit,
         note: String? = nil,
         date: Date = .now,
         earlier: () -> [(date: Date, project: VideoEditProject)] = { [] }
     ) throws -> EditHistoryEntry? {
-        guard !Self.sameContent(before, after) else { return nil }
-        return try Self.lock.withLock {
+        if let before, Self.sameContent(before, after) { return nil }
+        return try recordChange(before: before, after: after, kind: kind, note: note, date: date, earlier: earlier)
+    }
+
+    private func recordChange(
+        before: VideoEditProject?, after: VideoEditProject, kind: EditHistoryKind, note: String?, date: Date,
+        earlier: () -> [(date: Date, project: VideoEditProject)]
+    ) throws -> EditHistoryEntry? {
+        try Self.lock.withLock {
             var index = try loadIndex()
             if index.entries.isEmpty {
                 for old in earlier() {
                     try appendCheckpoint(old.project, date: old.date, note: "이전 자동 저장", to: &index)
                 }
             }
-            let isFirst = index.entries.isEmpty
-            try appendCheckpoint(before, date: date, note: isFirst ? "편집 시작 상태" : "기록 사이에 달라진 상태", to: &index)
-
-            var changes = EditHistorySummary.changes(from: before, to: after)
-            if let note { changes.insert(note, at: 0) }
-            let entry = try append(after, before: index.entries.last?.after, kind: kind, changes: changes, date: date, to: &index)
+            let count = index.entries.count
+            let entry: EditHistoryEntry?
+            try appendCheckpoint(before ?? after, date: date, note: count == 0 ? "편집 시작 상태" : "기록 사이에 달라진 상태", to: &index)
+            if let before {
+                let changes = [note].compactMap { $0 } + EditHistorySummary.changes(from: before, to: after)
+                entry = try append(after, before: index.entries.last?.after, kind: kind, changes: changes, date: date, to: &index)
+            } else {
+                entry = index.entries.count > count ? index.entries.last : nil
+            }
             let removed = prune(&index)
             try saveIndex(index)
             // 색인이 안전하게 저장된 뒤에만 더 이상 쓰지 않는 스냅샷을 지웁니다.

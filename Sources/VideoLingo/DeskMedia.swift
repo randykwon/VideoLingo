@@ -230,7 +230,7 @@ struct DeskPerformance: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("재생 성능과 작업").font(.headline)
             Text(DeskGPU.device.map { "Metal · " + $0.name } ?? "Core Image 자동 처리").font(.caption)
-            HistoryMenu(editor: editor)
+            Button("편집 기록…") { editor.isShowingEditHistory = true }
             Picker("AVPlayer 해상도 상한", selection: $media.quality) {
                 Text("자동").tag(0)
                 Text("1080p").tag(1080)
@@ -306,62 +306,74 @@ enum DeskGPU {
     static let composition = context([.cacheIntermediates: false])
 }
 
-// Keep at most five previous autosaves, sampled no more than once per minute.
-actor DeskHistory {
-    static let shared = DeskHistory()
-    private func folder(_ file: URL) -> URL { file.deletingLastPathComponent().appending(path: "EditHistory") }
-    func versions(_ file: URL) -> [URL] {
-        let urls =
-            (try? FileManager.default.contentsOfDirectory(at: folder(file), includingPropertiesForKeys: nil)) ?? []
-        return urls.filter { $0.pathExtension == "json" && Int($0.deletingPathExtension().lastPathComponent) != nil }
-            .sorted { $0.lastPathComponent > $1.lastPathComponent }
-    }
-    func write(_ snapshot: VideoEditProject, to file: URL, now: Date = .now) throws {
-        let fm = FileManager.default
-        let data = try JSONEncoder().encode(snapshot)
-        try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if fm.fileExists(atPath: file.path) {
-            let entries = versions(file)
-            let stamp = Int(now.timeIntervalSince1970)
-            let latest = entries.first.flatMap { Int($0.deletingPathExtension().lastPathComponent) } ?? 0
-            if stamp - latest >= 60 {
-                let destination = folder(file).appending(path: "\(stamp).json")
-                do {
-                    try fm.createDirectory(at: folder(file), withIntermediateDirectories: true)
-                    try fm.copyItem(at: file, to: destination)
-                    for old in entries.dropFirst(4) { try? fm.removeItem(at: old) }
-                } catch { NSLog("Edit history: %@", error.localizedDescription) }
-            }
+/// 자동 저장 한 번에 필요한 값입니다.
+struct DeskSave: Sendable {
+    var project: VideoEditProject
+    /// 직전에 기록한 상태입니다. 원본이 막 바뀌어 알 수 없으면 nil입니다.
+    var before: VideoEditProject?
+    var kind: EditHistoryKind
+    var note: String?
+    var file: URL
+}
+
+enum DeskHistoryError: LocalizedError {
+    case changedWhileLoading
+    case lockedTrack
+    case historyNotSaved(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .changedWhileLoading: "기록을 읽는 동안 편집 내용이 바뀌어 복원하지 않았습니다. 다시 시도하세요."
+        case .lockedTrack: "잠긴 트랙이 달라지는 시점입니다. 타임라인의 자물쇠에서 잠금을 해제한 뒤 복원하세요."
+        case .historyNotSaved(let reason): "프로젝트는 저장했지만 편집 기록을 남기지 못했습니다. \(reason)"
         }
-        try data.write(to: file, options: .atomic)
-    }
-    func read(_ file: URL) throws -> VideoEditProject {
-        try JSONDecoder().decode(VideoEditProject.self, from: Data(contentsOf: file))
     }
 }
-struct HistoryMenu: View {
-    let editor: VideoEditorModel
-    @State private var entries: [URL] = []
-    var body: some View {
-        Menu("자동 저장 이전 버전 복원") {
-            if entries.isEmpty { Text("이전 버전 없음") }
-            ForEach(entries, id: \.self) { url in
-                let stamp = Double(url.deletingPathExtension().lastPathComponent) ?? 0
-                Button(Date(timeIntervalSince1970: stamp).formatted(date: .abbreviated, time: .standard)) {
-                    let previous = editor.project
-                    Task {
-                        do {
-                            let saved = try await DeskHistory.shared.read(url)
-                            guard previous == editor.project else { return }
-                            editor.commitProject(saved, rebuildComposition: true, targetTime: 0)
-                        } catch { editor.errorMessage = error.localizedDescription }
-                    }
-                }
-            }
-        }.task {
-            if let source = editor.primarySourceURL {
-                entries = await DeskHistory.shared.versions(editor.projectFileURL(for: source))
-            }
+
+/// 프로젝트 자동 저장과 편집 기록을 디스크에 순서대로 씁니다.
+actor DeskHistory {
+    static let shared = DeskHistory()
+
+    private static func folder(_ file: URL) -> URL { file.deletingLastPathComponent().appending(path: "EditHistory") }
+    private static func store(_ file: URL) -> EditHistoryStore {
+        EditHistoryStore(directory: folder(file).appending(path: "Timeline", directoryHint: .isDirectory))
+    }
+
+    func write(_ save: DeskSave) throws { try Self.save(save) }
+
+    static func save(_ save: DeskSave) throws {
+        let data = try JSONEncoder().encode(save.project)
+        try FileManager.default.createDirectory(at: save.file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        // 처음 기록할 때만, 덮어쓰기 전의 프로젝트 파일과 예전 자동 저장본을 함께 보존합니다.
+        let store = store(save.file)
+        let needsImport = (try? store.entries().isEmpty) ?? false
+        let earlier = needsImport ? olderVersions(save.file) : []
+        try data.write(to: save.file, options: .atomic)
+        do {
+            try store.record(before: save.before, after: save.project, kind: save.kind, note: save.note) { earlier }
+        } catch { throw DeskHistoryError.historyNotSaved(error.localizedDescription) }
+    }
+
+    func entries(file: URL) throws -> [EditHistoryEntry] { try Self.store(file).entries() }
+
+    func project(for id: UUID, side: EditHistoryStore.Side, file: URL) throws -> VideoEditProject {
+        try Self.store(file).project(for: id, side: side)
+    }
+
+    /// 예전 방식의 1분 간격 자동 저장본(`EditHistory/<초>.json`)과 현재 프로젝트 파일입니다.
+    private static func olderVersions(_ file: URL) -> [(date: Date, project: VideoEditProject)] {
+        let urls = (try? FileManager.default.contentsOfDirectory(at: folder(file), includingPropertiesForKeys: nil)) ?? []
+        var found = urls.compactMap { url -> (date: Date, url: URL)? in
+            guard url.pathExtension == "json", let stamp = Int(url.deletingPathExtension().lastPathComponent) else { return nil }
+            return (Date(timeIntervalSince1970: Double(stamp)), url)
+        }.sorted { $0.date < $1.date }
+        if let modified = try? FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date {
+            found.append((modified, file))
+        }
+        return found.compactMap { item in
+            guard let data = try? Data(contentsOf: item.url),
+                  let project = try? JSONDecoder().decode(VideoEditProject.self, from: data) else { return nil }
+            return (item.date, project)
         }
     }
 }

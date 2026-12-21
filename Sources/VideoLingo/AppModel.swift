@@ -439,6 +439,11 @@ final class AppModel {
         return (model.transcript, Array(model.translations.values))
     }
 
+    /// 종료 직전에 모든 편집기의 대기 중인 자동 저장을 끝냅니다.
+    static func flushEditorSaves() {
+        for box in liveModels { box.model?.editor.flushPendingSave() }
+    }
+
     static func firstPlayerModelWithMedia() -> AppModel? {
         liveModels.compactMap(\.model).first { $0.mediaURL != nil }
     }

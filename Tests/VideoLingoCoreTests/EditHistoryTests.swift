@@ -74,6 +74,9 @@ private func sample() -> VideoEditProject {
         try store.record(before: b, after: c, earlier: { Issue.record("한 번만 가져와야 합니다"); return [] })
         #expect(try store.entries().map(\.kind) == [.checkpoint, .checkpoint, .edit, .checkpoint, .edit])
         #expect(try store.entries()[0].date == old)
+        // 직전 상태를 모르면 새 상태만 체크포인트로 남깁니다.
+        #expect(try store.record(before: nil, after: c) == nil)
+        #expect(try store.record(before: nil, after: a)?.kind == .checkpoint)
     }
 }
 

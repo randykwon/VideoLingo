@@ -748,6 +748,9 @@ struct VideoEditorWorkspaceView: View {
         )) {
             MergeVideosSheet(editor: editor)
         }
+        .sheet(isPresented: $editor.isShowingEditHistory) {
+            EditHistorySheet(editor: editor)
+        }
     }
 
     @ViewBuilder private var inspectorPanel: some View {
@@ -885,6 +888,14 @@ struct VideoEditorWorkspaceView: View {
                 .keyboardShortcut("z", modifiers: [.command, .shift])
                 .disabled(!editor.canRedo)
                 .help("다시 실행 (⇧⌘Z)")
+
+                Button("편집 기록", systemImage: "clock.arrow.circlepath") {
+                    editor.isShowingEditHistory = true
+                }
+                .labelStyle(.iconOnly)
+                .keyboardShortcut("z", modifiers: [.command, .option])
+                .disabled(editor.primarySourceURL == nil)
+                .help("편집 기록 보기 · 이전 시점으로 복원 (⌥⌘Z)")
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
