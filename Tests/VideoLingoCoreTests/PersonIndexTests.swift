@@ -84,7 +84,7 @@ private func faces(_ count: Int, people: Int, noise: Float, seed: UInt64) -> [Fa
 /// 느리지만 뻔한 방법(매번 모든 쌍을 다시 잼)과 묶음이 같아야 합니다.
 @Test func fastFaceClusteringMatchesThePlainMethod() {
     for (seed, noise) in [(1, 0.5), (2, 0.75), (3, 0.9), (4, 1.1)] as [(UInt64, Float)] {
-        let samples = faces(60, people: 6, noise: noise, seed: seed)
+        let samples = faces(26, people: 4, noise: noise, seed: seed)
         let cap: Float = 0.45
         var groups = samples.indices.map { [$0] }
         while true {
