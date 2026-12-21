@@ -20,6 +20,13 @@ public struct ShotCard: Codable, Sendable, Equatable, Identifiable {
     /// ok · blurry · dark · shaky · black
     public var quality: String
     public var tags: [String]
+    public var screenText: String?
+    public var evidence: [SceneEvidence]?
+    public var similarTo: Int?
+    public var searchText: String {
+        ([sourceName, visual, transcript, speaker ?? "", shot, quality, screenText ?? ""] + tags +
+            (evidence ?? []).map(\.label)).joined(separator: " ")
+    }
 
     public var duration: TimeInterval { max(0, end - start) }
     public var sourceName: String { (URL(fileURLWithPath: sourcePath).deletingPathExtension().lastPathComponent) }
@@ -57,6 +64,9 @@ public struct FootageIndex: Codable, Sendable, Equatable {
     public var visionLabel: String
     public var sourceDurations: [String: TimeInterval]
     public var builtAt: Date
+    public var sourceVersions: [String:String]?
+    public var analysisWarnings: [String]?
+    public var sceneBoundaries: [String:[Double]]?
 
     public init(cards: [ShotCard], visionLabel: String, sourceDurations: [String: TimeInterval], builtAt: Date = .now) {
         self.cards = cards
@@ -70,7 +80,10 @@ public struct FootageIndex: Codable, Sendable, Equatable {
     /// 지금 타임라인의 원본들이 모두 색인되어 있으면 true입니다.
     public func covers(_ project: VideoEditProject) -> Bool {
         let sources = Set(project.clips.map(\.sourcePath))
-        return !sources.isEmpty && sources.isSubset(of: Set(sourceDurations.keys))
+        return !sources.isEmpty && project.clips.allSatisfy {
+            guard let stored = sourceDurations[$0.sourcePath] else { return false }
+            return abs(stored - $0.sourceDuration) < 0.01
+        }
     }
 
     public func card(_ id: Int) -> ShotCard? { cards.first { $0.id == id } }
@@ -80,15 +93,13 @@ public struct FootageIndex: Codable, Sendable, Equatable {
         var result: [(ShotCard, TimeInterval, TimeInterval)] = []
         var t = 0.0
         for clip in project.clips {
-            let rate = max(0.01, clip.playbackRate)
             for card in cards where card.sourcePath == clip.sourcePath && card.end > clip.sourceStart && card.start < clip.sourceEnd {
-                let s = max(card.start, clip.sourceStart), e = min(card.end, clip.sourceEnd)
-                guard e - s >= 0.5 else { continue }
-                result.append((card, t + (s - clip.sourceStart) / rate, t + (e - clip.sourceStart) / rate))
+                guard let span = clip.sceneInterval(start: card.start, end: card.end) else { continue }
+                result.append((card, t + span.lowerBound, t + span.upperBound))
             }
             t += clip.effectiveDuration
         }
-        return result
+        return result.sorted { $0.1 < $1.1 }
     }
 }
 
@@ -110,13 +121,14 @@ public enum FootageIndexer {
         var result: [String: [SourceCue]] = [:]
         var t = 0.0
         for clip in project.clips {
-            let rate = max(0.01, clip.playbackRate)
             let clipEnd = t + clip.effectiveDuration
             for cue in cues where cue.endTime > t && cue.startTime < clipEnd {
                 let mid = (cue.startTime + cue.endTime) / 2
                 guard mid >= t, mid < clipEnd else { continue }
-                let s = clip.sourceStart + (max(cue.startTime, t) - t) * rate
-                let e = clip.sourceStart + (min(cue.endTime, clipEnd) - t) * rate
+                guard clip.freezeFrame == nil else { continue }
+                let a = clip.sceneSourceTime(offset: max(cue.startTime, t) - t)
+                let b = clip.sceneSourceTime(offset: min(cue.endTime, clipEnd) - t)
+                let s = min(a,b), e = max(a,b)
                 let text = cue.text.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespaces)
                 guard !text.isEmpty else { continue }
                 if result[clip.sourcePath, default: []].contains(where: { abs($0.start - s) < 0.05 && $0.text == text }) { continue }
@@ -530,5 +542,101 @@ public enum StagedStoryEditor {
         if let i = any as? Int { return Double(i) }
         if let s = any as? String { return Double(s) }
         return nil
+    }
+}
+
+
+public struct SceneEvidence: Codable, Sendable, Equatable {
+    public var label: String
+    public var start: Double
+    public var end: Double
+    public var confidence: Double
+    public init(_ label: String, start: Double, end: Double, confidence: Double = 1) {
+        self.label = label
+        self.start = start
+        self.end = end
+        self.confidence = confidence
+    }
+    public var isQualityWarning: Bool { ["검은 화면","정지","흐림","무음"].contains(label) }
+}
+
+extension VideoClipSegment {
+    private var analysisSlices: [(start: Double, end: Double, rate: Double)] {
+        if let curve = speedCurve, curve.isActive { return curve.segments(for: trimmedSourceDuration) }
+        return [(0, trimmedSourceDuration, max(0.25, playbackRate))]
+    }
+
+    public func sceneSourceTime(offset: Double) -> Double {
+        if let freezeFrame { return freezeFrame.sourceTime }
+        var remaining = max(0,offset)
+        for part in analysisSlices {
+            let duration = (part.end - part.start) / part.rate
+            if remaining <= duration {
+                let distance = part.start + remaining * part.rate
+                return isReversed ? sourceEnd - distance : sourceStart + distance
+            }
+            remaining -= duration
+        }
+        return isReversed ? sourceStart : sourceEnd
+    }
+
+    public func sceneOffset(for sourceTime: Double) -> Double {
+        let distance = isReversed ? sourceEnd - sourceTime : sourceTime - sourceStart
+        return analysisSlices.reduce(0) { $0 + max(0,min(distance,$1.end) - $1.start) / $1.rate }
+    }
+
+    public func sceneInterval(start: Double, end: Double) -> Range<Double>? {
+        if let freezeFrame {
+            return start <= freezeFrame.sourceTime && freezeFrame.sourceTime < end ? 0..<effectiveDuration : nil
+        }
+        let a = max(start,sourceStart), b = min(end,sourceEnd)
+        guard a < b else { return nil }
+        let x = sceneOffset(for:a), y = sceneOffset(for:b)
+        return min(x,y)..<max(x,y)
+    }
+}
+
+extension FootageIndexer {
+    /// Keep the visual timeline independent of speech. Spoken lines can span a picture cut.
+    public static func visualCards(path: String, duration: Double, cuts: [Double], firstID: Int) -> [ShotCard] {
+        guard duration.isFinite, duration > 0 else { return [] }
+        var bounds = [0.0]
+        for cut in cuts.sorted() where cut.isFinite && cut - bounds.last! >= 0.3 && cut <= duration - 0.3 {
+            bounds.append(cut)
+        }
+        bounds.append(duration)
+        var output: [ShotCard] = []
+        for (a,b) in zip(bounds,bounds.dropFirst()) {
+            let count = max(1,Int(ceil((b-a)/20)))
+            for i in 0..<count {
+                let step = (b-a)/Double(count)
+                output.append(.init(id: firstID + output.count, sourcePath: path,
+                                    start: a+Double(i)*step, end: i == count-1 ? b : a+Double(i+1)*step))
+            }
+        }
+        return output
+    }
+
+    public static func attachingDialogue(to cards: [ShotCard], project: VideoEditProject) -> [ShotCard] {
+        let cues = sourceCues(for: project)
+        var offsets: [String:Int] = [:]
+        return cards.map { card in
+            var next = card
+            let lines = cues[card.sourcePath] ?? []
+            var i = offsets[card.sourcePath] ?? 0
+            while i < lines.count && lines[i].end <= card.start { i += 1 }
+            offsets[card.sourcePath] = i
+            var text: [String] = [], speakers: [String] = []
+            while i < lines.count && lines[i].start < card.end {
+                if lines[i].end > card.start {
+                    text.append(lines[i].text)
+                    if let name = lines[i].speaker, !speakers.contains(name) { speakers.append(name) }
+                }
+                i += 1
+            }
+            next.transcript = text.joined(separator: " ")
+            next.speaker = speakers.isEmpty ? nil : speakers.joined(separator: ", ")
+            return next
+        }
     }
 }

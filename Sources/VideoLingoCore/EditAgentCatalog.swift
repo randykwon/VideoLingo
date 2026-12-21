@@ -286,10 +286,8 @@ public enum EditAgentGrounding {
             let d = clip.effectiveDuration
             defer { cursor += d }
             guard clip.sourcePath == sourcePath, end > clip.sourceStart, start < clip.sourceEnd else { continue }
-            let span = max(0.001, clip.sourceEnd - clip.sourceStart)
-            let a = cursor + (max(start, clip.sourceStart) - clip.sourceStart) / span * d
-            let b = cursor + (min(end, clip.sourceEnd) - clip.sourceStart) / span * d
-            return (a, b)
+            guard let span = clip.sceneInterval(start: start, end: end) else { continue }
+            return (cursor + span.lowerBound, cursor + span.upperBound)
         }
         return nil
     }
@@ -316,7 +314,7 @@ public enum EditAgentGrounding {
                 }
                 i += 1
             }
-            let visual = ([shot.visual, shot.shot] + shot.tags).joined(separator: " ")
+            let visual = ([shot.visual, shot.shot, shot.screenText ?? ""] + shot.tags + (shot.evidence ?? []).map(\.label)).joined(separator: " ")
             let speech = dialogue.filter { !$0.isEmpty }.joined(separator: " ")
             let weight = score(visual, terms) + score(speech, terms)
             if weight > 0 {
@@ -334,7 +332,7 @@ public enum EditAgentGrounding {
     public static func findShots(_ project: VideoEditProject, query: String, limit: Int = 6) -> [String] {
         guard let shots = project.footageIndex?.cards, !shots.isEmpty else { return ["(영상 색인이 없습니다. AI 탭에서 '영상 색인'을 먼저 만들어야 합니다.)"] }
         let q = tokens(query)
-        let hits = shots.map { shot in (shot, score([shot.visual, shot.transcript, shot.shot, shot.speaker ?? "", shot.tags.joined(separator: " ")].joined(separator: " "), q)) }
+        let hits = shots.map { shot in (shot, score(shot.searchText, q)) }
             .filter { $0.1 > 0 }
             .sorted { $0.1 > $1.1 }
             .prefix(limit)
