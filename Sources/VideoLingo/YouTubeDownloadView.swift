@@ -202,17 +202,8 @@ struct YouTubeDownloadView: View {
 
                 Spacer()
 
-                Button {
-                    manager.chooseOutputDirectory()
-                } label: {
-                    Label(manager.outputDirectory.lastPathComponent, systemImage: "folder.badge.gearshape")
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help("저장 폴더 변경: \(manager.outputDirectory.path)")
             }
+            DownloadFolderControls()
         }
     }
 
@@ -764,5 +755,51 @@ private struct YouTubeItemEditSheet: View {
         }
         .padding(18)
         .frame(width: 480)
+    }
+}
+
+/// Settings can show the saved path without loading the entire download history.
+struct DownloadFolderControls: View {
+    @AppStorage(YouTubeDownloadManager.outputDirKey) private var savedPath = ""
+    @State private var folderError: String?
+
+    var body: some View {
+        let defaultURL = YouTubeDownloadManager.defaultOutputDirectory
+        let path = savedPath.isEmpty ? defaultURL.path : savedPath
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Label("저장 폴더", systemImage: "folder").fixedSize()
+                Text(path)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+                    .help(path)
+                Spacer(minLength: 0)
+                Button("폴더 변경…") {
+                    do { try YouTubeDownloadManager.shared.chooseOutputDirectory() }
+                    catch { folderError = error.localizedDescription }
+                }
+                Button("기본값 복원") {
+                    do { try YouTubeDownloadManager.shared.setOutputDirectory(defaultURL) }
+                    catch { folderError = error.localizedDescription }
+                }
+                .disabled(path == defaultURL.path)
+                .help(defaultURL.path)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            Text("새 다운로드와 다시 다운로드에 적용됩니다. 기존 파일과 진행 중인 작업은 그대로 유지됩니다.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .alert("저장 폴더를 변경할 수 없습니다", isPresented: Binding(
+            get: { folderError != nil }, set: { if !$0 { folderError = nil } }
+        )) {
+            Button("확인", role: .cancel) {}
+        } message: {
+            Text(folderError ?? "")
+        }
     }
 }

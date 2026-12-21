@@ -9,7 +9,12 @@ import VideoLingoCore
 final class YouTubeDownloadManager {
     static let shared = YouTubeDownloadManager()
 
-    private static let outputDirKey = "youtubeDownloadOutputDirectory"
+    static let outputDirKey = "youtubeDownloadOutputDirectory"
+    static var defaultOutputDirectory: URL {
+        let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appending(path: "Downloads", directoryHint: .isDirectory)
+        return downloads.appending(path: "VAutoLang YouTube", directoryHint: .isDirectory)
+    }
     private static let qualityKey = "youtubeDownloadQuality"
     private static let subtitlesKey = "youtubeDownloadSubtitles"
 
@@ -20,7 +25,7 @@ final class YouTubeDownloadManager {
     var downloadSubtitles: Bool {
         didSet { UserDefaults.standard.set(downloadSubtitles, forKey: Self.subtitlesKey) }
     }
-    var outputDirectory: URL {
+    private(set) var outputDirectory: URL {
         didSet { UserDefaults.standard.set(outputDirectory.path, forKey: Self.outputDirKey) }
     }
 
@@ -102,9 +107,7 @@ final class YouTubeDownloadManager {
            !savedDir.isEmpty {
             self.outputDirectory = URL(fileURLWithPath: savedDir, isDirectory: true)
         } else {
-            let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
-                ?? FileManager.default.homeDirectoryForCurrentUser.appending(path: "Downloads", directoryHint: .isDirectory)
-            self.outputDirectory = downloads.appending(path: "VAutoLang YouTube", directoryHint: .isDirectory)
+            self.outputDirectory = Self.defaultOutputDirectory
         }
 
         if let historyFileURL {
@@ -119,7 +122,7 @@ final class YouTubeDownloadManager {
         ffmpegPath = FFmpegToolLocator.executable(named: "ffmpeg") ?? Self.locateExecutable(named: "ffmpeg")
     }
 
-    func chooseOutputDirectory() {
+    func chooseOutputDirectory() throws {
         let panel = NSOpenPanel()
         panel.title = "스트리밍 영상 저장 폴더 선택"
         panel.prompt = "이 폴더에 저장"
@@ -127,11 +130,27 @@ final class YouTubeDownloadManager {
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
         panel.allowsMultipleSelection = false
-        panel.directoryURL = outputDirectory
+        panel.directoryURL = FileManager.default.fileExists(atPath: outputDirectory.path)
+            ? outputDirectory : FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
         if panel.runModal() == .OK, let picked = panel.url {
-            outputDirectory = picked
-            syncLibraryWithDisk(scanOutputFolder: true)
+            try setOutputDirectory(picked)
         }
+    }
+
+    func setOutputDirectory(_ directory: URL) throws {
+        let fm = FileManager.default
+        guard directory.isFileURL else { throw CocoaError(.fileWriteUnsupportedScheme) }
+        let folder = directory.standardizedFileURL
+        if folder.path == Self.defaultOutputDirectory.standardizedFileURL.path {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        var isDirectory: ObjCBool = false
+        guard fm.fileExists(atPath: folder.path, isDirectory: &isDirectory), isDirectory.boolValue else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        guard fm.isWritableFile(atPath: folder.path) else { throw CocoaError(.fileWriteNoPermission) }
+        outputDirectory = folder
+        syncLibraryWithDisk(scanOutputFolder: true)
     }
 
     func openOutputFolderInFinder() {
@@ -246,6 +265,7 @@ final class YouTubeDownloadManager {
             items[idx].errorMessage = "원본 영상 URL 정보가 없어 다시 다운로드할 수 없습니다."
             return
         }
+        items[idx].outputDirectory = outputDirectory.path
         items[idx].sourceURL = normalized.absoluteString
         items[idx].status = .fetchingInfo
         items[idx].progress = 0

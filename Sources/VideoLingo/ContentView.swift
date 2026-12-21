@@ -3992,6 +3992,9 @@ private struct GeneralSettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            Section("영상 다운로드") {
+                DownloadFolderControls()
+            }
             Section("화면 자막") {
                 SubtitleAppearanceControls()
                 Picker("음량 바 위치", selection: $theme.volumeBarPosition) {
