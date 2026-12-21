@@ -12,6 +12,10 @@ import VideoLingoCore
         defer { e.teardown() }
         let clip = VideoClipSegment(sourcePath: CommandLine.arguments[1], sourceDuration: 4)
         e.project = VideoEditProject(clips: [clip])
+        e.project.subtitleTracks = [EditableSubtitleTrack(cues: [
+            .init(startTime: 0.1, endTime: 1.1, text: "첫 번째 자막"),
+            .init(startTime: 1.2, endTime: 3.9, text: "두 번째 자막")
+        ])]
         e.duration = 4
         e.previewVolume = 0
         e.setMPVEngineEnabled(true)
@@ -38,7 +42,7 @@ import VideoLingoCore
             let count = engine.renderedFrameCount - start
             print("grid", grid, "time", time, e.currentTime, "renders", count, "wall", Date.now.timeIntervalSince(now))
             e.pause()
-            guard count > 30, e.currentTime - time > 1.0 else { exit(3) }
+            guard count >= 45, e.currentTime - time > 1.0 else { exit(3) }
         }
         print("PASS MPVPlayback")
     }
