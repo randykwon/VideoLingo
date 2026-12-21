@@ -1,3 +1,4 @@
+import VideoLingoCore
 import AppKit
 import CoreML
 import CryptoKit

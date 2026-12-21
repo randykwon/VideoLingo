@@ -42,6 +42,7 @@ struct PersonSuggestion: Equatable {
         }
         chat.lookedUp = targets.map(\.id)
         let project = editor.project.id
+        let cache = LookupCache()
         var found = 0, looked = 0, offline = false
         for (n, target) in targets.enumerated() {
             guard !Task.isCancelled, editor.project.id == project else { return [.init(summary: summary, succeeded: false, detail: "찾기를 중지했습니다.")] }
@@ -49,8 +50,9 @@ struct PersonSuggestion: Equatable {
             looked += 1
             func status(_ what: String) { chat.statusText = "\(n + 1)/\(targets.count) · \(person.name) \(what)" }
             status("이름 단서를 읽는 중…")
-            let result = await suggestion(for: person, spans: target.spans, on: editor, app: app, status: status)
+            let result = await suggestion(for: person, spans: target.spans, on: editor, app: app, cache: cache, status: status)
             guard !Task.isCancelled, editor.project.id == project else { return [.init(summary: summary, succeeded: false, detail: "찾기를 중지했습니다.")] }
+            guard editor.recognizedPeople.first(where: { $0.id == person.id }) == person else { continue }
             chat.suggestions[person.id] = result.suggestion
             if result.suggestion.match != nil { found += 1 }
             offline = offline || result.offline
@@ -60,12 +62,12 @@ struct PersonSuggestion: Equatable {
         return [.init(summary: "\(looked)명 중 \(found)명의 정보 후보를 찾음", succeeded: true, detail: offline ? "일부는 인터넷 응답이 없어 찾지 못했습니다." : nil)]
     }
 
-    private static func suggestion(for person: RecognizedPerson, spans: [PersonIndex.Span], on editor: VideoEditorModel, app: AppModel, status: (String) -> Void) async -> (suggestion: PersonSuggestion, offline: Bool) {
+    private static func suggestion(for person: RecognizedPerson, spans: [PersonIndex.Span], on editor: VideoEditorModel, app: AppModel, cache: LookupCache, status: (String) -> Void) async -> (suggestion: PersonSuggestion, offline: Bool) {
         let path = person.appearances.first?.sourcePath ?? ""
         let title = URL(filePath: path).deletingPathExtension().lastPathComponent
         let project = editor.project
         let subtitles = await Task.detached(priority: .utility) {
-            PersonLookup.subtitleNames(in: project, spans: spans)
+            PersonLookup.subtitleNames(in: project, spans: spans, localOnly: true)
         }.value
         guard !Task.isCancelled else { return (.init(), false) }
         var names: [String] = [], spare: [String] = []
@@ -96,41 +98,113 @@ struct PersonSuggestion: Equatable {
         status("웹 이미지와 이름 후보를 대조하는 중…")
         let web = await PersonWebSearch.check(person, candidates: names)
         names = web.names + names.filter { !web.names.contains($0) }
-        var reference: PersonRecognitionService.Reference?
-        if person.recognitionKind != .voice, let photo = person.thumbnailJPEGData,
-           let faces = try? await PersonRecognitionService.shared.references(.clipboard(photo)), faces.count == 1 {
-            reference = faces.first
+        let samples = editor.lastFaceSamples
+        let refs = await PersonRecognitionService.shared.lookupReferences(person, samples: samples)
+        let clues = (names + spare.filter { !names.contains($0) })
+        let note = [subtitles.isEmpty ? "" : "등장 구간 자막 · " + subtitles.prefix(4).joined(separator: ", "), web.note]
+            .filter { !$0.isEmpty }.joined(separator: "\n")
+        guard let backend = refs.first?.backend else {
+            return (.init(names: clues, reason: "비교할 얼굴이 선명하지 않습니다.", evidence: note), false)
         }
+        let dedicated = backend.hasPrefix("CoreML")
         var offline = false
-        var first: PersonLookup.Match?
-        var best: (match: PersonLookup.Match, distance: Float)?
-        for name in names.prefix(3) {
+        var candidates: [String: PersonLookup.Match] = [:]
+        var scores: [String: PersonLookup.PortraitScore] = [:]
+        for name in names.prefix(6) {
             guard !Task.isCancelled else { return (.init(), false) }
-            status("‘\(name)’ 공개 사진과 정보를 확인하는 중…")
+            status("‘\(name)’ 공개 사진을 비교하는 중…")
             do {
-                let matches = Array(PersonAutoLookup.exact(try await PersonLookupService.search(name), name: name).prefix(4))
-                guard !matches.isEmpty else { continue }
-                if first == nil {
-                    first = matches.first
-                    if matches.count > 1, reference == nil {
-                        let raw = try? await EditAgentService.complete(instructions: PersonAutoLookup.pickInstructions, prompt: PersonAutoLookup.pickPrompt(title: title, name: name, matches: matches),
-                                                                      maximumTokens: 30, schema: PersonAutoLookup.pickSchema, editor: editor, app: app)
-                        if let n = raw.flatMap({ PersonAutoLookup.pick(from: $0, count: matches.count) }) { first = matches[n] }
+                if cache.names[name] == nil {
+                    cache.names[name] = PersonAutoLookup.exact(try await PersonLookupService.search(name), name: name)
+                }
+                for match in (cache.names[name] ?? []).prefix(3) where candidates[match.id] == nil {
+                    guard !Task.isCancelled else { return (.init(), false) }
+                    candidates[match.id] = match
+                    let photos = await cache.photos(match, backend: backend)
+                    let rows = photos.map { photo in
+                        refs.map { PersonStoryEngine.cosineDistance(photo.vector, $0.sample.embedding) }
                     }
+                    scores[match.id] = PersonLookup.portraitScore(rows: rows, linked: photos.prefix(while: { $0.linked }).count, dedicated: dedicated)
                 }
-                guard let reference else { break }
-                for match in matches {
-                    if let distance = await PersonWebSearch.similarPortrait(match, reference: reference, threshold: Float(editor.faceClusterSensitivity)),
-                       distance < (best?.distance ?? 2) { best = (match, distance) }
-                }
-                if best != nil && web.names.contains(name) { break }
             } catch { offline = true }
         }
-        let chosen = best?.match ?? first
-        let note = [subtitles.isEmpty ? "" : "자막 후보 · " + subtitles.prefix(4).joined(separator: ", "),
-                    web.note, best != nil ? "공개 사진과 유사한 얼굴" : "얼굴 일치 미확인"].filter { !$0.isEmpty }.joined(separator: "\n")
-        let alternatives = (names + spare.filter { !names.contains($0) }).filter { $0 != chosen?.name }
-        return (.init(match: chosen, names: alternatives, reason: chosen != nil ? "" :
-            (offline ? "인터넷 응답이 없습니다." : "이름 후보의 공개 정보를 찾지 못했습니다."), evidence: note), offline)
+        let chosen = PersonLookup.winner(scores, dedicated: dedicated).flatMap { candidates[$0] }
+        let reason: String
+        if chosen != nil { reason = "" }
+        else if scores.isEmpty { reason = offline ? "인터넷 응답이 없습니다." : "비교할 공개 인물 사진을 확보하지 못했습니다." }
+        else if scores.values.contains(where: { $0.eligible }) { reason = "여러 후보의 얼굴이 비슷해 판단을 보류했습니다." }
+        else { reason = "얼굴 일치 근거가 부족합니다." }
+        let proof = chosen.flatMap { scores[$0.id] }.map { "공개 사진과 유사한 얼굴 · 사진 \($0.votes)장" } ?? "얼굴 일치 미확인"
+        let evidence = [note, "\(backend) · 영상 얼굴 \(refs.count)장 · \(proof)"].filter { !$0.isEmpty }.joined(separator: "\n")
+        return (.init(match: chosen, names: clues.filter { $0 != chosen?.name }, reason: reason, evidence: evidence), offline)
+    }
+
+    /// Keep public vectors only for the current batch. Never upload video frames.
+    @MainActor private final class LookupCache {
+        struct Photo { let vector: [Float]; let linked: Bool }
+        var names: [String: [PersonLookup.Match]] = [:]
+        var vectors: [String: [Photo]] = [:]
+
+        func photos(_ match: PersonLookup.Match, backend: String) async -> [Photo] {
+            let key = backend + match.id
+            if let cached = vectors[key] { return cached }
+            var files = Array(match.portraits.prefix(4))
+            let linked = files.count
+            if files.count < 4 {
+                let more = (try? await PersonLookupService.additionalPortraits(match)) ?? []
+                files += PersonStoryEngine.stratifiedSample(more, limit: 5)
+            }
+            var result: [Photo] = []
+            var seen = Set<String>()
+            let unique = files.enumerated().filter { seen.insert($0.element.replacingOccurrences(of: "_", with: " ")).inserted }
+            for start in stride(from: 0, to: unique.count, by: 3) {
+                guard !Task.isCancelled, result.count < 4 else { break }
+                let batch = unique.dropFirst(start).prefix(3)
+                let fetched = await withTaskGroup(of: (Int, PersonRecognitionService.Reference?).self) { group in
+                    for (index, file) in batch {
+                        group.addTask { (index, await PersonWebSearch.portrait(file)) }
+                    }
+                    var items: [(Int, PersonRecognitionService.Reference)] = []
+                    for await (index, face) in group {
+                        if let face, face.backend == backend { items.append((index, face)) }
+                    }
+                    return items.sorted { $0.0 < $1.0 }
+                }
+                for (index, face) in fetched {
+                    let vector = face.sample.embedding
+                    guard !result.contains(where: { PersonStoryEngine.cosineDistance($0.vector, vector) < 0.006 }) else { continue }
+                    result.append(Photo(vector: vector, linked: index < linked))
+                }
+            }
+            vectors[key] = result
+            return result
+        }
+    }
+}
+
+extension PersonRecognitionService {
+    func lookupReferences(_ person: RecognizedPerson, samples: [FaceSample]) -> [Reference] {
+        guard person.recognitionKind != .voice else { return [] }
+        let backend = activeBackendName()
+        var refs: [Reference] = []
+        if backend == person.faceBackend, !person.centroidEmbedding.isEmpty {
+            let windows = Dictionary(grouping: person.appearances, by: \.sourcePath)
+            let eligible = samples.filter { sample in
+                guard sample.embedding.count == person.centroidEmbedding.count, sample.captureQuality >= 0.25,
+                      abs(sample.yawRadians) <= 0.55,
+                      windows[sample.sourcePath]?.contains(where: { $0.startTime <= sample.timestamp && sample.timestamp <= $0.endTime }) == true
+                else { return false }
+                return PersonStoryEngine.cosineDistance(sample.embedding, person.centroidEmbedding) < (backend.hasPrefix("CoreML") ? 0.32 : 0.12)
+            }.sorted { $0.captureQuality > $1.captureQuality }
+            for sample in eligible {
+                if refs.contains(where: { $0.sample.sourcePath == sample.sourcePath && abs($0.sample.timestamp - sample.timestamp) < 0.75 }) { continue }
+                refs.append(Reference(sample: sample, backend: backend))
+                if refs.count == 7 { break }
+            }
+        }
+        if refs.isEmpty, let data = person.thumbnailJPEGData, let faces = try? references(.clipboard(data)), faces.count == 1 {
+            return faces
+        }
+        return refs
     }
 }

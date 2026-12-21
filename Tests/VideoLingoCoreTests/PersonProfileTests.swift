@@ -133,3 +133,31 @@ private let entities = Data(#"""
     #expect(PersonLookup.webNameHits(names, descriptions: ["박지민수", "Grace Hopper - archive", "김민수 | 소개"]) == ["김민수", "Grace Hopper"])
     #expect(PersonLookup.webNameHits(names, descriptions: ["지민", "unknown"]) == [])
 }
+
+@Test func localNameCluesHandleStageNamesAndRejectCommonNouns() {
+    var p = VideoEditProject(clips: [.init(sourcePath: "/video", sourceDuration: 12)])
+    p.subtitleTracks = [.init(cues: [
+        .init(startTime: 0, endTime: 2, text: "[유재석] 안녕하세요"),
+        .init(startTime: 2, endTime: 5, text: "이번 주 주인공 강아지 고양이 신기한 세상"),
+        .init(startTime: 5, endTime: 7, text: "아이유와 뷔, 박보검이 나와요"),
+        .init(startTime: 7, endTime: 8, text: "김연아 선수가 나왔습니다")
+    ])]
+    let names = PersonLookup.subtitleNames(in: p, spans: [.init(track: 1, start: 2, end: 8)], localOnly: true)
+    #expect(names == ["아이유", "뷔", "박보검", "김연아"])
+}
+
+@Test func portraitVotesRequireCorroborationAndSeparation() throws {
+    func score(_ rows: [[Float]], linked: Int = 1) throws -> PersonLookup.PortraitScore {
+        try #require(PersonLookup.portraitScore(rows: rows, linked: linked, dedicated: true))
+    }
+    let wrong = try score([[0.01, 0.8, 0.9]])
+    #expect(PersonLookup.winner(["first": wrong], dedicated: true) == nil)
+    let weak = try score([[0.1]], linked: 0)
+    #expect(!weak.eligible)
+    let verified = try score([[0.4, 0.45, 0.7], [0.49, 0.48, 0.46]])
+    #expect(verified.votes == 2)
+    #expect(PersonLookup.winner(["a": wrong, "b": verified], dedicated: true) == "b")
+    let rival = try score([[0.47], [0.49]])
+    #expect(PersonLookup.winner(["a": rival, "b": verified], dedicated: true) == nil)
+    #expect(PersonLookup.portraitScore(rows: [[.nan]], linked: 1, dedicated: false) == nil)
+}
