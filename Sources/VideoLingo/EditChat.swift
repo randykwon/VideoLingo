@@ -702,7 +702,7 @@ import VideoLingoCore
             let changed = !background && didMutateAny && okCount > 0 && before != editor.project && before.id == editor.project.id
             let indexed = failCount == 0 && actions.contains { $0.isEnabled && $0.kind == .indexPeople }
             let people = indexed ? PersonIndex.entries(people: editor.recognizedPeople, in: editor.project) : []
-            let hint = people.isEmpty ? "" : "\n시각을 누르면 그 장면으로 갑니다. ‘\(people[0].name) 나오는 장면 찾아줘’처럼 물어볼 수도 있습니다. 얼굴 생김새로 나눈 결과라 같은 사람이 둘로 나뉘거나 섞일 수 있고, 이름 바꾸기·합치기는 전문가 화면의 ‘인물’ 탭에서 합니다."
+            let hint = people.isEmpty ? "" : "\n시각을 누르면 그 장면으로 갑니다. ‘\(people[0].name) 나오는 장면 찾아줘’처럼 물어볼 수도 있습니다. 어둡거나 흐린 얼굴은 나뉘거나 섞일 수 있습니다. 이름 바꾸기·합치기\(FaceModelManager.shared.hasInstalledCoreMLModel ? "" : "와 더 정확한 얼굴 모델 설치")는 전문가 화면의 ‘인물’ 탭에서 합니다."
             self.say(headline + hint, steps: steps, canUndoAction: changed, people: people)
             if changed, let message = self.messages.last {
                 var state = self.memory(before.id)
