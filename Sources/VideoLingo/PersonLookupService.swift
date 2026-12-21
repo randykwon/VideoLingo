@@ -32,6 +32,27 @@ enum PersonLookupService {
         return URL(string: "https://commons.wikimedia.org/wiki/Special:FilePath")?.appending(path: file).appending(queryItems: [.init(name: "width", value: "120")])
     }
 
+    static func additionalPortraits(_ match: PersonLookup.Match) async throws -> [String] {
+        struct Response: Decodable {
+            struct Query: Decodable {
+                struct Page: Decodable { let title: String }
+                let pages: [String: Page]?
+            }
+            let query: Query?
+        }
+        var params = ["action": "query", "generator": "search", "gsrsearch": "haswbstatement:P180=" + match.id,
+                      "gsrnamespace": "6", "gsrlimit": "12"]
+        if let category = match.commonsCategory, !category.isEmpty {
+            params = ["action": "query", "generator": "categorymembers", "gcmtitle": "Category:" + category,
+                      "gcmtype": "file", "gcmlimit": "16"]
+        }
+        let data = try await get("commons.wikimedia.org", params)
+        let pages = try JSONDecoder().decode(Response.self, from: data).query?.pages ?? [:]
+        return pages.values.map { String($0.title.dropFirst(5)) }.filter {
+            ["jpg", "jpeg", "png", "webp"].contains(($0 as NSString).pathExtension.lowercased())
+        }.sorted()
+    }
+
     private static func get(_ host: String, _ parameters: [String: String]) async throws -> Data {
         var parts = URLComponents()
         parts.scheme = "https"
@@ -182,9 +203,8 @@ enum PersonWebSearch {
     }
 
     /// Compare public portraits locally. A photo with multiple faces is ambiguous.
-    static func similarPortrait(_ match: PersonLookup.Match, reference: PersonRecognitionService.Reference,
-                                threshold: Float) async -> Float? {
-        guard !Task.isCancelled, let file = match.imageFile, !file.isEmpty,
+    static func portrait(_ file: String) async -> PersonRecognitionService.Reference? {
+        guard !Task.isCancelled, !file.isEmpty,
               let url = URL(string: "https://commons.wikimedia.org/wiki/Special:FilePath")?.appending(path: file)
                 .appending(queryItems: [.init(name: "width", value: "500")]) else { return nil }
         do {
@@ -199,9 +219,7 @@ enum PersonWebSearch {
                 data.append(byte)
             }
             let faces = try await PersonRecognitionService.shared.references(.clipboard(data))
-            guard faces.count == 1, let face = faces.first, face.backend == reference.backend else { return nil }
-            let distance = PersonStoryEngine.cosineDistance(face.sample.embedding, reference.sample.embedding)
-            return distance <= min(0.48, max(0.04, threshold)) ? distance : nil
+            return faces.count == 1 ? faces.first : nil
         } catch { return nil }
     }
 }

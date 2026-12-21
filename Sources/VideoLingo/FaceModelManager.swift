@@ -1,5 +1,6 @@
 import AppKit
 import CoreML
+import CryptoKit
 import Foundation
 import Observation
 import UniformTypeIdentifiers
@@ -25,6 +26,16 @@ final class FaceModelManager {
     }
 
     static let catalog: [CatalogModel] = [
+        CatalogModel(
+            id: "SFace",
+            displayName: "OpenCV SFace",
+            subtitle: "인물 이름 검색 · 얼굴 전용 모델",
+            accuracyNote: "OpenCV Zoo · Apache 2.0",
+            sizeNote: "약 39 MB",
+            fileStem: "SFace",
+            onnxDownloadURL: URL(string: "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx")!,
+            inputSize: 112
+        ),
         CatalogModel(
             id: "w600k_mbf",
             displayName: "InsightFace MobileFaceNet (w600k_mbf)",
@@ -229,6 +240,12 @@ final class FaceModelManager {
                     ])
                 }
                 try fm.moveItem(at: tempURL, to: onnxFile)
+                if model.id == "SFace" {
+                    let data = try Data(contentsOf: onnxFile, options: .mappedIfSafe)
+                    guard SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79" else {
+                        throw VideoLingoError.modelUnavailable("SFace 모델 파일 검증에 실패했습니다.")
+                    }
+                }
                 self.installProgress = 0.55
 
                 guard let uvPath = Self.locateExecutable(named: "uv") else {
@@ -247,13 +264,15 @@ final class FaceModelManager {
                 import torch
 
                 onnx_path, out_path = sys.argv[1], sys.argv[2]
+                # SFace already normalizes pixels in the ONNX graph.
+                scale, bias = (1.0, [0.0]*3) if onnx_path.endswith("/SFace.onnx") else (1/127.5, [-1.0]*3)
                 torch_model = convert(onnx_path)
                 torch_model.eval()
                 example = torch.randn(1, 3, 112, 112)
                 traced = torch.jit.trace(torch_model, example)
                 mlmodel = ct.convert(
                     traced,
-                    inputs=[ct.ImageType(name="image", shape=example.shape, scale=1.0/127.5, bias=[-1.0, -1.0, -1.0], color_layout=ct.colorlayout.RGB)],
+                    inputs=[ct.ImageType(name="image", shape=example.shape, scale=scale, bias=bias, color_layout=ct.colorlayout.RGB)],
                     minimum_deployment_target=ct.target.macOS14,
                     compute_precision=ct.precision.FLOAT16,
                 )
@@ -267,10 +286,10 @@ final class FaceModelManager {
                     proc.executableURL = uvPath
                     proc.arguments = [
                         "run", "--python", "3.11",
-                        "--with", "torch",
-                        "--with", "onnx",
+                        "--with", "torch==2.7.0", "--with", "torchvision==0.22.0",
+                        "--with", "onnx==1.17.0", "--with", "numpy<2",
                         "--with", "onnx2torch",
-                        "--with", "coremltools",
+                        "--with", "coremltools==8.3.0",
                         scriptURL.path,
                         onnxFile.path,
                         mlpackageURL.path

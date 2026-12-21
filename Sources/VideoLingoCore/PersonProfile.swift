@@ -52,7 +52,7 @@ public enum PersonLookup {
         public var imageFile: String?
         public var portraits: [String] = []
         public var commonsCategory: String?
-        public var exactAlias = false
+        public var exactAlias: String?
         /// 위키백과 문서 제목(소개글을 가져올 때 씀).
         public var articleTitle: String?
     }
@@ -413,7 +413,7 @@ public enum PersonLookup {
                 link: link ?? "https://www.wikidata.org/wiki/\(id)", source: page == nil ? "위키데이터" : "위키백과"
             ), imageFile: item.values("P18").first?.text,
                portraits: item.values("P18").compactMap(\.text), commonsCategory: item.values("P373").first?.text,
-               exactAlias: rank == 0, articleTitle: article)))
+               exactAlias: rank == 0 ? query : nil, articleTitle: article)))
         }
         // 이름이 똑같은 사람이 여럿이면 일부만 같은 사람은 뺍니다("유이" → "유이스 야흐").
         if found.count(where: { $0.rank < 2 }) >= 3 { found.removeAll { $0.rank == 2 } }

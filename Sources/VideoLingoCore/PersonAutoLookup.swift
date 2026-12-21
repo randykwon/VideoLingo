@@ -68,7 +68,7 @@ public enum PersonAutoLookup {
         let want = name.lowercased().filter { !$0.isWhitespace }
         return matches.filter { m in
             let plain = m.name.replacing(/\s*\([^)]*\)/, with: "")
-            return m.exactAlias || plain.lowercased().filter { !$0.isWhitespace } == want
+            return m.exactAlias == name || plain.lowercased().filter { !$0.isWhitespace } == want
         }
     }
 }

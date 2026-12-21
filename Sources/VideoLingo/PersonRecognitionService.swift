@@ -67,6 +67,7 @@ actor PersonRecognitionService {
             }
         }
 
+        if !candidateNames.contains("SFace") { candidateNames.append("SFace") }
         var candidateURLs: [(name: String, url: URL)] = []
         for name in candidateNames {
             candidateURLs.append((name, supportDir.appending(path: "\(name).mlmodelc")))
