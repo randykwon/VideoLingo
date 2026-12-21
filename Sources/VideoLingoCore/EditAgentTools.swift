@@ -314,14 +314,16 @@ public enum EditAgentLocalParser {
 
         // "맛있다고 할 때 제목 띄워줘"처럼 다른 곳을 가리키면 재생 위치에 바로 넣지 않고 모델이 시각을 찾게 합니다.
         let elsewhere = !placed && EditAgentIntent.pointsElsewhere(trimmed)
+        // 스티커는 빠른 풀이가 못 넣으므로, 함께 말했으면 하나를 빠뜨리지 않게 모델에게 맡깁니다.
+        let sticker = EditAgentIntent.unquoted(trimmed).contains("스티커")
         func usable(_ actions: [EditAgentAction]) -> Bool {
-            !elsewhere || !actions.contains {
+            !sticker && (!elsewhere || !actions.contains {
                 switch $0.kind {
                 case .addSubtitleAtPlayhead, .insertSFX, .insertFreezeFrame, .graphic: true
                 case .editSubtitle(let time, _): abs(time - playhead) < 0.001
                 default: false
                 }
-            }
+            })
         }
 
         // 1) 접속사/쉼표/"~고 "로 복합 절을 먼저 분할해 모든 절이 로컬 도구로 해석되면 일괄 반환
@@ -409,6 +411,10 @@ public enum EditAgentLocalParser {
             .lowercased()
             .trimmingCharacters(in: CharacterSet(charactersIn: ".?!。"))
 
+        // "정사각형으로 만들어"는 사각형을 그리라는 말이 아니라 화면 비율입니다.
+        if compact.range(of: "정사각(?:형)?(?:으로|비율|화면|영상)", options: .regularExpression) != nil, compact.range(of: "추가|넣|그려", options: .regularExpression) == nil {
+            return [EditAgentAction(kind: .setAspectRatio(.square1x1))]
+        }
         if let kind = GraphicCommand.parse(clause, playhead: playhead) { return [.init(kind: kind)] }
         // 1) 기존 EditUtterance 기본 명령 호환
         let basic = EditUtterance.parse(clause, duration: duration, playhead: playhead, selection: selection)

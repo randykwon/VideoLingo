@@ -123,6 +123,13 @@ private func run(_ request: String, _ kinds: EditAgentAction.Kind..., playhead: 
     #expect(run("시원한 색감으로 바꿔줘", .applyLUTPreset(.kodakFilm)).actions.isEmpty)
     #expect(run("자막만 노란색으로 해줘", .addSubtitleAtPlayhead(text: "노랑")).actions.isEmpty)
     #expect(EditAgentIntent.isMixed("음성은 건드리지 말고 색만 밝게") && !EditAgentIntent.isMixed("9:16으로 바꾸지 말고 그대로"))
+    #expect(run("바다 장면부터 시작하게 앞부분 다 잘라줘", .cutRange(start: 30, end: 60)).actions.isEmpty)
+    #expect(run("바다 장면부터 시작하게 앞부분 다 잘라줘", .cutRange(start: 0, end: 30)).actions.count == 1)
+    #expect(run("40초부터 끝까지 없애줘", .cutRange(start: 40, end: 60)).actions.count == 1)
+    #expect(run("첫 자막을 ‘시작’으로 바꿔줘", .editSubtitle(time: 0, text: "시작")).actions.map(\.kind) == [.editSubtitle(time: 2, text: "시작")])
+    func parse(_ q: String) -> [EditAgentAction.Kind]? { EditAgentLocalParser.parse(q, duration: 60, playhead: 0, placed: true)?.actions.map(\.kind) }
+    #expect(parse("정사각형으로 만들고 흑백 필터 씌워줘") == [.setAspectRatio(.square1x1), .applyLUTPreset(.monoNoir)])
+    #expect(parse("구독 얘기 나올 때 하트 스티커랑 딩동 소리 넣어줘") == nil)
     let plan = EditAgentIntent.planSummary([.init(kind: .keepRange(start: 10, end: 12.5)), .init(kind: .keepRange(start: 30, end: 32.5))], project: trip())
     #expect(plan.contains("대사 3줄"))
 }

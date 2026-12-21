@@ -51,7 +51,7 @@ public enum EditAgentIntent {
         let c = compact(unquoted(text))
         guard !has(c, "^(?:자막|여기|현재|지금|이장면|이부분)|여기에|현재위치|재생위치") else { return false }
         return has(c, "(?:부분|장면|대목|순간|구간|얘기|이야기|때)(?:에|에서|쯤|마다)|(?:할|올|날)때")
-            || has(c, "^(?!이|현재|지금).{2,}자막(?:을|를|은).*(?:바꿔|고쳐|수정|변경)")
+            || has(c, "^(?!이|현재|지금).+자막(?:을|를|은).*(?:바꿔|고쳐|수정|변경)")
     }
 
     /// 앞서 나눈 말이 없는데 "그거 좀 더 세게"처럼 가리키기만 한 말인지.
@@ -81,8 +81,12 @@ public enum EditAgentIntent {
         let c = compact(unquoted(request))
         let cues = project.subtitleTracks.flatMap(\.cues)
         let resets = has(c, "초기화|원래|되돌|리셋|해제|기본|없애|꺼|끄")
+        let shown = EditAgentGrounding.transcript(of: project)
         return actions.map { action in
             switch action.kind {
+            case .editSubtitle(let time, let text) where has(c, "(?:첫|첫번째|맨처음|마지막|맨끝)자막(?:을|은|만)"):
+                guard let line = has(c, "(?:마지막|맨끝)자막") ? shown.last : shown.first, abs(line.start - time) > 0.05 else { return action }
+                return .init(id: action.id, kind: .editSubtitle(time: line.start, text: text), isEnabled: action.isEnabled)
             case .adjustColor(let b, let k, let s, let w, let reset) where !(reset && resets) && !c.contains("너무") && tone(c, b, w) != (b, w):
                 let (bright, warm) = tone(c, b, w)
                 return .init(id: action.id, kind: .adjustColor(brightnessDelta: bright, contrastDelta: k, saturationDelta: s, warmthDelta: warm, reset: false), isEnabled: action.isEnabled)
@@ -181,6 +185,10 @@ public enum EditAgentIntent {
                     add(action, "남겨 달라고 하신 \(span(hit.lowerBound, hit.upperBound))를 지우는 계획입니다. 남길 때는 keep_range를 씁니다.", stop: true)
                 } else if let saidCut, !actions.contains(where: { if case .cutRange(let s, let e) = $0.kind { overlap(saidCut, s..<max(s, e)) > 0.8 } else { false } }) {
                     add(action, "\(span(saidCut.lowerBound, saidCut.upperBound))를 지워 달라고 하셨는데 \(span(a, b))를 지우는 계획입니다.", stop: true)
+                } else if has(c, "앞(?:부분)?(?:은|을|만)?(?:다|전부|모두|싹)?(?:\(cutWords))"), let first = removed.first, first.lowerBound > 0.5 {
+                    add(action, "앞부분을 지워 달라고 하셨는데 \(span(a, b))를 지우는 계획입니다.", stop: true)
+                } else if has(c, "(?:뒤|뒷)(?:부분)?(?:은|는|을|만)?(?:다|전부|모두|싹)?(?:\(cutWords))"), let last = removed.last, last.upperBound < total - 0.5 {
+                    add(action, "뒷부분을 지워 달라고 하셨는데 \(span(a, b))를 지우는 계획입니다.", stop: true)
                 } else if onlySplits(c) {
                     add(action, "나눠 달라고 하셨는데 \(span(a, b))를 지우는 계획입니다. 나눌 때는 split_at을 씁니다.", stop: true)
                 }
@@ -303,6 +311,7 @@ public enum EditAgentIntent {
     private static func saidRange(_ c: String, total: Double) -> Range<Double>? {
         func range(_ a: Double, _ b: Double) -> Range<Double>? { let e = min(b, total); return a >= 0 && a < e ? a..<e : nil }
         if let m = c.firstMatch(of: /([0-9]+(?:\.[0-9]+)?)초?(?:부터|에서|~|-)([0-9]+(?:\.[0-9]+)?)초/), let a = Double(m.1), let b = Double(m.2) { return range(a, b) }
+        if let m = c.firstMatch(of: /([0-9]+(?:\.[0-9]+)?)초?(?:부터|에서)(?:맨)?끝/), let a = Double(m.1) { return range(a, total) }
         if let m = c.firstMatch(of: /(?:처음|첫|앞|앞부분|시작)([0-9]+(?:\.[0-9]+)?)초/), let n = Double(m.1) { return range(0, n) }
         if let m = c.firstMatch(of: /(?:마지막|끝|끝부분|뒷부분)([0-9]+(?:\.[0-9]+)?)초/), let n = Double(m.1) { return range(max(0, total - n), total) }
         if let m = c.firstMatch(of: /([0-9]+(?:\.[0-9]+)?)초(?:뒤|이후)(?:는|은|로|부터|를|전부|다)/), let a = Double(m.1) { return range(a, total) }
