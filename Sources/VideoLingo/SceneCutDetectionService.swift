@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import AVFoundation
 import CoreGraphics
 import Foundation
@@ -19,6 +20,7 @@ actor SceneCutDetectionService {
         placements: [TimelineClipPlacement],
         sensitivity: SceneCutDetectionSensitivity,
         minCutGap: TimeInterval,
+        thumbnails: Bool = true,
         onProgress: @escaping @Sendable (Double, String) -> Void
     ) async throws -> DetectionResult {
         guard !placements.isEmpty else {
@@ -38,6 +40,7 @@ actor SceneCutDetectionService {
             let clip = placement.clip
             guard clip.trimmedSourceDuration >= max(1.0, minCutGap + 0.5) else { continue }
 
+            if clip.freezeFrame != nil { continue }
             let clipCuts: [AutoDetectedSceneCut]
             if let ffmpegURL {
                 let raw = try await runFFmpegSceneFilter(
@@ -63,14 +66,18 @@ actor SceneCutDetectionService {
                     minCutGap: minCutGap
                 )
             }
-            allCuts.append(contentsOf: clipCuts)
+            allCuts.append(contentsOf: clipCuts.map { cut in
+                AutoDetectedSceneCut(sourcePath: clip.sourcePath, sourceTime: cut.sourceTime,
+                                     timelineTime: placement.timelineStart + clip.sceneOffset(for: cut.sourceTime),
+                                     confidence: cut.confidence, reason: cut.reason)
+            })
         }
 
         allCuts.sort { $0.timelineTime < $1.timelineTime }
 
         // 탐지된 컷 지점의 대표 썸네일 추출 (최대 60개, 미리보기 검증용)
         var thumbs: [UUID: Data] = [:]
-        let thumbTargets = Array(allCuts.prefix(60))
+        let thumbTargets = Array(allCuts.prefix(thumbnails ? 60 : 0))
         if !thumbTargets.isEmpty {
             onProgress(0.76, "감지된 컷 \(allCuts.count)개 썸네일 생성 중…")
             let byPath = Dictionary(grouping: thumbTargets, by: \.sourcePath)
@@ -120,6 +127,64 @@ actor SceneCutDetectionService {
             "-f", "null", "-"
         ]
 
+        let key = SceneCache.version(sourceURL) + args.joined(separator: "|") + ffmpegURL.path
+        if let raw = SceneCache.read(String.self, key: key) { return raw }
+        let raw = try await runTool(ffmpegURL, args)
+        SceneCache.write(raw, key: key)
+        return raw
+    }
+
+    func quality(url: URL, duration: Double) async throws -> [SceneEvidence] {
+        guard let ffmpeg = FFmpegToolLocator.executable(named: "ffmpeg") else { throw CocoaError(.fileNoSuchFile) }
+        let key = "quality-v2/" + SceneCache.version(url)
+        if let cached = SceneCache.read([SceneEvidence].self, key: key) { return cached }
+        let base = ["-v","error","-i",url.path,"-sn","-dn"]
+        let video = try await runTool(ffmpeg,base + ["-an","-vf",
+            "fps=4,scale=320:-2,blackdetect=d=0.5,freezedetect=n=-50dB:d=0.75,blurdetect,metadata=print:file=-",
+            "-f","null","-"])
+        let audio = try? await runTool(ffmpeg,base + ["-vn","-af",
+            "silencedetect=n=-45dB:d=1.0,ametadata=print:file=-","-f","null","-"])
+        try Task.checkCancellation()
+        var events: [SceneEvidence] = []
+        var open: [String:Double] = [:]
+        var blur: [(Double,Double)] = []
+        var time = 0.0
+        let labels = ["lavfi.black":"검은 화면", "lavfi.freezedetect.freeze":"정지", "lavfi.silence":"무음"]
+        for line in (video + "\n" + (audio ?? "")).split(separator: "\n") {
+            if let r = line.range(of: "pts_time:") {
+                time = Double(line[r.upperBound...].prefix(while: { !$0.isWhitespace })) ?? time
+                continue
+            }
+            let pair = line.split(separator: "=",maxSplits: 1)
+            guard pair.count == 2, let value = Double(pair[1]), value.isFinite else { continue }
+            if pair[0] == "lavfi.blur" { blur.append((time,value)); continue }
+            for (prefix,label) in labels {
+                if pair[0] == prefix + "_start" { open[label] = max(0,value) }
+                if pair[0] == prefix + "_end", let start = open.removeValue(forKey: label), value - start >= 0.45 {
+                    events.append(.init(label,start:start,end:min(duration,value)))
+                }
+            }
+        }
+        for (label,start) in open where duration - start >= 0.5 {
+            events.append(.init(label,start:start,end:duration))
+        }
+        if !blur.isEmpty {
+            let threshold = max(7,blur.map(\.1).sorted()[blur.count/2] * 1.7)
+            var start: Double?
+            for (t,score) in blur + [(duration,0)] {
+                if score > threshold { start = start ?? t }
+                else if let a = start {
+                    if t-a >= 0.75 { events.append(.init("흐림",start:a,end:t)) }
+                    start = nil
+                }
+            }
+        }
+        events.sort { $0.start < $1.start }
+        SceneCache.write(events,key:key)
+        return events
+    }
+
+    private func runTool(_ ffmpegURL: URL, _ args: [String]) async throws -> String {
         // A pipe drained after termination can fill up and prevent FFmpeg from exiting.
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         guard FileManager.default.createFile(atPath: file.path, contents: nil) else {
@@ -227,5 +292,30 @@ actor SceneCutDetectionService {
     private static func encodeJPEG(_ cgImage: CGImage) -> Data? {
         let rep = NSBitmapImageRep(cgImage: cgImage)
         return rep.representation(using: .jpeg, properties: [.compressionFactor: 0.72])
+    }
+}
+
+
+enum SceneCache {
+    static func version(_ url: URL) -> String {
+        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+        let stamp = (attrs?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? -1
+        let size = (attrs?[.size] as? NSNumber)?.int64Value ?? -1
+        let inode = (attrs?[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
+        return "\(url.path)|\(inode)|\(size)|\(stamp)"
+    }
+    static func file(_ key: String) -> URL {
+        let digest = SHA256.hash(data: Data(key.utf8)).map { String(format:"%02x",$0) }.joined()
+        return URL.cachesDirectory.appending(path: "VideoLingo/SceneAnalysis/v2/\(digest.prefix(2))/\(digest).json")
+    }
+    static func read<T:Decodable>(_ type: T.Type, key: String) -> T? {
+        guard let data = try? Data(contentsOf:file(key)) else { return nil }
+        return try? JSONDecoder().decode(type, from:data)
+    }
+    static func write<T:Encodable>(_ value: T,key:String) {
+        guard !Task.isCancelled, let data = try? JSONEncoder().encode(value) else { return }
+        let target = file(key)
+        try? FileManager.default.createDirectory(at:target.deletingLastPathComponent(),withIntermediateDirectories:true)
+        try? data.write(to:target,options:.atomic)
     }
 }
