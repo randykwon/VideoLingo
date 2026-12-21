@@ -320,6 +320,10 @@ public struct RandomTrackCut: Sendable, Equatable {
         var pool: [Int: [Span]] = [:]
         var notes: [String] = []
         var offline = Set<String>()
+        // 랜덤 영상을 한 번 만들면 V2 이상이 비워집니다. 그 뒤 같은 요청을 다시 하면 미디어 보관함에서 빈 트랙을 채웁니다.
+        let onV1 = Set(project.clips.map(\.sourcePath))
+        var spare = lanes.isEmpty && !tracks.isEmpty
+            ? project.mediaBin.filter { !$0.isImage && !onV1.contains($0.sourcePath) && $0.duration > 0.4 && isUsable($0.sourcePath) } : []
         for number in wanted {
             var spans: [Span] = []
             if number == 1 {
@@ -331,6 +335,10 @@ public struct RandomTrackCut: Sendable, Equatable {
                     Span(path: $0.sourcePath, name: URL(fileURLWithPath: $0.sourcePath).lastPathComponent,
                          total: $0.sourceDuration, start: $0.sourceStart, end: $0.sourceEnd)
                 }
+            } else if !spare.isEmpty {
+                let asset = spare.removeFirst()
+                spans = [Span(path: asset.sourcePath, name: asset.displayName, total: asset.duration, start: asset.inPoint, end: asset.outPoint)]
+                notes.append("V\(number)이(가) 비어 있어 미디어 보관함의 ‘\(asset.displayName)’에서 뽑았어요.")
             }
             spans = spans.filter {
                 if isUsable($0.path) { return true }
@@ -344,44 +352,24 @@ public struct RandomTrackCut: Sendable, Equatable {
             return .failure(.init(message: (["뽑을 영상이 없습니다. 트랙에 영상을 먼저 올려 주세요."] + notes).joined(separator: "\n")))
         }
 
-        let average = min(clipLength ?? 5, max(0.5, duration / Double(max(1, pool.count))))
-        var picks: [(track: Int, span: Span)] = []
-        var counts: [Int: Int] = [:]
-        var left = duration
-        while left > 0.05 {
-            // 가장 적게 뽑은 트랙부터(동률이면 무작위), 방금 쓴 트랙은 되도록 피합니다.
-            let live = pool.filter { !$0.value.isEmpty }.map(\.key)
-            guard !live.isEmpty else { break }
-            let others = live.filter { $0 != picks.last?.track }
-            let choices = others.isEmpty ? live : others
-            let fewest = choices.map { counts[$0] ?? 0 }.min() ?? 0
-            guard let track = choices.sorted().filter({ (counts[$0] ?? 0) == fewest }).randomElement(using: &rng),
-                  let spans = pool[track] else { break }
-
-            var want = clipLength ?? average * Double.random(in: 0.65...1.35, using: &rng)
-            if left - want < 1 { want = left }
-            // 충분히 긴 자리 중 길이에 비례해 고르고, 없으면 가장 긴 자리를 통째로 씁니다.
-            let fits = spans.filter { $0.length >= want }
-            var chosen = spans.max { $0.length < $1.length } ?? spans[0]
-            if !fits.isEmpty {
-                var roll = Double.random(in: 0..<fits.reduce(0) { $0 + $1.length }, using: &rng)
-                chosen = fits[fits.count - 1]
-                for span in fits {
-                    if roll < span.length { chosen = span; break }
-                    roll -= span.length
-                }
+        // 먼저 타임라인에 올린 구간만 쓰고, 그걸로 길이가 모자랄 때만 같은 원본의 나머지까지 넓힙니다.
+        var drawn = draw(from: pool, using: &rng)
+        if drawn.left > 0.05 {
+            let whole = pool.mapValues { spans in
+                Self.merged(spans.map { span in
+                    var full = span
+                    full.start = 0
+                    full.end = max(span.total, span.end)
+                    return full
+                })
             }
-            let length = min(want, chosen.length)
-            let start = chosen.start + (chosen.length > length ? Double.random(in: 0...(chosen.length - length), using: &rng) : 0)
-            var pick = chosen
-            pick.start = start
-            pick.end = start + length
-            picks.append((track, pick))
-            counts[track, default: 0] += 1
-            left -= length
-            // 같은 원본이 여러 트랙에 있어도 같은 장면이 두 번 나오지 않게 모든 트랙에서 뺍니다.
-            for key in pool.keys { pool[key] = Self.removing(pick, from: pool[key] ?? []) }
+            let wider = draw(from: whole, using: &rng)
+            if wider.left < drawn.left - 0.05 {
+                drawn = wider
+                notes.append("타임라인에 올린 구간만으로는 모자라 같은 영상의 나머지 부분에서도 뽑았어요.")
+            }
         }
+        let (picks, counts, left) = drawn
         guard !picks.isEmpty else { return .failure(.init(message: "뽑을 만큼 긴 영상이 없습니다.")) }
         if left > 0.5 {
             notes.append("고른 트랙의 영상이 모자라 \(Self.clock(duration)) 대신 \(Self.clock(duration - left))로 만들었어요(같은 장면은 반복하지 않았어요).")
@@ -414,8 +402,61 @@ public struct RandomTrackCut: Sendable, Equatable {
         output.dynamicReframe = nil
         output.graphicLayers = []
         output.trackedAttachments = []
-        output.audioTracks.removeAll { $0.linkedVideoID != nil || (!$0.isLooping && $0.effectiveDuration < 30) }
+        // 뽑은 원본에서 떼어 둔 음성도 뺍니다. 새 컷은 자기 음성을 갖고 있어 두 소리가 겹칩니다.
+        let used = Set(picks.map(\.span.path))
+        output.audioTracks.removeAll { used.contains($0.sourcePath) || $0.linkedVideoID != nil || (!$0.isLooping && $0.effectiveDuration < 30) }
         return .success(Output(project: output, counts: counts, notes: notes))
+    }
+
+    private var shortest: Double { min(1, clipLength ?? 1, duration) }
+
+    /// 트랙마다 고르게 뽑습니다. `left`는 채우지 못한 길이입니다.
+    private func draw<R: RandomNumberGenerator>(from source: [Int: [Span]], using rng: inout R)
+        -> (picks: [(track: Int, span: Span)], counts: [Int: Int], left: Double) {
+        let least = shortest
+        // 눈에 깜빡임처럼 보이는 1초 미만 자투리는 쓰지 않습니다.
+        var pool = source.mapValues { $0.filter { $0.length >= least } }
+        let average = min(clipLength ?? 5, max(0.5, duration / Double(max(1, pool.count))))
+        var picks: [(track: Int, span: Span)] = []
+        var counts: [Int: Int] = [:]
+        var left = duration
+        while left > 0.05 {
+            // 가장 적게 뽑은 트랙부터(동률이면 무작위), 방금 쓴 트랙은 되도록 피합니다.
+            let live = pool.filter { !$0.value.isEmpty }.map(\.key)
+            guard !live.isEmpty else { break }
+            let others = live.filter { $0 != picks.last?.track }
+            let choices = others.isEmpty ? live : others
+            let fewest = choices.map { counts[$0] ?? 0 }.min() ?? 0
+            guard let track = choices.sorted().filter({ (counts[$0] ?? 0) == fewest }).randomElement(using: &rng),
+                  let spans = pool[track] else { break }
+
+            var want = clipLength ?? average * Double.random(in: 0.65...1.35, using: &rng)
+            if left - want < 1 { want = left }
+            // 충분히 긴 자리 중 길이에 비례해 고르고, 없으면 가장 긴 자리를 통째로 씁니다.
+            let fits = spans.filter { $0.length >= want }
+            var chosen = spans.max { $0.length < $1.length } ?? spans[0]
+            if !fits.isEmpty {
+                var roll = Double.random(in: 0..<fits.reduce(0) { $0 + $1.length }, using: &rng)
+                chosen = fits[fits.count - 1]
+                for span in fits {
+                    if roll < span.length { chosen = span; break }
+                    roll -= span.length
+                }
+            }
+            var length = min(want, chosen.length)
+            // 마지막에 아주 짧은 컷이 남지 않게 이번 컷을 조금 줄입니다.
+            if left - length > 0.05, left - length < least, length - least >= least { length = left - least }
+            let start = chosen.start + (chosen.length > length ? Double.random(in: 0...(chosen.length - length), using: &rng) : 0)
+            var pick = chosen
+            pick.start = start
+            pick.end = start + length
+            picks.append((track, pick))
+            counts[track, default: 0] += 1
+            left -= length
+            // 같은 원본이 여러 트랙에 있어도 같은 장면이 두 번 나오지 않게 모든 트랙에서 뺍니다.
+            for key in pool.keys { pool[key] = Self.removing(pick, from: pool[key] ?? []).filter { $0.length >= least } }
+        }
+        return (picks, counts, left)
     }
 
     /// 같은 원본에서 겹치는 구간을 하나로 합칩니다.

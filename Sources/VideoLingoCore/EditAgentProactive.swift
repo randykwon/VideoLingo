@@ -55,7 +55,8 @@ public enum EditAgentAnalyst {
 
     /// 지금 편집에서 다듬을 곳을 찾습니다(빠르고 결정적, LLM 없이).
     public static func scan(_ project: VideoEditProject, options: Options = .init()) -> [EditAgentInsight] {
-        let lines = EditAgentGrounding.transcript(of: project)
+        // 내용 없는 자리표시 자막은 말이 아닙니다. 이걸 말로 보면 나머지 영상 전체를 '빈 구간'으로 잘라 버립니다.
+        let lines = EditAgentGrounding.transcript(of: project).filter { !isPlaceholder($0.text) }
         let duration = project.totalDuration
         guard duration > 0.5, !project.clips.isEmpty else { return [] }
         var out: [EditAgentInsight] = []
@@ -72,8 +73,33 @@ public enum EditAgentAnalyst {
             cutaways.contains { $0.timelineStart < b && a < $0.timelineEnd }
         }
 
-        // 1) 첫머리: 말이 늦게 시작하면 시청자가 빠져나갑니다.
-        if lines[0].start >= options.hookDelay, !coveredByCutaway(0, lines[0].start) {
+        // 자막이 한 줄도 없는 원본은 조용한 게 아니라 아직 받아쓰지 않은 것이라, 그 구간은 비었다고 판단하지 않습니다.
+        var spans: [(start: Double, end: Double, path: String)] = []
+        for clip in project.clips {
+            let start = spans.last?.end ?? 0
+            spans.append((start, start + clip.effectiveDuration, clip.sourcePath))
+        }
+        let transcribed = Set(spans.filter { span in lines.contains { $0.start < span.end && span.start < $0.end } }.map(\.path))
+        func isKnownSilence(_ a: Double, _ b: Double) -> Bool {
+            spans.allSatisfy { $0.start >= b - 0.01 || $0.end <= a + 0.01 || transcribed.contains($0.path) }
+        }
+        var silences: [(Double, Double)] = []
+        if lines[0].start >= options.hookDelay { silences.append((0, max(0.3, lines[0].start - 0.25))) }
+        for (a, b) in zip(lines, lines.dropFirst()) where b.start - a.end >= options.minimumGap {
+            silences.append((a.end + 0.3, b.start - 0.3))
+        }
+        if let last = lines.last, duration - last.end >= options.minimumGap { silences.append((last.end + 0.4, duration)) }
+        // 절반 넘게 잘라야 한다면 빈 구간이 아니라 자막이 덜 만들어진 영상입니다.
+        let isSparse = silences.filter { isKnownSilence($0.0, $0.1) }.reduce(0) { $0 + $1.1 - $1.0 } > duration * 0.5
+        if isSparse {
+            out.append(EditAgentInsight(
+                id: "structure|sparse", category: .structure, severity: .tip, start: nil,
+                title: "자막이 일부에만 있어요",
+                detail: "자막 없는 곳이 정말 조용한지 알 수 없어 빈 구간 자르기는 제안하지 않습니다. 자막을 만들면 다시 살펴볼게요.", actions: []))
+        }
+
+        // 1) 첫머리(자막이 드문 영상에서는 짧은 도입부만): 말이 늦게 시작하면 시청자가 빠져나갑니다.
+        if !isSparse || lines[0].start <= 10, lines[0].start >= options.hookDelay, !coveredByCutaway(0, lines[0].start), isKnownSilence(0, lines[0].start) {
             let end = max(0.3, lines[0].start - 0.25)
             out.append(EditAgentInsight(
                 id: "hook|" + key(lines[0].text), category: .hook, severity: .warn, start: 0,
@@ -113,12 +139,12 @@ public enum EditAgentAnalyst {
         var gaps: [(Double, Double)] = []
         for (a, b) in zip(lines, lines.dropFirst()) where b.start - a.end >= options.minimumGap {
             let s = a.end + 0.3, e = b.start - 0.3
-            if e - s >= 1.0, !coveredByCutaway(s, e) { gaps.append((s, e)) }
+            if e - s >= 1.0, !coveredByCutaway(s, e), isKnownSilence(s, e) { gaps.append((s, e)) }
         }
-        if let last = lines.last, duration - last.end >= options.minimumGap, !coveredByCutaway(last.end, duration) {
+        if let last = lines.last, duration - last.end >= options.minimumGap, !coveredByCutaway(last.end, duration), isKnownSilence(last.end, duration) {
             gaps.append((last.end + 0.4, duration))
         }
-        if !gaps.isEmpty {
+        if !isSparse, !gaps.isEmpty {
             let total = gaps.reduce(0) { $0 + $1.1 - $1.0 }
             out.append(EditAgentInsight(
                 id: "deadair|" + gaps.map { sec($0.0) }.joined(separator: ","), category: .deadAir, severity: .suggest, start: gaps[0].0,
@@ -198,6 +224,11 @@ public enum EditAgentAnalyst {
         text.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.map(String.init).joined()
     }
 
+    /// '새 자막을 입력하세요'처럼 내용 대신 들어간 자리표시 글인지.
+    static func isPlaceholder(_ text: String) -> Bool {
+        ["", "자막없음", "새자막을입력하세요", "nosubtitle", "nosubtitles"].contains(normalized(text))
+    }
+
     static func isFiller(_ text: String) -> Bool {
         let words = text.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
         return !words.isEmpty && words.count <= 4 && words.allSatisfy { fillerWords.contains($0) }
@@ -256,6 +287,9 @@ public enum EditAgentVerifier {
             notes.append("자르기를 했는데 전체 길이가 줄지 않았습니다.")
         }
         let remade = enabled.contains { if case .randomCut = $0.kind { return true }; return false }
+        for case .randomCut(let cut) in enabled.map(\.kind) where after.totalDuration < cut.duration - 0.5 {
+            notes.append("요청한 \(RandomTrackCut.clock(cut.duration))보다 짧은 \(RandomTrackCut.clock(after.totalDuration)) 영상입니다. 트랙에 영상을 더 올리고 다시 요청해 보세요.")
+        }
         if !remade, before.totalDuration > 3, after.totalDuration < max(1, before.totalDuration * 0.15) {
             notes.append("영상이 \(EditAgentAnalyst.sec(before.totalDuration))초 → \(EditAgentAnalyst.sec(after.totalDuration))초로 거의 다 잘렸습니다. 의도가 아니면 되돌리세요.")
         }

@@ -83,3 +83,29 @@ private func fixture() -> VideoEditProject {
     #expect(merged[0].op.kind == .cutRange(start: 0, end: 3.95) && merged[0].summary == "a · b · c")
     #expect(merged[1].op.kind == .cutRange(start: 8, end: 9))
 }
+
+/// 실제 프로젝트에서 나온 실패: '자막 없음' 한 줄 때문에 169초 영상이 제안 두 번으로 2.9초가 됐습니다.
+@Test func analystNeverCutsAwayUntranscribedVideo() {
+    func cuts(_ p: VideoEditProject) -> Int {
+        EditAgentAnalyst.scan(p).flatMap(\.actions).filter { if case .cutRange = $0.kind { return true }; return false }.count
+    }
+    func project(_ text: String, _ paths: [String]) -> VideoEditProject {
+        VideoEditProject(clips: paths.map { VideoClipSegment(sourcePath: $0, sourceDuration: 60, sourceStart: 0, sourceEnd: 60) },
+                         subtitleTracks: [EditableSubtitleTrack(name: "ko", cues: [EditableSubtitleCue(startTime: 107, endTime: 109, text: text)])])
+    }
+    #expect(cuts(project("자막 없음", ["/a", "/b", "/c"])) == 0)
+    #expect(EditAgentAnalyst.scan(project("새 자막을 입력하세요", ["/a", "/b", "/c"])).first?.id == "structure|nosub")
+    #expect(cuts(project("진짜 말입니다", ["/a", "/a", "/a"])) == 0)
+    // 받아쓴 원본의 빈 곳은 제안하고, 자막이 없는 다른 원본은 건드리지 않습니다.
+    var mixed = project("진짜 말입니다", ["/a", "/b"])
+    mixed.subtitleTracks[0].cues = stride(from: 0.0, to: 56, by: 4).filter { $0 != 20 && $0 != 24 }
+        .map { EditableSubtitleCue(startTime: $0, endTime: $0 + 3.5, text: "대사 번호 \(Int($0) * 7919)") }
+    mixed.clips[1].sourceEnd = 40
+    #expect(cuts(mixed) == 1)
+}
+
+@Test func verifierReportsShortRandomCut() {
+    let after = VideoEditProject(clips: [VideoClipSegment(sourcePath: "/a", sourceDuration: 9, sourceStart: 0, sourceEnd: 9)])
+    let action = EditAgentAction(kind: .randomCut(RandomTrackCut(duration: 180)))
+    #expect(EditAgentVerifier.check(before: after, after: after, actions: [action], steps: []).contains { $0.contains("짧은") })
+}

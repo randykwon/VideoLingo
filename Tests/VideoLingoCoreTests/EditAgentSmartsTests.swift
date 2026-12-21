@@ -123,7 +123,14 @@ private func threeTrackProject(long: Double = 400) -> VideoEditProject {
 }
 
 @Test func randomCutNeverRepeatsFootageAndReportsShortfall() throws {
-    let project = threeTrackProject(long: 30)
+    // 원본 전체가 30초뿐이라 더 넓힐 곳도 없습니다.
+    var project = threeTrackProject(long: 30)
+    project.clips[0].sourceDuration = 30
+    for i in project.overlayClips.indices {
+        project.overlayClips[i].sourceStart = 0
+        project.overlayClips[i].sourceEnd = 30
+        project.overlayClips[i].sourceDuration = 30
+    }
     var rng = SeededRNG(state: 7)
     let out = try RandomTrackCut(duration: 300).build(from: project, using: &rng).get()
     // V1과 V4가 같은 원본이라 실제로 쓸 수 있는 건 90초뿐입니다.
@@ -166,4 +173,42 @@ private func threeTrackProject(long: Double = 400) -> VideoEditProject {
     #expect(EditAgentLocalParser.violatesScope([actions[1]], request: "이 장면만 전환 넣어줘"))
     let raw = #"{"reply":"","actions":[{"tool":"random_cut","args":{"duration":60,"tracks":"1,2"}}]}"#
     #expect(EditAgentRepair.problems(in: raw, duration: 60, playhead: 0, allowReads: false, request: request).contains { $0.contains("set_aspect_ratio") })
+}
+
+/// 실제 프로젝트에서 나온 실패: 올려 둔 구간의 합이 요청보다 짧아 3분 대신 169초가 됐고 0.4초짜리 컷이 섞였습니다.
+@Test func randomCutWidensToTheRestOfTheSourceOnlyWhenShort() throws {
+    let project = threeTrackProject(long: 55)
+    for seed in 0..<20 {
+        var rng = SeededRNG(state: UInt64(seed))
+        let out = try RandomTrackCut(tracks: [1, 2, 3], duration: 180).build(from: project, using: &rng).get()
+        #expect(abs(out.project.totalDuration - 180) < 0.1)
+        #expect(out.project.clips.allSatisfy { $0.effectiveDuration >= 0.99 })
+        #expect(out.notes.contains { $0.contains("나머지") })
+        for (_, clips) in Dictionary(grouping: out.project.clips, by: \.sourcePath) {
+            let s = clips.sorted { $0.sourceStart < $1.sourceStart }
+            #expect(zip(s, s.dropFirst()).allSatisfy { $0.sourceEnd <= $1.sourceStart + 0.001 })
+        }
+        // 충분할 때는 사용자가 고른 구간을 벗어나지 않습니다.
+        let short = try RandomTrackCut(tracks: [1, 2, 3], duration: 60).build(from: project, using: &rng).get()
+        #expect(short.notes.isEmpty)
+        for clip in short.project.clips where clip.sourcePath == "/tmp/b.mp4" { #expect(clip.sourceStart >= 100 && clip.sourceEnd <= 155) }
+    }
+}
+
+@Test func randomCutCanBeAskedAgainAfterTracksWereEmptied() throws {
+    let request = "v1, v2,v3, v4에서 랜덤하게 영상과 음성을 뽑아서 3분짜리 영상 만들어줘"
+    let cut = RandomTrackCut(tracks: [1, 2, 3, 4], duration: 180)
+    #expect(EditAgentLocalParser.intercept(request)?.actions.map(\.kind) == [.randomCut(cut)])
+    let bin = ["a", "b", "c", "d"].map { MediaBinAsset(sourcePath: "/tmp/\($0).mp4", duration: 400) }
+        + [MediaBinAsset(sourcePath: "/tmp/still.png", duration: 5, isImage: true)]
+    var project = VideoEditProject(clips: [VideoClipSegment(sourcePath: "/tmp/a.mp4", sourceDuration: 400, sourceStart: 0, sourceEnd: 3)], mediaBin: bin)
+    // 원본에서 떼어 둔 음성은 새 컷의 음성과 겹치므로 빠지고, 따로 넣은 음악은 남습니다.
+    project.audioTracks = [AudioBGMTrack(sourcePath: "/tmp/a.mp4", sourceDuration: 400), AudioBGMTrack(sourcePath: "/tmp/music.mp3", sourceDuration: 400)]
+    var rng = SeededRNG(state: 3)
+    let out = try cut.build(from: project, using: &rng).get()
+    #expect(abs(out.project.totalDuration - 180) < 0.1)
+    #expect(Set(out.project.clips.map(\.sourcePath)) == Set(bin.prefix(4).map(\.sourcePath)))
+    #expect(out.project.clips.allSatisfy { !$0.isMuted })
+    #expect(out.project.audioTracks.map(\.sourcePath) == ["/tmp/music.mp3"])
+    #expect(out.notes.filter { $0.contains("보관함") }.count == 3)
 }
