@@ -27,7 +27,7 @@ public enum EditAgentIntent {
     static func clauses(_ text: String) -> [String] {
         unquoted(text)
             .replacingOccurrences(of: #"(?:지\s*)?말고|지\s*않고"#, with: " 하지마⟂", options: .regularExpression)
-            .replacingOccurrences(of: #"\s그리고\s|\s하고\s|(?<=[가-힣])고\s+|(?<!까)지만\s+|,\s*"#, with: "⟂", options: .regularExpression)
+            .replacingOccurrences(of: #"\s그리고\s|\s하고\s|(?<=[가-힣])고\s+(?!할|하는|한\s|한다|말|했|부르|얘기)|(?<!까)지만\s+|,\s*"#, with: "⟂", options: .regularExpression)
             .components(separatedBy: "⟂").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
     }
 
@@ -84,6 +84,7 @@ public enum EditAgentIntent {
               has(c, #"(?:줘|주세요|줄래|해라|하자|부탁해|게|로|기|해|요|아|어|커|제거|삭제)[.!~]*$"#) else { return nil }
         let parts = clauses(request)
         var out: [EditAgentAction] = [], topic = "", own = false
+        func add(_ actions: [EditAgentAction]) { out += actions.filter { new in !out.contains { $0.kind == new.kind } } }
         for part in parts {
             let pc = compact(part)
             if has(pc, "자막|글씨|글자") { topic = "자막 " } else if let sound = EditSoundCommand.target(pc) { topic = sound == .all ? "소리 " : sound.rawValue + " " }
@@ -94,11 +95,21 @@ public enum EditAgentIntent {
                 if let range = colorRange(text, project: project, playhead: playhead) { return .colorRange(range) }
                 return nil
             }
-            if let kind = solve(part) ?? (out.isEmpty ? nil : solve(topic + part)) {
-                out.append(.init(kind: kind))
+            // "배경음악만 들리게"는 다른 쪽을 끄라는 말입니다.
+            if has(pc, "만(?:들리|나오|남)"), let sound = EditSoundCommand.target(pc), sound == .music || sound == .original {
+                add([.init(kind: .setVolume(.init(sound == .music ? .original : .music, .mute(true))))])
                 own = true
-            } else if parts.count > 1, let more = EditAgentLocalParser.parse(part, duration: project.totalDuration, playhead: playhead)?.actions, !more.isEmpty {
-                out += spokenTime(part, total: project.totalDuration).flatMap { placing(more, at: $0) } ?? more
+            } else if let kind = solve(part) ?? (out.isEmpty ? nil : solve(topic + part)) {
+                add([.init(kind: kind)])
+                own = true
+            } else if parts.count > 1 {
+                // "맛있네요 할 때 딩동, 바다 얘기 나올 때 우쉬 소리"처럼 절마다 가리킨 곳에 넣습니다.
+                let spot = place(part, project: project)
+                func parse(_ text: String) -> [EditAgentAction]? { EditAgentLocalParser.parse(text, duration: project.totalDuration, playhead: spot ?? playhead, placed: spot != nil)?.actions }
+                let sound = has(pc, "딩동|우쉬|셔터|글리치|비프|라이저|붐") && !has(pc, "넣|추가")
+                guard let more = (sound ? parse(part + " 효과음 넣어줘") : nil) ?? parse(part), !more.isEmpty else { return nil }
+                add(spot.flatMap { placing(more, at: $0) } ?? more)
+                if spot != nil { own = true }
             } else { return nil }
         }
         return own ? out : nil
@@ -214,6 +225,8 @@ public enum EditAgentIntent {
     private static let keepWords = "만(?:딱|좀)?(?:남겨|남기|살려|살리|놔두|뽑아)|빼고(?:다|전부|모두|나머지|싹)"
     private static let cutWords = "지워|지우|잘라|자르|삭제|없애|빼줘|빼고|빼버|빼$|날려"
 
+    private static let keepsSound = "(?:소리|음성|목소리|오디오|원음)(?:는|은|를|을)?(?:그대로|유지|건드리지|놔)"
+
     public static func problems(_ actions: [EditAgentAction], request: String, project: VideoEditProject, playhead: Double) -> [Problem] {
         let c = compact(unquoted(request))
         let total = project.totalDuration
@@ -300,7 +313,7 @@ public enum EditAgentIntent {
                 } else if keep.isEmpty, let hit = cut.first(where: { overlap($0, a..<max(a, b)) > 0.5 && overlap(a..<max(a, b), $0) > 0.5 }) {
                     add(action, "지워 달라고 하신 \(span(hit.lowerBound, hit.upperBound))만 남기는 계획입니다. 지울 때는 cut_range를 씁니다.", stop: true)
                 }
-            case .setSpeedRange where has(c, "(?:소리|음성|목소리|오디오|원음)(?:는|은|를|을)?(?:그대로|유지|건드리지|놔)"):
+            case .setSpeedRange where has(c, keepsSound), .applySpeedCurvePreset where has(c, keepsSound):
                 add(action, "배속을 바꾸면 소리도 함께 빨라지거나 느려집니다. 소리는 그대로 두고 화면만 바꾸는 기능은 아직 없습니다.", stop: true)
             case .setSpeedRange(_, _, let rate) where slow != fast && (slow ? rate > 1 : rate < 1):
                 add(action, slow ? "느리게 해 달라고 하셨는데 빠르게 하는 계획입니다. rate를 1보다 작게 쓰세요." : "빠르게 해 달라고 하셨는데 느리게 하는 계획입니다. rate를 1보다 크게 쓰세요.", stop: true)
@@ -365,6 +378,8 @@ public enum EditAgentIntent {
                 let about = parts.filter { EditSoundCommand.target(compact($0)) != nil }.map(compact).joined(separator: ",")
                 if EditSoundCommand.isPartial(about) {
                     add(action, "소리 크기는 영상 전체에만 바꿀 수 있습니다. 일부 구간만 바꾸는 기능은 아직 없습니다.", stop: true)
+                } else if command.change == .mute(true), parts.contains(where: { EditSoundCommand.target(compact($0)) == command.target && has(compact($0), "들리|켜|그대로|놔|두고|키워|크게") }) {
+                    add(action, "\(command.target.rawValue)는 들리게 해 달라고 하셨는데 끄는 계획입니다.", stop: true)
                 } else if case .scale(let x) = command.change, case .scale(let y)? = parts.compactMap(EditSoundCommand.parse).first?.change, (x > 1) != (y > 1) {
                     add(action, y > 1 ? "소리를 키워 달라고 하셨는데 줄이는 계획입니다." : "소리를 줄여 달라고 하셨는데 키우는 계획입니다.", stop: true)
                 }

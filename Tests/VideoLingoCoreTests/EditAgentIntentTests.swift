@@ -222,3 +222,13 @@ private func direct(_ q: String, playhead: Double = 0) -> [EditAgentAction.Kind]
         #expect(names(q)?.contains(tool) != false, "\(q)")
     }
 }
+
+@Test func clausesKeepQuotedSpeechTogether() {
+    #expect(EditAgentIntent.clauses("바다로 간다고 할 때 화면을 어둡게 하고 자막 크게").count == 2)
+    #expect(direct("바다로 간다고 할 때 화면을 좀 어둡게 해줘") == [.colorRange(.init(start: 30, end: 32.5, brightness: -0.1))])
+    #expect(direct("맛있네요 할 때 딩동, 바다 얘기 나올 때 우쉬 소리 넣어줘")
+        == [.insertSFX(sfxID: "sfx-ding", title: "맑은 딩동 (Ding)", time: 20), .insertSFX(sfxID: "sfx-whoosh", title: "시네마 우쉬 (Whoosh)", time: 30)])
+    #expect(direct("원본 소리는 아예 끄고 배경음악만 들리게 해줘") == [.setVolume(.init(.original, .mute(true)))])
+    #expect(run("원본 소리는 끄고 배경음악만 들리게 해줘", .setVolume(.init(.music, .mute(true)))).actions.isEmpty)
+    #expect(run("소리는 그대로 두고 화면만 1.5배 빠르게", .applySpeedCurvePreset(.montage)).actions.isEmpty)
+}

@@ -308,7 +308,7 @@ public enum EditAgentLocalParser {
     }
 
     static func verbClauses(_ text: String) -> [String] {
-        EditAgentIntent.unquoted(text).replacingOccurrences(of: #"(?<=[가-힣])고\s+|\s그리고\s|(?<!까)지만\s+"#, with: "⟂", options: .regularExpression)
+        EditAgentIntent.unquoted(text).replacingOccurrences(of: #"(?<=[가-힣])고\s+(?!할|하는|한\s|한다|말|했|부르|얘기)|\s그리고\s|(?<!까)지만\s+"#, with: "⟂", options: .regularExpression)
             .components(separatedBy: "⟂")
     }
 
@@ -392,7 +392,7 @@ public enum EditAgentLocalParser {
         }
         // 한국어 어미 "~고 " 분할 (예: "바꾸고 시네마", "넣고 잡음")
         chunks = chunks.flatMap { chunk -> [String] in
-            let pattern = #"(?<=[가-힣0-9])고\s+"#
+            let pattern = #"(?<=[가-힣0-9])고\s+(?!할|하는|한\s|한다|말|했|부르|얘기)"#
             guard let regex = try? NSRegularExpression(pattern: pattern) else { return [chunk] }
             let ns = chunk as NSString
             let matches = regex.matches(in: chunk, range: NSRange(location: 0, length: ns.length))
