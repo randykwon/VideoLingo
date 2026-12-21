@@ -22,6 +22,13 @@ public enum PersonIndex {
         public var spans: [Span]
         /// 화면에 나온 시간(같은 때 여러 트랙에 나오면 한 번만 셉니다).
         public var seconds: TimeInterval
+
+        public init(id: UUID, name: String, spans: [Span], seconds: TimeInterval) {
+            self.id = id
+            self.name = name
+            self.spans = spans
+            self.seconds = seconds
+        }
     }
 
     // MARK: 요청 읽기
