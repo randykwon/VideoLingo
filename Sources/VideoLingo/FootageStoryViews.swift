@@ -422,23 +422,23 @@ struct SceneBrowser: View {
                              start:card.start,end:card.end,sourceDuration:duration)
     }
     private func stop() { preview?.pause(); preview = nil }
-    private func play(_ shot: ShotCard) {
+    private func play(_ shot: ShotCard, at time: Double? = nil) {
         stop()
         let item = AVPlayerItem(url:URL(fileURLWithPath:shot.sourcePath))
         item.forwardPlaybackEndTime = CMTime(seconds:shot.end,preferredTimescale:600)
         let player = AVPlayer(playerItem:item)
-        player.seek(to:CMTime(seconds:shot.start,preferredTimescale:600),toleranceBefore:.zero,toleranceAfter:.zero)
+        player.seek(to:CMTime(seconds:time ?? shot.start,preferredTimescale:600),toleranceBefore:.zero,toleranceAfter:.zero)
         preview = player
         player.play()
     }
     private func matches(_ card:ShotCard) -> Bool {
+        if filter == "글자" { return card.screenText.map { !$0.isEmpty && (query.isEmpty || $0.localizedCaseInsensitiveContains(query)) } ?? false }
         guard query.isEmpty || card.searchText.localizedCaseInsensitiveContains(query) else { return false }
         switch filter {
         case "품질": return card.quality != "ok" || card.evidence?.contains(where: \.isQualityWarning) == true
         case "유사": return card.similarTo != nil
         case "인물": return card.people > 0
         case "소리": return card.evidence?.contains(where: { !$0.isQualityWarning }) == true
-        case "글자": return card.screenText?.isEmpty == false
         default: return true
         }
     }
@@ -490,7 +490,7 @@ struct SceneBrowser: View {
             }
             List(shown,selection:$selection) { shot in
                 if let e = entry(shot) {
-                    SceneCardRow(card:shot,play:{ play(shot) }).tag(shot.id).timelineSource(e)
+                    SceneCardRow(card:shot,play:{ play(shot) }, query: filter == "글자" ? query : "", previewText: { play(shot, at: $0) }).tag(shot.id).timelineSource(e)
                 }
             }.listStyle(.plain).frame(minHeight:85)
             HStack {
@@ -532,6 +532,8 @@ struct SceneBrowser: View {
 private struct SceneCardRow: View {
     let card: ShotCard
     let play: () -> Void
+    let query: String
+    let previewText: (Double) -> Void
     @State private var image: NSImage?
     var body: some View {
         VStack(alignment:.leading,spacing:3) {
@@ -552,7 +554,21 @@ private struct SceneCardRow: View {
             }
             if !card.visual.isEmpty { Text(card.visual).lineLimit(2) }
             if !card.transcript.isEmpty { Text(card.transcript).foregroundStyle(.secondary).lineLimit(2) }
-            if let text = card.screenText, !text.isEmpty { Text("글자 · \(text)").lineLimit(1) }
+            if let samples = card.screenSamples, !samples.isEmpty {
+                let hits = samples.filter { query.isEmpty || $0.text.localizedCaseInsensitiveContains(query) }
+                DisclosureGroup("화면 글자 · \(hits.count)건") {
+                    ForEach(hits.indices, id: \.self) { i in
+                        let item = hits[i]
+                        HStack(alignment: .firstTextBaseline) {
+                            Button(String(format: "%.2f초", item.time)) { previewText(item.time) }
+                                .buttonStyle(.link).help("원본에서 인식 시점 재생")
+                            Text(item.text).textSelection(.enabled)
+                            Spacer()
+                            Text("\(Int(item.confidence * 100))%").foregroundStyle(.secondary)
+                        }.help("화면 왼쪽에서 \(Int(item.bounds.minX*100))%, 위에서 \(Int(item.bounds.minY*100))%")
+                    }
+                }
+            } else if let text = card.screenText, !text.isEmpty { Text("글자 · \(text)").lineLimit(1) }
             let tags = Set((card.evidence ?? []).map(\.label)).sorted()
             if !tags.isEmpty { Text(tags.joined(separator:" · ")).foregroundStyle(.orange) }
         }

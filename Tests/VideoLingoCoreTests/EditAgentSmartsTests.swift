@@ -212,3 +212,46 @@ private func threeTrackProject(long: Double = 400) -> VideoEditProject {
     #expect(out.project.audioTracks.map(\.sourcePath) == ["/tmp/music.mp3"])
     #expect(out.notes.filter { $0.contains("보관함") }.count == 3)
 }
+
+@Test func translatedFolderAndSRTInteroperate() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let url = root.appendingPathComponent("movie.mp4")
+    let job = UUID()
+    let store = try MediaSidecarStore(mediaURL: url, jobID: job, sttModel: "demo", sourceLanguage: "en")
+    let original = TranscriptSegment(jobID: job, chunkIndex: 0, startTime: 1.125, endTime: 3.75, text: "Welcome")
+    try store.saveTranscripts([original])
+    let translation = TranslationSegment(transcriptID: original.id, jobID: job, targetLanguage: "ko", modelID: "demo", text: "어서\n오세요")
+    try store.saveTranslations([translation], language: "ko", modelID: "demo", transcripts: [original])
+    func load() -> [TranscriptCue] {
+        MediaSidecarStore.subtitleCues(from: store.directoryURL, language: "ko", model: "demo")
+    }
+    let expected = try #require(load().first)
+    #expect(expected.text == "어서\n오세요")
+    for file in try FileManager.default.contentsOfDirectory(at: store.directoryURL, includingPropertiesForKeys: nil)
+        where file.pathExtension != "srt" || !file.lastPathComponent.hasPrefix("translation-") {
+        try FileManager.default.removeItem(at: file)
+    }
+    #expect(load() == [expected])
+    #expect(MediaSidecarStore.exportedCues(for: url, language: "ko", model: "demo") == [expected])
+    let text = SubtitleExporter.srt(cues: [.init(startTime: 1.125, endTime: 3.75, text: expected.text)])
+    #expect(text.contains("00:00:01,125 --> 00:00:03,750"))
+    #expect(SubtitleParser.parse(text) == [expected])
+}
+
+@Test func screenMetadataTracksTrimReverseAndRepeatedClips() throws {
+    var clip = VideoClipSegment(sourcePath: "/tmp/metadata.mp4", sourceDuration: 10, sourceStart: 2, sourceEnd: 8)
+    clip.isReversed = true
+    var project = VideoEditProject(clips: [clip, .init(sourcePath: clip.sourcePath, sourceDuration: 10)])
+    var card = ShotCard(id: 1, sourcePath: clip.sourcePath, start: 0, end: 10)
+    card.screenSamples = [.init(time: 1, text: "trimmed", confidence: 1, bounds: .zero),
+                          .init(time: 5, text: "SEOUL", confidence: 0.9, bounds: .zero)]
+    let index = FootageIndex(cards: [card], visionLabel: "Apple Vision", sourceDurations: [clip.sourcePath: 10])
+    project.footageIndex = try JSONDecoder().decode(FootageIndex.self, from: JSONEncoder().encode(index))
+    #expect(index.timelineText(for: project).map { $0.time } == [3, 7, 11])
+    #expect(index.timelineCards(for: project).first?.card.screenText == "SEOUL")
+    let evidence = EditAgentGrounding.videoEvidence(project: project, request: "SEOUL", playhead: 3, selected: [])
+    #expect(evidence.contains("SEOUL"))
+    #expect(evidence.contains("화면 글자 OCR"))
+}

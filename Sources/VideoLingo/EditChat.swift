@@ -868,6 +868,8 @@ import VideoLingoCore
                 let dialogue = EditAgentGrounding.transcript(of: snapshot).count
                 var intro = "V1 클립 \(snapshot.clips.count)개 · \(VideoEditorModel.formatTimestamp(snapshot.totalDuration)) · 대사 \(dialogue)줄"
                 if let index = info.project.footageIndex {
+                    let textCount = index.timelineText(for: snapshot).count
+                    intro += "\n화면 글자 \(textCount)건 · ‘화면 글자 검색 단어’로 찾을 수 있습니다."
                     let count = index.cards.filter { $0.editCue != nil }.count
                     if count > 0 {
                         intro += "\n\(index.visionLabel) · \(index.cards.count)개 장면 중 \(count)개 분석"
@@ -908,6 +910,26 @@ import VideoLingoCore
         say(text, user: true, voiceInput: spoken)
         if photoCommand.lowercased().wholeMatch(of: /(?:영상|동영상)?(?:분석용|분석)?(?:비전llm|llm|vlm|비전모델)(?:으로|로)?(?:영상|동영상)?(?:을|를)?(?:전체)?분석(?:해줘|해주세요|시작)?/) != nil {
             inspectVideo(editor: e, full: true, app: app, vision: true)
+            return
+        }
+        if ["화면글자분석","화면글자분석해줘","화면글자인식","ocr분석"].contains(photoCommand.lowercased()) {
+            inspectVideo(editor: e, full: true, app: app)
+            return
+        }
+        if photoCommand.hasPrefix("화면글자검색") || photoCommand == "화면글자목록" {
+            let query = String(photoCommand.dropFirst(6))
+            guard let index = e.project.footageIndex, index.covers(e.project) else {
+                say("먼저 ‘화면 글자 분석’을 실행하세요.")
+                return
+            }
+            var seen = Set<String>()
+            let hits = index.timelineText(for: e.project).filter {
+                (query.isEmpty || $0.sample.text.filter { !$0.isWhitespace }.localizedCaseInsensitiveContains(query)) &&
+                seen.insert("\(Int($0.time))-\($0.sample.text)").inserted
+            }
+            let lines = hits.prefix(20).map { "\(VideoEditorModel.formatTimestamp($0.time)) · \($0.sample.text)" }
+            say(lines.isEmpty ? "일치하는 글자가 없습니다. 이전 분석 결과라면 ‘화면 글자 분석’을 다시 실행하세요." :
+                "화면 글자 \(hits.count)건 중 \(lines.count)건\n" + lines.joined(separator: "\n"))
             return
         }
         if ["영상정보","영상정보보기","영상정보보여줘","영상전체분석","영상전체분석해줘"].contains(photoCommand) {

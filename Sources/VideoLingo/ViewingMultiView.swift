@@ -304,7 +304,7 @@ final class MultiViewTileModel: Identifiable {
 
     func loadSubtitles(preferredLanguage: String, preferredTranslationModel: String) {
         if let external = externalSubtitleURL {
-            loadExternalSubtitle(from: external)
+            loadExternalSubtitle(from: external, language: preferredLanguage, model: preferredTranslationModel)
             return
         }
         subtitleLoadTask?.cancel()
@@ -326,17 +326,19 @@ final class MultiViewTileModel: Identifiable {
         }
     }
 
-    func loadExternalSubtitle(from subtitleURL: URL) {
+    func loadExternalSubtitle(from subtitleURL: URL, language: String, model: String = "") {
         subtitleLoadTask?.cancel()
         externalSubtitleURL = subtitleURL
-        guard let content = try? String(contentsOf: subtitleURL, encoding: .utf8) else {
-            subtitleItems = []
-            hasSubtitles = false
-            subtitleSourceLabel = nil
-            updateActiveSubtitle(at: currentTime)
-            return
+        subtitleLoadTask = Task { [weak self] in
+            let cues = await Task.detached(priority: .utility) {
+                MediaSidecarStore.subtitleCues(from: subtitleURL, language: language, model: model)
+            }.value
+            guard let self, !Task.isCancelled, self.externalSubtitleURL == subtitleURL else { return }
+            self.installExternal(cues, from: subtitleURL)
         }
-        let cues = SubtitleParser.parse(content)
+    }
+
+    private func installExternal(_ cues: [TranscriptCue], from subtitleURL: URL) {
         let dummyID = UUID()
         subtitleItems = cues.enumerated().map { idx, cue in
             AlignedSentenceItem(
@@ -581,15 +583,15 @@ final class ViewingMultiViewController {
     func importExternalSubtitleWithPanel(tileID: UUID) {
         guard let tile = tiles.first(where: { $0.id == tileID }) else { return }
         let panel = NSOpenPanel()
-        panel.title = "자막 파일 추가 (.srt / .vtt)"
+        panel.title = "자막 파일 추가 (.srt / .vtt / .videolingo)"
         panel.allowedContentTypes = [
             UTType(filenameExtension: "srt") ?? .plainText,
             UTType(filenameExtension: "vtt") ?? .plainText
         ]
         panel.allowsMultipleSelection = false
-        panel.canChooseDirectories = false
+        panel.canChooseDirectories = true
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        tile.loadExternalSubtitle(from: url)
+        tile.loadExternalSubtitle(from: url, language: subtitleLanguage)
         subtitlesEnabled = true
         bringToFront(tileID)
     }
@@ -1459,7 +1461,7 @@ private struct MultiViewTileCard: View {
                     controller.subtitlesEnabled = true
                 }
             }
-            Button("외부 자막 파일 추가 (.srt/.vtt)…", systemImage: "doc.badge.plus") {
+            Button("외부 자막 파일 추가 (.srt/.vtt/.videolingo)…", systemImage: "doc.badge.plus") {
                 controller.importExternalSubtitleWithPanel(tileID: tile.id)
             }
             if tile.externalSubtitleURL != nil {
@@ -1698,7 +1700,7 @@ private struct MultiViewTileCard: View {
                             withAnimation(.snappy) { controller.promoteToDualSlot(tile.id, slot: 1) }
                         }
                     }
-                    Button("외부 자막 파일 추가 (.srt/.vtt)…", systemImage: "doc.badge.plus") {
+                    Button("외부 자막 파일 추가 (.srt/.vtt/.videolingo)…", systemImage: "doc.badge.plus") {
                         controller.importExternalSubtitleWithPanel(tileID: tile.id)
                     }
                     if tile.externalSubtitleURL != nil {
