@@ -4,6 +4,8 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 import Vision
+import SoundAnalysis
+import Synchronization
 import VideoLingoCore
 
 /// 원본 영상을 샷 카드로 색인합니다. 화면 설명은 비전 LLM(이미지를 읽는 모델)에 맡기고,
@@ -26,19 +28,60 @@ enum FootageIndexService {
     static func build(
         project: VideoEditProject,
         vision: (client: ExternalLLMClient, label: String)?,
+        analyzeSounds: Bool = false,
+        partial: (@MainActor @Sendable ([ShotCard]) -> Void)? = nil,
         status: @escaping @MainActor @Sendable (String) -> Void
     ) async throws -> FootageIndex {
-        let cuesBySource = FootageIndexer.sourceCues(for: project)
         var seen = Set<String>()
         let sources = project.clips.filter { seen.insert($0.sourcePath).inserted }
         var cards: [ShotCard] = []
-        var durations: [String: TimeInterval] = [:]
-        for source in sources {
-            durations[source.sourcePath] = source.sourceDuration
-            cards += FootageIndexer.cards(sourcePath: source.sourcePath, duration: source.sourceDuration,
-                                          cues: cuesBySource[source.sourcePath] ?? [], firstID: cards.count + 1)
+        var durations: [String:Double] = [:], versions: [String:String] = [:]
+        var boundaries: [String:[Double]] = [:]
+        var warnings: [String] = []
+        for (offset,source) in sources.enumerated() {
+            try Task.checkCancellation()
+            let path = source.sourcePath, duration = source.sourceDuration
+            let url = source.sourceURL
+            let label = "\(offset+1)/\(sources.count) · \(source.displayName)"
+            guard FileManager.default.isReadableFile(atPath:path), duration.isFinite, duration > 0 else {
+                warnings.append("\(source.displayName) · 원본 읽기 실패")
+                continue
+            }
+            durations[path] = duration
+            versions[path] = SceneCache.version(url)
+            await status("화면 전환 분석 \(label)")
+            let full = VideoClipSegment(sourcePath:path,sourceDuration:duration)
+            do {
+                let result = try await SceneCutDetectionService.shared.detectCuts(
+                    placements:EditTimelineEngine.clipPlacements(in:[full]), sensitivity:.balanced, minCutGap:0.4,
+                    thumbnails:false, onProgress:{ _,_ in })
+                boundaries[path] = result.cuts.map(\.sourceTime)
+            } catch is CancellationError { throw CancellationError() }
+            catch { warnings.append("\(source.displayName) · 전환 분석 실패, 시간 기준 분할") }
+            await status("화질·무음 확인 \(label)")
+            var events: [SceneEvidence] = []
+            do { events = try await SceneCutDetectionService.shared.quality(url:url,duration:duration) }
+            catch is CancellationError { throw CancellationError() }
+            catch { warnings.append("\(source.displayName) · FFmpeg 품질 검사 생략") }
+            if analyzeSounds {
+                await status("소리 분류 \(label)")
+                do { events += try await SoundEvents.analyze(url) }
+                catch is CancellationError { throw CancellationError() }
+                catch { warnings.append("\(source.displayName) · 소리 분류 불가") }
+            }
+            let visual = FootageIndexer.visualCards(path:path,duration:duration,cuts:boundaries[path] ?? [],firstID:cards.count+1)
+            let sorted = events.sorted { $0.start < $1.start }
+            var cursor = 0
+            for var card in visual {
+                while cursor < sorted.count && sorted[cursor].end <= card.start { cursor += 1 }
+                card.evidence = sorted[cursor...].prefix { $0.start < card.end }.filter { $0.end > card.start }
+                cards.append(card)
+            }
         }
-
+        guard !cards.isEmpty else { throw VideoLingoError.modelUnavailable("분석할 원본을 열 수 없습니다.") }
+        cards = FootageIndexer.attachingDialogue(to:cards,project:project)
+        var features: [(Int,VNFeaturePrintObservation)] = []
+        var failedFrames = 0
         var visionLabel = "Apple Vision"
         var visionError: String?
         var useVision = vision != nil
@@ -48,24 +91,52 @@ enum FootageIndexService {
             await status("샷 색인 \(min(cards.count, batchStart + batch.count))/\(cards.count) · 화면 보는 중…")
             var sheets: [Data] = []
             for (offset, card) in batch.enumerated() {
-                let url = URL(fileURLWithPath: card.sourcePath)
-                var frames: [CGImage] = []
-                for time in FootageIndexer.sampleTimes(for: card) {
-                    if let frame = await VideoEditSignalAnalyzer.extractFrame(url: url, maxDimension: 384, at: time) { frames.append(frame) }
+                try Task.checkCancellation()
+                let i = batchStart + offset
+                let key = "local-v3/\(versions[card.sourcePath] ?? "")/\(card.start)/\(card.end)"
+                var record = SceneCache.read(VisualRecord.self,key:key)
+                if record == nil {
+                    let url = URL(fileURLWithPath: card.sourcePath)
+                    var frames: [CGImage] = []
+                    for time in FootageIndexer.sampleTimes(for:card) {
+                        try Task.checkCancellation()
+                        if let frame = await VideoEditSignalAnalyzer.extractFrame(url:url,maxDimension:512,at:time) { frames.append(frame) }
+                    }
+                    if !frames.isEmpty {
+                        let result = describe(frames)
+                        SceneCache.write(result,key:key)
+                        record = result
+                    }
                 }
-                // 비전 LLM이 없어도 쓸 수 있게 Apple Vision 값부터 채웁니다.
-                if let middle = frames.count > 1 ? frames[frames.count / 2] : frames.first {
-                    let local = localDescription(middle)
-                    let i = batchStart + offset
-                    cards[i].visual = local.visual
-                    cards[i].tags = local.tags
-                    cards[i].people = local.people
-                    cards[i].shot = local.shot
-                    cards[i].quality = local.quality
+                guard let record else {
+                    failedFrames += 1
+                    cards[i].quality = "unavailable"
+                    sheets.append(Data())
+                    continue
                 }
-                sheets.append(contactSheet(frames) ?? Data())
+                cards[i].visual = record.description
+                cards[i].tags = record.tags
+                cards[i].people = record.people
+                cards[i].shot = record.shot
+                cards[i].quality = record.quality
+                cards[i].screenText = record.text
+                if let data = record.feature,
+                   let observation = try? NSKeyedUnarchiver.unarchivedObject(ofClass: VNFeaturePrintObservation.self,from:data) {
+                    var best: Float = 0.28
+                    for (id,other) in features {
+                        var distance: Float = 0
+                        if (try? observation.computeDistance(&distance,to:other)) != nil, distance < best {
+                            best = distance
+                            cards[i].similarTo = id
+                        }
+                    }
+                    features.append((card.id,observation))
+                    if features.count > 32 { features.removeFirst() }
+                }
+                sheets.append(record.jpeg)
             }
-            guard useVision, let vision, sheets.contains(where: { !$0.isEmpty }) else { continue }
+            if let partial { await partial(Array(cards[batchStart..<(batchStart+batch.count)])) }
+            guard useVision, let vision, sheets.allSatisfy({ !$0.isEmpty }) else { continue }
             await status("샷 색인 \(min(cards.count, batchStart + batch.count))/\(cards.count) · \(vision.label)가 화면 설명 중…")
             let prompt = FootageIndexer.visionPrompt(cards: batch)
             do {
@@ -96,7 +167,18 @@ enum FootageIndexService {
         if let visionError, !visionLabel.contains("비전 LLM") {
             visionLabel = "Apple Vision (비전 LLM 사용 못 함: \(visionError.prefix(80)))"
         }
-        return FootageIndex(cards: cards, visionLabel: visionLabel, sourceDurations: durations)
+        try Task.checkCancellation()
+        for source in sources where versions[source.sourcePath] != nil {
+            guard versions[source.sourcePath] == SceneCache.version(source.sourceURL) else {
+                throw VideoLingoError.modelUnavailable("분석 중 원본이 변경되었습니다. 다시 분석하세요.")
+            }
+        }
+        if failedFrames > 0 { warnings.append("프레임을 읽지 못한 장면 \(failedFrames)개") }
+        var output = FootageIndex(cards:cards,visionLabel:visionLabel,sourceDurations:durations)
+        output.sourceVersions = versions
+        output.sceneBoundaries = boundaries
+        output.analysisWarnings = warnings
+        return output
     }
 
     /// B-Roll 자료 하나를 비전 LLM으로 설명합니다.
@@ -162,5 +244,78 @@ enum FootageIndexService {
         CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.7] as CFDictionary)
         guard CGImageDestinationFinalize(destination) else { return nil }
         return data as Data
+    }
+}
+
+
+extension FootageIndexService {
+    private struct VisualRecord: Codable {
+        var description: String
+        var tags: [String]
+        var people: Int
+        var shot: String
+        var quality: String
+        var text: String
+        var feature: Data?
+        var jpeg: Data
+    }
+
+    private static func describe(_ frames: [CGImage]) -> VisualRecord {
+        let image = frames[frames.count/2]
+        let local = localDescription(image)
+        let text = VNRecognizeTextRequest()
+        text.recognitionLanguages = ["ko-KR","en-US"]
+        text.recognitionLevel = .accurate
+        let printRequest = VNGenerateImageFeaturePrintRequest()
+        try? VNImageRequestHandler(cgImage:image,options:[:]).perform([text,printRequest])
+        let lines = (text.results ?? []).prefix(10).compactMap { $0.topCandidates(1).first }.filter { $0.confidence >= 0.5 }
+        let feature = printRequest.results?.first.flatMap { try? NSKeyedArchiver.archivedData(withRootObject:$0,requiringSecureCoding:true) }
+        return VisualRecord(description:local.visual,tags:local.tags,people:local.people,shot:local.shot,
+                            quality:local.quality,text:String(lines.map(\.string).joined(separator:" ").prefix(350)),
+                            feature:feature,jpeg:contactSheet(frames) ?? Data())
+    }
+}
+
+private final class SoundEvents: NSObject, SNResultsObserving, Sendable {
+    let events = Mutex<[SceneEvidence]>([])
+    let failure = Mutex(false)
+    func request(_ request: SNRequest, didProduce result: SNResult) {
+        guard let r = result as? SNClassificationResult else { return }
+        let names = ["speech":"대화","laughter":"웃음","belly_laugh":"웃음","applause":"박수","music":"음악","cheering":"환호"]
+        guard let best = r.classifications.first, best.confidence >= 0.55, let name = names[best.identifier] else { return }
+        let start = r.timeRange.start.seconds, end = r.timeRange.end.seconds
+        guard start.isFinite && end.isFinite else { return }
+        events.withLock { items in
+            if let last = items.last, last.label == name && last.end+0.2 >= start {
+                items[items.count-1].end = max(last.end,end)
+                items[items.count-1].confidence = max(last.confidence,best.confidence)
+            } else { items.append(.init(name,start:start,end:end,confidence:best.confidence)) }
+        }
+    }
+    func request(_ request: SNRequest, didFailWithError error: Error) { failure.withLock { $0 = true } }
+    func requestDidComplete(_ request: SNRequest) {}
+
+    static func analyze(_ url: URL) async throws -> [SceneEvidence] {
+        let key = "sound-v1/" + SceneCache.version(url)
+        if let cache = SceneCache.read([SceneEvidence].self,key:key) { return cache }
+        let asset = AVURLAsset(url:url)
+        guard try await !asset.loadTracks(withMediaType:.audio).isEmpty else { return [] }
+        let temp = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".m4a")
+        defer { try? FileManager.default.removeItem(at:temp) }
+        guard let export = AVAssetExportSession(asset:asset,presetName:AVAssetExportPresetAppleM4A) else {
+            throw CocoaError(.fileReadUnsupportedScheme)
+        }
+        try await export.export(to:temp,as:.m4a)
+        let observer = SoundEvents()
+        let analyzer = try SNAudioFileAnalyzer(url:temp)
+        let request = try SNClassifySoundRequest(classifierIdentifier:.version1)
+        try analyzer.add(request,withObserver:observer)
+        try Task.checkCancellation()
+        analyzer.analyze()
+        try Task.checkCancellation()
+        guard !observer.failure.withLock({ $0 }) else { throw CocoaError(.fileReadCorruptFile) }
+        let result = observer.events.withLock { $0 }
+        SceneCache.write(result,key:key)
+        return result
     }
 }
