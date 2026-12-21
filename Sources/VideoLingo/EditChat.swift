@@ -648,7 +648,7 @@ import VideoLingoCore
         say(text, user: true)
         var target = EditRequestTarget(e)
         let key = e.project.id
-        var state = memory(key)
+        let state = memory(key)
         if text == "편집 기억 초기화" {
             UserDefaults.standard.removeObject(forKey: memoryKey(key))
             UserDefaults.standard.removeObject(forKey: EditAgentExampleBank.storageKey)
