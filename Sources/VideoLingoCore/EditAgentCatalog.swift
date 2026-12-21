@@ -460,11 +460,19 @@ public enum EditFeatureWiki {
             }
         }
 
+        public var help: String {
+            var lines = [title + " · " + category]
+            if let tool { lines.append(tool.description) }
+            if !detail.isEmpty { lines.append(detail) }
+            if !sample.isEmpty { lines.append("예시  ‘\(sample)’") }
+            return lines.joined(separator: "\n")
+        }
+
         public var markdown: String {
             var lines = ["## \(title) · \(category)"]
             if let tool { lines.append(tool.promptLine) }
             if !detail.isEmpty { lines.append(detail) }
-            if !sample.isEmpty { lines.append("사용 예  ‘\(sample)’") }
+            if tool == nil, !sample.isEmpty { lines.append("사용 예  ‘\(sample)’") }
             if let tool { lines.append("호출 예  \u{60}{\"tool\":\"\(tool.name)\",\"args\":\(tool.example)}\u{60}") }
             return lines.joined(separator: "\n")
         }
@@ -512,7 +520,19 @@ public enum EditFeatureWiki {
 
     public static let pages: [Page] = EditAgentCatalog.tools.map { tool in
         let (title, terms, sample) = guides[tool.name] ?? (tool.name, "", "")
-        return Page(title, terms, sample, tool: tool)
+        let detail: String
+        switch tool.name {
+        case "set_export_preset": detail = "출력 설정만 변경합니다. 파일 내보내기는 별도로 시작하세요."
+        case "find_people_info": detail = "사용자가 확인한 후보만 저장합니다. 일반 영상 편집에 쓰지 마세요."
+        case "index_people": detail = "등장 구간을 찾는 기능입니다. 하이라이트 편집에는 필요하지 않습니다."
+        case "remove_silences": detail = "무음 부분을 잘라 영상이 짧아집니다. 목소리 주변 잡음만 줄일 때는 음성 보정을 사용하세요."
+        case "configure_voice": detail = "구간을 자르지 않고 소리를 보정합니다."
+        case "split_at": detail = "구간을 삭제하지 않고 두 클립으로 나눕니다."
+        case "apply_transitions": detail = "특정 접합부 하나만 변경하는 명령으로 사용할 수 없습니다."
+        case "random_cut": detail = "원하는 트랙 번호와 전체 길이를 지정할 수 있습니다. 내용 기반 하이라이트와 구분하세요."
+        default: detail = ""
+        }
+        return Page(title, terms, sample, detail, tool: tool)
     } + [
         Page("하이라이트 편집", "하이라이트|하일라이트|highlight|명장면", "30초 하이라이트 영상 만들어줘",
              "V1 장면과 대사를 분석해 시간순 편집안을 제시합니다. 인물 지정은 선택 사항입니다. 검토 후 ‘적용’으로 반영합니다. 인물 정보 검색이나 랜덤 편집으로 대체하지 마세요."),
@@ -531,13 +551,14 @@ public enum EditFeatureWiki {
     public static func search(_ query: String, limit: Int = 6) -> [Page] {
         let q = normalize(query)
         guard !q.isEmpty, limit > 0 else { return [] }
+        let lower = query.lowercased()
         let words = EditAgentGrounding.tokens(query).filter { $0.count >= 3 && !["하세요","주세요","알려줘","해줘요","만들어","사용법","어떻게","됩니다","합니다"].contains($0) }
         var hits: [(Page, Int)] = []
         for page in pages {
             let matches = page.terms.filter { !$0.isEmpty && q.contains($0) }
             var score = matches.map { 20 + min(10, $0.count) }.max() ?? 0
             if let tool = page.tool {
-                if query.lowercased().contains(tool.name) { score += 40 }
+                if lower.contains(tool.name) { score += 40 }
                 if words.contains(where: { tool.description.contains($0) }) { score += 2 }
                 if tool.name == "edit_subtitle", q.contains("자막"), ["고쳐","수정","줄여","바꿔","다듬"].contains(where: q.contains) { score += 10 }
                 if tool.name == "play" && (q.contains("역재생") || q.contains("재생위치")) { continue }
@@ -549,8 +570,9 @@ public enum EditFeatureWiki {
 
     public static func isHelpQuestion(_ text: String) -> Bool {
         let q = normalize(text)
+        if ["사용법", "하는법", "만드는법", "사용방법", "만드는방법", "하는방법", "기능설명"].contains(where: q.contains) { return true }
         guard !["해줘","해주세요","만들어줘","적용해","바꿔줘","넣어줘"].contains(where: q.hasSuffix) else { return false }
-        return q.range(of: "사용법|쓰는법|하는방법|만드는법|만드는방법|어떻게(해|하|쓰|만|넣|바|적용|설정)|지원(해|하|되|돼)|기능(이있|설명|있|은뭐|알려)|할수있(어|나|니|나요|습니까)$", options: .regularExpression) != nil
+        return q.range(of: "쓰는법|어떻게(해|하|쓰|만|넣|바|적용|설정)|지원(해|하|되|돼)|기능(이있|설명|있|은뭐|알려)|(할|들|넣을|쓸|줄일|바꿀)수있(어|나|니|나요|습니까|어요|을까)$|가능(해|한가요|해요|합니까)$", options: .regularExpression) != nil
     }
 
     public static func answerPrompt(_ hits: [Page], featureHelp: Bool, compact: Bool = false) -> String {
@@ -558,11 +580,13 @@ public enum EditFeatureWiki {
             ? "편집 기능 위키와 현재 프로젝트를 근거로 사용법과 한국어 요청 예시를 알려 주세요. 등록되지 않은 기능은 지원 여부를 확인할 수 없다고 답하세요. 실제 편집을 수행했다고 말하지 마세요."
             : "기억과 대화, 프로젝트 상태를 근거로 답하세요. 위키는 사용법 참고 자료이며 과거에 실행한 기록이 아닙니다. 과거 기록이 없으면 모른다고 답하세요."
         let index = featureHelp && hits.isEmpty ? "\n기능 목록 · " + pages.map(\.title).joined(separator: ", ") : ""
+        let docs = hits.isEmpty ? context([], allowReads: true) : "## 편집 기능 위키 검색 결과\n" +
+            hits.prefix(compact ? 3 : 6).map(\.help).joined(separator: "\n\n")
         return """
         /no_think
         \(rules)
         한국어로 간결하게 설명하고 JSON {"reply":"…"} 하나만 반환하세요.
-        \(context(hits, allowReads: true, limit: compact ? 850 : 1800))\(index)
+        \(docs)\(index)
         """
     }
 
@@ -573,7 +597,7 @@ public enum EditFeatureWiki {
                 group + " · " + pages.filter { $0.category == group }.map(\.title).joined(separator: ", ")
             }.joined(separator: "\n") + "\n‘기능 위키 잡음 제거’처럼 검색하세요."
         }
-        return hits.isEmpty ? "관련 기능을 찾지 못했습니다. ‘기능 위키’로 전체 목록을 확인하세요." : hits.map(\.markdown).joined(separator: "\n\n")
+        return hits.isEmpty ? "관련 기능을 찾지 못했습니다. ‘기능 위키’로 전체 목록을 확인하세요." : hits.map(\.help).joined(separator: "\n\n")
     }
 
     public static func context(_ hits: [Page], allowReads: Bool, limit: Int = 1800) -> String {

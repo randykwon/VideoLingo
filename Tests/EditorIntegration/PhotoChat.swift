@@ -24,6 +24,9 @@ import VideoLingoCore
             for _ in 0..<1200 where chat.busy { try await Task.sleep(for: .milliseconds(50)) }
             check(!chat.busy && editor.project == original, 1)
         }
+        chat.draft = "기능 위키 노이즈"
+        chat.submit(editor, app: app)
+        check(chat.messages.last?.text.contains("음성 보정") == true && !chat.busy && editor.project == original, 15)
         chat.searchPhoto(.file(URL(filePath: args[2])), editor: editor)
         try await waitForChat()
         check(chat.messages.last?.text.contains("얼굴") == true && editor.completedPersonScans == 0, 2)
