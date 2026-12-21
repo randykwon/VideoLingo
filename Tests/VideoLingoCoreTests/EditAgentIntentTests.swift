@@ -37,22 +37,31 @@ private func run(_ request: String, _ kinds: EditAgentAction.Kind..., playhead: 
     #expect(run("랜덤으로 15초짜리 쇼츠 만들어줘", .randomCut(random)).actions.count == 1)
     #expect(run("자막 글씨가 작아 크게 키워줘", .addSubtitleAt(time: 20, text: "와 정말 맛있네요!")).actions.isEmpty)
     #expect(run("20초에 ‘와 정말 맛있네요!’ 자막 넣어줘", .addSubtitleAt(time: 20, text: "와 정말 맛있네요!")).actions.count == 1)
+    #expect(run("재밌는 부분으로 15초짜리 쇼츠 만들어줘", .cutRange(start: 20, end: 22.5)).actions.isEmpty)
+    #expect(run("15초짜리로 만들어줘", .keepRange(start: 10, end: 25)).actions.count == 1)
     #expect(run("소리는 그대로 두고 화면만 1.5배 빠르게", .setSpeedRange(start: 0, end: 60, rate: 1.5)).actions.isEmpty)
 }
 
 @Test func intentChecksPlaceOfPlayheadTools() {
-    #expect(run("영상 끝을 3초 동안 멈춘 화면으로 끝내줘", .insertFreezeFrame(duration: 3)).actions.isEmpty)
-    #expect(run("영상 끝을 3초 동안 멈춘 화면으로 끝내줘", .insertFreezeFrame(duration: 3), playhead: 60).actions.count == 1)
+    let p = trip()
+    #expect(EditAgentIntent.place("영상 끝을 3초 동안 멈춘 화면으로 끝내줘", project: p) == 59.95)
+    #expect(EditAgentIntent.place("제주도 소개하는 부분에 제목으로 ‘제주 여행’ 크게 띄워줘", project: p) == 2)
+    #expect(EditAgentIntent.place("맛있다고 하는 순간에 우쉬 효과음 넣어줘", project: p) == 20)
+    #expect(EditAgentIntent.place("여기에 우쉬 효과음 넣어줘", project: p) == nil && EditAgentIntent.place("흑백으로 해줘", project: p) == nil)
+    #expect(EditAgentIntent.placing([.init(kind: .insertFreezeFrame(duration: 3))], at: 15)?.first?.summary.hasPrefix("15.0초에") == true)
+    #expect(EditAgentIntent.placing([.init(kind: .splitAt(time: 3))], at: 15) == nil)
+    #expect(run("10초에 자막 ‘가’ 넣고 20초에 딩동 넣어줘", .insertSFX(sfxID: "sfx-ding", title: "딩동")).actions.isEmpty)
     #expect(run("여기서 3초 멈춰줘", .insertFreezeFrame(duration: 3)).actions.count == 1)
     let mixed = run("15초에 ‘점심시간’이라고 자막 넣고 딩동 소리도 같이 넣어줘", .editSubtitle(time: 15, text: "점심시간"), .insertSFX(sfxID: "sfx-ding", title: "딩동"))
-    #expect(mixed.actions.map(\.kind) == [.addSubtitleAt(time: 15, text: "점심시간")])
-    #expect(mixed.adjustments.contains { $0.contains("15.0초") })
+    #expect(mixed.actions.map(\.kind) == [.addSubtitleAt(time: 15, text: "점심시간"), .insertSFX(sfxID: "sfx-ding", title: "딩동")])
 }
 
 @Test func intentFixesResetAndDropsForbidden() {
     #expect(run("따뜻하고 밝게 해줘", .adjustColor(brightnessDelta: 0.1, contrastDelta: nil, saturationDelta: nil, warmthDelta: 0.2, reset: true)).actions.map(\.kind)
         == [.adjustColor(brightnessDelta: 0.1, contrastDelta: nil, saturationDelta: nil, warmthDelta: 0.2, reset: false)])
-    #expect(run("따뜻하고 밝게 해줘", .adjustColor(brightnessDelta: nil, contrastDelta: nil, saturationDelta: nil, warmthDelta: nil, reset: true)).actions.isEmpty)
+    #expect(run("따뜻하고 밝게 해줘", .adjustColor(brightnessDelta: 0.1, contrastDelta: nil, saturationDelta: nil, warmthDelta: -0.2, reset: false)).actions.map(\.kind)
+        == [.adjustColor(brightnessDelta: 0.1, contrastDelta: nil, saturationDelta: nil, warmthDelta: 0.28, reset: false)])
+    #expect(run("선명하게 해줘", .adjustColor(brightnessDelta: nil, contrastDelta: nil, saturationDelta: nil, warmthDelta: nil, reset: true)).actions.isEmpty)
     #expect(run("색 보정 초기화해줘", .adjustColor(brightnessDelta: nil, contrastDelta: nil, saturationDelta: nil, warmthDelta: nil, reset: true)).actions.count == 1)
     let left = run("효과음은 넣지 말고 전환 효과만 넣어줘", .insertSFX(sfxID: "sfx-pop", title: "팝"), .applyTransitionToAllClips(type: .crossDissolve, duration: 0.4))
     #expect(left.actions.map(\.kind) == [.applyTransitionToAllClips(type: .crossDissolve, duration: 0.4)])
@@ -79,6 +88,7 @@ private func run(_ request: String, _ kinds: EditAgentAction.Kind..., playhead: 
 @Test func repliesStateOnlyFacts() {
     #expect(EditAgentIntent.withoutClaims("흑돼지 부분만 남겼어요. 대사에 흑돼지가 나오는 곳입니다.") == "대사에 흑돼지가 나오는 곳입니다.")
     #expect(EditAgentIntent.claimsWork("배경음악 볼륨을 반으로 줄였어요"))
+    #expect(EditAgentIntent.claimsWork("자막 색을 조정하겠습니다") && !EditAgentIntent.claimsWork("시각을 알려 주시면 도와드리겠습니다"))
     #expect(!EditAgentIntent.claimsWork("맞는 구간을 찾지 못했습니다"))
     let before = trip()
     #expect(EditAgentIntent.outcome(before: before, after: before, succeeded: 1).contains("바뀐 내용이 없습니다"))

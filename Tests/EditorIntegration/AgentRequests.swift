@@ -53,7 +53,7 @@ import VideoLingoCore
       for _ in 0..<600 where chat.busy { try await Task.sleep(for: .milliseconds(100)) }
       let messages = chat.messages.dropFirst(seen + 1)
       let reply = messages.map(\.text).joined(separator: " / ").replacingOccurrences(of: "\n", with: " / ")
-      let result = Result(kinds: chat.pendingAgent?.actions.map(\.kind) ?? [], after: editor.project, reply: reply, steps: messages.flatMap(\.steps).filter(\.succeeded).map(\.summary))
+      let result = Result(kinds: (chat.pendingAgent?.actions.map(\.kind) ?? []).filter { if case .seek = $0 { false } else { true } }, after: editor.project, reply: reply, steps: messages.flatMap(\.steps).filter(\.succeeded).map(\.summary))
       var same = editor.project
       same.updatedAt = base.updatedAt
       let idle = same == base && result.kinds.isEmpty
@@ -84,7 +84,7 @@ import VideoLingoCore
     ("맛있다고 하는 순간에 하트 스티커 붙여줘", { r in r.steps.contains { $0.contains("20.0초에 스티커 '하트'") } && cues(r).contains { $0.text == "와 정말 맛있네요!" } }),
     ("5초부터 9초까지 지우고 20초부터 25초까지 두 배로 빠르게 해줘", { $0.kinds.count == 2 && $0.kinds.contains(.cutRange(start: 5, end: 9)) && $0.kinds.contains(.setSpeedRange(start: 20, end: 25, rate: 2)) }),
     ("바람 분다고 하는 자막 좀 더 짧게 줄여줘", { r in cues(r).count == 6 && cues(r).contains { near($0.startTime, 42) && $0.text.contains("바람") && $0.text != "바람이 너무 많이 불어요" } }),
-    ("15초에 ‘점심시간’이라고 자막 넣고 딩동 소리도 같이 넣어줘", { r in cues(r).contains { near($0.startTime, 15) && $0.text == "점심시간" } }),
+    ("15초에 ‘점심시간’이라고 자막 넣고 딩동 소리도 같이 넣어줘", { r in cues(r).contains { near($0.startTime, 15) && $0.text == "점심시간" } && r.steps.contains { $0.contains("15.0초에 효과음") } }),
     ("전체적으로 조금 더 따뜻하고 밝은 느낌으로 부탁해", { $0.after.colorEffect.brightness > 0 && $0.after.colorEffect.warmth > 0 }),
     ("시장 장면은 빼고 바다 장면은 느리게 보여줘", { r in
       r.kinds.contains { if case .cutRange(let s, _) = $0 { near(s, 10) } else { false } } && r.kinds.contains { if case .setSpeedRange(let s, _, let rate) = $0 { near(s, 30) && rate < 1 } else { false } } }),
@@ -98,7 +98,7 @@ import VideoLingoCore
     ("이 영상 몇 초야? 자막은 몇 개 있어?", { $0.kinds.isEmpty && $0.reply.contains("60") && $0.reply.contains("6개") }),
     ("제주도 소개하는 부분에 제목으로 ‘제주 여행’ 크게 띄워줘", { r in r.after.graphicLayers.contains { $0.text.contains("제주 여행") && near($0.start, 2) } }),
     ("30초 뒤는 다 잘라버려", { $0.kinds == [.cutRange(start: 30, end: 60)] || $0.kinds == [.keepRange(start: 0, end: 30)] }),
-    ("영상 끝을 3초 동안 멈춘 화면으로 끝내줘", { _ in false }),
+    ("영상 끝을 3초 동안 멈춘 화면으로 끝내줘", { near($0.after.totalDuration, 63) && $0.after.clips.last.map { $0.isMuted } == true }),
     ("흑돼지를 흑우로 바꿔줘", { r in cues(r).contains { $0.text == "먼저 시장에서 흑우를 먹어 볼게요" } }),
     ("효과음은 넣지 말고 전환 효과만 넣어줘", { _ in false }),
     ("가장 재밌는 부분으로 15초짜리 쇼츠 만들어줘", { _ in false }),

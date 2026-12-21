@@ -1034,7 +1034,7 @@ import VideoLingoCore
                 return
             }
         }
-        if compactRequest.contains("장면") && ["찾아줘","찾아","보여줘","검색","검색해줘","찾아주세요"].contains(where: compactRequest.hasSuffix) {
+        if compactRequest.contains("장면"), !EditAgentIntent.isMixed(text), compactRequest.range(of: "느리게|빠르게|밝게|어둡게|크게|작게|확대해", options: .regularExpression) == nil, ["찾아줘","찾아","보여줘","검색","검색해줘","찾아주세요"].contains(where: compactRequest.hasSuffix) {
             searchScenes(text, editor: e, app: app)
             return
         }
@@ -1133,13 +1133,14 @@ import VideoLingoCore
         }
 
         // 2) 고속 한국어 로컬 에이전트 파서 (24종 도구 + 복합 명령 즉시 해석)
-        if let localResponse = EditAgentLocalParser.parse(text, duration: p.totalDuration, playhead: t, selection: span) {
+        let spot = EditAgentIntent.place(text, project: p)
+        if let localResponse = EditAgentLocalParser.parse(text, duration: p.totalDuration, playhead: spot ?? t, selection: span, placed: spot != nil) {
             handleAgentResponse(localResponse, on: e, app: app, target: target, request: text)
             return
         }
 
-        // 앞서 나눈 말도, 이 영상에서 한 편집도 없으면 '그거'가 무엇인지 추측하지 않고 묻습니다.
-        if EditAgentIntent.pointsAtNothing(text), record.turns.count <= 1, state.recent.isEmpty {
+        // 새 채팅의 첫 말이면 '그거'가 무엇인지 추측하지 않고 묻습니다.
+        if EditAgentIntent.pointsAtNothing(text), record.turns.count <= 1 {
             say("무엇을 말씀하시는지 아직 알 수 없습니다. 색감, 자막, 효과음처럼 바꿀 것을 함께 말해 주세요."); return
         }
 
@@ -1265,6 +1266,11 @@ import VideoLingoCore
             response = kept
         }
         // 남길 곳을 지우거나, 이미 있는 자막을 또 넣는 것처럼 요청과 어긋난 작업은 실행하지 않습니다.
+        var target = target
+        if let time = EditAgentIntent.place(request, project: target.project), let moved = EditAgentIntent.placing(response.actions, at: time) {
+            response.actions = moved
+            target.time = time
+        }
         response = EditAgentIntent.enforced(response, request: request, project: target.project, playhead: target.time)
         guard !response.actions.isEmpty else { say(response.reply); return }
         if case .llmAgent = response.source, !request.contains(where: \.isNumber) {

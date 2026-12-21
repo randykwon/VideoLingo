@@ -303,7 +303,9 @@ public enum EditAgentLocalParser {
         _ rawText: String,
         duration: Double,
         playhead: Double,
-        selection: Range<Double>? = nil
+        selection: Range<Double>? = nil,
+        /// 말로 가리킨 곳을 이미 찾아 playhead로 넘겼는지.
+        placed: Bool = false
     ) -> EditAgentResponse? {
         let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -311,7 +313,7 @@ public enum EditAgentLocalParser {
         if EditAgentIntent.isMixed(trimmed) { return nil }
 
         // "맛있다고 할 때 제목 띄워줘"처럼 다른 곳을 가리키면 재생 위치에 바로 넣지 않고 모델이 시각을 찾게 합니다.
-        let elsewhere = EditAgentIntent.pointsElsewhere(trimmed)
+        let elsewhere = !placed && EditAgentIntent.pointsElsewhere(trimmed)
         func usable(_ actions: [EditAgentAction]) -> Bool {
             !elsewhere || !actions.contains {
                 switch $0.kind {

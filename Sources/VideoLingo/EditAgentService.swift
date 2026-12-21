@@ -150,10 +150,12 @@ enum EditAgentService {
         let evidence = userRequest + (recalled.map { " " + $0 } ?? "")
         // 형식뿐 아니라 사용자가 한 말과 맞는지도 따져, 어긋나면 이유를 알려 주고 다시 묻습니다.
         func issues(_ raw: String) -> [String] {
-            let parsed = EditAgentPromptBuilder.parseLLMResponse(raw, engineLabel: "", duration: duration, playhead: target.time)?.actions ?? []
-            let fixed = EditAgentIntent.corrected(parsed, request: userRequest, project: target.project)
+            let answer = EditAgentPromptBuilder.parseLLMResponse(raw, engineLabel: "", duration: duration, playhead: target.time)
+            let fixed = EditAgentIntent.corrected(answer?.actions ?? [], request: userRequest, project: target.project)
             return EditAgentRepair.problems(in: raw, duration: duration, playhead: target.time, allowReads: false, request: evidence)
                 + EditAgentIntent.problems(fixed, request: userRequest, project: target.project, playhead: target.time).map(\.message)
+                + (answer.map { $0.actions.isEmpty && $0.question == nil && !ChatRecall.isQuestion(userRequest) && EditAgentIntent.claimsWork($0.reply) } == true
+                    ? ["한다고 답했지만 actions가 비어 있습니다. 맞는 도구를 넣고, 없으면 할 수 없다고 답하세요."] : [])
         }
         let problems = issues(raw)
         if !problems.isEmpty {
@@ -602,8 +604,10 @@ enum EditAgentService {
                 editor.runDynamicReframeTracking()
                 steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: true, detail: "백그라운드 인물 추적 시작됨"))
             case .insertFreezeFrame(let duration):
+                let clips = editor.project.clips
                 editor.insertFreezeFrameAtPlayhead(duration: duration, at: mapTime(target.time))
-                steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: true))
+                let done = editor.project.clips != clips
+                steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: done, detail: done ? nil : "그 위치에 클립이 없습니다."))
             case .insertSFX(let sfxID, let title):
                 if let item = OnlineStockMediaService.builtInSFXCatalog.first(where: { $0.id == sfxID }) {
                     do {
@@ -626,7 +630,7 @@ enum EditAgentService {
                         editor.mutateProject(rebuildComposition: true) { proj in
                             proj = EditTimelineEngine.addAudio(track, to: nil, in: proj)
                         }
-                        steps.append(EditAgentExecutionStep(summary: "효과음 '\(title)' 삽입 완료", succeeded: true))
+                        steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: true))
                     } catch {
                         steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: false, detail: error.localizedDescription))
                     }

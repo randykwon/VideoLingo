@@ -80,7 +80,7 @@ public enum EditAgentRepair {
            compact.lowercased().range(of: "세로|9:16|쇼츠|숏츠|숏폼|릴스|틱톡", options: .regularExpression) != nil {
             notes.append("세로 영상을 원하는데 set_aspect_ratio shortForm9x16이 없습니다. random_cut과 함께 넣으세요.")
         }
-        for tool in EditAgentRelevance.unrequested(tools: tools, request: request) {
+        for tool in EditAgentRelevance.unrequested(tools: tools, request: request) where !notes.contains(where: { $0.hasPrefix(tool) }) {
             notes.append("\(tool)은 요청에 없는 작업입니다. 빼세요.")
         }
         return notes
@@ -496,6 +496,7 @@ public enum EditAgentRelevance {
         "apply_lut": "색|lut|루트|필름|흑백|톤|시네마|파스텔|필터",
         "adjust_color": "색|밝|어둡|어두|톤|채도|대비|따뜻|차갑|차가|시원|화사|칙칙|선명|뽀샤|노출|필터",
         "configure_voice": "소리|음성|목소리|잡음|노이즈|소음|울려|울림|잔향|에코|또렷|오디오|마이크|대사|들리|들려",
+        "set_speed_range": "속도|배속|배로|빠르|빨리|빨라|느리|느려|천천|슬로|타임랩스|스피드|템포",
         "split_at": "나눠|나누|분할|쪼개|끊|갈라|split|잘라|자르|컷",
         "cut_range": "잘라|자르|지워|지우|삭제|빼|없애|컷|남기|남겨|줄여|줄이|짧|정리|다듬|요약|하이라이트|쇼츠|숏|만들|추려|뽑|초로|분으로|덜어|날려|늘어|지루|건너|스킵|골라|압축|타이트|군더더기|필요없|편집|살려",
         "insert_freeze_frame": "멈|정지|프리즈|스틸|얼려|freeze|스톱",
@@ -535,6 +536,7 @@ public enum EditAgentRelevance {
         case .adjustColor: "adjust_color"
         case .configureVoiceEnhancement: "configure_voice"
         case .splitAt: "split_at"
+        case .setSpeedRange: "set_speed_range"
         case .cutRange: "cut_range"
         case .insertFreezeFrame: "insert_freeze_frame"
         case .toggleReverseSelectedClip: "toggle_reverse"
