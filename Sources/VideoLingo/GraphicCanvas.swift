@@ -167,7 +167,7 @@ struct GraphicCanvas: View {
     @State private var stroke: [MotionTrackPoint] = []
     var body: some View {
         let editing = editor.desk == .graphics
-        let t = editor.currentTime
+        let t = editing || !editor.project.graphicLayers.isEmpty ? editor.currentTime : 0
         let visible = editor.project.graphicLayers.filter { $0.active(t) }.map { $0.id == draft?.id ? draft ?? $0 : $0 }
         if editing || !visible.isEmpty {
             let path = editor.project.clips.first?.sourcePath

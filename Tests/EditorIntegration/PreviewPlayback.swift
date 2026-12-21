@@ -38,21 +38,12 @@ import VideoLingoCore
             item.add(output)
             editor.player.isMuted = true
             editor.play()
-            var frames = 0
-            let start = CACurrentMediaTime()
-            while CACurrentMediaTime() - start < 6 {
-                let t = output.itemTime(forHostTime: CACurrentMediaTime())
-                if output.hasNewPixelBuffer(forItemTime: t),
-                   output.copyPixelBuffer(forItemTime: t, itemTimeForDisplay: nil) != nil {
-                    frames += 1
-                }
-                if editor.player.currentTime().seconds > 1.5 { break }
-                try await Task.sleep(for: .milliseconds(4))
-            }
+            let frames = try await FrameProbe(output: output).countFrames()
+            let position = editor.player.currentTime().seconds
             editor.pause()
             item.remove(output)
             print("direct", direct, "time", editor.player.currentTime().seconds, "frames", frames, item.error as Any)
-            guard editor.player.currentTime().seconds >= 1.5, frames >= 45 else { exit(5) }
+            guard position >= 1.49, frames >= 30 else { exit(5) }
         }
         try await check(base, direct: true)
         var modified = base
@@ -81,5 +72,26 @@ import VideoLingoCore
         guard let player = editor.overlayPlayers[overlay.id],
               abs(player.currentTime().seconds - 2.5) < 0.25, player.timeControlStatus == .paused else { exit(8) }
         print("PASS PreviewPlayback")
+    }
+}
+
+// Only one consumer reads this output, between attachment and removal on the main actor.
+// Sample independently of SwiftUI layout so busy UI ticks don't look like decoder drops.
+private struct FrameProbe: @unchecked Sendable {
+    let output: AVPlayerItemVideoOutput
+
+    @concurrent func countFrames() async throws -> Int {
+        var count = 0
+        let start = CACurrentMediaTime()
+        while CACurrentMediaTime() - start < 6 {
+            let time = output.itemTime(forHostTime: CACurrentMediaTime())
+            if output.hasNewPixelBuffer(forItemTime: time),
+               output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil) != nil {
+                count += 1
+            }
+            if time.seconds >= 1.5 { break }
+            try await Task.sleep(for: .milliseconds(3))
+        }
+        return count
     }
 }

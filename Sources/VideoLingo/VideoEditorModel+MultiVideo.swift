@@ -95,6 +95,7 @@ extension VideoEditorModel {
     }
 
     var activeOverlaysAtPlayhead: [VideoOverlayClip] {
+        guard !project.overlayClips.isEmpty else { return [] }
         let all = MultiVideoEngine.activeOverlays(in: project.overlayClips, at: currentTime)
         switch soloVideoTrack {
         case .mainVideo: return []

@@ -231,7 +231,7 @@ struct DeskPerformance: View {
             Text("재생 성능과 작업").font(.headline)
             Text(DeskGPU.device.map { "Metal · " + $0.name } ?? "Core Image 자동 처리").font(.caption)
             Button("편집 기록…") { editor.isShowingEditHistory = true }
-            Picker("AVPlayer 해상도 상한", selection: $media.quality) {
+            Picker("편집 미리보기 해상도 상한", selection: $media.quality) {
                 Text("자동").tag(0)
                 Text("1080p").tag(1080)
                 Text("720p").tag(720)

@@ -1006,11 +1006,13 @@ final class VideoEditorModel {
     }
 
     var activeCuesAtPlayhead: [(track: EditableSubtitleTrack, cue: EditableSubtitleCue)] {
-        EditTimelineEngine.activeCues(in: project.subtitleTracks, at: currentTime)
+        guard !project.subtitleTracks.isEmpty else { return [] }
+        return EditTimelineEngine.activeCues(in: project.subtitleTracks, at: currentTime)
     }
 
     var activePrivacyBoxesAtPlayhead: [TimedPrivacyBox] {
-        EditTimelineEngine.activePrivacyBoxes(in: project.privacyBlur, at: currentTime)
+        guard project.privacyBlur.isEnabled, !project.privacyBlur.boxes.isEmpty else { return [] }
+        return EditTimelineEngine.activePrivacyBoxes(in: project.privacyBlur, at: currentTime)
     }
 
     // MARK: - 프로젝트 로드 / 연동

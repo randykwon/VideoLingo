@@ -214,14 +214,17 @@ final class EditorMultiViewController {
         guard playbackMode == .synced else { return }
         for slot in slots {
             let target = min(slot.duration, max(0, targets[slot.sourcePath] ?? 0))
-            let drift = abs(slot.currentTime - target)
-            if forceSeek || drift > 0.30 {
+            // The tile label only refreshes every 200 ms. Compare the live clocks instead.
+            let clock = slot.player.currentTime().seconds
+            let state = slot.player.timeControlStatus
+            let drift = abs(clock - target)
+            if forceSeek || (state != .waitingToPlayAtSpecifiedRate && drift > 0.30) {
                 slot.seek(to: target, exact: forceSeek)
             }
             if playing && target < slot.duration - 0.1 {
-                if !slot.isPlaying { slot.play() }
+                if state == .paused { slot.play() }
             } else {
-                if slot.isPlaying { slot.pause() }
+                if state != .paused { slot.pause() }
             }
         }
     }
