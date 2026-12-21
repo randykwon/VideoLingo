@@ -919,3 +919,75 @@ public enum EditAgentPromptBuilder {
         return String(cleaned[start...end])
     }
 }
+
+/// Route a highlight deliverable before generic tool selection.
+public enum ChatHighlight {
+    public static func requested(_ text: String) -> Bool {
+        let s = text.lowercased().filter { !$0.isWhitespace && !$0.isPunctuation }
+        guard s.range(of: "하이라이트|하일라이트|highlight", options: .regularExpression) != nil,
+              s.range(of: "하지마|하지말|말고|만들지|취소|하지않|만드는법|만드는방법|자막|키워드|글자|텍스트|색상|밝기|효과|스티커|이름찾", options: .regularExpression) == nil else { return false }
+        return s.range(of: "만들|만드러|만든다|편집|제작|뽑아|생성|모아|잘라|부탁|해줘|해주세요|^(?:하이라이트|하일라이트|highlights?)(?:영상|동영상|영상만)?$", options: .regularExpression) != nil
+    }
+
+    public static func seconds(_ text: String) -> Double? {
+        let s = text.filter { !$0.isWhitespace }
+        let minutes = s.firstMatch(of: /([0-9]+)분/).flatMap { Double($0.1) } ?? 0
+        let seconds = s.firstMatch(of: /([0-9]+(?:\.[0-9]+)?)초/).flatMap { Double($0.1) } ?? 0
+        let total = minutes * 60 + seconds
+        return total.isFinite && total > 0 ? total : nil
+    }
+
+    /// Use timeline coordinates so trimmed, repeated and retimed sources stay in sync.
+    public static func ranges(_ project: VideoEditProject, request: String, focus: [PersonIndex.Span] = []) -> [AITimeRange] {
+        guard let index = project.footageIndex, index.covers(project) else { return [] }
+        let duration = project.totalDuration
+        let budget = min(duration, seconds(request) ?? min(60, duration * 0.35))
+        guard budget >= 0.5 else { return [] }
+        let width = min(12, max(3, budget / 4))
+        var options: [(range: AITimeRange, score: Double, group: Int)] = []
+        let keywords = ["웃음","환호","박수","골","반전","감동","결정적","최고","대박","성공","결과"]
+        for (card, start, end) in index.timelineCards(for: project) {
+            guard !Task.isCancelled, card.quality != "black", end > start else { continue }
+            let text = card.searchText
+            var score = min(card.speechDensity, 6)
+            if card.shot == "close" { score += 2 }
+            if card.quality != "ok" { score -= 6 }
+            if card.similarTo != nil { score -= 5 }
+            for word in keywords where text.contains(word) { score += request.contains(word) ? 15 : 3 }
+            if card.transcript.contains("!") || card.transcript.contains("?") { score += 2 }
+            let windows = focus.isEmpty ? [PersonIndex.Span(track: 1, start: start, end: end)] : focus
+            for window in windows {
+                let a = max(start, window.start), b = min(duration, end, window.end)
+                guard b - a >= 0.5 else { continue }
+                let n = min(12, max(1, Int(ceil((b - a) / width))))
+                for i in 0..<n {
+                    let center = a + (Double(i) + 0.5) * (b - a) / Double(n)
+                    let length = min(width, (b - a) / Double(n))
+                    let range = AITimeRange(start: center - length / 2, end: center + length / 2)
+                    options.append((range, score + min(2, length / 2), Int(center * 5 / duration)))
+                }
+            }
+        }
+        options.sort { $0.score == $1.score ? $0.range.start < $1.range.start : $0.score > $1.score }
+        var kept: [AITimeRange] = [], used = Set<Int>(), remaining = budget
+        for diverse in [true, false] {
+            for option in options {
+                if remaining < 0.5 || kept.count >= 120 { break }
+                if diverse && used.contains(option.group) { continue }
+                var r = option.range
+                if kept.contains(where: { $0.start < r.end - 0.001 && $0.end > r.start + 0.001 }) { continue }
+                r.end = min(r.end, r.start + remaining)
+                kept.append(r)
+                remaining -= r.duration
+                used.insert(option.group)
+            }
+        }
+        var merged: [AITimeRange] = []
+        for r in kept.sorted(by: { $0.start < $1.start }) {
+            if let last = merged.last, r.start <= last.end + 0.001 {
+                merged[merged.count - 1].end = r.end
+            } else { merged.append(r) }
+        }
+        return merged
+    }
+}

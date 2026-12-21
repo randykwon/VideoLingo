@@ -572,6 +572,61 @@ import VideoLingoCore
         say("타임라인에 적용했습니다. ⌘Z로 되돌릴 수 있습니다.")
     }
 
+    private func highlight(_ text: String, editor: VideoEditorModel, app: AppModel, named: [PersonIndex.Entry]) {
+        let source = editor.project
+        guard !source.clips.isEmpty else { say("하이라이트를 만들 영상을 타임라인에 추가해 주세요."); return }
+        let compact = text.filter { !$0.isWhitespace }
+        if compact.range(of: "선택한|초부터|초까지|분부터|분까지|여기만|번째클립", options: .regularExpression) != nil {
+            say("하이라이트는 타임라인 전체 또는 색인된 인물의 등장 구간에서 만들 수 있습니다. 범위를 다시 지정해 주세요.")
+            return
+        }
+        let focus = named.flatMap(\.spans).filter { $0.track == 1 }
+        if focus.isEmpty && (!named.isEmpty || compact.range(of: "인물[0-9]|이사람|중심으로|위주로|만나오는", options: .regularExpression) != nil) {
+            say("대상 인물의 V1 등장 구간을 확인할 수 없습니다. 인물 목록에서 이름을 확인한 뒤 ‘인물 1 하이라이트 만들어줘’처럼 요청해 주세요.")
+            return
+        }
+        if let seconds = ChatHighlight.seconds(text), seconds >= source.totalDuration {
+            say("원본보다 짧은 하이라이트 길이를 지정해 주세요."); return
+        }
+        let id = UUID()
+        requestID = id
+        busy = true
+        statusText = "하이라이트에 쓸 장면과 대사를 분석하는 중…"
+        agentTask = Task { [weak self, weak editor] in
+            guard let self, let editor else { return }
+            defer { if self.requestID == id { self.busy = false; self.statusText = "" } }
+            let current = await FootageIndexService.isCurrent(source)
+            guard self.requestID == id, !Task.isCancelled else { return }
+            guard editor.project == source else { self.say("영상이 변경되었습니다. 다시 요청해 주세요."); return }
+            if !current {
+                editor.buildFootageIndex(appModel: app, localOnly: true)
+                await editor.aiEditTask?.value
+                guard self.requestID == id, !Task.isCancelled else { return }
+                guard await FootageIndexService.isCurrent(editor.project) else {
+                    self.say(editor.aiEditErrorMessage ?? "장면 분석을 완료하지 못했습니다. 원본 파일을 확인해 주세요."); return
+                }
+            }
+            let snapshot = editor.project
+            var expected = source
+            expected.footageIndex = snapshot.footageIndex
+            guard expected == snapshot else { self.say("분석 중 편집이 바뀌었습니다. 다시 요청해 주세요."); return }
+            self.statusText = "하이라이트 구간을 고르는 중…"
+            let job = Task.detached(priority: .userInitiated) { ChatHighlight.ranges(snapshot, request: text, focus: focus) }
+            let ranges = await withTaskCancellationHandler(operation: { await job.value }, onCancel: { job.cancel() })
+            guard self.requestID == id, !Task.isCancelled else { return }
+            guard editor.project == snapshot else { self.say("편집이 변경되었습니다. 다시 요청해 주세요."); return }
+            guard !ranges.isEmpty else { self.say("사용할 수 있는 하이라이트 장면을 찾지 못했습니다."); return }
+            let length = ranges.reduce(0) { $0 + $1.duration }
+            let subject = named.isEmpty ? "" : named.map(\.name).joined(separator: "·") + " "
+            let summary = "\(subject)하이라이트 · \(ranges.count)구간 · 약 \(Int(length.rounded()))초"
+            self.pendingAgent = nil
+            self.pendingTarget = nil
+            self.local = nil
+            editor.stageAIPlan(.init(summary: summary, operations: [.init(kind: .keepRanges(ranges), reason: "장면 품질과 대사, 주요 반응을 고려해 원래 순서로 구성")], engineLabel: "하이라이트 편집"), for: snapshot)
+            self.say(summary + " 편집안을 만들었습니다. 선택한 구간만 남깁니다. ‘검토’로 확인하거나 ‘적용’으로 타임라인에 반영하세요.")
+        }
+    }
+
     private func searchScenes(_ text: String, editor: VideoEditorModel, app: AppModel) {
         let id = UUID()
         requestID = id
@@ -683,6 +738,10 @@ import VideoLingoCore
         }
         // "지난번에 말한 대로 해줘"처럼 지난 이야기를 가리키면 정해진 말 풀이 대신 기억과 지난 대화를 붙여 모델에게 맡깁니다.
         let known = PersonIndex.entries(people: e.recognizedPeople, in: e.project)
+        if ChatHighlight.requested(text) {
+            highlight(text, editor: e, app: app, named: PersonIndex.mentioned(in: text, entries: known))
+            return
+        }
         let asksPast = ChatRecall.refersToPast(text)
         if asksPast || (ChatRecall.isQuestion(text) && !memories.isEmpty && !ChatRecall.relevant(memories, to: text).isEmpty && PersonIndex.mentioned(in: text, entries: known).isEmpty) {
             askModel(text, editor: e, app: app, target: target, state: state, recalls: true, answersOnly: ChatRecall.isQuestion(text)); return
@@ -909,6 +968,19 @@ import VideoLingoCore
 
     private func handleAgentResponse(_ response: EditAgentResponse, on editor: VideoEditorModel, app: AppModel, target: EditRequestTarget, request: String, recalled: String? = nil) {
         guard editor.project == target.project else { say("계획 중 프로젝트가 바뀌었습니다. 다시 요청하세요."); return }
+        var response = response
+        if case .llmAgent = response.source,
+           request.range(of: "인물|사람|얼굴|출연|등장|누구|누가|프로필|이름|정보|색인|배우|멤버", options: .regularExpression) == nil {
+            let count = response.actions.count
+            response.actions.removeAll {
+                switch $0.kind { case .findPeopleInfo, .indexPeople: true; default: false }
+            }
+            if count != response.actions.count {
+                response.rawJSON = nil
+                response.reply = "요청과 관련 없는 인물 검색은 제외했습니다."
+                if response.actions.isEmpty { say("편집할 구간이나 원하는 결과를 조금 더 구체적으로 알려 주세요."); return }
+            }
+        }
         guard !EditAgentLocalParser.violatesScope(response.actions, request: request) else {
             say("지정 범위를 벗어나는 전체 편집을 보류했습니다."); return
         }
@@ -934,7 +1006,6 @@ import VideoLingoCore
             return
         }
         // 모델이 내용으로 정한 자르기 경계는 말이 끊기지 않게 문장 경계로 맞춥니다(사용자가 숫자로 지정한 경우는 그대로).
-        var response = response
         if case .llmAgent = response.source {
             let kept = EditAgentRelevance.filtered(response, request: request + (recalled.map { " " + $0 } ?? ""))
             guard !kept.actions.isEmpty else { say(kept.reply); return }
