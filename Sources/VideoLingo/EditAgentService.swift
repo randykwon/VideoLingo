@@ -24,12 +24,31 @@ struct EditRequestTarget {
 @MainActor
 enum EditAgentService {
 
+    /// 대화 기록에 쓸 글자 수. 로컬 모델은 입력 한도에 맞춥니다.
+    static func historyBudget(contextSize: Int?) -> Int {
+        guard let contextSize else { return 24000 }
+        return contextSize >= 32768 ? 6000 : contextSize >= 16384 ? 3000 : contextSize >= 8192 ? 1200 : 500
+    }
+
+    static func historyBudget(_ editor: VideoEditorModel) -> Int {
+        historyBudget(contextSize: editor.aiEditPreference.mode == .managedLocal ? ManagedRuntimeManager.shared.editingContext : nil)
+    }
+
+    /// 편집 도구 없이 짧은 JSON 답만 받습니다(기억·요약 정리 등).
+    static func complete(instructions: String, prompt: String, maximumTokens: Int = 700, schema: LLMResponseSchema, editor: VideoEditorModel, app: AppModel) async throws -> String {
+        let llm = try await AIEditPlannerService.resolveLLM(preference: editor.aiEditPreference, appModel: app)
+        try Task.checkCancellation()
+        let client = ExternalLLMClient(configuration: llm.configuration, timeout: 90, maxAttempts: 1)
+        return try await client.complete(instructions: instructions, prompt: prompt, maximumTokens: min(maximumTokens, llm.maxOutputTokens), schema: schema)
+    }
+
     /// 현재 프로젝트 상태와 최근 대화 이력을 함께 LLM에 전달해 구조화된 편집 도구 호출 목록을 생성합니다.
     static func planWithLLM(
         userRequest: String, target: EditRequestTarget,
         editor: VideoEditorModel,
         appModel: AppModel,
-        recentHistory: [(user: Bool, text: String)],
+        conversation: ChatRecord,
+        recalled: String? = nil,
         extraBlocks: [String] = [],
         onLookup: (@MainActor ([String]) -> Void)? = nil
     ) async throws -> EditAgentResponse {
@@ -42,21 +61,31 @@ enum EditAgentService {
         // 조회 → 편집: 모델이 내용 조회 도구를 부르면 결과를 붙여 다시 묻습니다(최대 2번 조회 후 마지막은 편집만).
         let client = ExternalLLMClient(configuration: llm.configuration, timeout: 120, maxAttempts: 2)
         var readResults: [String] = []
+        let request = String(userRequest.split(separator: "\n").first ?? "")
+        // 대화가 길면 앞부분은 요약으로 넘기고, 그래도 모델 입력 한도를 넘으면 최근 말만 남겨 한 번 더 맞춥니다.
+        let budget = historyBudget(contextSize: llm.contextSize)
+        func fit(system: String, blocks: [String]) async throws -> String {
+            func prompt(_ budget: Int) -> String {
+                EditAgentPromptBuilder.buildUserPrompt(
+                    userRequest: userRequest, project: target.project, currentTime: target.time,
+                    selectedClipIDs: target.selection,
+                    conversation: ChatRecall.history(conversation, request: request, budget: budget).text,
+                    readResults: readResults, extraBlocks: blocks
+                )
+            }
+            do { return try await llm.fittedPrompt(system: system, user: prompt(budget)) }
+            catch is CancellationError { throw CancellationError() }
+            catch {
+                guard budget > 500 else { throw error }
+                return try await llm.fittedPrompt(system: system, user: prompt(500))
+            }
+        }
         var raw = ""
         let maxRounds = 3
         for round in 1...maxRounds {
             let allowReads = round < maxRounds
             let system = EditAgentCatalog.systemPrompt(allowReads: allowReads)
-            let rawUserPrompt = EditAgentPromptBuilder.buildUserPrompt(
-                userRequest: userRequest,
-                project: target.project,
-                currentTime: target.time,
-                selectedClipIDs: target.selection,
-                recentHistory: recentHistory,
-                readResults: readResults,
-                extraBlocks: extraBlocks
-            )
-            let fitted = try await llm.fittedPrompt(system: system, user: rawUserPrompt)
+            let fitted = try await fit(system: system, blocks: extraBlocks)
             try Task.checkCancellation()
             raw = try await client.complete(
                 instructions: system,
@@ -77,24 +106,21 @@ enum EditAgentService {
         // 고치기: 잘못 부른 도구가 있으면 이유를 알려 주고 한 번만 다시 묻습니다(조회 없이 편집만).
         var adjustments: [String] = []
         let duration = target.project.totalDuration
-        let problems = EditAgentRepair.problems(in: raw, duration: duration, playhead: target.time, allowReads: false, request: String(userRequest.split(separator: "\n").first ?? ""))
+        // "지난번처럼"은 지난 대화의 내용까지 봐야 무엇을 부탁했는지 알 수 있습니다.
+        let evidence = request + (recalled.map { " " + $0 } ?? "")
+        let problems = EditAgentRepair.problems(in: raw, duration: duration, playhead: target.time, allowReads: false, request: evidence)
         if !problems.isEmpty {
             try Task.checkCancellation()
             onLookup?(["repair"])
             let system = EditAgentCatalog.systemPrompt(allowReads: false)
-            let user = EditAgentPromptBuilder.buildUserPrompt(
-                userRequest: userRequest, project: target.project, currentTime: target.time,
-                selectedClipIDs: target.selection, recentHistory: recentHistory, readResults: readResults,
-                extraBlocks: extraBlocks + [EditAgentRepair.repairBlock(problems: problems, previous: raw)]
-            )
-            let fitted = try await llm.fittedPrompt(system: system, user: user)
+            let fitted = try await fit(system: system, blocks: extraBlocks + [EditAgentRepair.repairBlock(problems: problems, previous: raw)])
             if let fixed = try? await client.complete(
                 instructions: system, prompt: fitted,
                 maximumTokens: min(1024, llm.maxOutputTokens),
                 schema: EditAgentCatalog.responseSchema(allowReads: false)
             ) {
                 try Task.checkCancellation()
-                let left = EditAgentRepair.problems(in: fixed, duration: duration, playhead: target.time, allowReads: false, request: String(userRequest.split(separator: "\n").first ?? ""))
+                let left = EditAgentRepair.problems(in: fixed, duration: duration, playhead: target.time, allowReads: false, request: evidence)
                 if left.count < problems.count {
                     raw = fixed
                     adjustments.append("처음 답에서 잘못된 도구 \(problems.count - left.count)개를 스스로 고쳤어요.")

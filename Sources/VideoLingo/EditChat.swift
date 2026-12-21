@@ -3,7 +3,7 @@ import VideoLingoCore
 
 @MainActor @Observable final class EditChat {
     struct Message: Identifiable {
-        let id = UUID()
+        let id: UUID
         let user: Bool
         let text: String
         let steps: [EditAgentExecutionStep]
@@ -14,8 +14,12 @@ import VideoLingoCore
         let people: [PersonIndex.Entry]
         /// 사람마다 이름 후보를 찾아 보여 줄지.
         let findsNames: Bool
+        /// 지난 대화 검색으로 찾은 대화들.
+        let chats: [UUID]
 
-        init(user: Bool, text: String, steps: [EditAgentExecutionStep] = [], canUndoAction: Bool = false, options: [String] = [], people: [PersonIndex.Entry] = [], findsNames: Bool = false) {
+        init(id: UUID = UUID(), user: Bool, text: String, steps: [EditAgentExecutionStep] = [], canUndoAction: Bool = false, options: [String] = [], people: [PersonIndex.Entry] = [], findsNames: Bool = false, chats: [UUID] = []) {
+            self.id = id
+            self.chats = chats
             self.people = people
             self.findsNames = findsNames
             self.user = user
@@ -41,6 +45,19 @@ import VideoLingoCore
     var production: ProductionAssistant?
     var draft = ""
     var messages = [Message]()
+
+    // MARK: 대화 저장과 기억
+
+    let store = EditChatStore.shared
+    /// 지금 보고 있는 대화. 첫 말을 보내면 목록에 저장됩니다.
+    private(set) var record = ChatRecord(projectID: UUID())
+    /// 시크릿 채팅: 저장하지 않고, 기억을 쓰거나 만들지도 않습니다.
+    private(set) var isPrivate = false
+    @ObservationIgnored private var attachedProject: UUID?
+    @ObservationIgnored private var sourcePath: String?
+    /// 답을 마친 뒤 기억을 정리하는 작업. 새 요청이 오면 모델을 내주고 멈춥니다.
+    @ObservationIgnored private var upkeep: Task<Void, Never>?
+    private(set) var isUpdatingMemory = false
     var local: Proposal?
     var pendingAgent: EditAgentResponse?
     @ObservationIgnored private var pendingLesson: (request: String, json: String)?
@@ -148,6 +165,14 @@ import VideoLingoCore
     @ObservationIgnored private var agentTask: Task<Void, Never>?
 
     func reset() {
+        upkeep?.cancel()
+        upkeep = nil
+        store.flush()
+        attachedProject = nil
+        isPrivate = false
+        record = ChatRecord(projectID: UUID())
+        askedRequest = nil
+        profilePerson = nil
         production?.stop()
         production = nil
         voice.cancel()
@@ -209,12 +234,227 @@ import VideoLingoCore
         runAgentActions(actions, replyPrefix: "제안 \(picked.count)개를 적용했습니다.", on: editor, app: app)
     }
 
-    func say(_ text: String, user: Bool = false, steps: [EditAgentExecutionStep] = [], canUndoAction: Bool = false, options: [String] = [], people: [PersonIndex.Entry] = [], findsNames: Bool = false) {
-        messages.append(Message(user: user, text: text, steps: steps, canUndoAction: canUndoAction, options: options, people: people, findsNames: findsNames))
-        if messages.count > 60 { checkpoints[messages.removeFirst().id] = nil }
+    func say(_ text: String, user: Bool = false, steps: [EditAgentExecutionStep] = [], canUndoAction: Bool = false, options: [String] = [], people: [PersonIndex.Entry] = [], findsNames: Bool = false, chats: [UUID] = []) {
+        let message = Message(user: user, text: text, steps: steps, canUndoAction: canUndoAction, options: options, people: people, findsNames: findsNames, chats: chats)
+        messages.append(message)
+        record.append(ChatTurn(id: message.id, user: user, text: text, steps: steps.map { .init(summary: $0.summary, succeeded: $0.succeeded, detail: $0.detail) },
+                               options: options, people: people.map(\.id), chats: chats))
+        if !isPrivate { store.save(record) }
         if !user && speakReplies {
             speaker.speak(text)
         }
+    }
+
+    // MARK: 새 채팅·지난 대화
+
+    /// 지금 영상에 맞는 대화를 엽니다. 이 영상에서 나눈 마지막 대화가 있으면 이어서 보여 줍니다.
+    func attach(_ editor: VideoEditorModel) {
+        let id = editor.project.id
+        sourcePath = (editor.primarySourceURL?.path(percentEncoded: false)) ?? editor.project.clips.first?.sourcePath
+        guard attachedProject != id else { return }
+        attachedProject = id
+        // 예전 버전의 '편집 기준 기억'을 새 기억으로 옮깁니다.
+        var old = memory(id)
+        if !old.brief.isEmpty {
+            store.memory.add(ChatMemoryItem(text: old.brief, projectID: id, sourcePath: sourcePath))
+            old.brief = ""
+            save(old, id)
+        }
+        guard messages.isEmpty, !isPrivate else { return }
+        if let last = store.chats.first(where: { $0.belongs(to: id, sourcePath: sourcePath) }) {
+            show(last, editor: editor)
+        } else {
+            record = ChatRecord(projectID: id, sourcePath: sourcePath)
+        }
+    }
+
+    var canSwitchChat: Bool { !busy && production?.busy != true && voice.state == .idle }
+
+    /// 새 채팅. 지금 대화는 목록에 남고, 그 대화에서 기억할 것을 정리합니다.
+    func startNewChat(_ editor: VideoEditorModel, app: AppModel, isPrivate secret: Bool = false) {
+        guard canSwitchChat, !editor.isRunningAIEdit else { return }
+        clearScreen(editor)
+        isPrivate = secret
+        record = ChatRecord(projectID: editor.project.id, sourcePath: sourcePath)
+        tidyUp(editor: editor, app: app)
+    }
+
+    func openChat(_ id: UUID, editor: VideoEditorModel, app: AppModel) {
+        guard canSwitchChat, !editor.isRunningAIEdit, id != record.id || isPrivate, let chat = store.chat(id) else { return }
+        clearScreen(editor)
+        isPrivate = false
+        show(chat, editor: editor)
+        tidyUp(editor: editor, app: app)
+    }
+
+    func deleteChat(_ id: UUID, editor: VideoEditorModel) {
+        guard id != record.id || canSwitchChat else { return }
+        upkeep?.cancel()
+        store.delete(id)
+        guard id == record.id else { return }
+        clearScreen(editor)
+        record = ChatRecord(projectID: editor.project.id, sourcePath: sourcePath)
+    }
+
+    func updateChat(_ id: UUID, _ change: (inout ChatRecord) -> Void) {
+        guard var chat = store.chat(id) else { return }
+        change(&chat)
+        store.save(chat)
+        if id == record.id { change(&record) }
+    }
+
+    /// 지금 대화가 다른 영상에서 나눈 것이면 그 영상 이름.
+    var otherVideoName: String? {
+        guard !messages.isEmpty, let attachedProject, !record.belongs(to: attachedProject, sourcePath: sourcePath) else { return nil }
+        return record.projectName
+    }
+
+    func isThisVideo(_ chat: ChatRecord) -> Bool { attachedProject.map { chat.belongs(to: $0, sourcePath: sourcePath) } ?? false }
+
+    private func show(_ chat: ChatRecord, editor: VideoEditorModel) {
+        record = chat
+        messages = chat.turns.map { turn in
+            Message(id: turn.id, user: turn.user, text: turn.text,
+                    steps: turn.steps.map { .init(summary: $0.summary, succeeded: $0.succeeded, detail: $0.detail) },
+                    canUndoAction: checkpoints[turn.id] != nil, options: turn.options,
+                    people: turn.people.map { .init(id: $0, name: "", spans: [], seconds: 0) }, chats: turn.chats)
+        }
+        // 되묻고 끝난 대화면 그 질문의 원래 요청을 이어받습니다.
+        if chat.turns.last?.options.isEmpty == false { askedRequest = chat.turns.last(where: \.user)?.text }
+    }
+
+    private func clearScreen(_ editor: VideoEditorModel) {
+        production?.stop()
+        production = nil
+        speaker.stop()
+        draft = ""
+        messages = []
+        local = nil
+        pendingAgent = nil
+        pendingTarget = nil
+        pendingLesson = nil
+        directorRoles.removeAll()
+        editor.discardPendingAIPlan()
+        askedRequest = nil
+        profilePerson = nil
+        review = false
+        context = []
+    }
+
+    // MARK: 기억
+
+    /// 지금 영상에 쓰는 기억.
+    var memories: [ChatMemoryItem] {
+        guard store.memory.isOn, !isPrivate, let attachedProject else { return [] }
+        return store.memory.items.filter { $0.applies(to: attachedProject, sourcePath: sourcePath) }
+    }
+
+    func isThisVideo(_ item: ChatMemoryItem) -> Bool {
+        item.projectID != nil && attachedProject.map { item.applies(to: $0, sourcePath: sourcePath) } == true
+    }
+
+    /// 직접 적은 기억을 더합니다.
+    @discardableResult
+    func addMemory(_ text: String, onlyThisVideo: Bool) -> Bool {
+        store.memory.add(ChatMemoryItem(text: text, projectID: onlyThisVideo ? attachedProject : nil, sourcePath: onlyThisVideo ? sourcePath : nil))
+    }
+
+    private func remember(_ fact: String, onlyThisVideo: Bool) {
+        guard !isPrivate else { say("시크릿 채팅에서는 기억을 남기지 않습니다. 새 채팅에서 말씀해 주세요."); return }
+        let added = addMemory(fact, onlyThisVideo: onlyThisVideo)
+        say((added ? "기억했습니다: " : "이미 기억하고 있습니다: ") + "‘\(fact)’ · \(onlyThisVideo ? "이 영상에만" : "모든 영상에") 씁니다."
+            + (store.memory.isOn ? "" : " 지금은 기억 기능이 꺼져 있어 ‘기억 관리’에서 켜야 적용됩니다."))
+    }
+
+    private func run(_ command: ChatMemoryCommand, state: Memory) {
+        switch command {
+        case .remember(let fact, let video):
+            remember(fact, onlyThisVideo: video)
+        case .rememberLast(let video):
+            // 방금 한 "기억해 줘"를 뺀 마지막 사용자 말.
+            guard let last = record.turns.dropLast().last(where: { $0.user && ChatMemoryCommand.parse($0.text) == nil }) else {
+                say("무엇을 기억할지 함께 말씀해 주세요. 예: ‘자막은 노란색으로 기억해 줘’"); return
+            }
+            remember(last.text, onlyThisVideo: video)
+        case .forget(let query):
+            let pool = store.memory.items.filter { $0.projectID == nil || isThisVideo($0) }
+            let found = query.isEmpty ? [] : store.memory.matching(query, among: pool)
+            if found.count == 1 {
+                store.memory.forget([found[0].id])
+                say("잊었습니다: ‘\(found[0].text)’")
+            } else if pool.isEmpty {
+                say("저장한 기억이 없습니다.")
+            } else {
+                managesMemory = true
+                say(query.isEmpty ? "‘기억 관리’에서 지울 것을 고르거나 모두 지울 수 있습니다."
+                    : found.isEmpty ? "‘\(query)’에 맞는 기억을 찾지 못했습니다. ‘기억 관리’에서 골라 지워 주세요." : "맞는 기억이 \(found.count)개입니다. ‘기억 관리’에서 골라 지워 주세요.")
+            }
+        case .show:
+            let mine = store.memory.items.filter { $0.projectID == nil || isThisVideo($0) }
+            let disabled = state.choices.keys.filter { (state.choices[$0] ?? 0) < 0 }.sorted()
+            var lines = mine.map { "• \($0.text)\($0.projectID == nil ? "" : " (이 영상)")" }
+            if lines.isEmpty { lines = ["아직 기억한 것이 없습니다. ‘자막은 노란색으로 기억해 줘’처럼 말씀하시거나, 편하게 대화하면 취향을 알아서 기억합니다."] }
+            if !disabled.isEmpty { lines.append("기본 선택 해제 · " + disabled.joined(separator: ", ")) }
+            if !state.recent.isEmpty { lines.append("최근 확정 변경 · " + state.recent.joined(separator: ", ")) }
+            say(lines.joined(separator: "\n"))
+        case .searchChats(let query):
+            guard !isPrivate, store.memory.searchesPast else { say(isPrivate ? "시크릿 채팅에서는 지난 대화를 찾지 않습니다." : "‘기억 관리’에서 지난 대화 참고가 꺼져 있습니다."); return }
+            let hits = ChatRecall.search(store.chats, query: query, excluding: record.id)
+            var seen = Set<UUID>()
+            say(hits.isEmpty ? "지난 대화에서 ‘\(query)’을(를) 찾지 못했습니다." : "지난 대화에서 \(hits.count)곳을 찾았습니다.\n" + hits.map { "• ‘\($0.title)’ " + $0.text }.joined(separator: "\n"),
+                chats: hits.map(\.chat).filter { seen.insert($0).inserted })
+        }
+    }
+    /// 기억 관리 창.
+    var managesMemory = false
+
+    /// 끝난 대화와 지금 대화에서 앞으로도 쓸 취향을 골라 기억하고, 길어진 대화의 앞부분을 요약합니다. 편집에는 손대지 않습니다.
+    func tidyUp(editor: VideoEditorModel, app: AppModel) {
+        guard !isPrivate || !store.chats.isEmpty else { return }
+        upkeep?.cancel()
+        upkeep = Task { [weak self, weak editor, weak app] in
+            guard let self, let editor, let app else { return }
+            self.isUpdatingMemory = true
+            defer { self.isUpdatingMemory = false }
+            if self.store.memory.isOn {
+                for chat in self.store.chats.prefix(20) where chat.memorized < chat.turns.count {
+                    guard !Task.isCancelled else { return }
+                    await self.memorize(chat, editor: editor, app: app)
+                }
+            }
+            guard !Task.isCancelled, !self.isPrivate else { return }
+            await self.summarize(editor: editor, app: app)
+        }
+    }
+
+    private func memorize(_ chat: ChatRecord, editor: VideoEditorModel, app: AppModel) async {
+        let end = chat.turns.count
+        let fresh = chat.turns[min(chat.memorized, end)..<end].filter { $0.user && ChatRecall.isLasting($0.text) }.suffix(12)
+        func done() { updateChat(chat.id) { $0.memorized = max($0.memorized, end) } }
+        guard !fresh.isEmpty else { done(); return }
+        let says = fresh.map(\.text)
+        let known = store.memory.items.filter { $0.applies(to: chat.projectID, sourcePath: chat.sourcePath) }.suffix(30).map { $0 }
+        let raw = try? await EditAgentService.complete(instructions: ChatRecall.memoryInstructions, prompt: ChatRecall.memoryPrompt(says: says, known: known),
+                                                       schema: ChatRecall.memorySchema, editor: editor, app: app)
+        // 멈췄거나 모델을 쓸 수 없으면 다음에 다시 봅니다. 그 사이 대화가 지워졌을 수도 있습니다.
+        guard !Task.isCancelled, let raw, let facts = ChatRecall.learned(from: raw, says: says, known: known), store.chat(chat.id) != nil, store.memory.isOn else { return }
+        for fact in facts {
+            let video = says[fact.from].range(of: "(?:이|이번) ?(?:영상|프로젝트|작품|편)", options: .regularExpression) != nil
+            store.memory.add(ChatMemoryItem(text: fact.text, projectID: video ? chat.projectID : nil, sourcePath: video ? chat.sourcePath : nil, chatID: chat.id), replacing: fact.replaces)
+        }
+        done()
+    }
+
+    private func summarize(editor: VideoEditorModel, app: AppModel) async {
+        let budget = EditAgentService.historyBudget(editor)
+        let end = ChatRecall.history(record, request: "", budget: budget).omitted
+        // 조금씩 넘칠 때마다 요약하지 않고 여섯 마디가 모이면 합니다.
+        guard end - record.summarized >= 6 else { return }
+        let id = record.id
+        guard let raw = try? await EditAgentService.complete(instructions: ChatRecall.summaryInstructions, prompt: ChatRecall.summaryPrompt(record, upTo: end, budget: max(4000, budget)),
+                                                             schema: ChatRecall.summarySchema, editor: editor, app: app),
+              !Task.isCancelled, let text = ChatRecall.summary(from: raw), record.id == id else { return }
+        updateChat(id) { $0.summary = text; $0.summarized = end }
     }
 
     func mic(_ editor: VideoEditorModel, app: AppModel) {
@@ -351,6 +591,7 @@ import VideoLingoCore
         let snapshot = target.project
         guard !snapshot.clips.isEmpty else { say("먼저 영상을 추가해 주세요."); return }
         let state = memory(snapshot.id)
+        let brief = memories.map(\.text).joined(separator: " ")
         let id = UUID()
         requestID = id
         busy = true
@@ -362,7 +603,7 @@ import VideoLingoCore
                     let fixed = EditDirector.repair(snapshot)
                     return (nil, fixed, issues)
                 }
-                let plan = EditDirector.plan(snapshot, brief: text + " " + state.brief, choices: state.choices)
+                let plan = EditDirector.plan(snapshot, brief: text + " " + brief, choices: state.choices)
                 return (plan, nil, plan.notes)
             }
             let (plan, fixed, notes) = await withTaskCancellationHandler(operation: { await job.value }, onCancel: { job.cancel() })
@@ -396,6 +637,8 @@ import VideoLingoCore
     func submit(_ e: VideoEditorModel, app: AppModel) {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, voice.state == .idle, !busy, !e.isRunningAIEdit, !e.isExporting else { return }
+        attach(e)
+        upkeep?.cancel()
         draft = ""
         voice.error = nil
         speaker.stop()
@@ -408,17 +651,18 @@ import VideoLingoCore
             UserDefaults.standard.removeObject(forKey: EditAgentExampleBank.storageKey)
             learned.removeAll()
             checkpoints.removeAll()
-            say("이 프로젝트의 편집 기억을 삭제했습니다."); return
-        }
-        if text == "편집 기억 보기" {
-            let disabled = state.choices.keys.filter { (state.choices[$0] ?? 0) < 0 }.sorted()
-            let preference = disabled.isEmpty ? [] : ["기본 선택 해제 · " + disabled.joined(separator: ", ")]
-            say(([state.brief.isEmpty ? "저장한 편집 기준 없음" : state.brief] + preference + state.recent).joined(separator: "\n")); return
+            store.memory.forget(Set(store.memory.items.filter { $0.projectID != nil && $0.applies(to: key, sourcePath: sourcePath) }.map(\.id)))
+            say("이 영상의 편집 기억을 삭제했습니다. 모든 영상에 쓰는 기억은 ‘기억 관리’에서 지울 수 있습니다."); return
         }
         if text.hasPrefix("편집 기준 기억 ") {
-            state.brief = String(text.dropFirst("편집 기준 기억 ".count).prefix(400))
-            save(state, key)
-            say("이 프로젝트의 AI 계획에 참고할 기준을 저장했습니다."); return
+            remember(String(text.dropFirst("편집 기준 기억 ".count)), onlyThisVideo: true); return
+        }
+        if let command = ChatMemoryCommand.parse(text) {
+            run(command, state: state); return
+        }
+        // "지난번에 말한 대로 해줘"처럼 지난 이야기를 가리키면 정해진 말 풀이 대신 기억과 지난 대화를 붙여 모델에게 맡깁니다.
+        if ChatRecall.refersToPast(text) {
+            askModel(text, editor: e, app: app, target: target, state: state, recalls: true); return
         }
         // 인물이 누구인지 찾기: 결과는 사용자가 확인해 고르므로 창이나 목록으로 안내합니다.
         let known = PersonIndex.entries(people: e.recognizedPeople, in: e.project)
@@ -586,23 +830,30 @@ import VideoLingoCore
         }
 
         // 3) 복합/창의적 자연어 요청 -> LLM Tool-Calling 에이전트 호출
+        askModel(text, editor: e, app: app, target: target, state: state)
+    }
+
+    private func askModel(_ text: String, editor e: VideoEditorModel, app: AppModel, target: EditRequestTarget, state: Memory, recalls: Bool = false) {
         let id = UUID()
         requestID = id
         busy = true
         statusText = "AI 편집 에이전트가 요청을 분석하고 있습니다…"
-        let recent = messages.suffix(6).map { (user: $0.user, text: $0.text) }
-        let learnedBlock = EditAgentExampleBank.promptBlock(EditAgentExampleBank.relevant(to: text, in: examples))
+        let learnedBlock = isPrivate ? nil : EditAgentExampleBank.promptBlock(EditAgentExampleBank.relevant(to: text, in: examples))
+        let hits = recalls && !isPrivate && store.memory.searchesPast ? ChatRecall.search(store.chats, query: text, excluding: record.id) : []
+        let recalled = ChatRecall.block(memories: memories, hits: hits)
+        let conversation = record
 
         agentTask?.cancel()
         agentTask = Task { [weak self, weak e, weak app] in
             guard let self, let e, let app else { return }
             do {
-                let response = try await EditAgentService.planWithLLM(
-                    userRequest: text + "\n프로젝트 편집 참고 기준: " + state.brief + "\n최근 확정 변경: " + state.recent.joined(separator: ", "), target: target,
+                var response = try await EditAgentService.planWithLLM(
+                    userRequest: text + (state.recent.isEmpty ? "" : "\n최근 확정 변경: " + state.recent.joined(separator: ", ")), target: target,
                     editor: e,
                     appModel: app,
-                    recentHistory: recent,
-                    extraBlocks: learnedBlock.map { [$0] } ?? [],
+                    conversation: conversation,
+                    recalled: recalls ? recalled : nil,
+                    extraBlocks: [learnedBlock, recalled].compactMap { $0 },
                     onLookup: { [weak self] tools in
                         guard let self, self.requestID == id else { return }
                         let names = tools.map { ["search_transcript": "대사", "find_shots": "샷", "list_clips": "클립 목록", "review_edit": "편집 점검", "repair": "답 고치기"][$0] ?? $0 }
@@ -610,9 +861,12 @@ import VideoLingoCore
                     }
                 )
                 guard self.requestID == id else { return }
+                // 지난 이야기를 가리킨 말은 그 말만으로는 뜻이 없으므로 비슷한 요청의 예시로 남기지 않습니다.
+                if recalls { response.rawJSON = nil }
                 self.busy = false
                 self.statusText = ""
-                self.handleAgentResponse(response, on: e, app: app, target: target, request: text)
+                self.handleAgentResponse(response, on: e, app: app, target: target, request: text, recalled: recalls ? recalled : nil)
+                self.tidyUp(editor: e, app: app)
             } catch is CancellationError {
                 guard self.requestID == id else { return }
                 self.busy = false
@@ -626,7 +880,7 @@ import VideoLingoCore
         }
     }
 
-    private func handleAgentResponse(_ response: EditAgentResponse, on editor: VideoEditorModel, app: AppModel, target: EditRequestTarget, request: String) {
+    private func handleAgentResponse(_ response: EditAgentResponse, on editor: VideoEditorModel, app: AppModel, target: EditRequestTarget, request: String, recalled: String? = nil) {
         guard editor.project == target.project else { say("계획 중 프로젝트가 바뀌었습니다. 다시 요청하세요."); return }
         guard !EditAgentLocalParser.violatesScope(response.actions, request: request) else {
             say("지정 범위를 벗어나는 전체 편집을 보류했습니다."); return
@@ -647,7 +901,7 @@ import VideoLingoCore
         // 모델이 내용으로 정한 자르기 경계는 말이 끊기지 않게 문장 경계로 맞춥니다(사용자가 숫자로 지정한 경우는 그대로).
         var response = response
         if case .llmAgent = response.source {
-            let kept = EditAgentRelevance.filtered(response, request: request)
+            let kept = EditAgentRelevance.filtered(response, request: request + (recalled.map { " " + $0 } ?? ""))
             guard !kept.actions.isEmpty else { say(kept.reply); return }
             response = kept
         }
@@ -740,12 +994,12 @@ import VideoLingoCore
             self.say(headline + hint, steps: steps, canUndoAction: changed, people: people, findsNames: findsNames)
             if changed, let message = self.messages.last {
                 var state = self.memory(before.id)
-                if self.checkpoints.count >= 8, let oldest = self.messages.first(where: { self.checkpoints[$0.id] != nil }) {
-                    self.checkpoints[oldest.id] = nil
+                if self.checkpoints.count >= 8, let oldest = self.messages.first(where: { self.checkpoints[$0.id] != nil })?.id ?? self.checkpoints.keys.first {
+                    self.checkpoints[oldest] = nil
                 }
                 self.checkpoints[message.id] = (before,editor.project,state)
                 // 모두 성공한 LLM 편집은 비슷한 요청의 예시로 남깁니다(되돌리면 지움).
-                if failCount == 0, let lesson {
+                if failCount == 0, !self.isPrivate, let lesson {
                     self.examples = EditAgentExampleBank.adding(.init(request: lesson.request, actionsJSON: lesson.json), to: self.examples)
                     self.learned[message.id] = lesson.request
                 }

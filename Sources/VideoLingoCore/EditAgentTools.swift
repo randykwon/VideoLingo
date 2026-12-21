@@ -624,7 +624,9 @@ public enum EditAgentPromptBuilder {
         project: VideoEditProject,
         currentTime: Double,
         selectedClipIDs: Set<UUID>,
-        recentHistory: [(user: Bool, text: String)],
+        recentHistory: [(user: Bool, text: String)] = [],
+        /// 글자 수에 맞춰 미리 정리한 대화. 있으면 recentHistory 대신 씁니다.
+        conversation: String? = nil,
         readResults: [String] = [],
         extraBlocks: [String] = []
     ) -> String {
@@ -655,7 +657,10 @@ public enum EditAgentPromptBuilder {
             lines.append(contentsOf: readResults)
         }
 
-        if !recentHistory.isEmpty {
+        if let conversation, !conversation.isEmpty {
+            lines.append("## 지금까지의 대화 (‘그거’, ‘아까처럼’은 여기서 찾으세요)")
+            lines.append(conversation)
+        } else if !recentHistory.isEmpty {
             lines.append("[최근 대화]")
             for turn in recentHistory.suffix(6) {
                 let role = turn.user ? "사용자" : "도우미"
