@@ -262,3 +262,17 @@ private func direct(_ q: String, playhead: Double = 0) -> [EditAgentAction.Kind]
     #expect(run("대사 강조 지점에 자동 줌 넣어줘", .autoZoom(style: "smooth")).actions.count == 1)
     #expect(run("음악은 절대 건드리지 말고 자막만 크게", .setVolume(.init(.music, .scale(0.5)))).actions.isEmpty)
 }
+
+@Test func thirdHeldOutMistakesStayFixed() {
+    #expect(direct("흑돼지 장면 대비 좀 올려줘") == [.colorRange(.init(start: 10, end: 12.5, contrast: 0.15))])
+    #expect(direct("노래 소리가 말소리를 덮어") == [.setVolume(.init(.music, .scale(0.6)))])
+    #expect(direct("목소리를 음악보다 크게 해줘") == [.setVolume(.init(.original, .scale(1.5)))])
+    #expect(direct("바다 나올 때부터 끝까지 시원한 색감으로") == [.colorRange(.init(start: 30, end: 60, warmth: -0.35))])
+    #expect(direct("두 번째 자막 삭제해줘") == [.removeSubtitles(start: 10, end: nil)] && direct("끝에 자막 하나만 지워줘") == [.removeSubtitles(start: 52, end: nil)])
+    let two = "두 번째랑 세 번째 자막 지워줘"
+    #expect(direct(two) == nil && run(two, .removeSubtitles(start: 10, end: 12.5)).actions.isEmpty)
+    #expect(run(two, .removeSubtitles(start: 10, end: nil), .removeSubtitles(start: 20, end: nil)).actions.count == 2 && run(two, .removeSubtitles(start: 10, end: 20)).actions.count == 1)
+    #expect(run("자막이랑 음악 둘 다 없애줘", .removeSubtitles(start: nil, end: nil), .setVolume(.init(.music, .mute(true)))).actions.count == 2)
+    #expect(run("앞에 5초는 따뜻하게 뒤에 5초는 차갑게", .colorRange(.init(start: 0, end: 5, warmth: 0.35)), .colorRange(.init(start: 55, end: 60, warmth: -0.35))).actions.count == 2)
+    #expect(EditAgentIntent.place("맛있네요 자막만 핑크색으로 바꿔줘", project: trip()) == 20)
+}

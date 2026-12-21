@@ -206,6 +206,9 @@ public struct EditSoundCommand: Sendable, Equatable {
     }
 
     static func target(_ c: String) -> Target? {
+        // "노래가 말소리를 덮어", "목소리를 음악보다 크게"는 먼저 말한 쪽 이야기입니다.
+        let music = c.range(of: "배경음악|배경음|bgm|브금|음악|노래", options: .regularExpression), voice = c.range(of: "원본소리|원음|현장음|목소리|말소리|음성", options: .regularExpression)
+        if let music, let voice, has(c, "덮|가려|보다") { return music.lowerBound < voice.lowerBound ? .music : .original }
         let found: [Target] = [has(c, "배경음악|배경음|bgm|브금|음악|노래") ? .music : nil, has(c, "효과음") ? .effects : nil,
                                has(c, "원본소리|원본음|원음|영상소리|현장음|목소리|말소리|음성") ? .original : nil].compactMap { $0 }
         if found.count > 1 { return nil }
@@ -231,6 +234,7 @@ public struct EditSoundCommand: Sendable, Equatable {
         if up != down { return .init(target, .scale(up ? (much ? 2 : little ? 1.25 : 1.5) : (much ? 0.35 : little ? 0.75 : 0.6))) }
         if has(c, "너무(?:크|커|시끄)") { return .init(target, .scale(0.6)) }
         if has(c, "너무작") { return .init(target, .scale(1.5)) }
+        if has(c, "덮어|덮는|덮여|가려|보다(?:더)?(?:커|크|시끄)") { return .init(target, .scale(0.6)) }
         return nil
     }
 
@@ -321,9 +325,9 @@ public struct EditColorRange: Sendable, Equatable {
         if has(c, "흑백|모노") { out.saturation = -1 }
         else if has(c, "채도") { out.saturation = has(c, "높|올|강") ? 0.3 * step : has(c, "낮|내|줄|빼") ? -0.3 * step : nil }
         else if has(c, "진하|진한") { out.saturation = 0.3 * step } else if has(c, "연하게|옅") { out.saturation = -0.3 * step }
-        if has(c, "밝게|밝고|환하게|밝기(?:를)?(?:올|높)") { out.brightness = 0.1 * step } else if has(c, "어둡게|어둡고|밝기(?:를)?(?:내|낮|줄)") { out.brightness = -0.1 * step }
+        if has(c, "밝게|밝고|환하게|밝기(?:를)?(?:좀|조금|살짝|약간|더|많이)*(?:올|높)") { out.brightness = 0.1 * step } else if has(c, "어둡게|어둡고|밝기(?:를)?(?:좀|조금|살짝|약간|더|많이)*(?:내|낮|줄)") { out.brightness = -0.1 * step }
         if has(c, "선명|쨍|화사") { out.contrast = 0.1 * step; out.saturation = out.saturation ?? 0.2 * step }
-        if has(c, "대비") { out.contrast = has(c, "대비(?:를)?(?:높|올|강|세)") ? 0.15 * step : -0.15 * step }
+        if has(c, "대비") { out.contrast = has(c, "대비[^,]*(?:낮|내려|내리|줄|약하|빼)") ? -0.15 * step : 0.15 * step }
         if has(c, "따뜻") { out.warmth = 0.35 * step } else if has(c, "시원|차갑|차가") { out.warmth = -0.35 * step }
         return out.isEmpty ? nil : out
     }
