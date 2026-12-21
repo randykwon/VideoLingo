@@ -7,7 +7,7 @@ enum PersonLookupService {
     static func search(_ query: String) async throws -> [PersonLookup.Match] {
         async let direct = get("www.wikidata.org", ["action": "wbsearchentities", "language": "ko", "uselang": "ko", "type": "item", "limit": "20", "search": query])
         async let wiki = try? get("ko.wikipedia.org", ["action": "query", "generator": "search", "gsrlimit": "10", "prop": "pageprops", "ppprop": "wikibase_item", "gsrsearch": query])
-        let ids = Array(Self.ids(try await direct, await wiki).prefix(30))
+        let ids = Array(try PersonLookup.searchIDs(wikidata: await direct, wikipedia: await wiki).prefix(30))
         guard !ids.isEmpty else { return [] }
         let entities = try await get("www.wikidata.org", ["action": "wbgetentities", "ids": ids.joined(separator: "|"), "languages": "ko|en",
                                                          "props": "labels|descriptions|aliases|claims|sitelinks", "sitefilter": "kowiki|enwiki"])
@@ -24,10 +24,6 @@ enum PersonLookupService {
         if let extracts = await extracts { matches = PersonLookup.adding(extracts: extracts, to: matches) }
         try Task.checkCancellation()
         return matches
-    }
-
-    private static func ids(_ wikidata: Data, _ wikipedia: Data?) -> [String] {
-        (try? PersonLookup.searchIDs(wikidata: wikidata, wikipedia: wikipedia)) ?? []
     }
 
     static func imageURL(_ file: String?) -> URL? {

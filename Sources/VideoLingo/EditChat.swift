@@ -105,6 +105,8 @@ import VideoLingoCore
         say("해당 요청으로 바뀐 내용을 복원했습니다.")
     }
     var review = false
+    /// 정보 찾기 창을 띄울 인물.
+    var profilePerson: RecognizedPerson?
     var busy = false
     var statusText = ""
     var context = [String]()
@@ -412,6 +414,19 @@ import VideoLingoCore
             state.brief = String(text.dropFirst("편집 기준 기억 ".count).prefix(400))
             save(state, key)
             say("이 프로젝트의 AI 계획에 참고할 기준을 저장했습니다."); return
+        }
+        // 인물이 누구인지 찾기: 결과는 사용자가 확인해 고르므로 창이나 목록으로 안내합니다.
+        let known = PersonIndex.entries(people: e.recognizedPeople, in: e.project)
+        let named = PersonIndex.mentioned(in: text, entries: known)
+        if PersonLookup.isRequest(text, named: !named.isEmpty) {
+            let guide = "‘정보 찾기’를 누르면 화면 자막에서 이름 후보를 읽고 공개 정보를 찾습니다. 못 찾으면 이름을 바꿔 다시 찾거나 직접 입력할 수 있습니다."
+            if known.isEmpty {
+                runAgentActions([EditAgentAction(kind: .indexPeople)], replyPrefix: "먼저 인물을 색인했습니다. " + guide, on: e, app: app)
+            } else {
+                say(guide, people: named.isEmpty ? known : named)
+                if named.count == 1 { profilePerson = e.recognizedPeople.first { $0.id == named[0].id } }
+            }
+            return
         }
         if let result = EditAgentLocalParser.intercept(text) {
             handleAgentResponse(result, on: e, app: app, target: target, request: text); return
@@ -756,6 +771,7 @@ struct EditChatPane: View {
         ("검수", "품질 검수해 줘"),
         ("장면 검색", "바다 장면 찾아줘"),
         ("인물 색인", "각 인물을 찾아 색인을 해줘"),
+        ("인물 정보", "각 인물의 정보를 찾아 줘"),
         ("랜덤 영상", "V1, V2, V3에서 랜덤하게 뽑아서 3분짜리 영상 만들어줘"),
         ("편집 기억", "편집 기억 보기"),
         ("테마 제작", "뮤직비디오를 만들어줘"),
@@ -906,6 +922,7 @@ struct EditChatPane: View {
         .onAppear { chat.refreshInsights(editor) }
         .onChange(of: editor.project) { chat.scheduleScan(editor) }
         .onDisappear { chat.voice.cancel() }
+        .sheet(item: $chat.profilePerson) { PersonProfileSheet(editor: editor, personID: $0.id) }
         .sheet(isPresented: $chat.review) {
             if let plan = editor.pendingAIPlan {
                 AIEditReviewSheet(editor: editor, plan: plan)

@@ -7,6 +7,7 @@ struct PersonIndexList: View {
     /// 답을 만들 때의 색인. 이름과 시각은 지금 편집에 맞춰 다시 계산합니다.
     let saved: [PersonIndex.Entry]
     @State private var showsAll = false
+    @State private var profiling: RecognizedPerson?
     @State private var expanded: Set<UUID> = []
 
     private static let firstPeople = 8
@@ -28,11 +29,13 @@ struct PersonIndexList: View {
             }
             .padding(8)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .sheet(item: $profiling) { PersonProfileSheet(editor: editor, personID: $0.id) }
             .background(.background.opacity(0.65), in: RoundedRectangle(cornerRadius: 8))
         }
     }
 
     private func row(_ entry: PersonIndex.Entry) -> some View {
+        let person = editor.recognizedPeople.first { $0.id == entry.id }
         let isOpen = expanded.contains(entry.id)
         let times = isOpen ? entry.spans : Array(entry.spans.prefix(Self.firstTimes))
         return HStack(alignment: .top, spacing: 8) {
@@ -53,6 +56,15 @@ struct PersonIndexList: View {
                     Text(entry.name).font(.caption.weight(.semibold)).lineLimit(1)
                     Text("\(max(1, Int(entry.seconds.rounded())))초 · \(entry.spans.count)곳")
                         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    Spacer(minLength: 4)
+                    Button(person?.profile == nil ? "정보 찾기" : "정보", systemImage: person?.profile == nil ? "magnifyingglass" : "info.circle") { profiling = person }
+                        .font(.caption)
+                        .controlSize(.mini)
+                        .buttonStyle(.borderless)
+                        .help(person?.profile == nil ? "이 사람의 공개 정보를 찾거나 직접 입력합니다." : "붙인 정보를 보거나 고칩니다.")
+                }
+                if let headline = person?.profile?.headline, !headline.isEmpty {
+                    Text(headline).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                 }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 58), spacing: 4, alignment: .leading)], alignment: .leading, spacing: 4) {
                     ForEach(times, id: \.self) { span in

@@ -18,6 +18,7 @@ struct PersonStorySidebarView: View {
     @State private var customRangeStartText = "00:00"
     @State private var customRangeEndText = ""
     @State private var editingPersonID: UUID?
+    @State private var profilePerson: RecognizedPerson?
     @State private var editingNameDraft = ""
 
     private var editor: VideoEditorModel { model.editor }
@@ -50,6 +51,7 @@ struct PersonStorySidebarView: View {
             }
             .padding(12)
         }
+        .sheet(item: $profilePerson) { PersonProfileSheet(editor: editor, personID: $0.id) }
         .sheet(isPresented: $isShowingRelationshipSheet) {
             PersonRelationshipSheetView(editor: editor)
         }
@@ -444,6 +446,10 @@ struct PersonStorySidebarView: View {
                             }
                     }
 
+                    if let headline = person.profile?.headline, !headline.isEmpty {
+                        Text(headline).font(.caption).foregroundStyle(.secondary).lineLimit(1).help(headline)
+                    }
+
                     Text("\(person.recognitionKind.badgeLabel) · \(person.appearances.count)구간 · \(formatSeconds(person.totalScreenTime))")
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
@@ -471,6 +477,12 @@ struct PersonStorySidebarView: View {
                         editingPersonID = person.id
                     } label: {
                         Label("이름 변경", systemImage: "pencil")
+                    }
+
+                    Button {
+                        profilePerson = person
+                    } label: {
+                        Label(person.profile == nil ? "인물 정보 찾기·입력…" : "인물 정보 보기·수정…", systemImage: "person.text.rectangle")
                     }
 
                     let others = editor.recognizedPeople.filter { $0.id != person.id }
