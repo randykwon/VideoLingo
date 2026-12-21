@@ -317,7 +317,9 @@ import VideoLingoCore
         agentTask = Task { [weak self, weak editor] in
             guard let self, let editor else { return }
             defer { if self.requestID == id { self.busy = false; self.statusText = "" } }
-            if !editor.footageIndexIsCurrent && !original.clips.isEmpty {
+            let current = await FootageIndexService.isCurrent(original)
+            guard self.requestID == id, !Task.isCancelled, editor.project == original else { return }
+            if !current && !original.clips.isEmpty {
                 editor.buildFootageIndex(appModel: app)
                 await editor.aiEditTask?.value
             }
@@ -412,6 +414,28 @@ import VideoLingoCore
             handleAgentResponse(result, on: e, app: app, target: target, request: text); return
         }
         let compactRequest = text.filter { !$0.isWhitespace }
+        if let match = compactRequest.firstMatch(of: /^(박수|웃음|환호|음악)(?:소리)?(?:가|를|만|나오는|있는|장면|구간|부분|시작|끝난|전부터|뒤|후|까지|부터|초|[0-9.])*모아(?:줘|주세요)?[.!?]?$/) {
+            let label = String(match.1)
+            let lead = compactRequest.firstMatch(of: /([0-9]+(?:\.[0-9]+)?)초전/).flatMap { Double($0.1) } ?? 0
+            let tail = compactRequest.firstMatch(of: /(?:뒤|후)([0-9]+(?:\.[0-9]+)?)초/).flatMap { Double($0.1) } ?? 0
+            let snapshot = e.project
+            guard let index = snapshot.footageIndex, index.covers(snapshot) else {
+                say("장면 분석에서 소리 분류를 켜고 V1 원본을 분석해 주세요."); return
+            }
+            let ranges = index.eventRanges(in: snapshot, labels: [label], lead: lead, tail: tail)
+            guard !ranges.isEmpty else {
+                say("\(label) 구간을 찾지 못했습니다. 장면 분석에서 소리 분류를 켜고 V1 원본을 다시 분석해 보세요."); return
+            }
+            let summary = "\(label) 구간 \(ranges.count)개만 유지"
+            pendingAgent = nil
+            pendingTarget = nil
+            local = nil
+            e.stageAIPlan(AIEditPlan(summary: summary, operations: [
+                .init(kind: .keepRanges(ranges), reason: summary)
+            ], engineLabel: "소리 분석"), for: snapshot)
+            say("\(summary)하는 계획입니다. 나머지 구간은 제거되니 적용 전에 검토해 주세요.")
+            return
+        }
         if compactRequest.hasPrefix("편집감독") || compactRequest.hasPrefix("AI편집감독") {
             guard !EditAgentLocalParser.scoped(text) else { say("편집 감독은 영상 전체에 대한 계획을 만듭니다."); return }
             direct(text, target: target, editor: e, audit: false); return

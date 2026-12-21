@@ -11,6 +11,16 @@ import VideoLingoCore
 /// 원본 영상을 샷 카드로 색인합니다. 화면 설명은 비전 LLM(이미지를 읽는 모델)에 맡기고,
 /// 그런 모델이 없거나 실패하면 Apple Vision 분류·얼굴 수·밝기로 채웁니다.
 enum FootageIndexService {
+    static func isCurrent(_ project: VideoEditProject) async -> Bool {
+        guard let index = project.footageIndex, index.covers(project),
+              let versions = index.sourceVersions else { return false }
+        return await Task.detached(priority: .utility) {
+            Set(project.clips.map(\.sourcePath)).allSatisfy {
+                versions[$0] == SceneCache.version(URL(fileURLWithPath: $0))
+            }
+        }.value
+    }
+
     /// 비전 LLM에 한 번에 보내는 샷 수입니다(이미지 4장).
     static let batchSize = 4
 

@@ -104,7 +104,12 @@ extension VideoEditorModel {
             do {
                 let llm = try await AIEditPlannerService.resolveLLM(preference: self.aiEditPreference, appModel: appModel)
                 var index: FootageIndex
-                if let existing = self.project.footageIndex, existing.covers(self.project) {
+                let snapshot = self.project
+                let current = await FootageIndexService.isCurrent(snapshot)
+                try Task.checkCancellation()
+                guard self.project == snapshot else { throw CancellationError() }
+                if var existing = snapshot.footageIndex, current {
+                    existing.cards = FootageIndexer.attachingDialogue(to: existing.cards, project: snapshot)
                     index = existing
                 } else {
                     self.isBuildingFootageIndex = true

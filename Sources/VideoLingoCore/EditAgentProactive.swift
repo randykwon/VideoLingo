@@ -374,6 +374,11 @@ public enum EditDirector {
         }
         let end = p.totalDuration
         let outside = p.subtitleTracks.flatMap(\.cues).filter { $0.endTime > end + 0.01 }.count
+        if let index = p.footageIndex, index.covers(p) {
+            for interval in index.eventRanges(in: p, labels: ["검은 화면", "정지"]).prefix(8) {
+                notes.append(String(format: "%.1f–%.1f초 · 검은 화면 또는 정지 구간 확인", interval.start, interval.end))
+            }
+        }
         if outside > 0 { notes.insert("영상 끝을 넘는 자막 \(outside)개", at: 0) }
         return notes
     }

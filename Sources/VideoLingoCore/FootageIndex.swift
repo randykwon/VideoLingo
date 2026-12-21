@@ -93,7 +93,7 @@ public struct FootageIndex: Codable, Sendable, Equatable {
         var result: [(ShotCard, TimeInterval, TimeInterval)] = []
         var t = 0.0
         for clip in project.clips {
-            for card in cards where card.sourcePath == clip.sourcePath && card.end > clip.sourceStart && card.start < clip.sourceEnd {
+            for card in cards where card.sourcePath == clip.sourcePath {
                 guard let span = clip.sceneInterval(start: card.start, end: card.end) else { continue }
                 result.append((card, t + span.lowerBound, t + span.upperBound))
             }
@@ -641,5 +641,36 @@ extension FootageIndexer {
             next.speaker = speakers.isEmpty ? nil : speakers.joined(separator: ", ")
             return next
         }
+    }
+}
+
+extension FootageIndex {
+    /// Map each event to all V1 occurrences, coalescing detections shared by adjacent cards.
+    public func eventRanges(in project: VideoEditProject, labels: Set<String>,
+                            lead: Double = 0, tail: Double = 0) -> [AITimeRange] {
+        let sources = Dictionary(grouping: cards, by: \.sourcePath).mapValues {
+            $0.flatMap { $0.evidence ?? [] }.filter { labels.contains($0.label) }
+        }
+        let duration = project.totalDuration
+        var offset = 0.0
+        var ranges: [AITimeRange] = []
+        for clip in project.clips {
+            defer { offset += clip.effectiveDuration }
+            guard clip.freezeFrame == nil else { continue }
+            for event in sources[clip.sourcePath] ?? [] {
+                guard let span = clip.sceneInterval(start: event.start, end: event.end) else { continue }
+                ranges.append(.init(start: offset + span.lowerBound - max(0, lead),
+                                    end: min(duration, offset + span.upperBound + max(0, tail))))
+            }
+        }
+        var result: [AITimeRange] = []
+        for range in ranges.sorted(by: { $0.start < $1.start }) where range.duration > 0 {
+            if let last = result.last, range.start <= last.end {
+                result[result.count - 1].end = max(last.end, range.end)
+            } else {
+                result.append(range)
+            }
+        }
+        return result
     }
 }

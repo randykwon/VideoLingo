@@ -304,8 +304,7 @@ public enum EditAgentGrounding {
         let terms = tokens(query).filter { !["찾아줘", "찾아", "보여줘", "장면을", "검색"].contains($0) }
         var ranked: [(Int, Double, String)] = []
         var covered = Set<Int>()
-        for shot in project.footageIndex?.cards ?? [] {
-            guard let (a,b) = timelineRange(sourcePath: shot.sourcePath, start: shot.start, end: shot.end, in: project) else { continue }
+        for (shot, a, b) in project.footageIndex?.timelineCards(for: project) ?? [] {
             var lo = 0, hi = cues.count
             while lo < hi {
                 let m = (lo + hi) / 2
