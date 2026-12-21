@@ -66,6 +66,9 @@ final class VideoEditorModel {
                     selectedClipID = project.clips.first(where: { $0.id == clipFocus })?.id
                 }
                 cachedClipPlacements = EditTimelineEngine.clipPlacements(in: project.clips)
+                updatePlayheadClip()
+                hasPreviewKeyframes = project.clips.contains { !$0.keyframes.isEmpty }
+                hasPreviewTransitions = project.clips.contains { $0.transitionIn.isActive }
                 let current = Set(project.clips.map(\.id))
                 for id in thumbnailKeys.keys.filter({ !current.contains($0) }) {
                     thumbnailTasks.removeValue(forKey: id)?.cancel()
@@ -591,7 +594,20 @@ final class VideoEditorModel {
     @ObservationIgnored private var cueTranslationTask: Task<Void, Never>?
 
     // 프리뷰 재생 상태
-    var currentTime: TimeInterval = 0
+    var currentTime: TimeInterval = 0 {
+        didSet { updatePlayheadClip() }
+    }
+    private(set) var hasPreviewKeyframes = false
+    private(set) var hasPreviewTransitions = false
+    private(set) var playheadClipIndex: Int?
+    private func updatePlayheadClip() {
+        let index = EditTimelineEngine.locate(timelineTime: currentTime, placements: cachedClipPlacements)?.placement.clipIndex
+        if index != playheadClipIndex { playheadClipIndex = index }
+    }
+    var playheadClip: VideoClipSegment? {
+        guard let i = playheadClipIndex, project.clips.indices.contains(i) else { return nil }
+        return project.clips[i]
+    }
     var duration: TimeInterval = 0
     var isPlaying = false
     var isBuildingPreview = false

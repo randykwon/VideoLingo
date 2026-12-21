@@ -988,25 +988,7 @@ struct VideoEditorWorkspaceView: View {
                         // 격자가 화면을 다 덮으므로 아래 미리보기 레이어는 그리지 않습니다(같은 영상을 두 번 그리던 부담 제거).
                         EditorTrackMonitorGrid(editor: editor)
                     } else {
-                    // AVFoundation already evaluates keyframes on each video frame.
-                    let kfTransform = editor.isUsingMPVEngine ? editor.activePreviewKeyframeTransform : .identity
-                    GeometryReader { previewGeo in
-                        Group {
-                            if editor.isUsingMPVEngine, let mpv = editor.mpvEngine {
-                                MPVPlayerSurface(engine: mpv)
-                            } else {
-                                PlayerVideoSurface(player: editor.player)
-                            }
-                        }
-                        .scaleEffect(kfTransform.scale * editor.canvasScale)
-                        .rotationEffect(.degrees(kfTransform.rotationDegrees + editor.canvasRotation))
-                        .offset(
-                            x: previewGeo.size.width * kfTransform.offsetX + editor.canvasOffset.width,
-                            y: previewGeo.size.height * kfTransform.offsetY + editor.canvasOffset.height
-                        )
-                        .opacity(kfTransform.opacity)
-                    }
-                    .clipped()
+                    EditorVideoSurface(editor: editor)
                     EditorOverlayPreviewLayer(editor: editor) { overlayID in
                         editor.selectedOverlayID = overlayID
                         inspectorTab = .clip
@@ -1409,9 +1391,56 @@ struct EditorSubtitlePreviewOverlay: View {
     }
 }
 
+private struct EditorVideoSurface: View {
+    let editor: VideoEditorModel
+
+    var body: some View {
+        // AVFoundation already evaluates keyframes on each video frame.
+        let kfTransform = editor.isUsingMPVEngine && editor.hasPreviewKeyframes ? editor.activePreviewKeyframeTransform : .identity
+        GeometryReader { previewGeo in
+            Group {
+                if editor.isUsingMPVEngine, let mpv = editor.mpvEngine {
+                    MPVPlayerSurface(engine: mpv)
+                } else {
+                    PlayerVideoSurface(player: editor.player)
+                }
+            }
+            .scaleEffect(kfTransform.scale * editor.canvasScale)
+            .rotationEffect(.degrees(kfTransform.rotationDegrees + editor.canvasRotation))
+            .offset(
+                x: previewGeo.size.width * kfTransform.offsetX + editor.canvasOffset.width,
+                y: previewGeo.size.height * kfTransform.offsetY + editor.canvasOffset.height
+            )
+            .opacity(kfTransform.opacity)
+        }
+        .clipped()
+    }
+}
+
+private struct EditorPlaybackClock: View {
+    let editor: VideoEditorModel
+    @State private var scrubbingTime: TimeInterval?
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text(VideoEditorModel.formatTimestamp(scrubbingTime ?? editor.currentTime))
+                .font(.caption.monospacedDigit())
+                .frame(width: 64, alignment: .trailing)
+
+            PrecisionSeekScrubber(
+                currentTime: editor.currentTime,
+                duration: editor.duration,
+                darkOverlayStyle: false,
+                compact: false,
+                onScrubPreviewChanged: { scrubbingTime = $0 },
+                onSeek: { target, exact in editor.seek(to: target, exact: exact) }
+            )
+        }
+    }
+}
+
 private struct EditorTransportBar: View {
     @Bindable var editor: VideoEditorModel
-    @State private var scrubbingTime: TimeInterval?
 
     var body: some View {
         HStack(spacing: 10) {
@@ -1450,18 +1479,9 @@ private struct EditorTransportBar: View {
             .buttonStyle(.bordered)
             .controlSize(.small)
 
-            Text(VideoEditorModel.formatTimestamp(scrubbingTime ?? editor.currentTime))
-                .font(.caption.monospacedDigit())
-                .frame(width: 64, alignment: .trailing)
-
-            PrecisionSeekScrubber(
-                currentTime: editor.currentTime,
-                duration: editor.duration,
-                darkOverlayStyle: false,
-                compact: false,
-                onScrubPreviewChanged: { scrubbingTime = $0 },
-                onSeek: { target, _ in editor.seek(to: target) }
-            )
+            Color.clear.frame(height: 22).overlay {
+                EditorPlaybackClock(editor: editor)
+            }
 
             Text(VideoEditorModel.formatTimestamp(editor.duration))
                 .font(.caption.monospacedDigit())
@@ -6613,7 +6633,7 @@ struct TimelineManualEditTools: View {
 
     private var targetClip: VideoClipSegment? {
         if let clip = editor.selectedClip { return clip }
-        return EditTimelineEngine.locate(timelineTime: editor.currentTime, placements: editor.clipPlacements)?.placement.clip
+        return editor.playheadClip
     }
 
     var body: some View {

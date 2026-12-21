@@ -146,6 +146,7 @@ extension VideoEditorModel {
                 let clustered = PersonIndex.keepingNames(from: named, in: result.people, maxDistance: sensitivity)
                 self.applyRecognizedPeople(clustered, preserveSelection: false)
                 self.completedPersonScans += 1
+                if !clustered.isEmpty { Task { await ScreenTextReader.shared.warmUp() } }
                 self.isScanningPeople = false
                 if clustered.isEmpty {
                     self.personScanStatus = mode == .voice ? "감지된 발화(목소리) 구간이 없습니다." : "감지된 인물이 없습니다."

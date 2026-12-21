@@ -104,7 +104,7 @@ private struct TrackMonitorTile: View {
 
     private func caption(_ active: VideoOverlayClip?) -> String {
         if lane == nil {
-            return EditTimelineEngine.locate(timelineTime: editor.currentTime, placements: editor.clipPlacements)?.placement.clip.displayName ?? ""
+            return editor.playheadClip?.displayName ?? ""
         }
         return active?.displayName ?? ""
     }

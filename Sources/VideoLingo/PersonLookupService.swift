@@ -1,3 +1,4 @@
+import CoreText
 import Foundation
 import Vision
 import VideoLingoCore
@@ -82,6 +83,30 @@ actor ScreenTextReader {
             }
         }
         return times.map { cache[key($0)] ?? [] }
+    }
+
+    private var isWarm = false
+
+    /// 앱을 켜고 처음 글자를 읽을 때는 준비에 30초쯤 걸립니다. 색인이 끝나면 미리 해 둡니다.
+    func warmUp() {
+        guard !isWarm else { return }
+        isWarm = true
+        Task.detached(priority: .background) {
+            guard let context = CGContext(data: nil, width: 320, height: 120, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+            context.setFillColor(CGColor(gray: 1, alpha: 1))
+            context.fill(CGRect(x: 0, y: 0, width: 320, height: 120))
+            context.setFillColor(CGColor(gray: 0, alpha: 1))
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: "이름 Name", attributes: [.init(kCTFontAttributeName as String): CTFontCreateUIFontForLanguage(.system, 40, nil) as Any]))
+            context.textPosition = CGPoint(x: 20, y: 45)
+            CTLineDraw(line, context)
+            guard let image = context.makeImage() else { return }
+            let request = VNRecognizeTextRequest()
+            request.recognitionLanguages = ["ko-KR", "en-US"]
+            request.recognitionLevel = .accurate
+            request.usesLanguageCorrection = false
+            try? VNImageRequestHandler(cgImage: image).perform([request])
+        }
     }
 
     private static func read(_ path: String, at seconds: TimeInterval) async -> [PersonLookup.ScreenLine]? {

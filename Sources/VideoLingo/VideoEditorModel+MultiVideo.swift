@@ -131,7 +131,8 @@ extension VideoEditorModel {
     }
 
     var activeTransitionAtPlayhead: ActiveTransitionPreviewState? {
-        VideoTransitionEngine.activePreviewState(placements: clipPlacements, at: currentTime)
+        guard hasPreviewTransitions else { return nil }
+        return VideoTransitionEngine.activePreviewState(placements: clipPlacements, at: currentTime)
     }
 
     /// 현재 타임라인의 모든 클립 경계(2번 클립~끝, 단독 클립이면 1번 클립)에 동일한 영상 전환 효과를 일괄 적용합니다.
