@@ -260,7 +260,7 @@ public enum EditAgentLocalParser {
         default: break
         }
         // 여러 트랙에서 뽑아 새로 만드는 요청의 '장면'은 구간 지정이 아닙니다.
-        if RandomTrackCut.read(text) == nil, scoped(text), compact.range(of: "밝|색감|흑백|색보정|채도|대비|잡음|노이즈|화면비|전환|필터|LUT|루트|색상", options: .regularExpression) != nil {
+        if RandomTrackCut.read(text) == nil, verbClauses(text).contains(where: { scoped($0) && $0.filter { !$0.isWhitespace }.range(of: "밝|색감|흑백|색보정|채도|대비|잡음|노이즈|화면비|전환|필터|LUT|루트|색상", options: .regularExpression) != nil }) {
             return answer("이 도구는 영상 전체에 적용됩니다. 지정한 구간 밖을 보호하기 위해 적용하지 않았습니다.")
         }
         return nil
@@ -275,8 +275,14 @@ public enum EditAgentLocalParser {
     public static func violatesScope(_ actions: [EditAgentAction], request: String) -> Bool {
         guard scoped(request) else { return false }
         if actions.contains(where: { if case .randomCut = $0.kind { return true }; return false }) { return false }
-        return actions.contains {
-            switch $0.kind {
+        // "5~9초를 지우고 세로로 바꿔줘"의 세로는 구간에 건 말이 아닙니다. 그 작업을 말한 절만 봅니다.
+        let clauses = verbClauses(request)
+        return actions.contains { action in
+            if let tool = EditAgentRelevance.tool(of: action), let words = EditAgentRelevance.evidence[tool] {
+                let about = clauses.filter { $0.lowercased().filter { !$0.isWhitespace }.range(of: words, options: .regularExpression) != nil }
+                if !about.isEmpty, !about.contains(where: scoped) { return false }
+            }
+            switch action.kind {
             case .adjustColor, .applyLUTPreset, .configureVoiceEnhancement, .applyTransitionToAllClips,
                  .applyDesignTemplate, .setAspectRatio, .removeSilences, .setExportPreset, .autoZoom,
                  .runDynamicReframe, .clearDynamicReframe: return true
@@ -285,6 +291,10 @@ public enum EditAgentLocalParser {
         }
     }
 
+    private static func verbClauses(_ text: String) -> [String] {
+        EditAgentIntent.unquoted(text).replacingOccurrences(of: #"(?<=[가-힣])고\s+|\s그리고\s|지만\s+"#, with: "⟂", options: .regularExpression)
+            .components(separatedBy: "⟂")
+    }
 
     /// 한국어 자연어 명령을 LLM 대기 없이 로컬에서 즉시 구조화 액션으로 변환합니다.
     /// 복합 명령("9:16으로 바꾸고 시네마 색감 넣고 잡음 제거해줘")도 모든 절이 인식되면 한 번에 반환합니다.
