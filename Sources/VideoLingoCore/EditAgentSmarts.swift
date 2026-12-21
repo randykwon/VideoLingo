@@ -490,6 +490,9 @@ public enum EditAgentRelevance {
         "set_aspect_ratio": "비율|세로|가로|정사각|9:16|16:9|1:1|쇼츠|숏츠|숏폼|릴스|틱톡|인스타|유튜브",
         "apply_design_template": "템플릿|디자인|예능|시네마|브이로그|다큐|리뷰|레트로|vhs|쇼츠|숏츠|숏폼|릴스|틱톡",
         "insert_sfx": "효과음|소리|사운드|sfx|우쉬|딩동|붐|셔터|글리치|비프|팝",
+        "apply_speed_curve": "속도|배속|빠르|빨리|빨라|느리|느려|슬로|천천히|몽타주|리듬|템포|박진|불릿|점프|커브|곡선",
+        "auto_zoom": "줌|확대|강조|클로즈업|당겨|펀치",
+        "apply_transitions": "전환|디졸브|페이드|트랜지션|와이프|슬라이드|이어|넘어가|사이",
         "apply_lut": "색|lut|루트|필름|흑백|톤|시네마|파스텔|필터",
     ]
     private static let openEnded = "알아서|멋|재미|재밌|꾸며|꾸미|예쁘|이쁘|스타일|느낌|화려|분위기|완성|다듬|연출|효과|처럼|같이|추천"
@@ -517,6 +520,9 @@ public enum EditAgentRelevance {
         case .applyDesignTemplate: "apply_design_template"
         case .insertSFX: "insert_sfx"
         case .applyLUTPreset: "apply_lut"
+        case .applySpeedCurvePreset: "apply_speed_curve"
+        case .autoZoom: "auto_zoom"
+        case .applyTransitionToAllClips: "apply_transitions"
         default: nil
         }
     }

@@ -248,6 +248,9 @@ public enum ChatRecall {
         return c.range(of: "지난번|저번|(?:지난|이전|예전|다른|옛날)(?:대화|채팅)|예전에|(?<![초분])전에(?:도|는)?(?:내가|제가)?(?:말|했|한것|한거|얘기|이야기|부탁|요청|알려|정한|정했)|기억나|기억(?:하지|하니|해)\\?|내가(?:좋아하|싫어하|선호하|말했|말한|뭐라고)|내취향|(?:늘|평소|원래|항상)(?:하던|처럼|대로|쓰던)|하던대로", options: .regularExpression) != nil
     }
 
+    /// "지난번처럼 해줘"처럼 무엇을 할지는 지난 이야기를 봐야만 알 수 있는 말인지.
+    public static func isVague(_ text: String) -> Bool { words(text).isEmpty }
+
     /// 편집해 달라는 말이 아니라 답을 바라는 물음인지.
     public static func isQuestion(_ text: String) -> Bool {
         let c = text.filter { !$0.isWhitespace }
@@ -313,8 +316,8 @@ public enum ChatRecall {
         if !record.summary.isEmpty { head.append("- 앞부분 요약: \(record.summary)") }
         let words = words(request)
         let related = turns[..<start].filter { t in t.user && words.contains { compact(t.text).contains($0) } }.suffix(3)
-        head += related.map { "- 앞에서 사용자가 한 말: \($0.text.prefix(160))" }
-        return ((head + kept).joined(separator: "\n"), start)
+        let tail = related.map { "- (이번 말과 관련 있는 앞선 말) 사용자: \($0.text.prefix(160))" }
+        return ((head + kept + tail).joined(separator: "\n"), start)
     }
 
     // MARK: 지난 대화
@@ -437,7 +440,7 @@ public enum ChatRecall {
 
     public static let summaryInstructions = """
     /no_think
-    영상 편집 대화의 앞부분을 뒤에서 이어 쓸 수 있게 한국어로 요약합니다. 사용자가 원한 것, 실제로 실행한 편집, 정한 기준과 이름·색·숫자를 남기고 인사말은 뺍니다. 대화에 없는 내용은 쓰지 마세요. 500자 이내.
+    영상 편집 대화의 앞부분을 뒤에서 이어 쓸 수 있게 한국어로 요약합니다. 사용자가 원한 것, 실제로 실행한 편집, 정한 기준과 이름·색·숫자를 남기고 인사말은 뺍니다. ‘지금까지의 요약’이 있으면 그 내용을 빠뜨리지 말고 이어진 대화를 더해 하나로 다시 쓰세요. 비슷한 요청이 되풀이되면 한 번만 적으세요. 대화에 없는 내용은 쓰지 마세요. 500자 이내.
     JSON으로만 답하세요: {"summary":"…"}
     """
 

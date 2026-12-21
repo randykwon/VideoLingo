@@ -854,11 +854,11 @@ import VideoLingoCore
             guard let self, let e, let app else { return }
             do {
                 var response = try await EditAgentService.planWithLLM(
-                    userRequest: text + (state.recent.isEmpty ? "" : "\n최근 확정 변경: " + state.recent.joined(separator: ", ")), target: target,
+                    userRequest: text + (state.recent.isEmpty || answersOnly ? "" : "\n최근 확정 변경: " + state.recent.joined(separator: ", ")), target: target,
                     editor: e,
                     appModel: app,
                     conversation: conversation,
-                    recalled: recalls ? recalled : nil,
+                    recalled: recalls && ChatRecall.isVague(text) ? recalled : nil,
                     answersOnly: answersOnly,
                     extraBlocks: [Self.peopleBlock(e), learnedBlock, recalled].compactMap { $0 },
                     onLookup: { [weak self] tools in
@@ -872,7 +872,7 @@ import VideoLingoCore
                 if recalls { response.rawJSON = nil }
                 self.busy = false
                 self.statusText = ""
-                self.handleAgentResponse(response, on: e, app: app, target: target, request: text, recalled: recalls ? recalled : nil)
+                self.handleAgentResponse(response, on: e, app: app, target: target, request: text, recalled: recalls && ChatRecall.isVague(text) ? recalled : nil)
                 self.tidyUp(editor: e, app: app)
             } catch is CancellationError {
                 guard self.requestID == id else { return }
@@ -1000,7 +1000,9 @@ import VideoLingoCore
                 : indexed ? PersonIndex.entries(people: editor.recognizedPeople, in: editor.project) : []
             let hint = looked ? (people.isEmpty ? "" : "\n자막·영상 제목·대화에 나온 이름으로 찾았습니다. 자막 이름은 말하는 사람일 수 있으니 사진과 견줘 보고 맞으면 ‘맞아요’를 눌러 저장하세요. 단서가 없는 사람은 ‘직접 입력’에서 이름을 넣을 수 있습니다.")
                 : people.isEmpty ? "" : "\n시각을 누르면 그 장면으로 갑니다. ‘\(people[0].name) 나오는 장면 찾아줘’처럼 물어볼 수도 있습니다. 어둡거나 흐린 얼굴은 나뉘거나 섞일 수 있습니다. 이름 바꾸기·합치기\(FaceModelManager.shared.hasInstalledCoreMLModel ? "" : "와 더 정확한 얼굴 모델 설치")는 전문가 화면의 ‘인물’ 탭에서 합니다."
-            self.say(headline + hint, steps: steps, canUndoAction: changed, people: people, findsNames: looked)
+            // "앞으로 자막은 노란색으로 해줘"처럼 앞으로도 쓸 말이면 기억도 한다고 알립니다.
+            let lasting = !self.isPrivate && self.store.memory.isOn && self.record.turns.last.map { $0.user && ChatRecall.isLasting($0.text) } == true
+            self.say(headline + hint + (lasting ? "\n앞으로도 참고하도록 기억하겠습니다." : ""), steps: steps, canUndoAction: changed, people: people, findsNames: looked)
             if changed, let message = self.messages.last {
                 var state = self.memory(before.id)
                 if self.checkpoints.count >= 8, let oldest = self.messages.first(where: { self.checkpoints[$0.id] != nil })?.id ?? self.checkpoints.keys.first {
@@ -1029,6 +1031,7 @@ import VideoLingoCore
                 }
                 self.save(state, before.id)
             }
+            if lasting { self.tidyUp(editor: editor, app: app) }
             if didMutateAny && self.proactive {
                 let known = Set(self.insights.map(\.id))
                 self.refreshInsights(editor)
