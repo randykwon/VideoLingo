@@ -373,7 +373,7 @@ public enum EditAgentIntent {
             case .keepRange(let a, let b):
                 if onlySplits(c) {
                     add(action, "나눠 달라고 하셨는데 \(span(a, b))만 남기는 계획입니다. 나눌 때는 split_at을 씁니다.", stop: true)
-                } else if !cutParts.isEmpty, !has(c, "만|남|뽑|살려|살리|나머지|요약|하이라이트") {
+                } else if !namedCut.isEmpty, !has(c, "만|남|뽑|살려|살리|나머지|요약|하이라이트") {
                     add(action, "일부를 지워 달라고 하셨는데 \(span(a, b))만 남기고 다 지우는 계획입니다. 지울 때는 cut_range를 씁니다.", stop: true)
                 } else if keep.isEmpty, let hit = cut.first(where: { overlap($0, a..<max(a, b)) > 0.5 && overlap(a..<max(a, b), $0) > 0.5 }) {
                     add(action, "지워 달라고 하신 \(span(hit.lowerBound, hit.upperBound))만 남기는 계획입니다. 지울 때는 cut_range를 씁니다.", stop: true)
