@@ -821,3 +821,107 @@ extension VideoEditorModel {
         }
     }
 }
+
+#if DEBUG
+/// 개발용: 재생 중 타임라인이 제때 흐르는지 50ms마다 재서, 멈추면 요약을 남깁니다.
+/// 결과는 ~/Library/Caches/<번들>/playback-probe.log 에 한 줄씩 쌓입니다.
+@MainActor
+final class PlaybackSmoothnessProbe {
+    static let shared = PlaybackSmoothnessProbe()
+    private weak var editor: VideoEditorModel?
+    private var task: Task<Void, Never>?
+    private var wasPlaying = false
+    private var startWall = Date()
+    private var startTime: TimeInterval = 0
+    private var lastWall = Date()
+    private var lastTime: TimeInterval = 0
+    private var stuckSince: Date?
+    private var stalls: [(at: TimeInterval, seconds: Double)] = []
+    private var samples = 0
+    private var startItemStats: [ObjectIdentifier: (dropped: Int, stalls: Int)] = [:]
+
+    func attach(_ editor: VideoEditorModel) {
+        self.editor = editor
+        guard task == nil else { return }
+        task = Task { [weak self] in
+            while !Task.isCancelled {
+                self?.tick()
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+        }
+    }
+
+    private func players(_ e: VideoEditorModel) -> [AVPlayer] {
+        [e.player] + Array(e.overlayPlayers.values) + e.multicamPlayers
+    }
+
+    private static func stats(_ p: AVPlayer) -> (dropped: Int, stalls: Int) {
+        guard let events = p.currentItem?.accessLog()?.events else { return (0, 0) }
+        return (events.reduce(0) { $0 + max(0, $1.numberOfDroppedVideoFrames) },
+                events.reduce(0) { $0 + max(0, $1.numberOfStalls) })
+    }
+
+    private func tick() {
+        guard let e = editor else { return }
+        let now = Date()
+        if e.isPlaying && !wasPlaying {
+            wasPlaying = true
+            startWall = now; lastWall = now
+            startTime = e.currentTime; lastTime = e.currentTime
+            stuckSince = nil; stalls = []; samples = 0
+            startItemStats = Dictionary(uniqueKeysWithValues: players(e).map { (ObjectIdentifier($0), Self.stats($0)) })
+            return
+        }
+        if !e.isPlaying && wasPlaying {
+            wasPlaying = false
+            finish(e, now: now)
+            return
+        }
+        guard e.isPlaying else { return }
+        samples += 1
+        let advanced = e.currentTime - lastTime
+        let wall = now.timeIntervalSince(lastWall)
+        if advanced < wall * 0.3 {
+            if stuckSince == nil { stuckSince = lastWall }
+        } else {
+            if let s = stuckSince {
+                let length = now.timeIntervalSince(s)
+                if length >= 0.15 { stalls.append((e.currentTime, length)) }
+                stuckSince = nil
+            }
+            lastTime = e.currentTime
+        }
+        lastWall = now
+    }
+
+    private func finish(_ e: VideoEditorModel, now: Date) {
+        let wall = now.timeIntervalSince(startWall)
+        guard wall > 1 else { return }
+        let moved = e.currentTime - startTime
+        var dropped = 0, avStalls = 0
+        for p in players(e) {
+            let s = Self.stats(p), b = startItemStats[ObjectIdentifier(p)] ?? (0, 0)
+            dropped += max(0, s.dropped - b.dropped); avStalls += max(0, s.stalls - b.stalls)
+        }
+        let stallTotal = stalls.reduce(0) { $0 + $1.seconds }
+        let sources = players(e).compactMap { ($0.currentItem?.asset as? AVURLAsset)?.url.path }
+        let tiers = Set(sources).map { path -> String in
+            let where_ = path.contains("/MediaReadCache/") ? "SSD" : (path.contains("/cache/") ? "USB" : "원본")
+            return "\((path as NSString).lastPathComponent)=\(where_)"
+        }.sorted().joined(separator: ",")
+        let line = String(format: "%@ 재생 %.1fs(벽시계) 진행 %.1fs(타임라인) 시작 %.1f 멈춤 %d회 합 %.2fs 최장 %.2fs AV드롭프레임 %d AV스톨 %d mpv=%@ 플레이어 %d개 [%@] 멈춤위치 %@\n",
+                          ISO8601DateFormatter().string(from: now), wall, moved, startTime, stalls.count, stallTotal,
+                          stalls.map(\.seconds).max() ?? 0, dropped, avStalls, e.isUsingMPVEngine ? "켬" : "끔",
+                          players(e).count, tiers,
+                          stalls.prefix(8).map { String(format: "%.1f(%.2f)", $0.at, $0.seconds) }.joined(separator: " "))
+        let url = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent(Bundle.main.bundleIdentifier ?? "VideoLingo")
+            .appendingPathComponent("playback-probe.log")
+        if let h = try? FileHandle(forWritingTo: url) {
+            h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close()
+        } else {
+            try? Data(line.utf8).write(to: url)
+        }
+    }
+}
+#endif
