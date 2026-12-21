@@ -432,7 +432,7 @@ enum EditAgentService {
             case .graphic, .autoZoom, .addSticker:
                 lateActions.append(action)
 
-            case .runDynamicReframe, .insertSFX, .insertFreezeFrame, .removeSilences, .seek, .play, .pause, .undo, .indexPeople:
+            case .runDynamicReframe, .insertSFX, .insertFreezeFrame, .removeSilences, .seek, .play, .pause, .undo, .indexPeople, .findPeopleInfo:
                 postActions.append(action)
             }
         }
@@ -527,6 +527,13 @@ enum EditAgentService {
             switch action.kind {
             case .indexPeople:
                 steps += await indexPeople(on: editor, summary: action.summary)
+            case .findPeopleInfo(let who):
+                if editor.recognizedPeople.isEmpty {
+                    let indexed = await indexPeople(on: editor, summary: "인물 색인")
+                    steps += indexed
+                    guard indexed.allSatisfy(\.succeeded) else { break }
+                }
+                steps += await PersonInfoFinder.run(who: who, on: editor, app: appModel, at: target.time, summary: action.summary)
             case .play:
                 editor.play()
                 steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: true))

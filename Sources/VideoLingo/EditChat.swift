@@ -127,8 +127,9 @@ import VideoLingoCore
     var review = false
     /// 정보 찾기 창을 띄울 인물.
     var profilePerson: RecognizedPerson?
-    /// 이름을 찾으려고 먼저 색인하는 중인지.
-    private var namesAfterIndex = false
+    /// 스스로 찾은 인물 정보 후보와, 방금 살펴본 인물들.
+    var suggestions: [UUID: PersonSuggestion] = [:]
+    @ObservationIgnored var lookedUp: [UUID] = []
     var busy = false
     var statusText = ""
     var context = [String]()
@@ -173,6 +174,8 @@ import VideoLingoCore
         record = ChatRecord(projectID: UUID())
         askedRequest = nil
         profilePerson = nil
+        suggestions = [:]
+        lookedUp = []
         production?.stop()
         production = nil
         voice.cancel()
@@ -674,19 +677,8 @@ import VideoLingoCore
             return
         }
         if PersonLookup.isRequest(text, named: !named.isEmpty) {
-            let guide = "화면 자막에서 이 사람이 나올 때 유독 자주 뜨는 이름을 후보로 보여 드립니다. 자막 이름은 말하는 사람일 수 있으니, 후보나 ‘정보 찾기’를 눌러 확인한 뒤 저장하세요. ‘인물 2 이름을 ○○로 바꿔줘’라고 해도 됩니다."
-            if known.isEmpty {
-                namesAfterIndex = true
-                runAgentActions([EditAgentAction(kind: .indexPeople)], replyPrefix: "먼저 인물을 색인했습니다. " + guide, on: e, app: app)
-            } else if !named.isEmpty {
-                say(guide, people: named, findsNames: named.count > 1)
-                if named.count == 1 { profilePerson = e.recognizedPeople.first { $0.id == named[0].id } }
-            } else if PersonLookup.asksAboutScreen(text) {
-                let here = known.filter { $0.spans.contains { $0.start - 0.5 <= e.currentTime && e.currentTime <= $0.end + 0.5 } }
-                say(here.isEmpty ? "지금 화면(\(PersonIndex.clock(e.currentTime)))에서 색인한 얼굴이 없습니다. 얼굴이 잘 보이는 곳으로 옮겨 다시 물어보세요." : "지금 화면에 나오는 사람입니다. " + guide, people: here, findsNames: true)
-            } else {
-                say(guide, people: known, findsNames: true)
-            }
+            let who = !named.isEmpty ? named.map(\.name).joined(separator: ", ") : PersonLookup.asksAboutScreen(text) ? "화면" : nil
+            runAgentActions([EditAgentAction(kind: .findPeopleInfo(who: who))], replyPrefix: "", on: e, app: app, target: target)
             return
         }
         if let result = EditAgentLocalParser.intercept(text) {
@@ -833,6 +825,13 @@ import VideoLingoCore
         askModel(text, editor: e, app: app, target: target, state: state)
     }
 
+    /// 지금까지 알아낸 인물. 모델이 색인할지 정보를 찾을지 스스로 정하는 데 씁니다.
+    private static func peopleBlock(_ e: VideoEditorModel) -> String? {
+        guard !e.recognizedPeople.isEmpty else { return nil }
+        let known = e.recognizedPeople.filter { !PersonIndex.isAutomaticName($0.name) }.prefix(12).map { $0.name + ($0.profile.map { $0.headline.isEmpty ? "" : "(\($0.headline.prefix(40)))" } ?? "") }
+        return "- 인물 색인: \(e.recognizedPeople.count)명" + (known.isEmpty ? ", 이름을 아는 사람 없음" : ", 이름을 아는 사람: " + known.joined(separator: ", "))
+    }
+
     private func askModel(_ text: String, editor e: VideoEditorModel, app: AppModel, target: EditRequestTarget, state: Memory, recalls: Bool = false) {
         let id = UUID()
         requestID = id
@@ -853,7 +852,7 @@ import VideoLingoCore
                     appModel: app,
                     conversation: conversation,
                     recalled: recalls ? recalled : nil,
-                    extraBlocks: [learnedBlock, recalled].compactMap { $0 },
+                    extraBlocks: [Self.peopleBlock(e), learnedBlock, recalled].compactMap { $0 },
                     onLookup: { [weak self] tools in
                         guard let self, self.requestID == id else { return }
                         let names = tools.map { ["search_transcript": "대사", "find_shots": "샷", "list_clips": "클립 목록", "review_edit": "편집 점검", "repair": "답 고치기"][$0] ?? $0 }
@@ -977,21 +976,23 @@ import VideoLingoCore
                 steps += notes.map { EditAgentExecutionStep(summary: "확인 필요", succeeded: false, detail: $0) }
                 if notes.isEmpty { steps.append(EditAgentExecutionStep(summary: "결과 확인: 길이·자막·클립 이상 없음", succeeded: true)) }
             }
+            let looked = actions.contains { if case .findPeopleInfo = $0.kind { $0.isEnabled } else { false } }
             let headline: String
             if background && failCount == 0 {
                 headline = "백그라운드 작업을 시작했습니다. 상단 작업 목록에서 결과를 확인하세요."
             } else if failCount == 0 {
-                headline = replyPrefix.isEmpty ? "\(okCount)개 편집 작업을 완료했습니다." : replyPrefix
+                headline = replyPrefix.isEmpty ? (looked ? "인물 정보를 찾아봤습니다." : "\(okCount)개 편집 작업을 완료했습니다.") : replyPrefix
             } else {
                 headline = "\(okCount)개 완료, \(failCount)개 실패했습니다."
             }
             let changed = !background && didMutateAny && okCount > 0 && before != editor.project && before.id == editor.project.id
             let indexed = failCount == 0 && actions.contains { $0.isEnabled && $0.kind == .indexPeople }
-            let people = indexed ? PersonIndex.entries(people: editor.recognizedPeople, in: editor.project) : []
-            let hint = people.isEmpty ? "" : "\n시각을 누르면 그 장면으로 갑니다. ‘\(people[0].name) 나오는 장면 찾아줘’처럼 물어볼 수도 있습니다. 어둡거나 흐린 얼굴은 나뉘거나 섞일 수 있습니다. 이름 바꾸기·합치기\(FaceModelManager.shared.hasInstalledCoreMLModel ? "" : "와 더 정확한 얼굴 모델 설치")는 전문가 화면의 ‘인물’ 탭에서 합니다."
-            let findsNames = indexed && self.namesAfterIndex
-            self.namesAfterIndex = false
-            self.say(headline + hint, steps: steps, canUndoAction: changed, people: people, findsNames: findsNames)
+            let subjects = Set(self.lookedUp)
+            let people = looked ? PersonIndex.entries(people: editor.recognizedPeople.filter { subjects.contains($0.id) }, in: editor.project)
+                : indexed ? PersonIndex.entries(people: editor.recognizedPeople, in: editor.project) : []
+            let hint = looked ? (people.isEmpty ? "" : "\n자막·영상 제목·대화에 나온 이름으로 찾았습니다. 자막 이름은 말하는 사람일 수 있으니 사진과 견줘 보고 맞으면 ‘맞아요’를 눌러 저장하세요. 단서가 없는 사람은 ‘직접 입력’에서 이름을 넣을 수 있습니다.")
+                : people.isEmpty ? "" : "\n시각을 누르면 그 장면으로 갑니다. ‘\(people[0].name) 나오는 장면 찾아줘’처럼 물어볼 수도 있습니다. 어둡거나 흐린 얼굴은 나뉘거나 섞일 수 있습니다. 이름 바꾸기·합치기\(FaceModelManager.shared.hasInstalledCoreMLModel ? "" : "와 더 정확한 얼굴 모델 설치")는 전문가 화면의 ‘인물’ 탭에서 합니다."
+            self.say(headline + hint, steps: steps, canUndoAction: changed, people: people, findsNames: looked)
             if changed, let message = self.messages.last {
                 var state = self.memory(before.id)
                 if self.checkpoints.count >= 8, let oldest = self.messages.first(where: { self.checkpoints[$0.id] != nil })?.id ?? self.checkpoints.keys.first {
@@ -1036,6 +1037,7 @@ struct EditChatPane: View {
     @Environment(AppModel.self) private var app
     let editor: VideoEditorModel
     @State private var settings = false
+    @State private var showsChats = false
     private var chat: EditChat { editor.editChat }
     private var disabled: Bool { chat.busy || editor.isRunningAIEdit || editor.isExporting || chat.voice.state != .idle }
 
@@ -1044,7 +1046,7 @@ struct EditChatPane: View {
         ("검수", "품질 검수해 줘"),
         ("장면 검색", "바다 장면 찾아줘"),
         ("인물 색인", "각 인물을 찾아 색인을 해줘"),
-        ("인물 이름", "각 인물의 이름을 찾아 줘"),
+        ("인물 정보", "각 인물의 이름과 정보를 자동으로 찾아 줘"),
         ("랜덤 영상", "V1, V2, V3에서 랜덤하게 뽑아서 3분짜리 영상 만들어줘"),
         ("편집 기억", "편집 기억 보기"),
         ("테마 제작", "뮤직비디오를 만들어줘"),
@@ -1067,9 +1069,40 @@ struct EditChatPane: View {
         @Bindable var chat = chat
         VStack(spacing: 8) {
             HStack(spacing: 6) {
-                Label("말로 편집 에이전트", systemImage: "sparkles.rectangle.stack.fill")
-                    .font(.headline)
-                Spacer()
+                Button { showsChats = true } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: chat.isPrivate ? "eye.slash.fill" : "bubble.left.and.text.bubble.right")
+                        Text(chat.isPrivate ? "시크릿 채팅" : chat.record.title.isEmpty ? "새 채팅" : chat.record.title)
+                            .font(.headline).lineLimit(1).truncationMode(.tail)
+                        Image(systemName: "chevron.down").font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+                .labelStyle(.titleAndIcon)
+                .help("지난 대화 보기")
+                .accessibilityLabel("지난 대화 보기")
+                .popover(isPresented: $showsChats, arrowEdge: .bottom) { EditChatHistory(editor: editor) }
+                Spacer(minLength: 4)
+                Menu {
+                    Button("새 채팅", systemImage: "square.and.pencil") { chat.startNewChat(editor, app: app) }
+                    Button("시크릿 채팅", systemImage: "eye.slash") { chat.startNewChat(editor, app: app, isPrivate: true) }
+                    Divider()
+                    Button("기억 관리…", systemImage: "brain") { chat.managesMemory = true }
+                } label: {
+                    Image(systemName: "square.and.pencil")
+                } primaryAction: {
+                    chat.startNewChat(editor, app: app)
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .disabled(disabled || !chat.canSwitchChat)
+                .help("새 채팅 (⇧⌘O). 지금 대화는 목록에 남습니다. 길게 누르면 시크릿 채팅과 기억 관리가 나옵니다.")
+                .background {
+                    Button("새 채팅") { chat.startNewChat(editor, app: app) }
+                        .keyboardShortcut("o", modifiers: [.command, .shift])
+                        .disabled(disabled || !chat.canSwitchChat)
+                        .opacity(0)
+                        .accessibilityHidden(true)
+                }
                 Button("5축 분석 · 테마", systemImage: "wand.and.rays") {
                     editor.isShowingMultimodalAgentSheet = true
                 }
@@ -1089,9 +1122,6 @@ struct EditChatPane: View {
                 .disabled(disabled)
                 .help("원클릭 AI 편집 명령 바로 실행")
 
-                Button("대화 지우기", systemImage: "trash") { chat.reset() }
-                    .disabled(disabled)
-                    .help("대화 이력과 제안을 지웁니다.")
                 Button("모델 설정", systemImage: "gearshape") { settings = true }
                     .popover(isPresented: $settings) { AIEditLLMSettingsPopover() }
             }
@@ -1115,6 +1145,16 @@ struct EditChatPane: View {
             .font(.caption2)
 
             Divider()
+
+            if chat.isPrivate {
+                Label("이 대화는 저장하지 않고, 기억을 쓰거나 만들지도 않습니다.", systemImage: "eye.slash")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else if let other = chat.otherVideoName {
+                Label("‘\(other)’에서 나눈 대화입니다. 이어서 말하면 지금 영상을 편집합니다.", systemImage: "film")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
 
             ScrollViewReader { proxy in
                 ScrollView {
@@ -1193,6 +1233,8 @@ struct EditChatPane: View {
         }
         .padding(11)
         .onAppear { chat.refreshInsights(editor) }
+        .onChange(of: editor.project.id, initial: true) { chat.attach(editor) }
+        .sheet(isPresented: $chat.managesMemory) { EditChatMemorySheet(editor: editor) }
         .onChange(of: editor.project) { chat.scheduleScan(editor) }
         .onDisappear { chat.voice.cancel() }
         .sheet(item: $chat.profilePerson) { PersonProfileSheet(editor: editor, personID: $0.id) }
@@ -1239,6 +1281,14 @@ struct EditChatPane: View {
                 }
 
                 if !m.people.isEmpty { PersonIndexList(editor: editor, saved: m.people, findsNames: m.findsNames) }
+
+                ForEach(m.chats.compactMap { chat.store.chat($0) }) { found in
+                    Button(found.title, systemImage: "bubble.left") { chat.openChat(found.id, editor: editor, app: app) }
+                        .controlSize(.small)
+                        .lineLimit(1)
+                        .disabled(disabled || !chat.canSwitchChat)
+                        .help("이 대화를 엽니다.")
+                }
 
                 if !m.options.isEmpty && m.id == chat.messages.last(where: { !$0.user })?.id {
                     // 에이전트가 되물은 선택지: 누르면 원래 요청에 붙여 다시 보냅니다.

@@ -43,6 +43,8 @@ public struct EditAgentAction: Sendable, Equatable, Identifiable {
         case addSticker(id: String, time: Double?, duration: Double, position: String)
         case randomCut(RandomTrackCut)
         case indexPeople
+        /// 인물의 이름과 공개 정보를 스스로 찾기. nil이면 아직 모르는 사람들.
+        case findPeopleInfo(who: String?)
         case removeSilences
         case seek(time: Double)
         case play
@@ -65,7 +67,7 @@ public struct EditAgentAction: Sendable, Equatable, Identifiable {
     /// 타임라인에 되돌리기 가능한 실질 변경을 가하는지 여부 (단순 재생/이동은 false).
     public var mutatesProject: Bool {
         switch kind {
-        case .play, .pause, .seek, .undo, .indexPeople:
+        case .play, .pause, .seek, .undo, .indexPeople, .findPeopleInfo:
             return false
         default:
             return true
@@ -146,6 +148,8 @@ public struct EditAgentAction: Sendable, Equatable, Identifiable {
             return cut.summary
         case .indexPeople:
             return "타임라인에 나오는 인물 색인"
+        case .findPeopleInfo(let who):
+            return "\(who.map { "‘\($0)’ " } ?? "인물 ")이름·정보 자동 찾기"
         case .removeSilences:
             return "무음 구간 자동 감지 및 제거"
         case .seek(let time):
@@ -884,6 +888,9 @@ public enum EditAgentPromptBuilder {
             return EditAgentAction(kind: .seek(time: min(max(0, t), max(0, duration))))
         case "index_people":
             return EditAgentAction(kind: .indexPeople)
+        case "find_people_info":
+            let who = (args["who"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return EditAgentAction(kind: .findPeopleInfo(who: who?.isEmpty == false ? who : nil))
         case "play":
             return EditAgentAction(kind: .play)
         case "pause":

@@ -1,0 +1,207 @@
+import SwiftUI
+import VideoLingoCore
+
+/// 지난 대화 목록. 찾기·이름 바꾸기·고정·삭제를 합니다.
+struct EditChatHistory: View {
+    @Environment(AppModel.self) private var app
+    @Environment(\.dismiss) private var dismiss
+    let editor: VideoEditorModel
+    @State private var query = ""
+    @State private var renaming: ChatRecord?
+    @State private var newTitle = ""
+    @State private var deleting: ChatRecord?
+    private var chat: EditChat { editor.editChat }
+    private var canOpen: Bool { chat.canSwitchChat && !editor.isRunningAIEdit }
+
+    private var shown: [ChatRecord] {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty else { return chat.store.chats }
+        return chat.store.chats.filter { c in
+            c.title.localizedCaseInsensitiveContains(q) || c.projectName.localizedCaseInsensitiveContains(q) || c.turns.contains { $0.text.localizedCaseInsensitiveContains(q) }
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                TextField("대화 찾기", text: $query).textFieldStyle(.roundedBorder)
+                Button("새 채팅", systemImage: "square.and.pencil") { chat.startNewChat(editor, app: app); dismiss() }
+                    .disabled(!canOpen)
+            }
+            let list = shown
+            if list.isEmpty {
+                ContentUnavailableView(query.isEmpty ? "지난 대화가 없습니다" : "찾는 대화가 없습니다", systemImage: "bubble.left.and.bubble.right",
+                                       description: Text(query.isEmpty ? "말을 걸면 대화가 여기에 저장됩니다." : "다른 낱말로 찾아보세요."))
+                    .frame(maxHeight: .infinity)
+            } else {
+                List {
+                    section("고정", list.filter(\.isPinned))
+                    section("이 영상", list.filter { !$0.isPinned && chat.isThisVideo($0) })
+                    section("다른 영상", list.filter { !$0.isPinned && !chat.isThisVideo($0) })
+                }
+                .listStyle(.inset)
+                .scrollContentBackground(.hidden)
+            }
+            HStack {
+                Button("기억 관리…", systemImage: "brain") { dismiss(); chat.managesMemory = true }
+                    .buttonStyle(.borderless)
+                Spacer()
+                Text("\(chat.store.chats.count)개 대화 · 이 Mac에만 저장").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+        }
+        .padding(12)
+        .frame(width: 340, height: 440)
+        .alert("대화 이름 바꾸기", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { item in
+            TextField("이름", text: $newTitle)
+            Button("취소", role: .cancel) {}
+            Button("바꾸기") {
+                let title = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !title.isEmpty { chat.updateChat(item.id) { $0.title = title; $0.isRenamed = true } }
+            }
+        }
+        .confirmationDialog("‘\(deleting?.title ?? "")’ 대화를 삭제할까요?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { item in
+            Button("삭제", role: .destructive) { chat.deleteChat(item.id, editor: editor) }
+            Button("취소", role: .cancel) {}
+        } message: { _ in
+            Text("이 대화에서 앱이 만든 기억도 함께 지워지며 되돌릴 수 없습니다. 영상 편집은 그대로입니다.")
+        }
+    }
+
+    @ViewBuilder private func section(_ title: String, _ list: [ChatRecord]) -> some View {
+        if !list.isEmpty { Section(title) { ForEach(list) { row($0) } } }
+    }
+
+    private func row(_ item: ChatRecord) -> some View {
+        let isCurrent = item.id == chat.record.id && !chat.isPrivate
+        return HStack(spacing: 8) {
+            Button { chat.openChat(item.id, editor: editor, app: app); dismiss() } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.title).font(.callout.weight(isCurrent ? .semibold : .regular)).lineLimit(1)
+                    Text(item.updated.formatted(.relative(presentation: .named)) + (chat.isThisVideo(item) ? "" : " · " + item.projectName))
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!canOpen)
+            .help(canOpen ? "이 대화를 엽니다." : "진행 중인 작업이 끝나면 열 수 있습니다.")
+            if isCurrent { Image(systemName: "checkmark").foregroundStyle(Color.accentColor).accessibilityLabel("지금 대화") }
+            Menu { actions(item) } label: { Image(systemName: "ellipsis") }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .help("이름 바꾸기·고정·삭제")
+        }
+        .contextMenu { actions(item) }
+    }
+
+    @ViewBuilder private func actions(_ item: ChatRecord) -> some View {
+        Button(item.isPinned ? "고정 해제" : "고정", systemImage: item.isPinned ? "pin.slash" : "pin") { chat.updateChat(item.id) { $0.isPinned.toggle() } }
+        Button("이름 바꾸기…", systemImage: "pencil") { newTitle = item.title; renaming = item }
+        Divider()
+        Button("삭제…", systemImage: "trash", role: .destructive) { deleting = item }
+            .disabled(item.id == chat.record.id && !canOpen)
+    }
+}
+
+/// 도우미가 기억하는 내용을 보고 고치고 지우는 창.
+struct EditChatMemorySheet: View {
+    @Environment(AppModel.self) private var app
+    @Environment(\.dismiss) private var dismiss
+    let editor: VideoEditorModel
+    @State private var fact = ""
+    @State private var onlyThisVideo = false
+    @State private var clearsAll = false
+    private var chat: EditChat { editor.editChat }
+
+    var body: some View {
+        @Bindable var store = chat.store
+        let everywhere = store.memory.items.filter { $0.projectID == nil }
+        let here = store.memory.items.filter { chat.isThisVideo($0) }
+        let elsewhere = store.memory.items.count - everywhere.count - here.count
+        VStack(spacing: 0) {
+            Form {
+                Section {
+                    Toggle("대화에서 기억 만들고 쓰기", isOn: $store.memory.isOn)
+                    Toggle("지난 대화 찾아 참고하기", isOn: $store.memory.searchesPast)
+                } footer: {
+                    Text("“앞으로 자막은 노란색으로 해줘”처럼 앞으로도 쓸 취향을 말하면 새 채팅에서도 기억합니다. 대화와 기억은 이 Mac에 저장되며, 요청을 처리할 때 설정한 AI 모델에 함께 전달됩니다.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Section("모든 영상에 쓰는 기억") {
+                    if everywhere.isEmpty { Text("아직 없습니다.").foregroundStyle(.secondary) }
+                    ForEach(everywhere) { row($0) }
+                }
+                Section("이 영상에만 쓰는 기억") {
+                    if here.isEmpty { Text("아직 없습니다.").foregroundStyle(.secondary) }
+                    ForEach(here) { row($0) }
+                    if elsewhere > 0 { Text("다른 영상의 기억 \(elsewhere)개는 그 영상을 열면 보입니다.").font(.caption).foregroundStyle(.secondary) }
+                }
+                Section("직접 추가") {
+                    TextField("기억할 내용", text: $fact, prompt: Text("예: 쇼츠는 항상 9:16, 자막은 크게"), axis: .vertical).lineLimit(1...3)
+                    Toggle("이 영상에만 쓰기", isOn: $onlyThisVideo)
+                    Button("추가") { if chat.addMemory(fact, onlyThisVideo: onlyThisVideo) { fact = "" } }
+                        .disabled(fact.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .formStyle(.grouped)
+            Divider()
+            HStack {
+                Button("모두 지우기…", role: .destructive) { clearsAll = true }.disabled(store.memory.items.isEmpty)
+                if chat.isUpdatingMemory {
+                    ProgressView().controlSize(.small)
+                    Text("기억 정리 중…").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("완료") { dismiss() }.keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
+            }
+            .padding(12)
+        }
+        .frame(width: 520, height: 600)
+        .confirmationDialog("기억 \(store.memory.items.count)개를 모두 지울까요?", isPresented: $clearsAll) {
+            Button("모두 지우기", role: .destructive) { store.memory.forget(Set(store.memory.items.map(\.id))) }
+            Button("취소", role: .cancel) {}
+        } message: {
+            Text("다른 영상의 기억도 함께 지워지며 되돌릴 수 없습니다. 지난 대화는 남습니다.")
+        }
+    }
+
+    private func row(_ item: ChatMemoryItem) -> some View {
+        MemoryRow(item: item) { text in
+            guard let n = chat.store.memory.items.firstIndex(where: { $0.id == item.id }) else { return }
+            // 고친 기억은 직접 알려 준 것으로 봅니다. 대화를 지워도 남습니다.
+            chat.store.memory.items[n].text = String(text.prefix(300))
+            chat.store.memory.items[n].chatID = nil
+        } forget: {
+            chat.store.memory.forget([item.id])
+        }
+    }
+
+    private struct MemoryRow: View {
+        let item: ChatMemoryItem
+        let save: (String) -> Void
+        let forget: () -> Void
+        @State private var text = ""
+        @FocusState private var isFocused: Bool
+
+        var body: some View {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    TextField("기억", text: $text, axis: .vertical).labelsHidden().textFieldStyle(.plain).lineLimit(1...4)
+                        .focused($isFocused)
+                        .onSubmit(commit)
+                    Text((item.chatID == nil ? "직접 알려 줌" : "대화에서 기억함") + " · " + item.date.formatted(date: .abbreviated, time: .omitted))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Button("지우기", systemImage: "trash", action: forget).labelStyle(.iconOnly).buttonStyle(.borderless).help("이 기억을 지웁니다.")
+            }
+            .onAppear { text = item.text }
+            .onChange(of: isFocused) { if !isFocused { commit() } }
+            .onDisappear(perform: commit)
+        }
+
+        private func commit() {
+            let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if clean.isEmpty { text = item.text } else if clean != item.text { save(clean) }
+        }
+    }
+}
