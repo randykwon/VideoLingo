@@ -43,6 +43,15 @@ public enum EditTimelineEngine {
         return lo
     }
 
+    /// Use the full snapshot, since the previous clip can be outside the viewport.
+    public static func precedingClip(for placement: TimelineClipPlacement,
+                                     in placements: [TimelineClipPlacement]) -> VideoClipSegment? {
+        let index = placement.clipIndex
+        guard index > 0, placements.indices.contains(index),
+              placements[index].clip.id == placement.clip.id else { return nil }
+        return placements[index - 1].clip
+    }
+
     public static func visiblePlacements(_ placements: [TimelineClipPlacement], in range: ClosedRange<Double>) -> ArraySlice<TimelineClipPlacement> {
         let start = lowerBound(placements) { $0.timelineEnd < range.lowerBound }
         let end = lowerBound(placements) { $0.timelineStart <= range.upperBound }

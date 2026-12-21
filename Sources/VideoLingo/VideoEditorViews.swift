@@ -1753,8 +1753,9 @@ private struct EditorInspectorPane: View {
 
     @ViewBuilder
     private var clipInspector: some View {
+        let snapshot = editor.clipPlacements
         if let clip = editor.selectedClip,
-           let placement = editor.clipPlacements.first(where: { $0.clip.id == clip.id }) {
+           let placement = snapshot.first(where: { $0.clip.id == clip.id }) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     Label("클립 #\(placement.clipIndex + 1)", systemImage: "film")
@@ -1894,8 +1895,8 @@ private struct EditorInspectorPane: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
 
-                if placement.clipIndex > 0 {
-                    AudioJoinInspector(editor: editor, placement: placement, left: editor.project.clips[placement.clipIndex-1]).id(clip.id)
+                if let left = EditTimelineEngine.precedingClip(for: placement, in: snapshot) {
+                    AudioJoinInspector(editor: editor, placement: placement, left: left).id(clip.id)
                 }
 
                 // 영상 전환 효과 (클립 진입 / 클립 간 xfade)

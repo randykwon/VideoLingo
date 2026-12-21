@@ -5258,3 +5258,18 @@ private final class CloudFixture: URLProtocol, @unchecked Sendable {
     #expect(saved.externalServerModel == "test")
     #expect(options.externalServerAPIKey == "test-only")
 }
+
+@Test func transitionBoundaryUsesTheSameSnapshotAfterTimelineChanges() throws {
+    let clips = ["a", "b", "c"].map { VideoClipSegment(sourcePath: "/\($0).mov", sourceDuration: 10) }
+    let snapshot = EditTimelineEngine.clipPlacements(in: clips)
+    let visible = EditTimelineEngine.visiblePlacements(snapshot, in: 24...26)
+    let row = try #require(visible.first)
+    #expect(visible.count == 1)
+    #expect(EditTimelineEngine.precedingClip(for: snapshot[0], in: snapshot) == nil)
+    #expect(EditTimelineEngine.precedingClip(for: row, in: []) == nil)
+    let shortened = EditTimelineEngine.clipPlacements(in: [clips[0]])
+    #expect(EditTimelineEngine.precedingClip(for: row, in: shortened) == nil)
+    let reordered = EditTimelineEngine.clipPlacements(in: clips.reversed())
+    #expect(EditTimelineEngine.precedingClip(for: row, in: reordered) == nil)
+    #expect(EditTimelineEngine.precedingClip(for: row, in: snapshot)?.id == clips[1].id)
+}

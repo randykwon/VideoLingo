@@ -17,7 +17,9 @@ struct EditorTransitionTimelineLane: View {
     @State private var dropTargetedClipID: UUID?
 
     var body: some View {
-        let placements = EditTimelineEngine.visiblePlacements(editor.clipPlacements,
+        // SwiftUI can evaluate a retained row after the editor has replaced its clips.
+        let snapshot = editor.clipPlacements
+        let placements = EditTimelineEngine.visiblePlacements(snapshot,
             in:(visiblePixels.lowerBound/pps-4)...(visiblePixels.upperBound/pps+4))
         ZStack(alignment: .leading) {
             Rectangle()
@@ -41,7 +43,8 @@ struct EditorTransitionTimelineLane: View {
                 let boundaryX = CGFloat(placement.timelineStart) * pps
                 let isSelected = editor.selectedClipID == clip.id && editor.focusedTrack == .transitionTrack
 
-                if placement.clipIndex > 0 && ClipAudioTransition.current(editor.clipPlacements[placement.clipIndex-1].clip, clip).type != .off {
+                if let left = EditTimelineEngine.precedingClip(for: placement, in: snapshot),
+                   ClipAudioTransition.current(left, clip).type != .off {
                     Capsule().fill(Color.teal).frame(width: 20, height: 3)
                         .offset(x: max(0, boundaryX - 10), y: height / 2 - 2).allowsHitTesting(false).zIndex(1)
                 }

@@ -300,7 +300,7 @@ final class VideoEditorModel {
 
     /// 타임라인 확대 배율 (초당 픽셀 수: 장시간 영상 자동 맞춤 ~ 최대 140 pt/sec).
     var pixelsPerSecond: Double = 36
-    @ObservationIgnored private var cachedClipPlacements: [TimelineClipPlacement] = []
+    private var cachedClipPlacements: [TimelineClipPlacement] = []
     @ObservationIgnored private var cachedVideoLanes: [TimelineLane<VideoOverlayClip>] = []
     @ObservationIgnored private var cachedAudioLanes: [TimelineLane<AudioBGMTrack>] = []
     @ObservationIgnored private var cachedOverlapByTrack: [UUID: Set<UUID>] = [:]
