@@ -222,6 +222,15 @@ actor PersonRecognitionService {
         return times
     }
 
+    /// 화면 한 장(가로 1280까지). AVFoundation이 못 푸는 영상은 FFmpeg로 읽습니다.
+    static func frame(url: URL, at seconds: TimeInterval) async -> CGImage? {
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 1280, height: 1280)
+        if let image = try? await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600)).image { return image }
+        return await ffmpegFrames(url: url, times: [(0, seconds)])[0]
+    }
+
     private static let ffmpegBatch = 4
 
     private static func ffmpegFrames(url: URL, times: [(index: Int, time: TimeInterval)]) async -> [Int: CGImage] {

@@ -15,7 +15,7 @@ public struct PersonScanVersion: Codable, Sendable, Equatable, Identifiable {
     public let capturePadSeconds: Double
     public let captureMinDuration: Double
     public let captureBoundaryMode: PersonCaptureBoundaryMode
-    public let people: [RecognizedPerson]
+    public internal(set) var people: [RecognizedPerson]
     public let facePeople: [RecognizedPerson]
     public let voicePeople: [RecognizedPerson]
     public let faceVoiceMappings: [PersonStoryEngine.FaceVoiceMappingCandidate]
@@ -170,6 +170,15 @@ public struct PersonScanVersionArchive: Codable, Sendable, Equatable {
             versions[idx].label = trimmed
         }
         versions[idx].note = note.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// 저장된 버전의 한 사람에게 이름과 정보를 붙입니다. 그 버전에 없는 사람이면 false입니다.
+    public mutating func setProfile(versionID: UUID, personID: UUID, name: String, profile: PersonProfile?) -> Bool {
+        guard let v = versions.firstIndex(where: { $0.id == versionID }),
+              let p = versions[v].people.firstIndex(where: { $0.id == personID }) else { return false }
+        versions[v].people[p].name = name
+        versions[v].people[p].profile = profile
+        return true
     }
 
     public mutating func deleteVersion(id: UUID) {

@@ -297,7 +297,8 @@ extension VideoEditorModel {
             if !computed.faces.isEmpty { self.lastFacePeople = computed.faces }
             if !computed.voices.isEmpty { self.lastVoicePeople = computed.voices }
             if mode == .faceAndVoice { self.faceVoiceMappings = computed.mappings }
-            self.applyRecognizedPeople(computed.people, preserveSelection: false)
+            let people = PersonIndex.keepingNames(from: self.recognizedPeople, in: computed.people, maxDistance: sensitivity)
+            self.applyRecognizedPeople(people, preserveSelection: false)
             self.isReclusteringPeople = false
 
             let modeDesc = boundaryMode == .dialogueSentence
@@ -374,6 +375,27 @@ extension VideoEditorModel {
             }
             personStoryDraft = draft
         }
+    }
+
+    /// 이름과 정보를 붙이고 스캔 기록에 바로 저장해, 앱을 다시 켜도 남게 합니다.
+    func setPersonProfile(_ personID: UUID, name: String, profile: PersonProfile?) {
+        guard let idx = recognizedPeople.firstIndex(where: { $0.id == personID }) else { return }
+        renamePerson(personID, to: name)
+        recognizedPeople[idx].profile = profile?.isEmpty == false ? profile : nil
+        let person = recognizedPeople[idx]
+        var archive = PersonScanVersionArchive(
+            nextVersionNumber: personScanNextVersionNumber,
+            activeVersionID: activePersonScanVersionID,
+            versions: personScanVersions
+        )
+        if let version = activePersonScanVersion?.id,
+           archive.setProfile(versionID: version, personID: personID, name: person.name, profile: person.profile) {
+            personScanVersions = archive.versions
+            persistPersonScanVersions(archive)
+        } else {
+            savePersonScanVersion(isAutoSaved: true)
+        }
+        statusMessage = "\(person.name) 정보를 저장했습니다."
     }
 
     var canUndoPersonEdit: Bool { !personEditUndoStack.isEmpty }

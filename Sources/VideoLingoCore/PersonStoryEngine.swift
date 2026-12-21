@@ -192,6 +192,8 @@ public struct RecognizedPerson: Codable, Sendable, Equatable, Identifiable {
     public var thumbnailJPEGData: Data?
     public var appearances: [PersonAppearanceSegment]
     public var centroidEmbedding: [Float]
+    /// 누구인지에 대한 공개 정보(찾거나 직접 입력).
+    public var profile: PersonProfile?
 
     public init(
         id: UUID = UUID(),
@@ -200,9 +202,11 @@ public struct RecognizedPerson: Codable, Sendable, Equatable, Identifiable {
         recognitionKind: PersonRecognitionKind = .face,
         thumbnailJPEGData: Data? = nil,
         appearances: [PersonAppearanceSegment] = [],
-        centroidEmbedding: [Float] = []
+        centroidEmbedding: [Float] = [],
+        profile: PersonProfile? = nil
     ) {
         self.id = id
+        self.profile = profile
         self.name = name
         self.colorHex = colorHex
         self.recognitionKind = recognitionKind
@@ -215,7 +219,7 @@ public struct RecognizedPerson: Codable, Sendable, Equatable, Identifiable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, colorHex, recognitionKind, thumbnailJPEGData, appearances, centroidEmbedding
+        case id, name, colorHex, recognitionKind, thumbnailJPEGData, appearances, centroidEmbedding, profile
     }
 
     public init(from decoder: Decoder) throws {
@@ -227,6 +231,7 @@ public struct RecognizedPerson: Codable, Sendable, Equatable, Identifiable {
         thumbnailJPEGData = try c.decodeIfPresent(Data.self, forKey: .thumbnailJPEGData)
         appearances = try c.decodeIfPresent([PersonAppearanceSegment].self, forKey: .appearances) ?? []
         centroidEmbedding = try c.decodeIfPresent([Float].self, forKey: .centroidEmbedding) ?? []
+        profile = try c.decodeIfPresent(PersonProfile.self, forKey: .profile)
     }
 
     public var totalScreenTime: TimeInterval {
@@ -1264,6 +1269,7 @@ public enum PersonStoryEngine {
         if target.thumbnailJPEGData == nil {
             target.thumbnailJPEGData = source.thumbnailJPEGData
         }
+        if target.profile == nil { target.profile = source.profile }
 
         updated[targetIndex] = target
         updated.removeAll { $0.id == sourceID }
@@ -1416,7 +1422,8 @@ public enum PersonStoryEngine {
                         colorHex: target.colorHex,
                         thumbnailJPEGData: bestThumbA,
                         appearances: segA,
-                        centroidEmbedding: centA
+                        centroidEmbedding: centA,
+                        profile: target.profile
                     )
                     let personB = RecognizedPerson(
                         name: "\(target.name)-B",
@@ -1445,7 +1452,8 @@ public enum PersonStoryEngine {
             colorHex: target.colorHex,
             thumbnailJPEGData: target.thumbnailJPEGData,
             appearances: leftSegs,
-            centroidEmbedding: target.centroidEmbedding
+            centroidEmbedding: target.centroidEmbedding,
+            profile: target.profile
         )
         updated.insert(RecognizedPerson(
             name: "\(target.name)-B",

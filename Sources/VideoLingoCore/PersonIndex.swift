@@ -149,11 +149,11 @@ public enum PersonIndex {
         name.range(of: #"^(?:인물|화자)\s*[0-9]+$"#, options: .regularExpression) != nil
     }
 
-    /// 사용자가 붙인 이름을 새 결과에서 가장 닮은 사람에게 옮깁니다. 확실하지 않으면 옮기지 않습니다.
+    /// 사용자가 붙인 이름과 정보를 새 결과에서 가장 닮은 사람에게 옮깁니다. 확실하지 않으면 옮기지 않습니다.
     public static func keepingNames(from old: [RecognizedPerson], in new: [RecognizedPerson], maxDistance: Float) -> [RecognizedPerson] {
         var out = new
         var pairs: [(old: Int, new: Int, d: Float)] = []
-        for (i, a) in old.enumerated() where !isAutomaticName(a.name) && !a.centroidEmbedding.isEmpty {
+        for (i, a) in old.enumerated() where (!isAutomaticName(a.name) || a.profile != nil) && !a.centroidEmbedding.isEmpty {
             for (j, b) in new.enumerated() {
                 let d = PersonStoryEngine.cosineDistance(a.centroidEmbedding, b.centroidEmbedding)
                 if d <= maxDistance { pairs.append((i, j, d)) }
@@ -161,7 +161,8 @@ public enum PersonIndex {
         }
         var usedOld = Set<Int>(), usedNew = Set<Int>()
         for p in pairs.sorted(by: { $0.d < $1.d }) where !usedOld.contains(p.old) && !usedNew.contains(p.new) {
-            out[p.new].name = old[p.old].name
+            if !isAutomaticName(old[p.old].name) { out[p.new].name = old[p.old].name }
+            out[p.new].profile = old[p.old].profile
             usedOld.insert(p.old)
             usedNew.insert(p.new)
         }
