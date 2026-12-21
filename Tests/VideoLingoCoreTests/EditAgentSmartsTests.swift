@@ -156,3 +156,14 @@ private func threeTrackProject(long: Double = 400) -> VideoEditProject {
     #expect(EditAgentExampleBank.relevant(to: request, in: bank).isEmpty)
     #expect(EditAgentExampleBank.relevant(to: "자막이 없는 곳 만들어줘", in: bank).isEmpty)
 }
+
+@Test func randomCutCombinesWithWholeVideoEdits() {
+    let request = "v1, v2 장면을 랜덤하게 뽑아 1분짜리 세로 영상 만들고 전환 넣어줘"
+    #expect(EditAgentLocalParser.intercept(request) == nil)
+    let actions = [EditAgentAction(kind: .randomCut(.init(tracks: [1, 2], duration: 60))),
+                   EditAgentAction(kind: .applyTransitionToAllClips(type: .crossDissolve, duration: 0.45))]
+    #expect(!EditAgentLocalParser.violatesScope(actions, request: request))
+    #expect(EditAgentLocalParser.violatesScope([actions[1]], request: "이 장면만 전환 넣어줘"))
+    let raw = #"{"reply":"","actions":[{"tool":"random_cut","args":{"duration":60,"tracks":"1,2"}}]}"#
+    #expect(EditAgentRepair.problems(in: raw, duration: 60, playhead: 0, allowReads: false, request: request).contains { $0.contains("set_aspect_ratio") })
+}

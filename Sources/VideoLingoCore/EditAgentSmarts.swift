@@ -76,6 +76,10 @@ public enum EditAgentRepair {
         if case .ready? = RandomTrackCut.read(request), !tools.contains(where: { ["random_cut", "ask_user"].contains($0) || EditAgentCatalog.readToolNames.contains($0) }) {
             notes.append("요청은 트랙에서 랜덤으로 뽑아 새 영상을 만드는 것인데 random_cut이 없습니다. random_cut을 넣으세요.")
         }
+        if tools.contains("random_cut"), !tools.contains("set_aspect_ratio"),
+           compact.lowercased().range(of: "세로|9:16|쇼츠|숏츠|숏폼|릴스|틱톡", options: .regularExpression) != nil {
+            notes.append("세로 영상을 원하는데 set_aspect_ratio shortForm9x16이 없습니다. random_cut과 함께 넣으세요.")
+        }
         for tool in EditAgentRelevance.unrequested(tools: tools, request: request) {
             notes.append("\(tool)은 요청에 없는 작업입니다. 빼세요.")
         }

@@ -398,7 +398,17 @@ struct SceneBrowser: View {
     @State private var useModel = false
     private var analyzing: Bool { editor.isBuildingFootageIndex && editor.indexingBin == (source != 0) }
     private var index: FootageIndex? { source == 0 ? editor.footageIndex : editor.binAnalysis }
-    private var cards: [ShotCard] { analyzing ? editor.sceneCardsInProgress : index?.cards ?? [] }
+    private var cards: [ShotCard] {
+        let all = analyzing ? editor.sceneCardsInProgress : index?.cards ?? []
+        let paths: Set<String>
+        if source == 0 {
+            paths = Set(editor.project.clips.map(\.sourcePath))
+        } else {
+            let ids = assets ?? []
+            paths = Set(editor.project.mediaBin.filter { ids.contains($0.id) }.map(\.sourcePath))
+        }
+        return all.filter { paths.contains($0.sourcePath) }
+    }
     private var assets: Set<UUID>? {
         if source == 0 { return nil }
         return Set(editor.project.mediaBin.filter { !$0.isImage && (source == 1 || $0.id == editor.selectedMediaBinAssetID) }.map(\.id))
@@ -446,6 +456,7 @@ struct SceneBrowser: View {
             }.disabled(editor.isBuildingFootageIndex)
             Toggle("웃음·박수·음악 분류",isOn:$model.classifySceneSounds)
             Toggle("설정한 비전 LLM으로 화면 설명",isOn:$useModel)
+                .disabled(!editor.aiUseVisionLLM || editor.isBuildingFootageIndex)
                 .help("외부 모델을 사용하면 장면 이미지와 대사가 설정한 서버로 전달됩니다.")
             HStack {
                 if editor.isBuildingFootageIndex {
@@ -509,6 +520,9 @@ struct SceneBrowser: View {
         }
         .font(.caption).controlSize(.small).padding(8)
         .onChange(of:source) { selection = []; stop(); notice = "" }
+        .onChange(of:editor.selectedMediaBinAssetID) {
+            if source == 2 { selection = []; stop(); notice = "" }
+        }
         .onChange(of:editor.sceneRun) { selection = [] }
         .onChange(of:editor.project.id) { selection = []; stop() }
         .onDisappear { stop() }
@@ -532,6 +546,7 @@ private struct SceneCardRow: View {
                 VStack(alignment:.leading) {
                     Text("#\(card.id) \(card.sourceName)").lineLimit(1)
                     Text("\(FootageIndexer.clock(card.start))–\(FootageIndexer.clock(card.end))").monospacedDigit()
+                    Text(String(format: "%.1f초", card.duration))
                     if let similar = card.similarTo { Text("유사 후보 #\(similar)").foregroundStyle(.secondary) }
                 }
             }
@@ -543,8 +558,7 @@ private struct SceneCardRow: View {
         }
         .task(id:"\(card.sourcePath)|\(card.start)|\(card.end)") {
             image = nil
-            if let frame = await VideoEditSignalAnalyzer.extractFrame(url:URL(fileURLWithPath:card.sourcePath),
-                    maxDimension:160,at:(card.start+card.end)/2), !Task.isCancelled {
+            if let frame = await FootageIndexService.thumbnail(for: card), !Task.isCancelled {
                 image = NSImage(cgImage:frame,size:.zero)
             }
         }

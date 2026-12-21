@@ -200,14 +200,17 @@ actor SceneCutDetectionService {
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
         try Task.checkCancellation()
+        // Register before launch so even a very short probe cannot miss the exit signal.
+        let (exits, continuation) = AsyncStream<Int32>.makeStream()
+        process.terminationHandler = { task in
+            continuation.yield(task.terminationStatus)
+            continuation.finish()
+        }
+        defer { process.terminationHandler = nil; continuation.finish() }
         try process.run()
         let status = await withTaskCancellationHandler {
-            await withCheckedContinuation { (continuation: CheckedContinuation<Int32, Never>) in
-                DispatchQueue.global(qos: .utility).async {
-                    process.waitUntilExit()
-                    continuation.resume(returning: process.terminationStatus)
-                }
-            }
+            var iterator = exits.makeAsyncIterator()
+            return await iterator.next() ?? -1
         } onCancel: {
             if process.isRunning { process.terminate() }
         }

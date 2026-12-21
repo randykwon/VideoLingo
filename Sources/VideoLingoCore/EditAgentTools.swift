@@ -247,7 +247,8 @@ public enum EditAgentLocalParser {
             return response
         default: break
         }
-        if scoped(text), compact.range(of: "밝|색감|색보정|채도|대비|잡음|노이즈|화면비|전환|필터|LUT|루트|색상", options: .regularExpression) != nil {
+        // 여러 트랙에서 뽑아 새로 만드는 요청의 '장면'은 구간 지정이 아닙니다.
+        if RandomTrackCut.read(text) == nil, scoped(text), compact.range(of: "밝|색감|색보정|채도|대비|잡음|노이즈|화면비|전환|필터|LUT|루트|색상", options: .regularExpression) != nil {
             return answer("이 도구는 영상 전체에 적용됩니다. 지정한 구간 밖을 보호하기 위해 적용하지 않았습니다.")
         }
         return nil
@@ -261,6 +262,7 @@ public enum EditAgentLocalParser {
 
     public static func violatesScope(_ actions: [EditAgentAction], request: String) -> Bool {
         guard scoped(request) else { return false }
+        if actions.contains(where: { if case .randomCut = $0.kind { return true }; return false }) { return false }
         return actions.contains {
             switch $0.kind {
             case .adjustColor, .applyLUTPreset, .configureVoiceEnhancement, .applyTransitionToAllClips,

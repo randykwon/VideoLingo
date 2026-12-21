@@ -259,6 +259,22 @@ enum FootageIndexService {
 
 
 extension FootageIndexService {
+    static func thumbnail(for card: ShotCard) async -> CGImage? {
+        let url = URL(fileURLWithPath: card.sourcePath)
+        let key = "local-v3/\(SceneCache.version(url))/\(card.start)/\(card.end)"
+        if let record = SceneCache.read(VisualRecord.self, key: key),
+           let source = CGImageSourceCreateWithData(record.jpeg as CFData, nil),
+           let sheet = CGImageSourceCreateImageAtIndex(source, 0, nil) {
+            let count = record.frameCount ?? FootageIndexer.sampleTimes(for: card).count
+            guard count > 1 else { return sheet }
+            let width = (sheet.width + 4) / count - 4
+            return sheet.cropping(to: CGRect(x: (width + 4) * (count / 2), y: 0,
+                                             width: width, height: sheet.height))
+        }
+        guard !Task.isCancelled else { return nil }
+        return await VideoEditSignalAnalyzer.extractFrame(url: url, maxDimension: 160, at: (card.start + card.end) / 2)
+    }
+
     private struct VisualRecord: Codable {
         var description: String
         var tags: [String]
@@ -268,6 +284,7 @@ extension FootageIndexService {
         var text: String
         var feature: Data?
         var jpeg: Data
+        var frameCount: Int?
     }
 
     private static func describe(_ frames: [CGImage]) -> VisualRecord {
@@ -282,7 +299,7 @@ extension FootageIndexService {
         let feature = printRequest.results?.first.flatMap { try? NSKeyedArchiver.archivedData(withRootObject:$0,requiringSecureCoding:true) }
         return VisualRecord(description:local.visual,tags:local.tags,people:local.people,shot:local.shot,
                             quality:local.quality,text:String(lines.map(\.string).joined(separator:" ").prefix(350)),
-                            feature:feature,jpeg:contactSheet(frames) ?? Data())
+                            feature:feature,jpeg:contactSheet(frames) ?? Data(),frameCount:frames.count)
     }
 }
 

@@ -128,3 +128,38 @@ import Testing
     p.subtitleTracks[0].cues[0].wordStarts = [6]
     #expect(EditDirector.repair(p) == p)
 }
+
+@Test func sceneAnalysisPreservesDialogueAndVisualBoundaries() throws {
+    let clip = VideoClipSegment(sourcePath: "/test", sourceDuration: 12)
+    var project = VideoEditProject(clips: [clip])
+    project.subtitleTracks = [EditableSubtitleTrack(cues: [.init(startTime: 2, endTime: 4, text: "대화")])]
+    let cards = FootageIndexer.visualCards(path: "/test", duration: 12, cuts: [6, 3, 9, 3, 11.99], firstID: 1)
+    #expect(cards.map(\.start) == [0, 3, 6, 9])
+    #expect(FootageIndexer.attachingDialogue(to: cards, project: project).map(\.transcript) == ["대화", "대화", "", ""])
+    let old = FootageIndex(cards: cards, visionLabel: "Apple Vision", sourceDurations: ["/test": 12])
+    let decoded = try JSONDecoder().decode(FootageIndex.self, from: JSONEncoder().encode(old))
+    #expect(decoded.sourceVersions == nil)
+    #expect(decoded.covers(project))
+    #expect(!decoded.covers(VideoEditProject(clips: [.init(sourcePath: "/test", sourceDuration: 13)])))
+}
+
+@Test func sceneAnalysisMapsRepeatedEventsAndSpeedCurves() {
+    let first = VideoClipSegment(sourcePath: "/test", sourceDuration: 12)
+    var second = VideoClipSegment(sourcePath: "/test", sourceDuration: 12)
+    second.playbackRate = 2
+    second.isReversed = true
+    let project = VideoEditProject(clips: [first, second])
+    var cards = FootageIndexer.visualCards(path: "/test", duration: 12, cuts: [3], firstID: 1)
+    for i in cards.indices { cards[i].evidence = [.init("박수", start: 2, end: 4)] }
+    let index = FootageIndex(cards: cards, visionLabel: "", sourceDurations: ["/test": 12])
+    #expect(index.timelineCards(for: project).map { $0.start } == [0, 3, 12, 16.5])
+    #expect(index.eventRanges(in: project, labels: ["박수"], lead: 3, tail: 2) ==
+            [AITimeRange(start: 0, end: 6), AITimeRange(start: 13, end: 18)])
+    second.speedCurve = SpeedCurveConfig(preset: .montage)
+    for time in stride(from: 0.0, through: 12, by: 0.5) {
+        #expect(abs(second.sceneSourceTime(offset: second.sceneOffset(for: time)) - time) < 0.001)
+    }
+    second.freezeFrame = FreezeFrameConfig(sourceTime: 3, duration: 4)
+    #expect(second.sceneInterval(start: 0, end: 3) == nil)
+    #expect(second.sceneInterval(start: 3, end: 6) == 0..<4)
+}
