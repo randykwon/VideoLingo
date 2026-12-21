@@ -229,6 +229,60 @@ public enum PersonLookup {
         return PersonStoryEngine.stratifiedSample(times, limit: limit)
     }
 
+    /// Rank explicit speaker labels and mentions during appearances ahead of names elsewhere.
+    public static func subtitleNames(in project: VideoEditProject, spans: [PersonIndex.Span], limit: Int = 12) -> [String] {
+        let windows = spans.sorted { $0.start < $1.start }
+        var stats: [String: (name: String, local: Int, total: Int, order: Int)] = [:]
+        let labels = /^(?:\s*[-–]\s*)?(?:[\[【(]([가-힣]{2,5})[\]】)]|([가-힣]{2,5})\s*[:：])/
+        let english = /\b[A-Z][a-z]{1,24}(?: [A-Z][a-z]{1,24}){1,2}\b/
+        let endings = ["입니다","이라고","씨가","님이","님은","씨는","에게","님","씨","은","는","이","가","을","를","와","과","의","도"]
+        for track in project.subtitleTracks {
+            var cursor = 0
+            for cue in track.cues.sorted(by: { $0.startTime < $1.startTime }) {
+                while cursor < windows.count, windows[cursor].end <= cue.startTime { cursor += 1 }
+                let local = cursor < windows.count && windows[cursor].start < cue.endTime
+                var seen = Set<String>()
+                func add(_ raw: String, weight: Int) {
+                    let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let key = name.lowercased()
+                    guard !notNames.contains(name), !["화자","남자","여자","음악","박수","웃음","해설","진행자","내레이션","자막","노래","사회자","관객","대화","효과음","Speaker","Unknown"].contains(name),
+                          query(name) != nil, seen.insert(key).inserted else { return }
+                    var value = stats[key] ?? (name, 0, 0, stats.count)
+                    value.total += weight
+                    if local { value.local += weight }
+                    stats[key] = value
+                }
+                if let speaker = cue.speaker, speaker.wholeMatch(of: /[가-힣]{2,5}|[A-Z][a-z]{1,24}(?: [A-Z][a-z]{1,24}){1,2}/) != nil {
+                    add(speaker, weight: 5)
+                }
+                let text = String(cue.text.prefix(1200))
+                if let m = text.firstMatch(of: labels), let name = m.1 ?? m.2 { add(String(name), weight: 4) }
+                for token in text.split(whereSeparator: { !$0.isLetter }) {
+                    let word = String(token)
+                    if let ending = endings.first(where: { word.count == 3 + $0.count && word.hasSuffix($0) }) {
+                        for name in names(in: String(word.dropLast(ending.count))) { add(name, weight: 2) }
+                    } else {
+                        for name in names(in: word) { add(name, weight: 1) }
+                    }
+                }
+                for match in text.matches(of: english) { add(String(match.0), weight: 1) }
+            }
+        }
+        return stats.values.sorted { a, b in
+            if a.local != b.local { return a.local > b.local }
+            if a.total != b.total { return a.total > b.total }
+            return a.order < b.order
+        }.prefix(max(0, limit)).map(\.name)
+    }
+
+    public static func webNameHits(_ names: [String], descriptions: [String]) -> [String] {
+        let texts = descriptions.map { $0.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).joined(separator: " ") }
+        return names.filter { name in
+            let key = name.lowercased()
+            return texts.contains { (" " + $0 + " ").contains(" " + key + " ") }
+        }
+    }
+
     /// 글 속에서 성으로 시작하는 세 글자 이름을 고릅니다.
     private static func names(in text: String) -> [String] {
         text.split(whereSeparator: { !$0.isLetter }).map(String.init).filter { w in
