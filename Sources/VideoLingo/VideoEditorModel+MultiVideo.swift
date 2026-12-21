@@ -14,7 +14,8 @@ extension VideoEditorModel {
         guard canAddMoreTimelineVideos() else { statusMessage = "타임라인 영상 추가 한도에 도달했습니다."; return false }
         let known = project.mediaBin.contains { $0.id == entry.id && $0.sourcePath == entry.sourcePath }
             || project.multicamSession?.angles.contains { $0.id == entry.id && $0.sourcePath == entry.sourcePath } == true
-        guard known, seconds.isFinite, entry.start >= 0, entry.end > entry.start,
+        let analyzed = project.clips.contains { $0.id == entry.id && $0.sourcePath == entry.sourcePath && $0.sourceDuration == entry.sourceDuration }
+        guard known || analyzed, seconds.isFinite, entry.start >= 0, entry.end > entry.start,
               entry.end <= entry.sourceDuration, FileManager.default.fileExists(atPath: entry.sourcePath) else {
             statusMessage = "영상 원본과 선택 구간을 확인하세요."; return false
         }

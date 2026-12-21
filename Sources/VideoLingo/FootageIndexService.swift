@@ -311,7 +311,7 @@ private final class SoundEvents: NSObject, SNResultsObserving, Sendable {
         let request = try SNClassifySoundRequest(classifierIdentifier:.version1)
         try analyzer.add(request,withObserver:observer)
         try Task.checkCancellation()
-        analyzer.analyze()
+        _ = await analyzer.analyze()
         try Task.checkCancellation()
         guard !observer.failure.withLock({ $0 }) else { throw CocoaError(.fileReadCorruptFile) }
         let result = observer.events.withLock { $0 }

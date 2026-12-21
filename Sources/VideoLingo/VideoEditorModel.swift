@@ -626,6 +626,11 @@ final class VideoEditorModel {
     var isRunningAIEdit = false
     /// 영상 샷 색인 · 단계별 AI 편집 상태.
     var isBuildingFootageIndex = false
+    var sceneRun = UUID()
+    var sceneCardsInProgress: [ShotCard] = []
+    var binAnalysis: FootageIndex?
+    var indexingBin = false
+    var classifySceneSounds = false
     var storyDecisions: [StagedStoryEditor.Decision] = []
     var storySummary = ""
     var storyTargetSeconds: Double = 60
@@ -2793,6 +2798,9 @@ final class VideoEditorModel {
     }
 
     private func stopBackgroundAnalysis() {
+        if isBuildingFootageIndex { cancelAIEdit() }
+        binAnalysis = nil
+        sceneCardsInProgress = []
         if isSynthesizingDubbing { cancelDubbingSynthesis() }
         if isTrackingPrivacy { cancelPrivacyTracking() }
         if isDetectingSceneCuts { cancelSceneCutDetection() }
@@ -4206,6 +4214,9 @@ final class VideoEditorModel {
     }
 
     func cancelAIEdit() {
+        sceneRun = UUID()
+        isBuildingFootageIndex = false
+        sceneCardsInProgress = []
         aiEditTask?.cancel()
         aiEditTask = nil
         isRunningAIEdit = false

@@ -274,6 +274,9 @@ public enum FootageIndexer {
         if card.people > 0 { look.append("\(card.people)명") }
         if let q = ShotCard.qualityTitles[card.quality] { look.append("⚠︎" + q) }
         if let speaker = card.speaker { look.append("화자 " + speaker) }
+        if let text = card.screenText, !text.isEmpty { look.append("화면 글자 " + text.prefix(70)) }
+        if let ref = card.similarTo { look.append("유사 샷 #\(ref)") }
+        if let events = card.evidence { look += Set(events.map(\.label)).sorted() }
         if !look.isEmpty { parts.append(look.joined(separator: "·")) }
         if !card.visual.isEmpty { parts.append("화면: " + card.visual) }
         parts.append(card.transcript.isEmpty ? "(대사 없음)" : "\"" + String(card.transcript.prefix(transcriptLimit)) + (card.transcript.count > transcriptLimit ? "…\"" : "\""))

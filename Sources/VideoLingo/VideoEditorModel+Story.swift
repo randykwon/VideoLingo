@@ -14,47 +14,81 @@ extension VideoEditorModel {
         return FootageIndexService.visionClient(for: llm, modelOverride: aiVisionModel)
     }
 
-    func buildFootageIndex(appModel: AppModel) {
-        guard !isRunningAIEdit, !project.clips.isEmpty else { return }
+    func buildFootageIndex(appModel: AppModel, binIDs: Set<UUID>? = nil, localOnly: Bool = false) {
+        guard !isRunningAIEdit, binIDs != nil || !project.clips.isEmpty else { return }
+        let run = UUID()
+        sceneRun = run
+        indexingBin = binIDs != nil
+        sceneCardsInProgress = []
         isRunningAIEdit = true
         isBuildingFootageIndex = true
         aiEditErrorMessage = nil
         aiEditStatusMessage = "영상 색인 준비 중…"
-        aiEditTask = Task { [weak self] in
-            guard let self else { return }
+        aiEditTask = Task(priority:.utility) { [weak self] in
+            guard let self, self.sceneRun == run else { return }
             defer {
-                self.isRunningAIEdit = false
-                self.isBuildingFootageIndex = false
-                self.aiEditStatusMessage = ""
+                if self.sceneRun == run {
+                    self.isRunningAIEdit = false
+                    self.isBuildingFootageIndex = false
+                    self.aiEditStatusMessage = ""
+                    self.sceneCardsInProgress = []
+                    self.aiEditTask = nil
+                }
             }
             do {
-                let index = try await self.makeIndex(appModel: appModel)
+                let index = try await self.makeIndex(appModel:appModel, binIDs:binIDs, localOnly:localOnly)
                 self.statusMessage = "영상 색인 완료 · 샷 \(index.cards.count)개 · \(index.visionLabel)"
             } catch is CancellationError {
             } catch {
-                self.aiEditErrorMessage = "영상 색인 실패 · " + error.localizedDescription
+                if self.sceneRun == run { self.aiEditErrorMessage = error.localizedDescription }
             }
         }
     }
 
-    private func makeIndex(appModel: AppModel) async throws -> FootageIndex {
-        let snapshot = project
-        let vision = await resolveVision(appModel: appModel)
+    private func makeIndex(appModel: AppModel, binIDs: Set<UUID>? = nil, localOnly: Bool = false) async throws -> FootageIndex {
+        let snapshot = project, run = sceneRun
+        let input: VideoEditProject
+        if let binIDs {
+            let clips = snapshot.mediaBin.filter { binIDs.contains($0.id) && !$0.isImage }.map {
+                VideoClipSegment(sourcePath:$0.sourcePath, displayName:$0.displayName,sourceDuration:$0.duration)
+            }
+            input = VideoEditProject(clips:clips)
+        } else { input = snapshot }
+        let vision = localOnly ? nil : await resolveVision(appModel: appModel)
         try Task.checkCancellation()
-        let index = try await FootageIndexService.build(project: snapshot, vision: vision) { [weak self] message in
-            self?.aiEditStatusMessage = message
+        var index = try await FootageIndexService.build(project:input,vision:vision,analyzeSounds:classifySceneSounds,
+            partial: { [weak self] batch in
+                guard let self, self.sceneRun == run else { return }
+                self.sceneCardsInProgress.append(contentsOf:batch)
+            }) { [weak self] message in
+                guard self?.sceneRun == run else { return }
+                self?.aiEditStatusMessage = message
+            }
+        try Task.checkCancellation()
+        guard project.id == snapshot.id, sceneRun == run else { throw CancellationError() }
+        if let binIDs {
+            guard project.mediaBin.filter({ binIDs.contains($0.id) }) == snapshot.mediaBin.filter({ binIDs.contains($0.id) }) else {
+                throw VideoLingoError.modelUnavailable("미디어 빈 원본이 바뀌었습니다. 다시 분석하세요.")
+            }
+            binAnalysis = index
+        } else {
+            guard Self.sameTiming(snapshot.clips,project.clips) else {
+                throw VideoLingoError.modelUnavailable("분석 중 영상 구간이 변경되었습니다. 다시 분석하세요.")
+            }
+            if snapshot.subtitleTracks != project.subtitleTracks {
+                index.cards = FootageIndexer.attachingDialogue(to:index.cards,project:project)
+            }
+            project.footageIndex = index
+            scheduleAutoSave()
         }
-        try Task.checkCancellation()
-        guard project.id == snapshot.id, Self.sameTiming(snapshot.clips, project.clips),
-              snapshot.subtitleTracks == project.subtitleTracks else { throw CancellationError() }
-        // 색인은 편집 내용이 아니라 분석 결과라 되돌리기 기록에 넣지 않습니다.
-        mutateProject(rebuildComposition: false) { $0.footageIndex = index }
         return index
     }
 
     /// 단계별 AI 편집: 색인(없으면 먼저 만듦) → 1단계 고르기(묶음별) → 2단계 구성 → 3단계 길이 다듬기 → 조립.
     func runStagedStoryEdit(appModel: AppModel) {
         guard !isRunningAIEdit, !project.clips.isEmpty else { return }
+        indexingBin = false
+        sceneCardsInProgress = []
         let brief = aiBrief.trimmingCharacters(in: .whitespacesAndNewlines)
         let target: TimeInterval? = storyTargetSeconds > 0 ? storyTargetSeconds : nil
         isRunningAIEdit = true
