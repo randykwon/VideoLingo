@@ -6,6 +6,37 @@ import VideoLingoCore
     static let shared = EditChatStore(directory: defaultDirectory)
 
     private(set) var chats: [ChatRecord] = []
+    struct Layout: Codable, Equatable {
+        var ids: [UUID] = []
+        var selected: UUID?
+    }
+    private struct Rooms: Codable {
+        var layouts: [UUID: Layout] = [:]
+        var drafts: [UUID: String] = [:]
+    }
+    @ObservationIgnored private var rooms = Rooms()
+    @ObservationIgnored private var draftSave: Task<Void, Never>?
+    private var roomsURL: URL { directory.appending(path: "rooms.json") }
+
+    func layout(_ project: UUID) -> Layout? { rooms.layouts[project] }
+    func saveLayout(_ layout: Layout, project: UUID) {
+        guard rooms.layouts[project] != layout else { return }
+        rooms.layouts[project] = layout
+        write(rooms, to: roomsURL)
+    }
+    func draft(_ id: UUID) -> String { rooms.drafts[id] ?? "" }
+    func saveDraft(_ value: String, for id: UUID) {
+        guard value != draft(id) else { return }
+        rooms.drafts[id] = value.isEmpty ? nil : value
+        draftSave?.cancel()
+        draftSave = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+            guard let self else { return }
+            self.write(self.rooms, to: self.roomsURL)
+            self.draftSave = nil
+        }
+    }
+
     var memory = ChatMemory() { didSet { if memory != oldValue { write(memory, to: memoryURL) } } }
 
     @ObservationIgnored private let directory: URL
@@ -25,6 +56,9 @@ import VideoLingoCore
         let files = FileManager.default
         let folder = directory.appending(path: "Conversations")
         try? files.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        if let data = try? Data(contentsOf: roomsURL), let saved = try? JSONDecoder().decode(Rooms.self, from: data) {
+            rooms = saved
+        }
         if let data = try? Data(contentsOf: memoryURL) {
             if let saved = try? JSONDecoder().decode(ChatMemory.self, from: data) {
                 memory = saved
@@ -42,7 +76,7 @@ import VideoLingoCore
     func chat(_ id: UUID) -> ChatRecord? { chats.first { $0.id == id } }
 
     func save(_ chat: ChatRecord) {
-        guard chat.turns.contains(where: \.user) else { return }
+        guard !chat.title.isEmpty || chat.turns.contains(where: \.user) else { return }
         chats.removeAll { $0.id == chat.id }
         chats.insert(chat, at: chats.firstIndex { $0.updated <= chat.updated } ?? chats.endIndex)
         write(chat, to: url(chat.id))
@@ -51,6 +85,13 @@ import VideoLingoCore
     /// 대화와, 그 대화에서 앱이 만든 기억을 지웁니다.
     func delete(_ id: UUID) {
         chats.removeAll { $0.id == id }
+        rooms.drafts[id] = nil
+        for (project, var layout) in rooms.layouts where layout.ids.contains(id) {
+            layout.ids.removeAll { $0 == id }
+            if layout.selected == id { layout.selected = layout.ids.last }
+            rooms.layouts[project] = layout
+        }
+        write(rooms, to: roomsURL)
         memory.items.removeAll { $0.chatID == id }
         let file = url(id)
         queue.async { try? FileManager.default.removeItem(at: file) }
@@ -64,5 +105,12 @@ import VideoLingoCore
     }
 
     /// 대기 중인 저장을 마칩니다(앱을 끌 때와 점검용).
-    func flush() { queue.sync {} }
+    func flush() {
+        if draftSave != nil {
+            draftSave?.cancel()
+            draftSave = nil
+            write(rooms, to: roomsURL)
+        }
+        queue.sync {}
+    }
 }

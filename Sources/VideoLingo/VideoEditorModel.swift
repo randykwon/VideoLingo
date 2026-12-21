@@ -683,7 +683,7 @@ final class VideoEditorModel {
             if pendingAIPlan == nil { pendingSource = nil; pendingTarget = nil; reviewCues = [] }
         }
     }
-    private var pendingSource: VideoEditProject?
+    private(set) var pendingSource: VideoEditProject?
     private(set) var pendingTarget: Double?
     private(set) var reviewCues: [EditableSubtitleCue] = []
     var aiPlanIsStale: Bool { pendingSource.map { !$0.matchesPreview(project) } ?? false }

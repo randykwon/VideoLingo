@@ -44,7 +44,34 @@ import VideoLingoCore
     @ObservationIgnored private let speaker = EditAgentSpeechResponder()
 
     var production: ProductionAssistant?
-    var draft = ""
+    @ObservationIgnored private var switchingRoom = false
+    var draft = "" {
+        didSet {
+            guard !switchingRoom, !isPrivate, attachedProject != nil else { return }
+            if !draft.isEmpty && record.turns.isEmpty && record.title.isEmpty {
+                nameEmptyRoom()
+            }
+            if !record.title.isEmpty || !record.turns.isEmpty { store.saveDraft(draft, for: record.id) }
+        }
+    }
+    private(set) var openRooms: [UUID] = []
+    private struct RoomState {
+        var messages: [Message]
+        var proposal: Proposal?
+        var agent: EditAgentResponse?
+        var target: EditRequestTarget?
+        var lesson: (request: String, json: String)?
+        var roles: [UUID: String]
+        var suggestions: [UUID: PersonSuggestion]
+        var lookedUp: [UUID]
+        var context: [String]
+        var production: ProductionAssistant?
+        var plan: AIEditPlan?
+        var source: VideoEditProject?
+        var seconds: Double?
+        var cues: [EditableSubtitleCue]
+    }
+    @ObservationIgnored private var states: [UUID: RoomState] = [:]
     var messages = [Message]()
 
     // MARK: 대화 저장과 기억
@@ -170,6 +197,9 @@ import VideoLingoCore
     @ObservationIgnored private var agentTask: Task<Void, Never>?
 
     func reset() {
+        states.removeAll()
+        openRooms.removeAll()
+        pendingLesson = nil
         photoFaces = []
         photoScanRun = nil
         upkeep?.cancel()
@@ -246,9 +276,13 @@ import VideoLingoCore
     func say(_ text: String, user: Bool = false, steps: [EditAgentExecutionStep] = [], canUndoAction: Bool = false, options: [String] = [], people: [PersonIndex.Entry] = [], findsNames: Bool = false, chats: [UUID] = []) {
         let message = Message(user: user, text: text, steps: steps, canUndoAction: canUndoAction, options: options, people: people, findsNames: findsNames, chats: chats)
         messages.append(message)
+        if user && record.turns.isEmpty && !record.isRenamed { record.title = "" }
         record.append(ChatTurn(id: message.id, user: user, text: text, steps: steps.map { .init(summary: $0.summary, succeeded: $0.succeeded, detail: $0.detail) },
                                options: options, people: people.map(\.id), chats: chats))
-        if !isPrivate { store.save(record) }
+        if !isPrivate {
+            store.save(record)
+            if user { trackRoom() }
+        }
         if !user && speakReplies {
             speaker.speak(text)
         }
@@ -270,11 +304,57 @@ import VideoLingoCore
             save(old, id)
         }
         guard messages.isEmpty, !isPrivate else { return }
-        if let last = store.chats.first(where: { $0.belongs(to: id, sourcePath: sourcePath) }) {
-            show(last, editor: editor)
+        let last = store.chats.first(where: { $0.belongs(to: id, sourcePath: sourcePath) })
+        let layout = store.layout(id) ?? last.flatMap { store.layout($0.projectID) }
+        openRooms = (layout?.ids ?? []).filter { store.chat($0) != nil }
+        if let selected = layout?.selected.flatMap({ store.chat($0) }) ?? openRooms.last.flatMap({ store.chat($0) }) ?? (layout == nil ? last : nil) {
+            show(selected, editor: editor)
         } else {
             record = ChatRecord(projectID: id, sourcePath: sourcePath)
         }
+    }
+
+    private func trackRoom() {
+        guard !isPrivate, let project = attachedProject, store.chat(record.id) != nil else { return }
+        if !openRooms.contains(record.id) { openRooms.append(record.id) }
+        store.saveLayout(.init(ids: openRooms, selected: record.id), project: project)
+    }
+
+    private func nameEmptyRoom() {
+        let titles = Set(store.chats.filter { isThisVideo($0) }.map(\.title))
+        var number = 1
+        while titles.contains("채팅방 \(number)") { number += 1 }
+        record.title = "채팅방 \(number)"
+        store.save(record)
+        trackRoom()
+    }
+
+    func createRoom(_ editor: VideoEditorModel, app: AppModel) {
+        guard canSwitchChat, !editor.isRunningAIEdit else { return }
+        attach(editor)
+        startNewChat(editor, app: app)
+        nameEmptyRoom()
+    }
+
+    func closeRoom(_ id: UUID, editor: VideoEditorModel, app: AppModel) {
+        guard let index = openRooms.firstIndex(of: id), canSwitchChat, !editor.isRunningAIEdit, let project = attachedProject else { return }
+        openRooms.remove(at: index)
+        if id == record.id {
+            if openRooms.isEmpty {
+                startNewChat(editor, app: app)
+            } else {
+                openChat(openRooms[min(index, openRooms.count - 1)], editor: editor, app: app)
+            }
+        }
+        store.saveLayout(.init(ids: openRooms, selected: openRooms.contains(record.id) ? record.id : openRooms.last), project: project)
+    }
+
+    private func parkRoom(_ editor: VideoEditorModel) {
+        guard !isPrivate, store.chat(record.id) != nil else { return }
+        states[record.id] = RoomState(messages: messages, proposal: local, agent: pendingAgent, target: pendingTarget,
+            lesson: pendingLesson, roles: directorRoles, suggestions: suggestions, lookedUp: lookedUp, context: context,
+            production: production, plan: editor.pendingAIPlan, source: editor.pendingSource,
+            seconds: editor.pendingTarget, cues: editor.reviewCues)
     }
 
     var canSwitchChat: Bool { !busy && production?.busy != true && voice.state == .idle }
@@ -282,6 +362,8 @@ import VideoLingoCore
     /// 새 채팅. 지금 대화는 목록에 남고, 그 대화에서 기억할 것을 정리합니다.
     func startNewChat(_ editor: VideoEditorModel, app: AppModel, isPrivate secret: Bool = false) {
         guard canSwitchChat, !editor.isRunningAIEdit else { return }
+        attach(editor)
+        parkRoom(editor)
         clearScreen(editor)
         isPrivate = secret
         record = ChatRecord(projectID: editor.project.id, sourcePath: sourcePath)
@@ -290,6 +372,7 @@ import VideoLingoCore
 
     func openChat(_ id: UUID, editor: VideoEditorModel, app: AppModel) {
         guard canSwitchChat, !editor.isRunningAIEdit, id != record.id || isPrivate, let chat = store.chat(id) else { return }
+        parkRoom(editor)
         clearScreen(editor)
         isPrivate = false
         show(chat, editor: editor)
@@ -299,6 +382,8 @@ import VideoLingoCore
     func deleteChat(_ id: UUID, editor: VideoEditorModel) {
         guard id != record.id || canSwitchChat else { return }
         upkeep?.cancel()
+        openRooms.removeAll { $0 == id }
+        states[id] = nil
         store.delete(id)
         guard id == record.id else { return }
         clearScreen(editor)
@@ -322,17 +407,39 @@ import VideoLingoCore
 
     private func show(_ chat: ChatRecord, editor: VideoEditorModel) {
         record = chat
-        messages = chat.turns.map { turn in
-            Message(id: turn.id, user: turn.user, text: turn.text,
+        trackRoom()
+        draft = store.draft(chat.id)
+        if let state = states.removeValue(forKey: chat.id) {
+            messages = state.messages
+            local = state.proposal
+            pendingAgent = state.agent
+            pendingTarget = state.target
+            pendingLesson = state.lesson
+            directorRoles = state.roles
+            suggestions = state.suggestions
+            lookedUp = state.lookedUp
+            context = state.context
+            production = state.production
+            if let plan = state.plan, let source = state.source {
+                editor.stageAIPlan(plan, for: source, target: state.seconds, cues: state.cues)
+            }
+        } else {
+            messages = chat.turns.map { turn in
+                Message(id: turn.id, user: turn.user, text: turn.text,
                     steps: turn.steps.map { .init(summary: $0.summary, succeeded: $0.succeeded, detail: $0.detail) },
                     canUndoAction: checkpoints[turn.id] != nil, options: turn.options,
                     people: turn.people.map { .init(id: $0, name: "", spans: [], seconds: 0) }, chats: turn.chats)
+            }
         }
         // 되묻고 끝난 대화면 그 질문의 원래 요청을 이어받습니다.
         if chat.turns.last?.options.isEmpty == false { askedRequest = chat.turns.last(where: \.user)?.text }
     }
 
     private func clearScreen(_ editor: VideoEditorModel) {
+        switchingRoom = true
+        defer { switchingRoom = false }
+        suggestions = [:]
+        lookedUp = []
         photoFaces = []
         production?.stop()
         production = nil
@@ -1371,21 +1478,21 @@ struct EditChatPane: View {
                 .popover(isPresented: $showsChats, arrowEdge: .bottom) { EditChatHistory(editor: editor) }
                 Spacer(minLength: 4)
                 Menu {
-                    Button("새 채팅", systemImage: "square.and.pencil") { chat.startNewChat(editor, app: app) }
+                    Button("새 채팅방", systemImage: "plus.bubble") { chat.createRoom(editor, app: app) }
                     Button("시크릿 채팅", systemImage: "eye.slash") { chat.startNewChat(editor, app: app, isPrivate: true) }
                     Divider()
                     Button("기억 관리…", systemImage: "brain") { chat.managesMemory = true }
                 } label: {
                     Image(systemName: "square.and.pencil")
                 } primaryAction: {
-                    chat.startNewChat(editor, app: app)
+                    chat.createRoom(editor, app: app)
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
                 .disabled(disabled || !chat.canSwitchChat)
-                .help("새 채팅 (⇧⌘O). 지금 대화는 목록에 남습니다. 길게 누르면 시크릿 채팅과 기억 관리가 나옵니다.")
+                .help("새 채팅방 (⇧⌘O) · 지금 대화는 다른 탭에 유지됩니다.")
                 .background {
-                    Button("새 채팅") { chat.startNewChat(editor, app: app) }
+                    Button("새 채팅방") { chat.createRoom(editor, app: app) }
                         .keyboardShortcut("o", modifiers: [.command, .shift])
                         .disabled(disabled || !chat.canSwitchChat)
                         .opacity(0)
@@ -1416,6 +1523,8 @@ struct EditChatPane: View {
             .labelStyle(.iconOnly)
             .buttonStyle(.borderless)
 
+            EditRoomTabs(editor: editor)
+
             // 에이전트 동작 옵션 바
             HStack(spacing: 10) {
                 Toggle("즉시 실행", isOn: $chat.autoApply)
@@ -1435,7 +1544,7 @@ struct EditChatPane: View {
             Divider()
 
             if chat.isPrivate {
-                Label("이 대화는 저장하지 않고, 기억을 쓰거나 만들지도 않습니다.", systemImage: "eye.slash")
+                Label("시크릿 대화는 저장되지 않으며 다른 방으로 이동하면 사라집니다.", systemImage: "eye.slash")
                     .font(.caption).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else if let other = chat.otherVideoName {
@@ -1531,7 +1640,7 @@ struct EditChatPane: View {
         .onChange(of: editor.project.id, initial: true) { chat.attach(editor) }
         .sheet(isPresented: $chat.managesMemory) { EditChatMemorySheet(editor: editor) }
         .onChange(of: editor.project) { chat.scheduleScan(editor) }
-        .onDisappear { chat.voice.cancel() }
+        .onDisappear { chat.voice.cancel(); chat.store.flush() }
         .sheet(item: $chat.profilePerson) { PersonProfileSheet(editor: editor, personID: $0.id) }
         .sheet(isPresented: $chat.review) {
             if let plan = editor.pendingAIPlan {

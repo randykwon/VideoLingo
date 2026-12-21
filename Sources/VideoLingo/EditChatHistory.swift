@@ -25,7 +25,7 @@ struct EditChatHistory: View {
         VStack(spacing: 8) {
             HStack(spacing: 8) {
                 TextField("대화 찾기", text: $query).textFieldStyle(.roundedBorder)
-                Button("새 채팅", systemImage: "square.and.pencil") { chat.startNewChat(editor, app: app); dismiss() }
+                Button("새 채팅방", systemImage: "plus.bubble") { chat.createRoom(editor, app: app); dismiss() }
                     .disabled(!canOpen)
             }
             let list = shown
@@ -202,6 +202,92 @@ struct EditChatMemorySheet: View {
         private func commit() {
             let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
             if clean.isEmpty { text = item.text } else if clean != item.text { save(clean) }
+        }
+    }
+}
+
+
+/// The tab strip keeps its order even when sending a message reorders the history.
+struct EditRoomTabs: View {
+    @Environment(AppModel.self) private var app
+    let editor: VideoEditorModel
+    private var chat: EditChat { editor.editChat }
+    private var canSwitch: Bool { chat.canSwitchChat && !editor.isRunningAIEdit && !editor.isExporting }
+    @State private var renaming: UUID?
+    @State private var title = ""
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ScrollViewReader { reader in
+                ScrollView(.horizontal) {
+                    HStack(spacing: 4) {
+                        if chat.openRooms.isEmpty {
+                            Text(chat.isPrivate ? "시크릿 채팅" : "채팅방").font(.caption).foregroundStyle(.secondary)
+                        }
+                        ForEach(chat.openRooms, id: \.self) { id in
+                            if let room = chat.store.chat(id) { tab(room).id(id) }
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+                .scrollIndicators(.hidden)
+                .onChange(of: chat.record.id, initial: true) { _, id in reader.scrollTo(id, anchor: .center) }
+            }
+            Button { chat.createRoom(editor, app: app) } label: {
+                Label("새 채팅방", systemImage: "plus")
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+            .help(canSwitch ? "새 채팅방 만들기 (⇧⌘O)" : "진행 중인 작업을 마치거나 중지한 뒤 방을 만들 수 있습니다.")
+        }
+        .disabled(!canSwitch)
+        .alert("채팅방 이름 바꾸기", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { id in
+            TextField("채팅방 이름", text: $title)
+            Button("취소", role: .cancel) {}
+            Button("바꾸기") {
+                let value = title.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !value.isEmpty { chat.updateChat(id) { $0.title = value; $0.isRenamed = true } }
+            }
+            .keyboardShortcut(.defaultAction)
+        }
+    }
+
+    private func tab(_ room: ChatRecord) -> some View {
+        let active = room.id == chat.record.id && !chat.isPrivate
+        let hasDraft = !active && !chat.store.draft(room.id).isEmpty
+        return HStack(spacing: 4) {
+            Button {
+                chat.openChat(room.id, editor: editor, app: app)
+            } label: {
+                HStack(spacing: 4) {
+                    if active || room.isPinned || hasDraft {
+                        Image(systemName: active ? "bubble.left.fill" : hasDraft ? "pencil" : "pin.fill")
+                    }
+                    Text(room.title).fontWeight(active ? .semibold : .regular).lineLimit(1).frame(maxWidth: 128)
+                }.contentShape(Rectangle())
+            }
+            .help(room.title + (hasDraft ? " · 작성 중" : ""))
+            .accessibilityAddTraits(active ? .isSelected : [])
+            Button {
+                chat.closeRoom(room.id, editor: editor, app: app)
+            } label: {
+                Label("채팅방 탭 닫기", systemImage: "xmark").labelStyle(.iconOnly)
+                    .frame(width: 16, height: 16).contentShape(Rectangle())
+            }
+            .foregroundStyle(.secondary)
+            .help("탭 닫기 · 대화 목록에서 다시 열 수 있습니다.")
+        }
+        .buttonStyle(.plain)
+        .font(.caption)
+        .padding(.horizontal, 8).padding(.vertical, 4)
+        .background(active ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+        .contextMenu {
+            Button("이름 바꾸기…", systemImage: "pencil") { title = room.title; renaming = room.id }
+            Button(room.isPinned ? "고정 해제" : "고정", systemImage: room.isPinned ? "pin.slash" : "pin") {
+                chat.updateChat(room.id) { $0.isPinned.toggle() }
+            }
+            Divider()
+            Button("탭 닫기", systemImage: "xmark") { chat.closeRoom(room.id, editor: editor, app: app) }
         }
     }
 }

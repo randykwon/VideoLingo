@@ -62,6 +62,39 @@ import VideoLingoCore
     check(10, chat.memories.map(\.text) == ["이 영상은 쇼츠용"])
     chat.deleteChat(first, editor: editor)
     check(11, chat.messages.isEmpty && store.chats.count == 1)
+    chat.createRoom(editor, app: app)
+    let a = chat.record.id
+    chat.updateChat(a) { $0.title = "하이라이트"; $0.isRenamed = true }
+    chat.draft = "첫 방 초안"
+    let plan = AIEditPlan(summary: "첫 방 편집안", operations: [
+        .init(kind: .keepRanges([.init(start: 1, end: 4)]), reason: "검토")
+    ], engineLabel: "rooms")
+    editor.stageAIPlan(plan, for: editor.project)
+    chat.createRoom(editor, app: app)
+    let b = chat.record.id
+    check(12, a != b && chat.openRooms.suffix(2) == [a,b] && chat.draft.isEmpty && editor.pendingAIPlan == nil)
+    try await ask("기능 위키 노이즈")
+    chat.draft = "두 번째 초안"
+    chat.openChat(a, editor: editor, app: app)
+    check(13, chat.record.title == "하이라이트" && chat.messages.isEmpty && chat.draft == "첫 방 초안" && editor.pendingAIPlan?.summary == "첫 방 편집안")
+    chat.closeRoom(a, editor: editor, app: app)
+    check(14, chat.record.id == b && chat.draft == "두 번째 초안" && chat.messages.count == 2 && store.chat(a) != nil && !chat.openRooms.contains(a))
+    chat.openChat(a, editor: editor, app: app)
+    check(15, chat.draft == "첫 방 초안" && editor.pendingAIPlan != nil)
+    chat.startNewChat(editor, app: app, isPrivate: true)
+    chat.draft = "시크릿 초안"
+    let secret = chat.record.id
+    chat.openChat(b, editor: editor, app: app)
+    store.flush()
+    let restored = EditChatStore(directory: directory)
+    check(16, restored.layout(project.id)?.selected == b && restored.layout(project.id)?.ids == chat.openRooms)
+    check(17, restored.draft(a) == "첫 방 초안" && restored.draft(b) == "두 번째 초안" && restored.draft(secret).isEmpty && restored.chat(secret) == nil)
+    chat.reset()
+    chat.attach(editor)
+    check(18, chat.record.id == b && chat.draft == "두 번째 초안" && chat.openRooms.contains(a))
+    chat.deleteChat(a, editor: editor)
+    check(19, store.chat(a) == nil && store.draft(a).isEmpty && !chat.openRooms.contains(a))
+    print("multi-room tabs, drafts, proposals, private mode and restore ok")
     try? FileManager.default.removeItem(at: folder)
     try? FileManager.default.removeItem(at: directory)
     print("chat history ok")
