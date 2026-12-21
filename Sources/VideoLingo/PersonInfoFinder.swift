@@ -1,7 +1,7 @@
 import Foundation
 import VideoLingoCore
 
-/// 인물마다 스스로 찾은 결과. 사용자가 맞다고 눌러야 이름과 정보가 붙습니다.
+/// 일반 검색은 후보만 표시하고 전체 자동 입력은 추가 검증을 통과해야 저장합니다.
 struct PersonSuggestion: Equatable {
     var match: PersonLookup.Match?
     /// 공개 정보는 못 찾았거나 더 살펴볼 이름 후보.
@@ -9,6 +9,7 @@ struct PersonSuggestion: Equatable {
     /// 못 찾은 까닭.
     var reason = ""
     var evidence = ""
+    var canAutoFill = false
 }
 
 /// "정보 찾기를 자동으로 해줘": 인물마다 화면 자막·영상 제목·대화에서 이름을 추리고, 그 이름으로 공개 정보를 찾습니다.
@@ -60,6 +61,27 @@ struct PersonSuggestion: Equatable {
         if looked == 0 { return [.init(summary: "이미 붙인 정보를 보여 드립니다", succeeded: true)] }
         if offline, found == 0 { return [.init(summary: summary, succeeded: false, detail: "인터넷에 연결하지 못했습니다. 이름 후보만 보여 드립니다.")] }
         return [.init(summary: "\(looked)명 중 \(found)명의 정보 후보를 찾음", succeeded: true, detail: offline ? "일부는 인터넷 응답이 없어 찾지 못했습니다." : nil)]
+    }
+
+    /// Search all face clusters, including media-bin sources that have no timeline span.
+    static func collectAll(_ people: [RecognizedPerson], editor: VideoEditorModel, app: AppModel,
+                           progress: (Int, String) -> Void) async throws -> (results: [UUID: PersonSuggestion], offline: Bool) {
+        let entries = PersonIndex.entries(people: people, in: editor.project)
+        let spans = Dictionary(uniqueKeysWithValues: entries.map { ($0.id, $0.spans) })
+        let cache = LookupCache()
+        var results: [UUID: PersonSuggestion] = [:]
+        var offline = false
+        for (index, person) in people.enumerated() {
+            try Task.checkCancellation()
+            progress(index, "\(person.name) · 자막과 이름표 확인 중…")
+            let result = await suggestion(for: person, spans: spans[person.id] ?? [], on: editor, app: app, cache: cache) {
+                progress(index, "\(person.name) · \($0)")
+            }
+            try Task.checkCancellation()
+            results[person.id] = result.suggestion
+            offline = offline || result.offline
+        }
+        return (results, offline)
     }
 
     private static func suggestion(for person: RecognizedPerson, spans: [PersonIndex.Span], on editor: VideoEditorModel, app: AppModel, cache: LookupCache, status: (String) -> Void) async -> (suggestion: PersonSuggestion, offline: Bool) {
@@ -136,7 +158,12 @@ struct PersonSuggestion: Equatable {
         else { reason = "얼굴 일치 근거가 부족합니다." }
         let proof = chosen.flatMap { scores[$0.id] }.map { "공개 사진과 유사한 얼굴 · 사진 \($0.votes)장" } ?? "얼굴 일치 미확인"
         let evidence = [note, "\(backend) · 영상 얼굴 \(refs.count)장 · \(proof)"].filter { !$0.isEmpty }.joined(separator: "\n")
-        return (.init(match: chosen, names: clues.filter { $0 != chosen?.name }, reason: reason, evidence: evidence), offline)
+        let verified = chosen.flatMap { scores[$0.id] }.map {
+            dedicated && $0.eligible && (($0.votes >= 2 && $0.distance <= 0.44) ||
+                ($0.distance <= 0.08 && (!subtitles.isEmpty || PersonLookup.query(person.name) != nil)))
+        } ?? false
+        return (.init(match: chosen, names: clues.filter { $0 != chosen?.name }, reason: reason,
+                      evidence: evidence, canAutoFill: verified), offline)
     }
 
     /// Keep public vectors only for the current batch. Never upload video frames.
@@ -206,5 +233,120 @@ extension PersonRecognitionService {
             return faces
         }
         return refs
+    }
+}
+
+
+/// One cancellable lookup per editor. Stage every result before changing the scan.
+@MainActor @Observable final class PersonAutoFill {
+    static let action = "전체 인물 정보 자동 입력"
+    private(set) var running = false
+    private(set) var status = ""
+    private(set) var completed = 0
+    private(set) var total = 0
+    private(set) var results: [UUID: PersonSuggestion] = [:]
+    @ObservationIgnored private var job: Task<Void, Never>?
+    @ObservationIgnored private var token = UUID()
+    @ObservationIgnored private var rejected: [UUID: Set<String>] = [:]
+
+    func reject(_ id: UUID, match: PersonLookup.Match) {
+        rejected[id, default: []].insert(match.id)
+        results[id] = nil
+    }
+
+    func cancel(reset: Bool = false) {
+        token = UUID()
+        job?.cancel()
+        job = nil
+        running = false
+        status = reset ? "" : "검색을 중지했습니다. 저장된 정보는 그대로입니다."
+        if reset { results = [:]; rejected = [:] }
+    }
+
+    static func targets(_ people: [RecognizedPerson]) -> [RecognizedPerson] {
+        people.filter { $0.recognitionKind != .voice && $0.profile == nil }
+    }
+
+    func start(editor: VideoEditorModel, app: AppModel) {
+        guard !running, !editor.isScanningPeople, !editor.isReclusteringPeople, !editor.editChat.busy else { return }
+        let original = editor.recognizedPeople
+        let people = Self.targets(original)
+        guard !people.isEmpty else { status = "정보를 입력할 얼굴이 없습니다."; return }
+        let project = editor.project
+        let version = editor.activePersonScanVersionID
+        let scan = editor.personScanRun
+        let id = UUID()
+        token = id
+        running = true
+        completed = 0
+        total = people.count
+        status = "전체 얼굴 확인 중…"
+        job = Task { [weak self, weak editor, weak app] in
+            guard let self, let editor, let app else { return }
+            defer {
+                if self.token == id { self.running = false; self.job = nil }
+            }
+            do {
+                let batch = try await PersonInfoFinder.collectAll(people, editor: editor, app: app) { n, message in
+                    guard self.token == id else { return }
+                    self.completed = n
+                    self.status = message
+                }
+                guard !Task.isCancelled, self.token == id else { return }
+                guard editor.project == project, editor.activePersonScanVersionID == version,
+                      editor.personScanRun == scan, !editor.isScanningPeople, !editor.isReclusteringPeople,
+                      editor.recognizedPeople == original else {
+                    self.status = "영상이나 인물 정보가 변경되어 저장을 보류했습니다. 다시 검색해 주세요."
+                    return
+                }
+                self.completed = people.count
+                self.apply(batch.results, editor: editor, offline: batch.offline)
+            } catch {
+                if self.token == id { self.status = "검색이 중단되어 저장하지 않았습니다." }
+            }
+        }
+    }
+
+    func apply(_ candidates: [UUID: PersonSuggestion], editor: VideoEditorModel, offline: Bool = false) {
+        let people = editor.recognizedPeople
+        let targets = Self.targets(people)
+        let ids = Set(targets.map(\.id))
+        let hits = candidates.filter { ids.contains($0.key) }.values.compactMap(\.match)
+        let counts = Dictionary(grouping: hits, by: \.id)
+        var updates: [(UUID, String, PersonProfile)] = []
+        var review: [UUID: PersonSuggestion] = [:]
+        for person in targets {
+            guard var result = candidates[person.id] else { continue }
+            if let hit = result.match {
+                if rejected[person.id]?.contains(hit.id) == true {
+                    result.match = nil
+                    result.reason = "제외한 후보입니다."
+                } else if counts[hit.id]?.count != 1 || people.contains(where: {
+                    $0.id != person.id && ((!hit.profile.link.isEmpty && $0.profile?.link == hit.profile.link) ||
+                        (!PersonIndex.isAutomaticName($0.name) && $0.name == hit.name))
+                }) {
+                    result.evidence += "\n다른 인물과 후보가 겹쳐 확인이 필요합니다."
+                } else if result.canAutoFill && !hit.profile.isEmpty && !hit.name.isEmpty {
+                    let name = PersonIndex.isAutomaticName(person.name) || person.name.isEmpty ? hit.name : person.name
+                    updates.append((person.id, name, hit.profile))
+                    continue
+                } else {
+                    result.evidence += "\n자동 입력에 필요한 얼굴 일치 근거가 부족합니다."
+                }
+            }
+            review[person.id] = result
+        }
+        if !updates.isEmpty {
+            editor.pushPersonEditUndoSnapshot(actionLabel: Self.action)
+            for (id, name, profile) in updates {
+                guard let index = editor.recognizedPeople.firstIndex(where: { $0.id == id }) else { continue }
+                editor.renamePerson(id, to: name)
+                editor.recognizedPeople[index].profile = profile
+            }
+            editor.savePersonScanVersion(label: Self.action, isAutoSaved: true)
+        }
+        results = review
+        status = "\(targets.count)명 검색 · \(updates.count)명 입력 · \(review.count)명 미확인" +
+            (offline ? " · 일부 인터넷 응답 없음" : "")
     }
 }

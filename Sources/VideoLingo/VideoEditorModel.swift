@@ -52,6 +52,7 @@ final class VideoEditorModel {
                 extraVideoLaneIDs = [UUID()]
                 hoveredVideoRow = nil
                 deskMedia.reset()
+                personAutoFill.cancel(reset: true)
                 editChat.reset()
                 canvasMode = .off
                 sweepMode = false
@@ -475,6 +476,7 @@ final class VideoEditorModel {
     var faceVoiceMappings: [PersonStoryEngine.FaceVoiceMappingCandidate] = []
     var selectedPersonIDs: Set<UUID> = []
     var personThumbnails: [UUID: NSImage] = [:]
+    let personAutoFill = PersonAutoFill()
     var isScanningPeople = false
     var isReclusteringPeople = false
     var personScanProgress: Double = 0
@@ -1304,6 +1306,7 @@ final class VideoEditorModel {
     func teardown() {
         stopBackgroundAnalysis()
         proxyBatchTask?.cancel()
+        personAutoFill.cancel(reset: true)
         editChat.reset()
         deskMedia.reset()
         skimmer.stop()

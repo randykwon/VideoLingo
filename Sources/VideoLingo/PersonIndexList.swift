@@ -30,6 +30,7 @@ struct PersonIndexList: View {
                 .font(.caption).foregroundStyle(.secondary)
         } else {
             VStack(alignment: .leading, spacing: 8) {
+                PersonAutoFillControls(editor: editor)
                 ForEach(showsAll ? live : Array(live.prefix(Self.firstPeople))) { entry in row(entry) }
                 if live.count > Self.firstPeople {
                     Button(showsAll ? "접기" : "나머지 \(live.count - Self.firstPeople)명 보기") { showsAll.toggle() }
@@ -72,7 +73,9 @@ struct PersonIndexList: View {
                         .buttonStyle(.borderless)
                         .help(person?.profile == nil ? "이 사람의 공개 정보를 찾거나 직접 입력합니다." : "붙인 정보를 보거나 고칩니다.")
                 }
-                if findsNames, person?.profile == nil, let found = editor.editChat.suggestions[entry.id] { suggestion(found, for: entry) }
+                if person?.profile == nil, let found = editor.personAutoFill.results[entry.id] ?? (findsNames ? editor.editChat.suggestions[entry.id] : nil) {
+                    suggestion(found, for: entry)
+                }
                 if let headline = person?.profile?.headline, !headline.isEmpty {
                     Text(headline).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                 }
@@ -120,7 +123,7 @@ struct PersonIndexList: View {
                     HStack(spacing: 4) {
                         Button("맞아요") { editor.setPersonProfile(entry.id, name: match.name, profile: match.profile) }
                             .help("‘\(match.name)’의 이름과 정보를 이 사람에게 저장합니다.")
-                        Button("아니에요") { editor.editChat.suggestions[entry.id] = PersonSuggestion(names: found.names, reason: "‘\(match.name)’은(는) 아니라고 하셨습니다.") }
+                        Button("아니에요") { editor.personAutoFill.reject(entry.id, match: match); editor.editChat.suggestions[entry.id] = PersonSuggestion(names: found.names, reason: "‘\(match.name)’은(는) 아니라고 하셨습니다.") }
                             .help("이 후보를 지웁니다.")
                     }
                     .controlSize(.mini)
@@ -140,5 +143,41 @@ struct PersonIndexList: View {
         .font(.caption)
         .controlSize(.mini)
         .lineLimit(1)
+    }
+}
+
+
+struct PersonAutoFillControls: View {
+    @Environment(AppModel.self) private var app
+    let editor: VideoEditorModel
+    var body: some View {
+        let batch = editor.personAutoFill
+        let count = PersonAutoFill.targets(editor.recognizedPeople).count
+        VStack(alignment: .leading, spacing: 5) {
+            if batch.running {
+                HStack {
+                    ProgressView(value: Double(batch.completed), total: Double(max(1, batch.total)))
+                    Text("\(min(batch.total, batch.completed + 1))/\(batch.total)").monospacedDigit()
+                    Button("중지", role: .cancel) { batch.cancel() }
+                }
+            } else {
+                Button {
+                    batch.start(editor: editor, app: app)
+                } label: {
+                    Label("전체 인물 이름·정보 자동 입력 (\(count)명)", systemImage: "person.2.badge.gearshape")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(count == 0 || editor.isScanningPeople || editor.isReclusteringPeople || editor.editChat.busy)
+                .help("전체 얼굴에서 공개 사진과 일치 근거가 충분한 인물만 저장합니다. 기존 이름과 정보는 유지합니다.")
+            }
+            if !batch.status.isEmpty {
+                Text(batch.status).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if !batch.running && editor.lastPersonEditUndoLabel == PersonAutoFill.action {
+                Button("자동 입력 되돌리기", systemImage: "arrow.uturn.backward") { editor.undoPersonEdit() }
+                    .buttonStyle(.borderless).disabled(editor.isScanningPeople || editor.isReclusteringPeople)
+            }
+        }.controlSize(.small)
     }
 }

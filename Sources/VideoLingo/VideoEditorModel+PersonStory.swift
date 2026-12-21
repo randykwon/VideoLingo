@@ -10,6 +10,7 @@ extension VideoEditorModel {
     /// `timelineOnly`이면 원본 전체 대신 타임라인(V1·V2…)에 쓰인 구간만 촘촘히 살핍니다(편집 도우미의 인물 색인).
     func scanPeopleInProject(includeMediaBin: Bool = false, timelineOnly: Bool = false, faceOnly: Bool = false) {
         guard !isScanningPeople else { return }
+        personAutoFill.cancel(reset: true)
 
         var seenPaths = Set<String>()
         var sources: [PersonRecognitionService.ScanSource] = []
@@ -319,6 +320,7 @@ extension VideoEditorModel {
     }
 
     private func applyRecognizedPeople(_ people: [RecognizedPerson], preserveSelection: Bool) {
+        personAutoFill.cancel(reset: true)
         recognizedPeople = people
         var thumbs: [UUID: NSImage] = [:]
         for person in people {
@@ -434,6 +436,7 @@ extension VideoEditorModel {
         applyRecognizedPeople(previous.people, preserveSelection: false)
         let valid = Set(previous.people.map(\.id))
         selectedPersonIDs = previous.selectedIDs.intersection(valid)
+        if previous.actionLabel == PersonAutoFill.action { savePersonScanVersion(isAutoSaved: true) }
         personScanStatus = "'\(previous.actionLabel)' 이전으로 복원했습니다 (총 \(previous.people.count)명)."
         statusMessage = "인물 '\(previous.actionLabel)' 이전 상태로 복원"
         if personStoryDraft != nil { buildLocalPersonStoryDraft() }
@@ -451,6 +454,7 @@ extension VideoEditorModel {
         applyRecognizedPeople(next.people, preserveSelection: false)
         let valid = Set(next.people.map(\.id))
         selectedPersonIDs = next.selectedIDs.intersection(valid)
+        if next.actionLabel == PersonAutoFill.action { savePersonScanVersion(isAutoSaved: true) }
         personScanStatus = "'\(next.actionLabel)' 다시 적용했습니다 (총 \(next.people.count)명)."
         if personStoryDraft != nil { buildLocalPersonStoryDraft() }
     }

@@ -251,6 +251,8 @@ struct PersonStorySidebarView: View {
                 .font(.caption2)
             }
 
+            PersonAutoFillControls(editor: editor)
+
             if editor.recognizedPeople.count >= 2 {
                 HStack(spacing: 6) {
                     Button {
@@ -446,6 +448,11 @@ struct PersonStorySidebarView: View {
                             }
                     }
 
+                    if person.profile == nil, let suggestion = editor.personAutoFill.results[person.id] {
+                        Button(suggestion.match.map { "후보 확인 · " + $0.name } ?? "미확인 · 직접 입력") {
+                            profilePerson = person
+                        }.font(.caption).buttonStyle(.borderless).help(suggestion.reason + suggestion.evidence)
+                    }
                     if let headline = person.profile?.headline, !headline.isEmpty {
                         Text(headline).font(.caption).foregroundStyle(.secondary).lineLimit(1).help(headline)
                     }
