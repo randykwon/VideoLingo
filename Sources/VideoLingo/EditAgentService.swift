@@ -403,7 +403,7 @@ enum EditAgentService {
             case .graphic, .autoZoom, .addSticker:
                 lateActions.append(action)
 
-            case .runDynamicReframe, .insertSFX, .insertFreezeFrame, .removeSilences, .seek, .play, .pause, .undo:
+            case .runDynamicReframe, .insertSFX, .insertFreezeFrame, .removeSilences, .seek, .play, .pause, .undo, .indexPeople:
                 postActions.append(action)
             }
         }
