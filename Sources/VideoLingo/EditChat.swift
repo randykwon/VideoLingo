@@ -161,6 +161,9 @@ import VideoLingoCore
         }
         say("해당 요청으로 바뀐 내용을 복원했습니다.")
     }
+    enum HistoryMode: String, CaseIterable { case rooms = "채팅방", all = "전체 대화", voice = "음성 대화" }
+    var historyMode: HistoryMode = .rooms
+    var showsChats = false
     var review = false
     /// 정보 찾기 창을 띄울 인물.
     var profilePerson: RecognizedPerson?
@@ -206,6 +209,8 @@ import VideoLingoCore
     @ObservationIgnored private var agentTask: Task<Void, Never>?
 
     func reset() {
+        showsChats = false
+        historyMode = .rooms
         states.removeAll()
         openRooms.removeAll()
         pendingLesson = nil
@@ -834,11 +839,53 @@ import VideoLingoCore
         }
     }
 
+    func inspectVideo(editor: VideoEditorModel, full: Bool, app: AppModel) {
+        guard canSwitchChat, !editor.isRunningAIEdit, !editor.isExporting else { return }
+        guard !editor.project.clips.isEmpty else { say("먼저 V1에 영상을 넣어 주세요."); return }
+        let target = EditRequestTarget(editor)
+        let id = UUID()
+        requestID = id
+        busy = true
+        statusText = full ? "V1 전체 장면과 화면 글자 분석 중…" : "영상 정보 확인 중…"
+        agentTask = Task { [weak self, weak editor] in
+            guard let self, let editor else { return }
+            defer { if self.requestID == id { self.busy = false; self.statusText = "" } }
+            if full {
+                editor.buildFootageIndex(appModel: app, localOnly: true)
+                await editor.aiEditTask?.value
+                guard self.requestID == id, !Task.isCancelled else { return }
+                if let error = editor.aiEditErrorMessage { self.say(error); return }
+            }
+            let snapshot = editor.project
+            var original = target.project
+            original.footageIndex = snapshot.footageIndex
+            guard snapshot == original else { self.say("편집이 바뀌었습니다. 다시 요청해 주세요."); return }
+            do {
+                let info = try await FootageIndexService.agentEvidence(project: snapshot, query: "영상 정보", time: target.time,
+                    selection: target.selection, people: editor.recognizedPeople, profile: editor.lastSignalProfile, budget: 1200)
+                guard self.requestID == id, !Task.isCancelled else { return }
+                guard editor.project == snapshot else { self.say("분석 중 타임라인이 변경되었습니다."); return }
+                let dialogue = EditAgentGrounding.transcript(of: snapshot).count
+                let intro = "V1 클립 \(snapshot.clips.count)개 · \(VideoEditorModel.formatTimestamp(snapshot.totalDuration)) · 대사 \(dialogue)줄"
+                let hint = info.project.footageIndex == nil ? "\n‘영상 전체 분석’으로 장면과 화면 글자를 더 자세히 확인할 수 있습니다." : ""
+                self.say(intro + "\n" + info.block + hint)
+            } catch {
+                if self.requestID == id && !Task.isCancelled { self.say(error.localizedDescription) }
+            }
+        }
+    }
+
     func submit(_ e: VideoEditorModel, app: AppModel) {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, voice.state == .idle, !busy, !e.isRunningAIEdit, !e.isExporting else { return }
         let spoken = dictatedText == draft
         let photoCommand = text.filter { !$0.isWhitespace && !".!?".contains($0) }
+        if ["음성대화목록", "음성대화목록보여줘", "음성대화기록", "전체대화목록","대화목록","채팅기록"].contains(photoCommand) {
+            draft = ""
+            historyMode = photoCommand.hasPrefix("음성") ? .voice : .all
+            showsChats = true
+            return
+        }
         if photoCommand.firstMatch(of: /^(?:사진|이미지)(?:으로|로)(?:이)?(?:인물|사람|얼굴)(?:을)?(?:찾기|검색|찾아줘|찾아주세요|검색해줘)$/) != nil {
             draft = ""
             choosePersonPhoto(e)
@@ -851,6 +898,10 @@ import VideoLingoCore
         voice.error = nil
         speaker.stop()
         say(text, user: true, voiceInput: spoken)
+        if ["영상정보","영상정보보기","영상정보보여줘","영상전체분석","영상전체분석해줘"].contains(photoCommand) {
+            inspectVideo(editor: e, full: photoCommand.contains("전체"), app: app)
+            return
+        }
         var target = EditRequestTarget(e)
         let key = e.project.id
         let state = memory(key)
@@ -1456,7 +1507,6 @@ struct EditChatPane: View {
     @Environment(AppModel.self) private var app
     let editor: VideoEditorModel
     @State private var settings = false
-    @State private var showsChats = false
     private var chat: EditChat { editor.editChat }
     private var disabled: Bool { chat.busy || editor.isRunningAIEdit || editor.isExporting || chat.voice.state != .idle }
 
@@ -1488,7 +1538,7 @@ struct EditChatPane: View {
         @Bindable var chat = chat
         VStack(spacing: 8) {
             HStack(spacing: 6) {
-                Button { showsChats = true } label: {
+                Button { chat.historyMode = .rooms; chat.showsChats = true } label: {
                     HStack(spacing: 4) {
                         Image(systemName: chat.isPrivate ? "eye.slash.fill" : "bubble.left.and.text.bubble.right")
                         Text(chat.isPrivate ? "시크릿 채팅" : chat.record.title.isEmpty ? "새 채팅" : chat.record.title)
@@ -1497,14 +1547,18 @@ struct EditChatPane: View {
                     }
                 }
                 .labelStyle(.titleAndIcon)
-                .help("지난 대화 보기")
+                .help("채팅방 · 전체 대화 · 음성 대화 보기")
                 .accessibilityLabel("지난 대화 보기")
-                .popover(isPresented: $showsChats, arrowEdge: .bottom) { EditChatHistory(editor: editor) }
+                .popover(isPresented: $chat.showsChats, arrowEdge: .bottom) { EditChatHistory(editor: editor) }
                 Spacer(minLength: 4)
                 Menu {
                     Button("새 채팅방", systemImage: "plus.bubble") { chat.createRoom(editor, app: app) }
                     Button("시크릿 채팅", systemImage: "eye.slash") { chat.startNewChat(editor, app: app, isPrivate: true) }
                     Divider()
+                    Button("음성 대화 목록", systemImage: "waveform") { chat.historyMode = .voice; chat.showsChats = true }
+                    Button("전체 대화 목록", systemImage: "text.bubble") { chat.historyMode = .all; chat.showsChats = true }
+                    Button("영상 정보 보기", systemImage: "film") { chat.inspectVideo(editor: editor, full: false, app: app) }
+                    Button("영상 전체 분석", systemImage: "film.stack") { chat.inspectVideo(editor: editor, full: true, app: app) }
                     Button("기억 관리…", systemImage: "brain") { chat.managesMemory = true }
                 } label: {
                     Label("채팅방 메뉴", systemImage: "ellipsis.circle")

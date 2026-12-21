@@ -391,7 +391,7 @@ extension FootageIndexService {
                     if let image = await VideoEditSignalAnalyzer.extractFrame(url: part.clip.sourceURL, maxDimension: 480, at: source) {
                         try Task.checkCancellation()
                         let info = localDescription(image)
-                        let labels = [info.description.replacingOccurrences(of: "화자 1명", with: "얼굴 1명"), info.shot, info.quality] + info.tags
+                        let labels = [info.visual.replacingOccurrences(of: "화자 1명", with: "얼굴 1명"), info.shot, info.quality] + info.tags
                         frames.append((pos, labels.filter { !$0.isEmpty }.joined(separator: " · ")))
                     }
                     if sampled.count == 4 { break }

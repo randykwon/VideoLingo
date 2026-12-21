@@ -22,14 +22,20 @@ struct EditChatHistory: View {
     }
 
     var body: some View {
+        @Bindable var chat = chat
         VStack(spacing: 8) {
+            Picker("대화 유형", selection: $chat.historyMode) {
+                ForEach(EditChat.HistoryMode.allCases, id: \.self) { mode in Text(mode.rawValue).tag(mode) }
+            }.pickerStyle(.segmented).labelsHidden()
             HStack(spacing: 8) {
                 TextField("대화 찾기", text: $query).textFieldStyle(.roundedBorder)
                 Button("새 채팅방", systemImage: "plus.bubble") { chat.createRoom(editor, app: app); dismiss() }
                     .disabled(!canOpen)
             }
             let list = shown
-            if list.isEmpty {
+            if chat.historyMode != .rooms {
+                transcript
+            } else if list.isEmpty {
                 ContentUnavailableView(query.isEmpty ? "지난 대화가 없습니다" : "찾는 대화가 없습니다", systemImage: "bubble.left.and.bubble.right",
                                        description: Text(query.isEmpty ? "말을 걸면 대화가 여기에 저장됩니다." : "다른 낱말로 찾아보세요."))
                     .frame(maxHeight: .infinity)
@@ -50,7 +56,7 @@ struct EditChatHistory: View {
             }
         }
         .padding(12)
-        .frame(width: 340, height: 440)
+        .frame(width: 380, height: 480)
         .alert("대화 이름 바꾸기", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { item in
             TextField("이름", text: $newTitle)
             Button("취소", role: .cancel) {}
@@ -64,6 +70,45 @@ struct EditChatHistory: View {
             Button("취소", role: .cancel) {}
         } message: { _ in
             Text("이 대화에서 앱이 만든 기억도 함께 지워지며 되돌릴 수 없습니다. 영상 편집은 그대로입니다.")
+        }
+    }
+
+    @ViewBuilder private var transcript: some View {
+        let voiceOnly = chat.historyMode == .voice
+        let rooms = chat.isPrivate ? [chat.record] : [chat.record] + chat.store.chats.filter { $0.id != chat.record.id }
+        let groups = rooms.map { ($0, $0.exchanges(voiceOnly: voiceOnly, query: query)) }.filter { !$0.1.isEmpty }
+        if groups.isEmpty {
+            ContentUnavailableView(voiceOnly ? "음성 대화가 없습니다" : "대화가 없습니다", systemImage: voiceOnly ? "mic" : "text.bubble",
+                description: Text(query.isEmpty ? "보낸 질문과 에이전트의 답변이 여기에 표시됩니다." : "다른 검색어로 찾아보세요."))
+        } else {
+            List {
+                ForEach(groups, id: \.0.id) { room, items in
+                    Section {
+                        ForEach(items) { item in
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    Label(item.question.voiceInput == true ? "음성 입력" : "채팅", systemImage: item.question.voiceInput == true ? "mic.fill" : "keyboard")
+                                    Spacer()
+                                    Text(item.question.date.formatted(date: .abbreviated, time: .shortened)).monospacedDigit()
+                                }.font(.caption).foregroundStyle(.secondary)
+                                Text(item.question.text).fontWeight(.medium)
+                                ForEach(item.replies) { reply in
+                                    Label { Text(reply.text) } icon: { Image(systemName: "bubble.left").foregroundStyle(.secondary) }
+                                }
+                            }.textSelection(.enabled).padding(.vertical, 4)
+                        }
+                    } header: {
+                        HStack {
+                            Text(chat.isPrivate ? "시크릿 채팅" : room.title).lineLimit(1)
+                            Spacer()
+                            if room.id != chat.record.id {
+                                Button("열기") { chat.openChat(room.id, editor: editor, app: app); dismiss() }
+                                    .buttonStyle(.borderless).disabled(!canOpen)
+                            }
+                        }
+                    }
+                }
+            }.listStyle(.inset)
         }
     }
 

@@ -475,3 +475,32 @@ public enum ChatRecall {
         return String(text.prefix(400))
     }
 }
+
+
+public extension ChatRecord {
+    struct Exchange: Identifiable, Sendable {
+        public let question: ChatTurn
+        public var replies: [ChatTurn]
+        public var id: UUID { question.id }
+    }
+
+    /// Keep replies next to the originating request even if only the reply matches.
+    func exchanges(voiceOnly: Bool, query: String = "") -> [Exchange] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let wholeRoom = q.isEmpty || title.localizedCaseInsensitiveContains(q)
+        var items: [Exchange] = []
+        var include = false
+        for turn in turns {
+            if turn.user {
+                include = !voiceOnly || turn.voiceInput == true
+                if include { items.append(.init(question: turn, replies: [])) }
+            } else if include {
+                items[items.count - 1].replies.append(turn)
+            }
+        }
+        return items.reversed().filter { item in
+            wholeRoom || item.question.text.localizedCaseInsensitiveContains(q) ||
+            item.replies.contains { $0.text.localizedCaseInsensitiveContains(q) }
+        }
+    }
+}
