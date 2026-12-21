@@ -5677,9 +5677,26 @@ struct AIEditLLMSettingsPopover: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        let editor = model.editor
+        @Bindable var editor = model.editor
         VStack(alignment: .leading, spacing: 12) {
             EditingLLMControls()
+            Divider()
+            Toggle("영상 분석 LLM 사용", isOn: $editor.aiUseVisionLLM)
+            if editor.aiUseVisionLLM {
+                Picker("채팅 영상 분석", selection: $editor.agentUsesVLMServer) {
+                    Text("편집용 서버").tag(false)
+                    Text("인물 탭의 VLM 설정").tag(true)
+                }.pickerStyle(.segmented)
+                if !editor.agentUsesVLMServer {
+                    TextField("비전 모델 이름 (비우면 편집용 모델)", text: $editor.aiVisionModel)
+                        .textFieldStyle(.roundedBorder)
+                } else {
+                    Text(editor.vlmSettings.useEditingLLM ? "편집용 모델 사용" : editor.vlmSettings.modelName)
+                        .font(.caption)
+                }
+                Text("‘영상 LLM 분석’을 실행하면 V1 원본의 장면별 대표 이미지와 대사 일부를 선택한 서버로 보냅니다. 이후 편집 요청에는 분석 결과를 글로 전달합니다.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             Divider()
 
             // Phase 4: 외부 AI 에이전트(MCP / REST) 타임라인 연동

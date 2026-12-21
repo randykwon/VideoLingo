@@ -14,7 +14,7 @@ extension VideoEditorModel {
         return FootageIndexService.visionClient(for: llm, modelOverride: aiVisionModel)
     }
 
-    func buildFootageIndex(appModel: AppModel, binIDs: Set<UUID>? = nil, localOnly: Bool = false) {
+    func buildFootageIndex(appModel: AppModel, binIDs: Set<UUID>? = nil, localOnly: Bool = false, agentVision: Bool = false) {
         guard !isRunningAIEdit, binIDs != nil || !project.clips.isEmpty else { return }
         let run = UUID()
         sceneRun = run
@@ -36,7 +36,7 @@ extension VideoEditorModel {
                 }
             }
             do {
-                let index = try await self.makeIndex(appModel:appModel, binIDs:binIDs, localOnly:localOnly)
+                let index = try await self.makeIndex(appModel:appModel, binIDs:binIDs, localOnly:localOnly, agentVision:agentVision)
                 self.statusMessage = "영상 색인 완료 · 샷 \(index.cards.count)개 · \(index.visionLabel)"
             } catch is CancellationError {
             } catch {
@@ -45,7 +45,7 @@ extension VideoEditorModel {
         }
     }
 
-    private func makeIndex(appModel: AppModel, binIDs: Set<UUID>? = nil, localOnly: Bool = false) async throws -> FootageIndex {
+    private func makeIndex(appModel: AppModel, binIDs: Set<UUID>? = nil, localOnly: Bool = false, agentVision: Bool = false) async throws -> FootageIndex {
         let snapshot = project, run = sceneRun
         let input: VideoEditProject
         if let binIDs {
@@ -54,7 +54,19 @@ extension VideoEditorModel {
             }
             input = VideoEditProject(clips:clips)
         } else { input = snapshot }
-        let vision = localOnly ? nil : await resolveVision(appModel: appModel)
+        let vision: (client: ExternalLLMClient, label: String)?
+        if agentVision && !aiUseVisionLLM {
+            throw VideoLingoError.modelUnavailable("채팅 모델 설정에서 ‘영상 분석 LLM 사용’을 켜 주세요.")
+        }
+        if agentVision && agentUsesVLMServer {
+            let config = try await resolveVLMConfiguration(appModel: appModel)
+            vision = (ExternalLLMClient(configuration: config, timeout: 240, maxAttempts: 1), config.model)
+        } else {
+            vision = localOnly ? nil : await resolveVision(appModel: appModel)
+        }
+        if agentVision && vision == nil {
+            throw VideoLingoError.modelUnavailable("영상 분석 LLM 연결을 확인하세요. 장면 이미지를 읽을 수 있는 모델이 필요합니다.")
+        }
         try Task.checkCancellation()
         var index = try await FootageIndexService.build(project:input,vision:vision,analyzeSounds:classifySceneSounds,
             partial: { [weak self] batch in
@@ -66,6 +78,10 @@ extension VideoEditorModel {
             }
         try Task.checkCancellation()
         guard project.id == snapshot.id, sceneRun == run else { throw CancellationError() }
+        if agentVision && !index.cards.contains(where: { $0.editCue != nil }) {
+            let why = index.analysisWarnings?.first(where: { $0.contains("비전 LLM") }) ?? "이미지 입력과 모델 설정을 확인하세요."
+            throw VideoLingoError.modelUnavailable("영상 분석 LLM 결과가 없어 기존 색인을 유지했습니다. " + why)
+        }
         if let binIDs {
             guard project.mediaBin.filter({ binIDs.contains($0.id) }) == snapshot.mediaBin.filter({ binIDs.contains($0.id) }) else {
                 throw VideoLingoError.modelUnavailable("미디어 빈 원본이 바뀌었습니다. 다시 분석하세요.")

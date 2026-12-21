@@ -665,6 +665,9 @@ final class VideoEditorModel {
     var chatTurns: [EditChatTurn] = []
     var chatInput = ""
     var isChatting = false
+    var agentUsesVLMServer = UserDefaults.standard.bool(forKey: "editChat.useVLMServer") {
+        didSet { UserDefaults.standard.set(agentUsesVLMServer, forKey: "editChat.useVLMServer") }
+    }
     var aiUseVisionLLM: Bool = UserDefaults.standard.object(forKey: "aiEdit.useVisionLLM") as? Bool ?? true {
         didSet { UserDefaults.standard.set(aiUseVisionLLM, forKey: "aiEdit.useVisionLLM") }
     }

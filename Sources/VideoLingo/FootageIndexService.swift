@@ -173,6 +173,7 @@ enum FootageIndexService {
                 }
                 for (n, shot) in described {
                     let i = batchStart + n - 1
+                    cards[i].editCue = shot.cue
                     cards[i].visual = shot.visual
                     if !shot.shot.isEmpty { cards[i].shot = shot.shot }
                     cards[i].people = shot.people
@@ -188,6 +189,7 @@ enum FootageIndexService {
                 visionError = error.localizedDescription
             }
         }
+        if let visionError { warnings.append("비전 LLM 분석 중단 · " + String(visionError.prefix(120))) }
         if let visionError, !visionLabel.contains("비전 LLM") {
             visionLabel = "Apple Vision (비전 LLM 사용 못 함: \(visionError.prefix(80)))"
         }

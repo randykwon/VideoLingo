@@ -256,3 +256,20 @@ import Testing
     #expect(exchange.first?.replies.count == 2)
     #expect(reload.exchanges(voiceOnly: false).count == 3)
 }
+
+
+@Test func visionEditingCuesSurviveSavingAndReachTheAgent() throws {
+    let json = #"{"shots":[{"n":1,"visual":"달리던 선수가 멈춤","change":"결승선을 넘음","role":"action","priority":5,"reason":"두 팔을 올리는 장면"},{"n":2,"visual":"다음 장면","role":"invalid","priority":999}]}"#
+    let items = FootageIndexer.parseVision(json, count: 2)
+    #expect(items[2]?.cue.priority == 0 && items[2]?.cue.role == "neutral")
+    var project = VideoEditProject(clips: [.init(sourcePath: "/sample", sourceDuration: 30)])
+    var card = ShotCard(id: 1, sourcePath: "/sample", start: 12, end: 15, visual: try #require(items[1]?.visual))
+    card.editCue = items[1]?.cue
+    let index = FootageIndex(cards: [card], visionLabel: "test", sourceDurations: ["/sample": 30])
+    project.footageIndex = try JSONDecoder().decode(FootageIndex.self, from: JSONEncoder().encode(index))
+    let block = EditAgentGrounding.videoEvidence(project: project, request: "결승선", playhead: 0, selected: [])
+    #expect(block.contains("12.0–15.0초 · V1 비전 LLM"))
+    #expect(block.contains("중요도 5/5") && block.contains("결승선을 넘음"))
+    #expect(EditAgentGrounding.findShots(project, query: "결승선").first?.contains("두 팔") == true)
+    #expect(FootageIndexer.line(card).contains("주요 동작"))
+}

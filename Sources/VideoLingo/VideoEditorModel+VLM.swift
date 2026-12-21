@@ -20,7 +20,7 @@ extension VideoEditorModel {
         }
     }
 
-    private func resolveVLMConfiguration(appModel: AppModel) async throws -> ExternalLLMClient.Configuration {
+    func resolveVLMConfiguration(appModel: AppModel) async throws -> ExternalLLMClient.Configuration {
         if vlmSettings.useEditingLLM {
             let resolved = try await AIEditPlannerService.resolveLLM(preference: aiEditPreference, appModel: appModel)
             return resolved.configuration

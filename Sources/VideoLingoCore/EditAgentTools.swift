@@ -957,6 +957,7 @@ public enum ChatHighlight {
             guard !Task.isCancelled, card.quality != "black", end > start else { continue }
             let text = card.searchText
             var score = min(card.speechDensity, 6)
+            if let cue = card.editCue, cue.priority > 0 { score += Double(cue.priority - 3) * 2 }
             if card.shot == "close" { score += 2 }
             if card.quality != "ok" { score -= 6 }
             let issues = (card.evidence ?? []).filter(\.isQualityWarning)

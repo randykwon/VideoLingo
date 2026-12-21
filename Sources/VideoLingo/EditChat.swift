@@ -839,19 +839,19 @@ import VideoLingoCore
         }
     }
 
-    func inspectVideo(editor: VideoEditorModel, full: Bool, app: AppModel) {
+    func inspectVideo(editor: VideoEditorModel, full: Bool, app: AppModel, vision: Bool = false) {
         guard canSwitchChat, !editor.isRunningAIEdit, !editor.isExporting else { return }
         guard !editor.project.clips.isEmpty else { say("먼저 V1에 영상을 넣어 주세요."); return }
         let target = EditRequestTarget(editor)
         let id = UUID()
         requestID = id
         busy = true
-        statusText = full ? "V1 전체 장면과 화면 글자 분석 중…" : "영상 정보 확인 중…"
+        statusText = vision ? "영상 LLM · 장면별 편집 정보 분석 중…" : full ? "V1 전체 장면과 화면 글자 분석 중…" : "영상 정보 확인 중…"
         agentTask = Task { [weak self, weak editor] in
             guard let self, let editor else { return }
             defer { if self.requestID == id { self.busy = false; self.statusText = "" } }
             if full {
-                editor.buildFootageIndex(appModel: app, localOnly: true)
+                editor.buildFootageIndex(appModel: app, localOnly: !vision, agentVision: vision)
                 await editor.aiEditTask?.value
                 guard self.requestID == id, !Task.isCancelled else { return }
                 if let error = editor.aiEditErrorMessage { self.say(error); return }
@@ -866,7 +866,15 @@ import VideoLingoCore
                 guard self.requestID == id, !Task.isCancelled else { return }
                 guard editor.project == snapshot else { self.say("분석 중 타임라인이 변경되었습니다."); return }
                 let dialogue = EditAgentGrounding.transcript(of: snapshot).count
-                let intro = "V1 클립 \(snapshot.clips.count)개 · \(VideoEditorModel.formatTimestamp(snapshot.totalDuration)) · 대사 \(dialogue)줄"
+                var intro = "V1 클립 \(snapshot.clips.count)개 · \(VideoEditorModel.formatTimestamp(snapshot.totalDuration)) · 대사 \(dialogue)줄"
+                if let index = info.project.footageIndex {
+                    let count = index.cards.filter { $0.editCue != nil }.count
+                    if count > 0 {
+                        intro += "\n\(index.visionLabel) · \(index.cards.count)개 장면 중 \(count)개 분석"
+                        if count < index.cards.count { intro += " · 나머지는 기기 분석 결과" }
+                        intro += "\n다음 편집 요청에서 관련 장면을 자동으로 참고합니다."
+                    }
+                }
                 let hint = info.project.footageIndex == nil ? "\n‘영상 전체 분석’으로 장면과 화면 글자를 더 자세히 확인할 수 있습니다." : ""
                 self.say(intro + "\n" + info.block + hint)
             } catch {
@@ -898,6 +906,10 @@ import VideoLingoCore
         voice.error = nil
         speaker.stop()
         say(text, user: true, voiceInput: spoken)
+        if photoCommand.lowercased().wholeMatch(of: /(?:영상|동영상)?(?:분석용|분석)?(?:비전llm|llm|vlm|비전모델)(?:으로|로)?(?:영상|동영상)?(?:을|를)?(?:전체)?분석(?:해줘|해주세요|시작)?/) != nil {
+            inspectVideo(editor: e, full: true, app: app, vision: true)
+            return
+        }
         if ["영상정보","영상정보보기","영상정보보여줘","영상전체분석","영상전체분석해줘"].contains(photoCommand) {
             inspectVideo(editor: e, full: photoCommand.contains("전체"), app: app)
             return
@@ -1561,6 +1573,11 @@ struct EditChatPane: View {
                         chat.say("영상 정보 보기", user: true)
                         chat.inspectVideo(editor: editor, full: false, app: app)
                     }
+                    Button("영상 LLM 분석", systemImage: "sparkles.tv") {
+                        chat.say("영상 LLM 분석", user: true)
+                        chat.inspectVideo(editor: editor, full: true, app: app, vision: true)
+                    }
+                    .help("장면 대표 이미지와 대사 일부를 설정한 비전 모델 서버로 보냅니다.")
                     Button("영상 전체 분석", systemImage: "film.stack") {
                         chat.say("영상 전체 분석", user: true)
                         chat.inspectVideo(editor: editor, full: true, app: app)
