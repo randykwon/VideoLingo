@@ -42,7 +42,7 @@ public enum EditAgentIntent {
         guard wanted.count < all.count || has(compact(unquoted(text)), "빼고|제외") else { return false }
         return wanted.contains {
             let c = compact($0)
-            return has(c, #"(?:줘|주세요|줄래|해라|하자|부탁해|부탁드려요)[.!~]*$"#) && !has(c, "그대로(?:둬|두|놔|해)|놔둬|유지해")
+            return has(c, #"(?:줘|주세요|줄래|해라|하자|부탁해|부탁드려요|게|으로)[.!~]*$"#) && !has(c, "그대로(?:둬|두|놔|해)|놔둬|유지해")
         }
     }
 
@@ -128,6 +128,12 @@ public enum EditAgentIntent {
         })
         let wantedText = compact(parts.filter { !has(compact($0), prohibition) }.joined(separator: " "))
         let wanted = Set(EditAgentRelevance.evidence.filter { has(wantedText, $0.value) }.map(\.key))
+        // 숫자로 말한 구간은 그대로 지켜야 합니다. 내용으로 말한 구간은 앞뒤를 가리키는 말이 없을 때만 견줍니다.
+        let said = parts.compactMap { saidRange(compact($0), total: total) }
+        let saidCut = whole ? nil : parts.filter { has(compact($0), cutWords) && !has(compact($0), keepWords) }.compactMap { saidRange(compact($0), total: total) }.first
+        let slow = has(c, "느리|느려|천천|슬로"), fast = has(c, "빠르|빨리|빨라")
+        let paced = targets(parts.filter { has(compact($0), EditAgentRelevance.evidence["set_speed_range"]!) && !has(compact($0), "뒤|다음|이후|직전|까지") }, lines: lines, total: total)
+        let cool = has(c, "시원한|시원하|차가운|차갑")
         var out: [Problem] = []
         func add(_ action: EditAgentAction, _ message: String, stop: Bool = false) {
             out.append(.init(actionID: action.id, message: message, stopsAll: stop))
@@ -142,7 +148,25 @@ public enum EditAgentIntent {
             }
             let styles = has(c, "(?:자막|글씨|글자)[^,]*(?:크게|작게|키워|키우|크기|굵게|위치|위로|아래로|글꼴|폰트)") && !has(c, "넣|추가|달아|띄워|써줘|적어")
             switch action.kind {
+            case .cutRange(let a, let b), .keepRange(let a, let b), .setSpeedRange(let a, let b, _):
+                if a >= b - 0.01 || a >= total {
+                    add(action, "시작과 끝 시각이 맞지 않습니다. 영상은 \(sec(total))초까지입니다.", stop: true)
+                    continue
+                }
+                if action.isDestructiveCut, has(c, "자막(?:만|을|은|도)?(?:다|전부|모두)?(?:지워|지우|삭제|없애|빼)") {
+                    add(action, "자막만 지우는 요청인데 영상을 자르는 계획입니다. 채팅에서 자막만 지우는 기능은 아직 없습니다.", stop: true)
+                    continue
+                }
+            case .toggleReverseSelectedClip, .applySpeedCurvePreset, .setStabilizationSelectedClip:
+                if let range = said.first, !project.clips.isEmpty, project.clips.count == 1 || !project.clips.contains(where: { abs($0.effectiveDuration - (range.upperBound - range.lowerBound)) < 0.5 }) {
+                    add(action, "클립 전체에 적용되는 작업입니다. \(span(range.lowerBound, range.upperBound))만 바꾸려면 먼저 그곳에서 클립을 나눠 주세요.", stop: true)
+                    continue
+                }
             case .addSubtitleAtPlayhead, .addSubtitleAt, .editSubtitle:
+                if has(c, "자막[^,]*색(?:으로|을|은|깔)"), !has(c, "넣|추가|달아|띄워|써줘|적어") {
+                    add(action, "자막 색을 바꾸는 요청인데 글을 넣거나 고치는 작업입니다. graphic의 mode ‘자막색’과 color를 쓰세요.")
+                    continue
+                }
                 if styles {
                     add(action, "채팅에서 자막의 크기·위치·글꼴을 바꾸는 기능은 아직 없습니다.")
                     continue
@@ -155,6 +179,8 @@ public enum EditAgentIntent {
                     add(action, "영상을 거의 다 지우는 계획입니다.", stop: true)
                 } else if let hit = keep.first(where: { overlap($0, a..<max(a, b)) > 0.5 }) {
                     add(action, "남겨 달라고 하신 \(span(hit.lowerBound, hit.upperBound))를 지우는 계획입니다. 남길 때는 keep_range를 씁니다.", stop: true)
+                } else if let saidCut, !actions.contains(where: { if case .cutRange(let s, let e) = $0.kind { overlap(saidCut, s..<max(s, e)) > 0.8 } else { false } }) {
+                    add(action, "\(span(saidCut.lowerBound, saidCut.upperBound))를 지워 달라고 하셨는데 \(span(a, b))를 지우는 계획입니다.", stop: true)
                 } else if onlySplits(c) {
                     add(action, "나눠 달라고 하셨는데 \(span(a, b))를 지우는 계획입니다. 나눌 때는 split_at을 씁니다.", stop: true)
                 }
@@ -166,6 +192,12 @@ public enum EditAgentIntent {
                 }
             case .setSpeedRange where has(c, "(?:소리|음성|목소리|오디오|원음)(?:는|은|를|을)?(?:그대로|유지|건드리지|놔)"):
                 add(action, "배속을 바꾸면 소리도 함께 빨라지거나 느려집니다. 소리는 그대로 두고 화면만 바꾸는 기능은 아직 없습니다.", stop: true)
+            case .setSpeedRange(_, _, let rate) where slow != fast && (slow ? rate > 1 : rate < 1):
+                add(action, slow ? "느리게 해 달라고 하셨는데 빠르게 하는 계획입니다. rate를 1보다 작게 쓰세요." : "빠르게 해 달라고 하셨는데 느리게 하는 계획입니다. rate를 1보다 크게 쓰세요.", stop: true)
+            case .setSpeedRange(let a, let b, _) where !paced.isEmpty && !paced.contains(where: { overlap($0, a..<b) > 0.5 }):
+                add(action, "\(span(paced[0].lowerBound, paced[0].upperBound))의 속도를 바꿔 달라고 하셨는데 \(span(a, b))를 바꾸는 계획입니다.", stop: true)
+            case .applyLUTPreset(.kodakFilm) where cool:
+                add(action, "시원한 색을 원하셨는데 따뜻한 필터입니다. adjust_color의 warmth를 음수로 쓰세요.")
             case .randomCut:
                 if RandomTrackCut.read(request) == nil, !has(c, "랜덤|랜던|무작위|아무|섞|트랙|v[1-9]|여러영상") {
                     add(action, "내용을 보고 고르는 것이 아니라 무작위로 뽑는 계획입니다. 남길 구간이나 내용을 알려 주시거나 ‘랜덤으로’라고 말해 주세요.", stop: true)
@@ -249,7 +281,7 @@ public enum EditAgentIntent {
     }
 
     static func forUser(_ message: String) -> String {
-        message.components(separatedBy: ". ").filter { !has($0, "[a-z]+_[a-z]+|brightness|\\[대사\\]") }
+        message.components(separatedBy: ". ").filter { !has($0, "[a-z]+_[a-z]+|brightness|graphic|rate|\\[대사\\]") }
             .joined(separator: ". ").trimmingCharacters(in: .whitespaces)
     }
 
@@ -261,12 +293,20 @@ public enum EditAgentIntent {
     private static func targets(_ parts: [String], lines: [EditAgentGrounding.Line], total: Double) -> [Range<Double>] {
         parts.flatMap { part -> [Range<Double>] in
             let c = compact(unquoted(part))
-            if let m = c.firstMatch(of: /([0-9]+(?:\.[0-9]+)?)초?(?:부터|에서|~|-)([0-9]+(?:\.[0-9]+)?)초/), let a = Double(m.1), let b = Double(m.2), a < b, a < total {
-                return [a..<min(b, total)]
-            }
+            if let range = saidRange(c, total: total) { return [range] }
             guard !c.contains(where: \.isNumber) else { return [] }
             return mentioned(part, lines: lines).map { $0.start..<max($0.start + 0.01, $0.end) }
         }
+    }
+
+    /// 숫자로 말한 구간: "5초부터 9초", "처음 2초", "마지막 5초", "30초 뒤".
+    private static func saidRange(_ c: String, total: Double) -> Range<Double>? {
+        func range(_ a: Double, _ b: Double) -> Range<Double>? { let e = min(b, total); return a >= 0 && a < e ? a..<e : nil }
+        if let m = c.firstMatch(of: /([0-9]+(?:\.[0-9]+)?)초?(?:부터|에서|~|-)([0-9]+(?:\.[0-9]+)?)초/), let a = Double(m.1), let b = Double(m.2) { return range(a, b) }
+        if let m = c.firstMatch(of: /(?:처음|첫|앞|앞부분|시작)([0-9]+(?:\.[0-9]+)?)초/), let n = Double(m.1) { return range(0, n) }
+        if let m = c.firstMatch(of: /(?:마지막|끝|끝부분|뒷부분)([0-9]+(?:\.[0-9]+)?)초/), let n = Double(m.1) { return range(max(0, total - n), total) }
+        if let m = c.firstMatch(of: /([0-9]+(?:\.[0-9]+)?)초(?:뒤|이후)(?:는|은|로|부터|를|전부|다)/), let a = Double(m.1) { return range(a, total) }
+        return nil
     }
 
     private static func mentioned(_ text: String, lines: [EditAgentGrounding.Line]) -> [EditAgentGrounding.Line] {
@@ -349,18 +389,22 @@ public enum EditAgentIntent {
     /// 실행 전 계획을 사실만으로 적습니다: 지워지는 대사와 예상 길이.
     public static func planSummary(_ actions: [EditAgentAction], project: VideoEditProject) -> String {
         let lines = EditAgentGrounding.transcript(of: project)
-        var ops: [AIEditOperation] = [], losing: [EditAgentGrounding.Line] = []
+        var ops: [AIEditOperation] = [], cuts: [Range<Double>] = [], keeps: [Range<Double>] = []
         for action in actions where action.isEnabled {
             switch action.kind {
             case .cutRange(let a, let b):
                 ops.append(.init(kind: .cutRange(start: a, end: b), reason: ""))
-                losing += lines.filter { overlap($0.start..<max($0.start + 0.01, $0.end), a..<max(a, b)) > 0.5 }
+                cuts.append(a..<max(a, b))
             case .keepRange(let a, let b):
                 ops.append(.init(kind: .keepRanges([.init(start: a, end: b)]), reason: ""))
-                losing += lines.filter { overlap($0.start..<max($0.start + 0.01, $0.end), a..<max(a, b)) < 0.5 }
+                keeps.append(a..<max(a, b))
             case .setSpeedRange(let a, let b, let rate): ops.append(.init(kind: .setSpeed(start: a, end: b, rate: rate), reason: ""))
             default: break
             }
+        }
+        let losing = lines.filter { line in
+            let r = line.start..<max(line.start + 0.01, line.end)
+            return cuts.contains { overlap(r, $0) > 0.5 } || (!keeps.isEmpty && !keeps.contains { overlap(r, $0) > 0.5 })
         }
         var out = ["편집 \(actions.filter(\.isEnabled).count)개를 준비했습니다."]
         if !ops.isEmpty {

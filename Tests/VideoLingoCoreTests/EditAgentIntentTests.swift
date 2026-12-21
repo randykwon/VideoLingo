@@ -107,3 +107,22 @@ private func run(_ request: String, _ kinds: EditAgentAction.Kind..., playhead: 
     #expect(plan.contains("60.0초 → 57.5초") && plan.contains("흑돼지"))
     #expect(EditAgentIntent.pointsAtNothing("그거 좀 더 세게 해줘") && !EditAgentIntent.pointsAtNothing("그거 자막 색 바꿔줘"))
 }
+
+@Test func intentRespectsSpokenRangeAndDirection() {
+    #expect(run("처음 2초는 말이 없으니까 날려줘", .cutRange(start: 2, end: 4)).actions.isEmpty)
+    #expect(run("처음 2초는 말이 없으니까 날려줘", .cutRange(start: 0, end: 2)).actions.count == 1)
+    #expect(run("30초 뒤는 다 잘라버려", .cutRange(start: 30, end: 60)).actions.count == 1)
+    #expect(run("흑돼지 얘기 뒤는 잘라줘", .cutRange(start: 12.5, end: 60)).actions.count == 1)
+    #expect(run("구독 부분 잘라줘", .cutRange(start: 52000, end: 60)).actions.isEmpty)
+    #expect(run("마지막 자막 지워줘", .cutRange(start: 52, end: 54.5)).actions.isEmpty)
+    #expect(run("흑돼지 먹는 부분을 슬로모션으로", .setSpeedRange(start: 10, end: 12.5, rate: 2)).actions.isEmpty)
+    #expect(run("흑돼지 먹는 부분을 슬로모션으로", .setSpeedRange(start: 20, end: 22.5, rate: 0.5)).actions.isEmpty)
+    #expect(run("흑돼지 먹는 부분을 슬로모션으로", .setSpeedRange(start: 10, end: 12.5, rate: 0.5)).actions.count == 1)
+    #expect(run("마지막 5초만 거꾸로 틀어줘", .toggleReverseSelectedClip(enable: true)).actions.isEmpty)
+    #expect(run("이 클립 거꾸로 틀어줘", .toggleReverseSelectedClip(enable: true)).actions.count == 1)
+    #expect(run("시원한 색감으로 바꿔줘", .applyLUTPreset(.kodakFilm)).actions.isEmpty)
+    #expect(run("자막만 노란색으로 해줘", .addSubtitleAtPlayhead(text: "노랑")).actions.isEmpty)
+    #expect(EditAgentIntent.isMixed("음성은 건드리지 말고 색만 밝게") && !EditAgentIntent.isMixed("9:16으로 바꾸지 말고 그대로"))
+    let plan = EditAgentIntent.planSummary([.init(kind: .keepRange(start: 10, end: 12.5)), .init(kind: .keepRange(start: 30, end: 32.5))], project: trip())
+    #expect(plan.contains("대사 3줄"))
+}
