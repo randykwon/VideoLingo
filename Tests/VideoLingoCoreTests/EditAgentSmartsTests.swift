@@ -255,3 +255,37 @@ private func threeTrackProject(long: Double = 400) -> VideoEditProject {
     #expect(evidence.contains("SEOUL"))
     #expect(evidence.contains("화면 글자 OCR"))
 }
+
+@Test func screenTextFeedsVisionEditingThemesAndBRollWithoutSpeech() throws {
+    let path = "/tmp/demo.mp4"
+    let clip = VideoClipSegment(sourcePath: path, sourceDuration: 10, sourceStart: 2, sourceEnd: 8)
+    var project = VideoEditProject(clips: [clip])
+    var card = ShotCard(id: 1, sourcePath: path, start: 0, end: 10)
+    let samples: [ScreenTextSample] = [
+        .init(time: 1, text: "REMOVED", confidence: 1, bounds: .zero),
+        .init(time: 3, text: "표지판", confidence: 0.98, bounds: .zero),
+        .init(time: 5, text: "서울역", confidence: 0.93, bounds: .zero),
+        .init(time: 6, text: "서울역", confidence: 0.92, bounds: .zero)
+    ]
+    card.screenSamples = samples
+    card.screenText = ScreenTextSample.summary(samples)
+    let index = FootageIndex(cards: [card], visionLabel: "Apple Vision", sourceDurations: [path: 10])
+    project.footageIndex = index
+    #expect(FootageIndexer.visionPrompt(cards: [card]).user.contains("서울역"))
+    let hints = index.screenTextHints(for: project, query: "서울역 장면", limit: 1)
+    #expect(hints == ["[3.00s · 93%] 서울역"])
+    let prompt = AIEditPromptBuilder.buildPrompt(project: project, signals: nil, recipe: nil, userInstruction: "서울역 장면")
+    #expect(prompt.user.contains("서울역"))
+    #expect(!prompt.user.contains("REMOVED"))
+    let report = MultimodalReportBuilder.build(project: project, signals: nil, footageIndex: index, recognizedPeople: [], bgmBankItems: [])
+    #expect(report.text.screenTextCount == 3)
+    #expect(report.text.screenTextHints?.count == 2)
+    #expect(!report.text.hasTranscript && report.text.cueCount == 0 && report.text.wordsPerMinute == 0)
+    let theme = MultimodalThemePromptBuilder.buildUserPrompt(report: report, options: .init())
+    #expect(theme.contains("서울역") && !theme.contains("REMOVED"))
+    var asset = MediaBinAsset(sourcePath: path, duration: 10, inPoint: 2, outPoint: 8)
+    asset.screenSamples = samples
+    #expect(BRollPlanner.score(text: "서울역 주변", asset: asset) > BRollPlanner.score(text: "다른 곳", asset: asset))
+    let list = BRollPlanner.llmPrompt(cues: [], assets: [asset]).user
+    #expect(list.contains("서울역") && !list.contains("REMOVED"))
+}

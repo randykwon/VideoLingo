@@ -288,14 +288,14 @@ enum MediaBinIndexerService {
 
     /// Phase D: Apple Vision으로 미디어 빈 에셋의 대표 프레임(최대 3장)을 분석해
     /// 시맨틱 장면 태그(`visualTags`)와 A-Roll/B-Roll 자동 분류를 수행합니다.
-    nonisolated static func indexAssetWithVision(_ asset: MediaBinAsset) async -> (tags: [String], suggestedRole: MediaBinAssetRole, faceProminence: Double) {
+    nonisolated static func indexAssetWithVision(_ asset: MediaBinAsset) async -> (tags: [String], suggestedRole: MediaBinAssetRole, faceProminence: Double, samples: [ScreenTextSample]) {
         if asset.isImage {
             guard let nsImg = NSImage(contentsOf: asset.sourceURL),
                   let cg = nsImg.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
-                return ([], .graphic, 0)
+                return ([], .graphic, 0, [])
             }
             let (tags, faceArea) = classifyCGImage(cg)
-            return (tags, .graphic, faceArea)
+            return (tags, .graphic, faceArea, FootageIndexService.recognizeText(cg, at: 0))
         }
 
         let targetURL = asset.proxyURL ?? asset.sourceURL
@@ -310,10 +310,14 @@ enum MediaBinIndexerService {
         var tagScores: [String: Float] = [:]
         var faceAreaTotal: Double = 0
         var sampledFrames = 0
+        var samples: [ScreenTextSample] = []
 
         for frac in fractions {
             let t = CMTime(seconds: max(0.1, asset.duration * frac), preferredTimescale: 600)
-            guard let cg = try? await generator.image(at: t).image else { continue }
+            guard !Task.isCancelled else { break }
+            guard let frame = try? await generator.image(at: t) else { continue }
+            let cg = frame.image
+            samples += FootageIndexService.recognizeText(cg, at: frame.actualTime.seconds)
             sampledFrames += 1
             let (tags, faceArea) = classifyCGImage(cg)
             faceAreaTotal += faceArea
@@ -337,7 +341,7 @@ enum MediaBinIndexerService {
         } else {
             suggestedRole = .bRoll
         }
-        return (topTags, suggestedRole, avgFaceArea)
+        return (topTags, suggestedRole, avgFaceArea, samples)
     }
 
     private nonisolated static func classifyCGImage(_ cgImage: CGImage) -> (tags: [String], faceArea: Double) {

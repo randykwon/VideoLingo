@@ -309,7 +309,7 @@ extension FootageIndexService {
         var samples: [ScreenTextSample]
     }
 
-    private static func recognizeText(_ image: CGImage, at time: Double) -> [ScreenTextSample] {
+    static func recognizeText(_ image: CGImage, at time: Double) -> [ScreenTextSample] {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.recognitionLanguages = ["ko-KR", "en-US"]

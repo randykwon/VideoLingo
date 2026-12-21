@@ -5,7 +5,7 @@ import Foundation
 /// 원본 영상의 한 구간을 설명하는 샷 카드입니다. 시간은 원본(소스) 기준 초입니다.
 /// LLM은 긴 영상 전체 대신 이 카드 목록 위에서 고르고 배치합니다(CutClaw·HIVE 방식).
 /// One sampled frame, in source seconds. Bounds use a normalized top-left origin.
-public struct ScreenTextSample: Codable, Sendable, Equatable {
+public struct ScreenTextSample: Codable, Sendable, Hashable {
     public let time: Double
     public let text: String
     public let confidence: Float

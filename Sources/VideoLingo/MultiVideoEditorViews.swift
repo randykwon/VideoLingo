@@ -311,6 +311,10 @@ private struct MediaBinAssetCard: View {
                         }
                     }
 
+                    if !asset.screenText.isEmpty {
+                        Text("OCR · \(asset.screenText.prefix(90))").lineLimit(1)
+                            .font(.caption2).foregroundStyle(.secondary).help(String(asset.screenText.prefix(400)))
+                    }
                     if !asset.visualTags.isEmpty {
                         Text(asset.visualTags.prefix(3).joined(separator: " · "))
                             .font(.system(size: 9))

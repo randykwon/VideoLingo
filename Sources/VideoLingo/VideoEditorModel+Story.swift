@@ -87,6 +87,12 @@ extension VideoEditorModel {
                 throw VideoLingoError.modelUnavailable("미디어 빈 원본이 바뀌었습니다. 다시 분석하세요.")
             }
             binAnalysis = index
+            let byPath = Dictionary(grouping: index.cards, by: \.sourcePath)
+            for i in project.mediaBin.indices where binIDs.contains(project.mediaBin[i].id) {
+                guard let cards = byPath[project.mediaBin[i].sourcePath] else { continue }
+                project.mediaBin[i].screenSamples = cards.flatMap { $0.screenSamples ?? [] }
+            }
+            scheduleAutoSave()
         } else {
             guard Self.sameTiming(snapshot.clips,project.clips) else {
                 throw VideoLingoError.modelUnavailable("분석 중 영상 구간이 변경되었습니다. 다시 분석하세요.")

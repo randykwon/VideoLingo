@@ -140,10 +140,11 @@ extension VideoEditorModel {
             guard let self else { return }
             // 1) 태그가 없는 자료는 Apple Vision으로 장면 태그를 붙입니다.
             var bin = self.project.mediaBin
-            for i in bin.indices where (bin[i].role == .bRoll || bin[i].role == .graphic) && bin[i].visualTags.isEmpty {
+            for i in bin.indices where (bin[i].role == .bRoll || bin[i].role == .graphic) && (bin[i].visualTags.isEmpty || bin[i].screenSamples == nil) {
                 self.broadcastStatus = "B-Roll 장면 분석 중: \(bin[i].displayName)"
                 let indexed = await MediaBinIndexerService.indexAssetWithVision(bin[i])
-                bin[i].visualTags = indexed.tags
+                if bin[i].visualTags.isEmpty { bin[i].visualTags = indexed.tags }
+                bin[i].screenSamples = indexed.samples
             }
             // 1-2) 비전 LLM이 있으면 자료 화면을 한국어로 설명해 둡니다(대사와 직접 맞춰 볼 수 있게).
             if self.aiUseVisionLLM,

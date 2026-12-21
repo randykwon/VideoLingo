@@ -36,6 +36,8 @@ actor ClipIntroSubtitleService {
             !$0.name.hasPrefix(ClipIntroSubtitleEngine.trackNamePrefix) && !$0.cues.isEmpty
         }
 
+        let current = await FootageIndexService.isCurrent(project)
+        let shots = current ? project.footageIndex?.timelineCards(for: project) ?? [] : []
         var contexts: [ClipVisualContext] = []
         contexts.reserveCapacity(placements.count)
 
@@ -46,7 +48,11 @@ actor ClipIntroSubtitleService {
 
             let clip = placement.clip
             let sampleTime = clip.sourceStart + min(clip.trimmedSourceDuration * 0.35, max(0.2, clip.trimmedSourceDuration - 0.1))
-            let analysis = await analyzeClipFrame(url: clip.sourceURL, at: sampleTime)
+            var seen = Set<String>()
+            let indexed = shots.lazy.filter { $0.start < placement.timelineEnd && $0.end > placement.timelineStart }
+                .flatMap { $0.card.screenSamples ?? [] }.map(\.text).filter { seen.insert($0).inserted }.prefix(5)
+            let words = Array(indexed)
+            let analysis = await analyzeClipFrame(url: clip.sourceURL, at: sampleTime, needsOCR: words.isEmpty)
 
             let dialogueSnippet: String = {
                 guard let track = dialogueTrack else { return "" }
@@ -64,7 +70,7 @@ actor ClipIntroSubtitleService {
                 timelineStart: placement.timelineStart,
                 timelineEnd: placement.timelineEnd,
                 visualTags: analysis.tags,
-                recognizedScreenText: analysis.screenText,
+                recognizedScreenText: words.isEmpty ? analysis.screenText : words,
                 faceCount: analysis.faceCount,
                 brightnessLabel: analysis.brightnessLabel,
                 dialoguePreview: dialogueSnippet
@@ -165,7 +171,7 @@ actor ClipIntroSubtitleService {
         var brightnessLabel: String = ""
     }
 
-    private func analyzeClipFrame(url: URL, at seconds: TimeInterval) async -> FrameAnalysis {
+    private func analyzeClipFrame(url: URL, at seconds: TimeInterval, needsOCR: Bool) async -> FrameAnalysis {
         guard let cgImage = await extractFrame(url: url, at: seconds) else {
             return FrameAnalysis()
         }
@@ -182,7 +188,7 @@ actor ClipIntroSubtitleService {
 
         let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
         do {
-            try handler.perform([classifyReq, faceReq, textReq])
+            try handler.perform(needsOCR ? [classifyReq, faceReq, textReq] : [classifyReq, faceReq])
         } catch {
             return result
         }
@@ -200,7 +206,7 @@ actor ClipIntroSubtitleService {
 
         result.faceCount = faceReq.results?.count ?? 0
 
-        if let textObs = textReq.results {
+        if needsOCR, let textObs = textReq.results {
             var snippets: [String] = []
             for obs in textObs.prefix(5) {
                 if let candidate = obs.topCandidates(1).first, candidate.confidence >= 0.45 {

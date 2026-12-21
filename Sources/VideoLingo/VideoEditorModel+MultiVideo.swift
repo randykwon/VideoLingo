@@ -1001,9 +1001,10 @@ extension VideoEditorModel {
             for (idx, asset) in snapshot.enumerated() {
                 guard !Task.isCancelled else { break }
                 await MainActor.run { [weak self] in
-                    self?.mediaBinStatusMessage = "Vision 태깅 (\(idx + 1)/\(snapshot.count)): \(asset.displayName)"
+                    self?.mediaBinStatusMessage = "Vision 태깅·OCR (\(idx + 1)/\(snapshot.count)): \(asset.displayName)"
                 }
                 let result = await MediaBinIndexerService.indexAssetWithVision(asset)
+                updated[idx].screenSamples = result.samples
                 updated[idx].visualTags = result.tags
                 updated[idx].role = result.suggestedRole
             }
@@ -1013,6 +1014,7 @@ extension VideoEditorModel {
             self.mutateProject(rebuildComposition: false) { proj in
                 for idx in proj.mediaBin.indices {
                     guard let result = tagged[proj.mediaBin[idx].id] else { continue }
+                    proj.mediaBin[idx].screenSamples = result.screenSamples
                     proj.mediaBin[idx].visualTags = result.visualTags
                     proj.mediaBin[idx].role = result.role
                 }
