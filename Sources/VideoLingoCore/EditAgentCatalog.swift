@@ -411,3 +411,147 @@ public enum EditAgentGrounding {
         return "[대사 — 전체 \(lines.count)줄 중 요청·재생 위치 관련 \(out.count)줄. 더 필요하면 search_transcript]\n" + out.joined(separator: "\n")
     }
 }
+
+
+// MARK: - 편집 기능 위키
+
+/// Only catalog entries are callable. Local workflows are documentation, never tool names.
+public enum EditFeatureWiki {
+    public struct Page: Sendable, Equatable {
+        public let title: String
+        public let tool: EditAgentToolSpec?
+        public let detail: String
+        fileprivate let terms: [String]
+        fileprivate let sample: String
+
+        fileprivate init(_ title: String, _ terms: String, _ sample: String, _ detail: String = "", tool: EditAgentToolSpec? = nil) {
+            self.title = title
+            self.terms = ([title] + terms.split(separator: "|").map(String.init)).map(EditFeatureWiki.normalize)
+            self.tool = tool
+            self.sample = sample
+            self.detail = detail
+        }
+
+        public var category: String {
+            switch tool?.group {
+            case .read: "조회"
+            case .edit: "편집"
+            case .control: "제어"
+            case .ask: "확인"
+            case nil: "앱 명령"
+            }
+        }
+
+        public var markdown: String {
+            var lines = ["## \(title) · \(category)"]
+            if let tool { lines.append(tool.promptLine) }
+            if !detail.isEmpty { lines.append(detail) }
+            if !sample.isEmpty { lines.append("사용 예  ‘\(sample)’") }
+            if let tool { lines.append("호출 예  \u{60}{\"tool\":\"\(tool.name)\",\"args\":\(tool.example)}\u{60}") }
+            return lines.joined(separator: "\n")
+        }
+    }
+
+    // Korean search terms and human examples only. Signatures, bounds, enums and JSON come from the executable catalog.
+    private static let guides: [String: (String, String, String)] = [
+        "search_transcript": ("대사 검색","대사|자막검색|말한부분|말하는부분|언급|transcript","인공지능이라고 말한 부분 찾아줘"),
+        "find_shots": ("장면 검색","장면|샷|클로즈업|화면검색|scene|shot","클로즈업 장면 찾아줘"),
+        "list_clips": ("클립 목록","클립목록|타임라인구성|클립정보|몇개|listclips","클립 목록 보여줘"),
+        "review_edit": ("편집 점검","검수|점검|다듬|고칠까|개선점|군말|review","뭐 고칠까?"),
+        "random_cut": ("랜덤 편집","랜덤|무작위|셔플|랜던|랜덤컷|random","V1과 V2에서 무작위로 1분 영상 만들어줘"),
+        "cut_range": ("구간 삭제","잘라내|잘라줘|제거해|삭제|컷편집|도려내|cutrange","앞 3초 잘라줘"),
+        "keep_range": ("구간 유지","남겨|남기|유지|살려|부분만|구간만|keeprange","10초부터 20초까지만 남겨줘"),
+        "set_speed_range": ("구간 배속","배속|빠르게|느리게|슬로모션|슬로우|속도|speed","10초부터 12초까지 2배속"),
+        "split_at": ("클립 분할","분할|쪼개|나눠|나누|split","5초에서 클립 분할해줘"),
+        "remove_silences": ("무음 제거","무음|침묵|공백|말없는|정적구간|silence","긴 무음 구간 잘라줘"),
+        "add_subtitle": ("자막 추가","자막|자막넣|자막달|자막써|캡션|subtitle|caption","여기에 ‘시작’ 자막 넣어줘"),
+        "edit_subtitle": ("자막 수정","자막|자막고|자막수정|자막바꿔|자막줄|자막교정|오타|문구수정","5초 자막을 ‘출발’로 바꿔줘"),
+        "auto_zoom": ("자동 줌","줌인|줌아웃|자동확대|줌효과|autozoom","대사 강조 지점에 자동 줌 넣어줘"),
+        "graphic": ("그래픽 편집","그래픽|텍스트|글자|말풍선|이름표|객체추적|자막색|자막스타일|도형|graphic","자막 색을 노란색으로 바꿔줘"),
+        "add_sticker": ("스티커 추가","스티커|이모지|sticker","박수 스티커 넣어줘"),
+        "insert_sfx": ("효과음 삽입","효과음|사운드효과|우쉬|띵소리|셔터음|sfx|whoosh","여기에 우쉬 효과음 넣어줘"),
+        "apply_transitions": ("클립 전환","전환|디졸브|페이드|와이프|트랜지션|transition|dissolve","모든 클립 사이에 디졸브 넣어줘"),
+        "apply_design_template": ("디자인 템플릿","템플릿|예능스타일|브이로그스타일|template","예능 템플릿 적용해줘"),
+        "set_aspect_ratio": ("화면 비율","비율|세로영상|가로영상|정사각형|9:16|16:9|1:1|aspectratio","화면 비율을 9:16으로 바꿔줘"),
+        "run_dynamic_reframe": ("인물 자동 추적","리프레임|인물추적|따라가|자동프레이밍|reframe","인물을 따라가게 리프레임해줘"),
+        "clear_dynamic_reframe": ("인물 추적 해제","리프레임해제|리프레임꺼|추적꺼|추적해제|추적중지","인물 추적 꺼줘"),
+        "apply_lut": ("색감 프리셋","색감|필름룩|lut|흑백|시네마색","시네마 색감 적용해줘"),
+        "adjust_color": ("색 보정","밝기|밝게|어둡게|채도|대비|따뜻하게|색보정|명암|brightness","밝기와 채도를 조금 높여줘"),
+        "configure_voice": ("음성 보정","잡음|노이즈|소음|잔향|울림|목소리|대사복원|음성|보이스|denoise|noise|dereverb","잡음과 잔향을 줄여줘"),
+        "toggle_reverse": ("역재생","거꾸로|역재생|reverse","선택한 클립 역재생해줘"),
+        "set_stabilization": ("흔들림 보정","손떨림|흔들|안정화|떨림|stabiliz","선택한 클립 흔들림 줄여줘"),
+        "apply_speed_curve": ("속도 곡선","속도곡선|스피드램프|속도램핑|변속|speedramp","선택 클립 속도 곡선 적용해줘"),
+        "insert_freeze_frame": ("정지 화면","정지화면|프리즈|프레임고정|freeze","여기에 정지 화면 넣어줘"),
+        "set_export_preset": ("출력 설정","해상도|내보내기설정|프레임레이트|fps|4k|1080p|720p|해상력","4K 60fps로 설정해줘"),
+        "seek": ("재생 위치 이동","이동해|건너뛰|시점으로|seek","10초로 이동해줘"),
+        "index_people": ("인물 색인","인물찾|인물목록|등장인물|출연자목록|얼굴분류|인물색인|누가나오는","등장인물 목록 만들어줘"),
+        "find_people_info": ("인물 정보 찾기","인물이름|사람이름|이름찾|누구야|누군지|프로필|출연자정보|정보찾기","인물 이름 찾아줘"),
+        "play": ("재생","플레이|play","재생해줘"),
+        "pause": ("일시 정지","멈춰|잠깐정지|일시정지|pause","잠깐 멈춰줘"),
+        "undo": ("실행 취소","되돌|실행취소|원래대로|undo","방금 편집 되돌려줘"),
+        "ask_user": ("대상 확인","다시물어|선택지|대상확인","")
+    ]
+
+    public static let pages: [Page] = EditAgentCatalog.tools.map { tool in
+        let (title, terms, sample) = guides[tool.name] ?? (tool.name, "", "")
+        return Page(title, terms, sample, tool: tool)
+    } + [
+        Page("하이라이트 편집", "하이라이트|하일라이트|highlight|명장면", "30초 하이라이트 영상 만들어줘",
+             "V1 장면과 대사를 분석해 시간순 편집안을 제시합니다. 인물 지정은 선택 사항입니다. 검토 후 ‘적용’으로 반영합니다. 인물 정보 검색이나 랜덤 편집으로 대체하지 마세요."),
+        Page("사진으로 인물 찾기", "사진으로인물|이미지로인물|사진으로사람|얼굴사진", "사진으로 인물 찾아줘",
+             "사진을 선택하면 영상에서 비슷한 얼굴을 찾습니다. 이름 확인과는 별개입니다."),
+        Page("편집 감독", "편집감독|연출계획", "편집 감독으로 계획 세워줘", "영상 전체에 대한 편집 계획을 검토하고 필요한 작업을 선택합니다."),
+        Page("소리별 장면 모으기", "박수모아|환호모아|웃음모아|음악모아|소리모아", "박수 모아줘",
+             "소리 분류를 켜고 V1 장면 분석을 마친 뒤 해당 소리가 있는 구간만 남기는 편집안을 만듭니다."),
+        Page("편집안 검토와 적용", "계획적용|타임라인에적용|편집안검토|미리보기", "검토", "대기 중인 편집안을 ‘검토’한 뒤 ‘적용’으로 반영합니다.")
+    ]
+
+    private static func normalize(_ text: String) -> String {
+        text.lowercased().filter { $0.isLetter || $0.isNumber || $0 == ":" }
+    }
+
+    public static func search(_ query: String, limit: Int = 6) -> [Page] {
+        let q = normalize(query)
+        guard !q.isEmpty, limit > 0 else { return [] }
+        let words = EditAgentGrounding.tokens(query).filter { $0.count >= 3 }
+        var hits: [(Page, Int)] = []
+        for page in pages {
+            let matches = page.terms.filter { !$0.isEmpty && q.contains($0) }
+            var score = matches.map { 20 + min(10, $0.count) }.max() ?? 0
+            if let tool = page.tool {
+                if query.lowercased().contains(tool.name) { score += 40 }
+                if words.contains(where: { tool.description.contains($0) }) { score += 2 }
+                if tool.name == "edit_subtitle", q.contains("자막"), ["고쳐","수정","줄여","바꿔","다듬"].contains(where: q.contains) { score += 10 }
+                if tool.name == "play" && (q.contains("역재생") || q.contains("재생위치")) { continue }
+            }
+            if score > 0 { hits.append((page, score)) }
+        }
+        return hits.sorted { $0.1 == $1.1 ? $0.0.title < $1.0.title : $0.1 > $1.1 }.prefix(limit).map(\.0)
+    }
+
+    public static func manual(_ query: String) -> String {
+        let hits = search(query)
+        if query.isEmpty {
+            return "편집 기능 위키 · \(pages.count)개 문서\n" + ["편집","조회","제어","확인","앱 명령"].map { group in
+                group + " · " + pages.filter { $0.category == group }.map(\.title).joined(separator: ", ")
+            }.joined(separator: "\n") + "\n‘기능 위키 잡음 제거’처럼 검색하세요."
+        }
+        return hits.isEmpty ? "관련 기능을 찾지 못했습니다. ‘기능 위키’로 전체 목록을 확인하세요." : hits.map(\.markdown).joined(separator: "\n\n")
+    }
+
+    public static func context(_ hits: [Page], allowReads: Bool, limit: Int = 1800) -> String {
+        let available = hits.filter { allowReads || $0.tool?.group != .read }
+        var block = "## 편집 기능 위키 검색 결과\n사용자 요청에 해당하는 기능만 사용하세요. 앱 명령은 사용법 안내 전용이며 도구로 호출할 수 없습니다. 예시 값은 실제 요청과 프로젝트 상태에 맞춰 바꾸세요."
+        var count = 0
+        for page in available {
+            let full = page.markdown
+            let brief = "• \(page.title) · \(page.tool?.name ?? "앱 명령") · \(page.tool?.description ?? page.detail)"
+            let entry = block.count + full.count + 2 <= limit ? full : brief
+            guard block.count + entry.count + 2 <= limit else { continue }
+            block += "\n\n" + entry
+            count += 1
+        }
+        if count == 0 { block += "\n일치하는 문서가 없습니다. 도구 목록에 없는 기능을 실행했다고 답하지 마세요." }
+        return block
+    }
+}
