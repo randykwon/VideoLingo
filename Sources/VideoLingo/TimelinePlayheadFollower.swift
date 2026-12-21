@@ -10,31 +10,98 @@ struct TimelinePlayheadFollower: View {
     @AppStorage(Self.storageKey) private var enabled = true
 
     var body: some View {
-        TimelineScrollDriver(x: CGFloat(editor.currentTime) * pps, active: enabled && editor.isPlaying)
-            .frame(width: 0, height: 0)
-            .allowsHitTesting(false)
+        TimelineScrollDriver(editor: editor, pps: pps, follow: enabled)
     }
 }
 
 private struct TimelineScrollDriver: NSViewRepresentable {
-    let x: CGFloat
-    let active: Bool
-    /// 화면 왼쪽에서 재생 위치 선까지의 비율(가운데보다 조금 왼쪽이라 앞으로 올 내용이 더 보입니다).
-    static let anchor: CGFloat = 0.42
+    let editor: VideoEditorModel
+    let pps: CGFloat
+    let follow: Bool
 
-    func makeNSView(context: Context) -> NSView { NSView(frame: .zero) }
+    func makeNSView(context: Context) -> Marker { Marker(frame: .zero) }
 
-    func updateNSView(_ view: NSView, context: Context) {
-        guard active, x.isFinite, let scrollView = view.enclosingScrollView,
-              let document = scrollView.documentView else { return }
-        let clip = scrollView.contentView
-        let width = clip.bounds.width
-        guard width > 0 else { return }
-        let maxX = max(0, document.frame.width - width)
-        let target = min(maxX, max(0, x - width * Self.anchor))
-        // 1pt 미만 흔들림은 무시합니다.
-        guard abs(target - clip.bounds.origin.x) >= 1 else { return }
-        clip.setBoundsOrigin(NSPoint(x: target, y: clip.bounds.origin.y))
-        scrollView.reflectScrolledClipView(clip)
+    func updateNSView(_ view: Marker, context: Context) {
+        view.editor = editor
+        view.pps = pps
+        view.follow = follow
+        view.scheduleRefresh()
+    }
+
+    /// A narrow AppKit view moves only its red layer. Never allocate a timeline-sized bitmap.
+    final class Marker: NSView {
+        weak var editor: VideoEditorModel?
+        var pps: CGFloat = 1
+        var follow = true
+        private let line = CALayer()
+        private var pending = false
+        private var observing = false
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true
+            clipsToBounds = false
+            layer?.masksToBounds = false
+            line.backgroundColor = NSColor.systemRed.cgColor
+            line.anchorPoint = .zero
+            layer?.addSublayer(line)
+        }
+
+        required init?(coder: NSCoder) { nil }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil { scheduleRefresh() }
+        }
+
+        override func layout() {
+            super.layout()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            line.bounds = CGRect(x: 0, y: 0, width: 2, height: bounds.height)
+            CATransaction.commit()
+        }
+
+        func scheduleRefresh() {
+            guard !pending else { return }
+            pending = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.pending = false
+                self.refresh()
+            }
+        }
+
+        private func refresh() {
+            guard window != nil, let editor else { return }
+            if !observing {
+                observing = true
+                withObservationTracking {
+                    _ = editor.currentTime
+                    _ = editor.isPlaying
+                } onChange: { [weak self] in
+                    MainActor.assumeIsolated {
+                        self?.observing = false
+                        self?.scheduleRefresh()
+                    }
+                }
+            }
+            let x = CGFloat(editor.currentTime) * pps
+            guard x.isFinite else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            line.position = CGPoint(x: x, y: 0)
+            CATransaction.commit()
+            guard follow, editor.isPlaying, let scroll = enclosingScrollView,
+                  let document = scroll.documentView else { return }
+            let clip = scroll.contentView
+            let width = clip.bounds.width
+            guard width > 0 else { return }
+            let target = min(max(0, document.frame.width - width), max(0, x - width * 0.42))
+            guard abs(target - clip.bounds.origin.x) >= 1 else { return }
+            clip.setBoundsOrigin(NSPoint(x: target, y: clip.bounds.origin.y))
+            scroll.reflectScrolledClipView(clip)
+        }
     }
 }

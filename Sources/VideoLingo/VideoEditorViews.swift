@@ -1417,6 +1417,21 @@ private struct EditorVideoSurface: View {
     }
 }
 
+/// Keep time-label and scrubber layout local to the transport controls.
+private struct EditorClockHost: NSViewRepresentable {
+    let editor: VideoEditorModel
+
+    func makeNSView(context: Context) -> NSHostingView<EditorPlaybackClock> {
+        let view = NSHostingView(rootView: EditorPlaybackClock(editor: editor))
+        view.sizingOptions = []
+        return view
+    }
+
+    func updateNSView(_ view: NSHostingView<EditorPlaybackClock>, context: Context) {
+        if view.rootView.editor !== editor { view.rootView = EditorPlaybackClock(editor: editor) }
+    }
+}
+
 private struct EditorPlaybackClock: View {
     let editor: VideoEditorModel
     @State private var scrubbingTime: TimeInterval?
@@ -1479,9 +1494,7 @@ private struct EditorTransportBar: View {
             .buttonStyle(.bordered)
             .controlSize(.small)
 
-            Color.clear.frame(height: 22).overlay {
-                EditorPlaybackClock(editor: editor)
-            }
+            EditorClockHost(editor: editor).frame(maxWidth: .infinity).frame(height: 22)
 
             Text(VideoEditorModel.formatTimestamp(editor.duration))
                 .font(.caption.monospacedDigit())
@@ -3737,10 +3750,10 @@ private struct EditorTimelineView: View {
                                     .allowsHitTesting(false)
                             }
 
-                            // 플레이헤드만 격리 렌더링
-                            EditorPlayheadOverlay(editor: editor, pps: effectivePPS)
-                            // 재생 중 빨간 선을 화면 가운데쯤에 두도록 스크롤(재생 위치만 읽는 작은 뷰)
                             TimelinePlayheadFollower(editor: editor, pps: effectivePPS)
+                                .frame(width: 2)
+                                .frame(maxHeight: .infinity)
+                                .allowsHitTesting(false)
                         }
                         .background(TimelinePointer(editor:editor,pps:effectivePPS,maximum:min(140,maxSafePPS)))
                     }
@@ -4552,21 +4565,6 @@ private struct TimelineSubtitleBlock: View {
                 dragOrigin = nil
                 editor.clearSnapGuide()
             }
-    }
-}
-
-private struct EditorPlayheadOverlay: View {
-    let editor: VideoEditorModel
-    let pps: CGFloat
-
-    var body: some View {
-        let x = CGFloat(editor.currentTime) * pps
-        Rectangle()
-            .fill(Color.red)
-            .frame(width: 2)
-            .frame(maxHeight: .infinity)
-            .offset(x: x)
-            .allowsHitTesting(false)
     }
 }
 
