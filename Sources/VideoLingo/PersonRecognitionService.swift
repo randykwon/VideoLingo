@@ -2,6 +2,7 @@ import AppKit
 import AVFoundation
 import CoreML
 import Foundation
+import ImageIO
 import VideoLingoCore
 import Vision
 
@@ -22,6 +23,8 @@ actor PersonRecognitionService {
     private var cachedCoreMLModel: VNCoreMLModel?
     private var cachedCoreMLModelName: String?
     private var didAttemptCoreMLLoad = false
+    /// 마지막 스캔에서 한 장도 읽지 못한 영상 파일 이름.
+    private(set) var unreadableSources: [String] = []
 
     /// 새 CoreML 얼굴 모델 설치/변경/삭제 시 캐시를 초기화합니다.
     func reloadCoreMLFaceModel() {
@@ -111,11 +114,15 @@ actor PersonRecognitionService {
 
         var allSamples: [FaceSample] = []
         let totalSources = sources.count
+        unreadableSources = []
 
         for (sourceIdx, source) in sources.enumerated() {
             try Task.checkCancellation()
             let url = URL(fileURLWithPath: source.path)
-            guard FileManager.default.fileExists(atPath: url.path) else { continue }
+            guard FileManager.default.fileExists(atPath: url.path) else {
+                unreadableSources.append(url.lastPathComponent)
+                continue
+            }
 
             let asset = AVURLAsset(url: url)
             let loadedDuration: TimeInterval
@@ -141,6 +148,12 @@ actor PersonRecognitionService {
             let baseProgress = Double(sourceIdx) / Double(totalSources)
             let spanProgress = 1.0 / Double(totalSources)
 
+            // VP9·hev1·MKV처럼 AVFoundation이 못 푸는 영상은 FFmpeg로 읽습니다. 몇 장씩 미리 뽑아 기다림을 줄입니다.
+            var useFFmpeg = false
+            var ahead: [Int: CGImage] = [:]
+            var readFrames = 0
+            defer { if readFrames == 0 { unreadableSources.append(fileName) } }
+
             for (frameIdx, ts) in timestamps.enumerated() {
                 try Task.checkCancellation()
                 let frameFraction = Double(frameIdx + 1) / Double(timestamps.count)
@@ -153,9 +166,22 @@ actor PersonRecognitionService {
                 )
 
                 let cmTime = CMTime(seconds: ts, preferredTimescale: 600)
-                guard let cgImage = try? await Self.copyFrame(generator: generator, at: cmTime) else {
-                    continue
+                var frame: CGImage?
+                if !useFFmpeg {
+                    frame = try? await Self.copyFrame(generator: generator, at: cmTime)
+                    if frame == nil, readFrames == 0 { useFFmpeg = true }
                 }
+                if frame == nil {
+                    if useFFmpeg, ahead[frameIdx] == nil, frameIdx % Self.ffmpegBatch == 0 || readFrames == 0 {
+                        let end = min(timestamps.count, (frameIdx / Self.ffmpegBatch + 1) * Self.ffmpegBatch)
+                        ahead = await Self.ffmpegFrames(url: url, times: (frameIdx..<end).map { ($0, timestamps[$0]) })
+                    } else if !useFFmpeg {
+                        ahead = await Self.ffmpegFrames(url: url, times: [(frameIdx, ts)])
+                    }
+                    frame = ahead.removeValue(forKey: frameIdx)
+                }
+                guard let cgImage = frame else { continue }
+                readFrames += 1
 
                 let detected = Self.extractFaces(
                     from: cgImage,
@@ -194,6 +220,36 @@ actor PersonRecognitionService {
             times.append(duration * 0.5)
         }
         return times
+    }
+
+    private static let ffmpegBatch = 4
+
+    private static func ffmpegFrames(url: URL, times: [(index: Int, time: TimeInterval)]) async -> [Int: CGImage] {
+        guard let ffmpeg = FFmpegToolLocator.executable(named: "ffmpeg") else { return [:] }
+        return await withTaskGroup(of: (Int, CGImage?).self) { group in
+            for item in times {
+                group.addTask(priority: .utility) { (item.index, ffmpegFrame(ffmpeg, url: url, at: item.time)) }
+            }
+            var out: [Int: CGImage] = [:]
+            for await (index, image) in group { out[index] = image }
+            return out
+        }
+    }
+
+    private static func ffmpegFrame(_ ffmpeg: URL, url: URL, at seconds: TimeInterval) -> CGImage? {
+        guard !Task.isCancelled else { return nil }
+        let process = Process()
+        process.executableURL = ffmpeg
+        process.arguments = ["-v", "error", "-nostdin", "-ss", String(format: "%.3f", max(0, seconds)), "-i", url.path(percentEncoded: false),
+                             "-frames:v", "1", "-an", "-vf", "scale='min(1280,iw)':-2", "-f", "image2pipe", "-c:v", "bmp", "-"]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return nil }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard !data.isEmpty, let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, nil)
     }
 
     private static func copyFrame(generator: AVAssetImageGenerator, at time: CMTime) async throws -> CGImage? {

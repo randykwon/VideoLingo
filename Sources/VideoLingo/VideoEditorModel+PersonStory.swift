@@ -48,6 +48,9 @@ extension VideoEditorModel {
         let mergeGap = max(2.5, step * 1.4)
 
         personScanTask?.cancel()
+        // 중지 직후 다시 시작하면 늦게 끝난 이전 스캔이 새 스캔의 상태를 건드리지 않게 합니다.
+        personScanRun += 1
+        let run = personScanRun
         isScanningPeople = true
         personScanProgress = 0.02
         let mode = personRecognitionMode
@@ -76,7 +79,7 @@ extension VideoEditorModel {
                         rangeStep: rangeStep,
                         onProgress: { [weak self] progress, message in
                             Task { @MainActor [weak self] in
-                                guard let self else { return }
+                                guard let self, self.personScanRun == run else { return }
                                 self.personScanProgress = progress
                                 self.personScanStatus = message
                             }
@@ -88,7 +91,7 @@ extension VideoEditorModel {
                         transcriptsBySource: transcripts,
                         onProgress: { [weak self] progress, message in
                             Task { @MainActor [weak self] in
-                                guard let self else { return }
+                                guard let self, self.personScanRun == run else { return }
                                 self.personScanProgress = progress
                                 self.personScanStatus = message
                             }
@@ -100,7 +103,7 @@ extension VideoEditorModel {
                         rangeStep: rangeStep,
                         onProgress: { [weak self] progress, message in
                             Task { @MainActor [weak self] in
-                                guard let self else { return }
+                                guard let self, self.personScanRun == run else { return }
                                 self.personScanProgress = progress * 0.65
                                 self.personScanStatus = "[1/2 얼굴] \(message)"
                             }
@@ -111,7 +114,7 @@ extension VideoEditorModel {
                         transcriptsBySource: transcripts,
                         onProgress: { [weak self] progress, message in
                             Task { @MainActor [weak self] in
-                                guard let self else { return }
+                                guard let self, self.personScanRun == run else { return }
                                 self.personScanProgress = 0.65 + progress * 0.35
                                 self.personScanStatus = "[2/2 목소리] \(message)"
                             }
@@ -119,7 +122,8 @@ extension VideoEditorModel {
                     )
                 }
 
-                guard let self else { return }
+                guard let self, self.personScanRun == run else { return }
+                try Task.checkCancellation()
                 self.lastFaceSamples = faceSamples
                 self.lastVoiceSamples = voiceSamples
 
@@ -142,11 +146,11 @@ extension VideoEditorModel {
                     self.buildLocalPersonStoryDraft()
                 }
             } catch is CancellationError {
-                guard let self else { return }
+                guard let self, self.personScanRun == run else { return }
                 self.isScanningPeople = false
                 self.personScanStatus = "인물 스캔을 취소했습니다."
             } catch {
-                guard let self else { return }
+                guard let self, self.personScanRun == run else { return }
                 self.isScanningPeople = false
                 self.personScanError = "인물 분석 실패: \(error.localizedDescription)"
             }
@@ -214,6 +218,7 @@ extension VideoEditorModel {
     func cancelPersonScan() {
         personScanTask?.cancel()
         personScanTask = nil
+        personScanRun += 1
         isScanningPeople = false
         personScanStatus = "인물 스캔이 취소되었습니다."
     }

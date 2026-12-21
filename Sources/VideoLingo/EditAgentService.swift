@@ -139,10 +139,13 @@ enum EditAgentService {
         if let error = editor.personScanError { return failed(error) }
         guard editor.completedPersonScans > finished else { return failed("색인을 중지했습니다.") }
         let entries = PersonIndex.entries(people: editor.recognizedPeople, in: editor.project)
+        let unread = editor.personRecognitionMode == .voice ? [] : await PersonRecognitionService.shared.unreadableSources
+        let missed = unread.isEmpty ? nil : "읽지 못해 빠진 영상: " + unread.joined(separator: ", ")
         guard !entries.isEmpty else {
+            if let missed { return failed(missed) }
             return failed("알아볼 만한 얼굴이 없습니다. 얼굴이 아주 작거나 옆모습만 나오는 장면은 찾지 못할 수 있습니다.")
         }
-        return [.init(summary: "\(entries.count)명 색인 (\(editor.personRecognitionMode.title) 기준)", succeeded: true)]
+        return [.init(summary: "\(entries.count)명 색인 (\(editor.personRecognitionMode.title) 기준)", succeeded: true, detail: missed)]
     }
 
     /// 활성화된 에이전트 작업 목록을 실행합니다.
