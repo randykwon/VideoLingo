@@ -40,6 +40,22 @@ import VideoLingoCore
     check(4, answer.people.isEmpty == editor.recognizedPeople.isEmpty)
     check(5, !answer.people.isEmpty || answer.steps.contains { !$0.succeeded && $0.detail?.contains("얼굴") == true })
     check(6, editor.project.clips == before.clips && !answer.canUndoAction)
+    let data = Data(#"{"entities":{"Q1":{"labels":{"ko":{"value":"김가람"}},"claims":{"P31":[{"mainsnak":{"datavalue":{"value":{"id":"Q5"}}}}]}}}}"#.utf8)
+    guard let hit = try PersonLookup.matches(entities: data, order: ["Q1"], query: "김가람").matches.first else {return check(7, false)}
+    let faces = (1...11).map { RecognizedPerson(name: "인물 \($0)", colorHex: "#CCCCCC", appearances: []) }
+    editor.recognizedPeople = faces
+    let fill = editor.personAutoFill
+    check(8, PersonAutoFill.targets(faces).count == 11)
+    let verified = PersonSuggestion(match: hit, canAutoFill: true)
+    fill.apply([faces[0].id: verified, faces[1].id: verified], editor: editor)
+    check(9, editor.recognizedPeople == faces)
+    fill.apply([faces[10].id: .init(match: hit)], editor: editor)
+    check(10, editor.recognizedPeople == faces)
+    fill.apply([faces[10].id: verified], editor: editor)
+    check(11, editor.recognizedPeople[10].profile == hit.profile && editor.recognizedPeople[10].name == hit.name)
+    editor.undoPersonEdit()
+    check(12, editor.recognizedPeople == faces)
+    await editor.personScanVersionSaveTask?.value
     try? FileManager.default.removeItem(at: folder)
     print("person index ok")
     exit(0)
