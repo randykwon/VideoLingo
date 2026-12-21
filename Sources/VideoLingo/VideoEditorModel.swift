@@ -716,6 +716,8 @@ final class VideoEditorModel {
     static let previewVolumeKey = "editor.previewVolume"
 
     init() {
+        // 캐시 색인을 먼저 읽어 둡니다. 그래야 프로젝트를 열자마자 만드는 플레이어도 SSD/USB 사본을 씁니다.
+        _ = MediaReadCache.shared
         if let saved = UserDefaults.standard.object(forKey: Self.previewVolumeKey) as? Double, saved.isFinite {
             previewVolume = min(1, max(0, saved))
         }

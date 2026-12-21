@@ -841,6 +841,12 @@ final class PlaybackSmoothnessProbe {
     private var stuckSince: Date?
     private var stalls: [(at: TimeInterval, seconds: Double)] = []
     private var samples = 0
+    private var mainLate: [Double] = []
+    private func playheadNow(_ e: VideoEditorModel) -> TimeInterval {
+        if e.isUsingMPVEngine { return e.currentTime }
+        let t = e.player.currentTime().seconds
+        return t.isFinite ? t : e.currentTime
+    }
     private var startItemStats: [ObjectIdentifier: (dropped: Int, stalls: Int)] = [:]
 
     func attach(_ editor: VideoEditorModel) {
@@ -870,8 +876,8 @@ final class PlaybackSmoothnessProbe {
         if e.isPlaying && !wasPlaying {
             wasPlaying = true
             startWall = now; lastWall = now
-            startTime = e.currentTime; lastTime = e.currentTime
-            stuckSince = nil; stalls = []; samples = 0
+            startTime = playheadNow(e); lastTime = startTime
+            stuckSince = nil; stalls = []; samples = 0; mainLate = []
             startItemStats = Dictionary(uniqueKeysWithValues: players(e).map { (ObjectIdentifier($0), Self.stats($0)) })
             return
         }
@@ -882,17 +888,19 @@ final class PlaybackSmoothnessProbe {
         }
         guard e.isPlaying else { return }
         samples += 1
-        let advanced = e.currentTime - lastTime
+        let current = playheadNow(e)
+        let advanced = current - lastTime
         let wall = now.timeIntervalSince(lastWall)
+        mainLate.append(max(0, wall - 0.05))
         if advanced < wall * 0.3 {
             if stuckSince == nil { stuckSince = lastWall }
         } else {
             if let s = stuckSince {
                 let length = now.timeIntervalSince(s)
-                if length >= 0.15 { stalls.append((e.currentTime, length)) }
+                if length >= 0.3 { stalls.append((current, length)) }
                 stuckSince = nil
             }
-            lastTime = e.currentTime
+            lastTime = current
         }
         lastWall = now
     }
@@ -900,7 +908,10 @@ final class PlaybackSmoothnessProbe {
     private func finish(_ e: VideoEditorModel, now: Date) {
         let wall = now.timeIntervalSince(startWall)
         guard wall > 1 else { return }
-        let moved = e.currentTime - startTime
+        let moved = playheadNow(e) - startTime
+        let late = mainLate.sorted()
+        let p95 = late.isEmpty ? 0 : late[min(late.count - 1, Int(Double(late.count) * 0.95))]
+        let hitches = late.filter { $0 > 0.1 }.count
         var dropped = 0, avStalls = 0
         for p in players(e) {
             let s = Self.stats(p), b = startItemStats[ObjectIdentifier(p)] ?? (0, 0)
@@ -912,9 +923,9 @@ final class PlaybackSmoothnessProbe {
             let where_ = path.contains("/MediaReadCache/") ? "SSD" : (path.contains("/cache/") ? "USB" : "원본")
             return "\((path as NSString).lastPathComponent)=\(where_)"
         }.sorted().joined(separator: ",")
-        let line = String(format: "%@ 재생 %.1fs(벽시계) 진행 %.1fs(타임라인) 시작 %.1f 멈춤 %d회 합 %.2fs 최장 %.2fs AV드롭프레임 %d AV스톨 %d mpv=%@ 플레이어 %d개 [%@] 멈춤위치 %@\n",
+        let line = String(format: "%@ 재생 %.1fs(벽시계) 진행 %.1fs(타임라인) 시작 %.1f 멈춤 %d회 합 %.2fs 최장 %.2fs 메인지연 p95 %.0fms 최대 %.0fms 100ms넘김 %d회 AV드롭프레임 %d AV스톨 %d mpv=%@ 플레이어 %d개 [%@] 멈춤위치 %@\n",
                           ISO8601DateFormatter().string(from: now), wall, moved, startTime, stalls.count, stallTotal,
-                          stalls.map(\.seconds).max() ?? 0, dropped, avStalls, e.isUsingMPVEngine ? "켬" : "끔",
+                          stalls.map(\.seconds).max() ?? 0, p95 * 1000, (late.last ?? 0) * 1000, hitches, dropped, avStalls, e.isUsingMPVEngine ? "켬" : "끔",
                           players(e).count, tiers,
                           stalls.prefix(8).map { String(format: "%.1f(%.2f)", $0.at, $0.seconds) }.joined(separator: " "))
         let url = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
