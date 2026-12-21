@@ -229,7 +229,16 @@ final class MPVPlayerEngine: @unchecked Sendable {
     private static let observePause: UInt64 = 3
     private static let observeEOFReached: UInt64 = 4
 
-    init?() {
+    let displayDriven: Bool
+    private var stateDeliveryPending = false
+    var reachedEnd: Bool { stateLock.withLock { lastObservedEOF } }
+    #if DEBUG
+    private var drawnFrames = 0
+    var renderedFrameCount: Int { stateLock.withLock { drawnFrames } }
+    #endif
+
+    init?(displayDriven: Bool = false) {
+        self.displayDriven = displayDriven
         guard let lib = MPVLibrary.shared else { return nil }
         self.lib = lib
 
@@ -507,9 +516,9 @@ final class MPVPlayerEngine: @unchecked Sendable {
         }
     }
 
-    func renderFrame(cglContext: CGLContextObj, width: Int32, height: Int32) {
+    func renderFrame(cglContext: CGLContextObj, width: Int32, height: Int32, layer: MPVOpenGLLayer) {
         let rc: MPVLibrary.MPVRenderContext? = stateLock.withLock {
-            isShuttingDown ? nil : renderContext
+            isShuttingDown || attachedLayer !== layer ? nil : renderContext
         }
         guard let rc, width > 0, height > 0 else {
             glClearColor(0, 0, 0, 1)
@@ -517,7 +526,10 @@ final class MPVPlayerEngine: @unchecked Sendable {
             return
         }
 
-        _ = lib.mpv_render_context_update(rc)
+        let updated = lib.mpv_render_context_update(rc)
+        #if DEBUG
+        if updated & 1 != 0 { stateLock.withLock { drawnFrames += 1 } }
+        #endif
 
         var fboID: GLint = 0
         glGetIntegerv(GLenum(GL_DRAW_FRAMEBUFFER_BINDING), &fboID)
@@ -620,6 +632,25 @@ final class MPVPlayerEngine: @unchecked Sendable {
 
     private func publishState(force: Bool) {
         let now = CACurrentMediaTime()
+        if displayDriven {
+            let schedule = stateLock.withLock {
+                guard !isShuttingDown, !stateDeliveryPending,
+                      force || now - lastNotifiedTimeWall >= 0.08 else { return false }
+                stateDeliveryPending = true
+                lastNotifiedTimeWall = now
+                return true
+            }
+            guard schedule else { return }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let latest = self.stateLock.withLock {
+                    self.stateDeliveryPending = false
+                    return (self.lastObservedTime, self.lastObservedDuration, self.lastObservedPlaying, self.isShuttingDown)
+                }
+                if !latest.3 { self.onStateChange?(latest.0, latest.1, latest.2) }
+            }
+            return
+        }
         let payload: (Double, Double, Bool, (@MainActor @Sendable (TimeInterval, TimeInterval, Bool) -> Void)?)? = stateLock.withLock {
             guard !isShuttingDown else { return nil }
             if !force && now - lastNotifiedTimeWall < 0.10 { return nil }
@@ -641,7 +672,7 @@ final class MPVPlayerEngine: @unchecked Sendable {
             return (url, pendingStartTime, pendingAutoPlay)
         }
         guard let (url, startTime, autoPlay) = snapshot else { return }
-        setStringProperty("start", value: startTime > 0.2 ? String(format: "%.3f", startTime) : "none")
+        setStringProperty("start", value: startTime > 0.0005 ? String(format: "%.3f", startTime) : "none")
         setFlagProperty("pause", value: !autoPlay)
         runCommandAsync(["loadfile", url.path(percentEncoded: false), "replace"])
     }
@@ -737,6 +768,29 @@ final class MPVOpenGLLayer: CAOpenGLLayer, @unchecked Sendable {
     private(set) var cglContextForCleanup: CGLContextObj?
     private let drawFlagLock = NSLock()
     private var drawScheduled = false
+    private var displayDriven = false
+    private var needsFrame = true
+    private var lastSize = CGSize.zero
+
+    func configureDisplayClock(_ enabled: Bool) {
+        drawFlagLock.withLock {
+            displayDriven = enabled
+            needsFrame = true
+        }
+        isAsynchronous = enabled
+    }
+
+    override func canDraw(inCGLContext ctx: CGLContextObj, pixelFormat pf: CGLPixelFormatObj,
+                          forLayerTime t: CFTimeInterval, displayTime ts: UnsafePointer<CVTimeStamp>?) -> Bool {
+        let size = CGSize(width: bounds.width * contentsScale, height: bounds.height * contentsScale)
+        return drawFlagLock.withLock {
+            guard displayDriven else { return true }
+            guard needsFrame || lastSize != size else { return false }
+            lastSize = size
+            needsFrame = false
+            return true
+        }
+    }
 
     override init() {
         super.init()
@@ -759,6 +813,8 @@ final class MPVOpenGLLayer: CAOpenGLLayer, @unchecked Sendable {
 
     func requestFrameDraw() {
         let shouldDispatch: Bool = drawFlagLock.withLock {
+            // Core Animation polls canDraw on its display clock. No main-thread hop per frame.
+            if displayDriven { needsFrame = true; return false }
             if drawScheduled { return false }
             drawScheduled = true
             return true
@@ -818,7 +874,7 @@ final class MPVOpenGLLayer: CAOpenGLLayer, @unchecked Sendable {
         CGLSetCurrentContext(ctx)
         let pixelWidth = Int32(max(1, (bounds.width * contentsScale).rounded()))
         let pixelHeight = Int32(max(1, (bounds.height * contentsScale).rounded()))
-        engine?.renderFrame(cglContext: ctx, width: pixelWidth, height: pixelHeight)
+        engine?.renderFrame(cglContext: ctx, width: pixelWidth, height: pixelHeight, layer: self)
         super.draw(inCGLContext: ctx, pixelFormat: pf, forLayerTime: t, displayTime: ts)
         CGLUnlockContext(ctx)
     }
@@ -830,6 +886,7 @@ final class MPVVideoHostView: NSView {
     init(engine: MPVPlayerEngine) {
         super.init(frame: .zero)
         glLayer.engine = engine
+        glLayer.configureDisplayClock(engine.displayDriven)
         wantsLayer = true
         layerContentsRedrawPolicy = .duringViewResize
     }
@@ -859,6 +916,7 @@ final class MPVVideoHostView: NSView {
     }
 
     override func setFrameSize(_ newSize: NSSize) {
+        guard frame.size != newSize else { return }
         super.setFrameSize(newSize)
         glLayer.setNeedsDisplay()
     }
@@ -878,6 +936,7 @@ struct MPVPlayerSurface: NSViewRepresentable {
             let existingCtx = view.glLayer.cglContextForCleanup
             oldEngine?.detachRenderContext(cglContext: existingCtx, layer: view.glLayer)
             view.glLayer.engine = engine
+            view.glLayer.configureDisplayClock(engine.displayDriven)
             if let existingCtx {
                 engine.attachRenderContext(cglContext: existingCtx, layer: view.glLayer)
             }

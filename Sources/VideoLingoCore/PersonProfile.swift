@@ -219,7 +219,7 @@ public enum PersonLookup {
     }
 
     /// 글자를 읽을 시각. 얼굴을 실제로 본 순간(구간의 처음과 끝)을 고르고, 여러 구간에 고루 나눕니다.
-    public static func readingTimes(for person: RecognizedPerson, limit: Int = 24) -> [(path: String, time: TimeInterval)] {
+    public static func readingTimes(for person: RecognizedPerson, limit: Int = 48) -> [(path: String, time: TimeInterval)] {
         let times = person.appearances.flatMap { s -> [(path: String, time: TimeInterval)] in
             let pad = min(0.4, s.duration / 2)
             return s.duration < 2 ? [(s.sourcePath, (s.startTime + s.endTime) / 2)] : [(s.sourcePath, s.startTime + pad), (s.sourcePath, s.endTime - pad)]

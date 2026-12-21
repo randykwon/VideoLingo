@@ -3801,7 +3801,7 @@ final class VideoEditorModel {
         let engine: MPVPlayerEngine
         if let existing = mpvEngine {
             engine = existing
-        } else if let created = MPVPlayerEngine() {
+        } else if let created = MPVPlayerEngine(displayDriven: true) {
             mpvEngine = created
             engine = created
         } else {
@@ -3830,7 +3830,8 @@ final class VideoEditorModel {
             }
             let continuousNext = self.activeMPVClipIndex + 1 < placements.count &&
                 EditTimelineEngine.isContinuous(placement.clip, placements[self.activeMPVClipIndex + 1].clip)
-            if playing && !continuousNext && sourceTime >= placement.clip.sourceEnd - 0.04 {
+            let ended = self.mpvEngine?.reachedEnd == true && self.isPlaying
+            if (playing || ended) && !continuousNext && sourceTime >= placement.clip.sourceEnd - 0.04 {
                 if self.activeMPVClipIndex + 1 < placements.count {
                     self.activeMPVTransitioningClip = true
                     let nextPlacement = placements[self.activeMPVClipIndex + 1]
