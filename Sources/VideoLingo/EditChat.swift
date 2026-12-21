@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import VideoLingoCore
 
 @MainActor @Observable final class EditChat {
@@ -163,9 +164,14 @@ import VideoLingoCore
     }
 
     private var requestID = UUID()
+    var photoFaces: [PersonRecognitionService.Reference] = []
+    private var photoScanRun: Int?
+
     @ObservationIgnored private var agentTask: Task<Void, Never>?
 
     func reset() {
+        photoFaces = []
+        photoScanRun = nil
         upkeep?.cancel()
         upkeep = nil
         store.flush()
@@ -327,6 +333,7 @@ import VideoLingoCore
     }
 
     private func clearScreen(_ editor: VideoEditorModel) {
+        photoFaces = []
         production?.stop()
         production = nil
         speaker.stop()
@@ -488,6 +495,9 @@ import VideoLingoCore
         requestID = UUID()
         agentTask?.cancel()
         agentTask = nil
+        if photoScanRun == editor.personScanRun { editor.cancelPersonScan() }
+        photoScanRun = nil
+        photoFaces = []
         editor.cancelAIEdit()
         busy = false
         statusText = ""
@@ -641,6 +651,13 @@ import VideoLingoCore
     func submit(_ e: VideoEditorModel, app: AppModel) {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, voice.state == .idle, !busy, !e.isRunningAIEdit, !e.isExporting else { return }
+        let compact = text.filter { !$0.isWhitespace && !".!?".contains($0) }
+        if compact.firstMatch(of: /^(?:사진|이미지)(?:으로|로)(?:이)?(?:인물|사람|얼굴)(?:을)?(?:찾기|검색|찾아줘|찾아주세요|검색해줘)$/) != nil {
+            draft = ""
+            choosePersonPhoto(e)
+            return
+        }
+        photoFaces = []
         attach(e)
         upkeep?.cancel()
         draft = ""
@@ -1055,6 +1072,161 @@ import VideoLingoCore
     }
 }
 
+extension EditChat {
+    func choosePersonPhoto(_ editor: VideoEditorModel) {
+        let panel = NSOpenPanel()
+        panel.title = "사진으로 인물 찾기"
+        panel.message = "이 Mac에서만 사진을 분석해 현재 타임라인의 얼굴과 비교합니다."
+        panel.allowedContentTypes = [.image]
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "인물 찾기"
+        if panel.runModal() == .OK, let url = panel.url {
+            searchPhoto(.file(url), editor: editor)
+        }
+    }
+
+    func pastePersonPhoto(_ editor: VideoEditorModel) {
+        let board = NSPasteboard.general
+        if let data = board.data(forType: .png) ?? board.data(forType: .tiff) {
+            searchPhoto(.clipboard(data), editor: editor)
+        } else if let url = (board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL])?.first {
+            searchPhoto(.file(url), editor: editor)
+        } else {
+            say("클립보드에 사진이 없습니다. 사진이나 스크린샷을 복사해 주세요.")
+        }
+    }
+
+    func searchPhoto(_ input: PersonRecognitionService.Photo?, selected: PersonRecognitionService.Reference? = nil,
+                     editor: VideoEditorModel) {
+        guard !busy, !editor.isRunningAIEdit, !editor.isExporting, voice.state == .idle else { return }
+        attach(editor)
+        guard !editor.project.clips.isEmpty else { say("먼저 타임라인에 영상을 추가해 주세요."); return }
+        guard !editor.isScanningPeople, !editor.isReclusteringPeople else {
+            say("인물 분석이 끝난 뒤 다시 시도해 주세요."); return
+        }
+        let id = UUID()
+        requestID = id
+        let project = editor.project
+        photoFaces = []
+        busy = true
+        statusText = "사진에서 얼굴을 찾는 중…"
+        upkeep?.cancel()
+        speaker.stop()
+        if input != nil { say("사진으로 인물 찾기", user: true) }
+        agentTask = Task { [weak self, weak editor] in
+            guard let self, let editor else { return }
+            defer {
+                if requestID == id {
+                    busy = false
+                    statusText = ""
+                    photoScanRun = nil
+                }
+            }
+            func valid() -> Bool {
+                guard requestID == id, !Task.isCancelled, editor.project.id == project.id else { return false }
+                guard editor.project.clips == project.clips, editor.project.overlayClips == project.overlayClips else {
+                    say("타임라인이 바뀌었습니다. 사진으로 다시 찾아 주세요.")
+                    return false
+                }
+                return true
+            }
+            do {
+                let reference: PersonRecognitionService.Reference
+                if let selected {
+                    reference = selected
+                } else if let input {
+                    let faces = try await PersonRecognitionService.shared.references(input)
+                    guard valid(), let first = faces.first else { return }
+                    if faces.count > 1 {
+                        photoFaces = faces
+                        say("사진에서 얼굴 \(faces.count)개를 찾았습니다. 아래에서 한 명을 선택해 주세요.")
+                        return
+                    }
+                    reference = first
+                } else { return }
+                guard valid() else { return }
+                if editor.recognizedPeople.isEmpty {
+                    guard !editor.isScanningPeople else { say("인물 색인이 진행 중입니다."); return }
+                    statusText = "타임라인의 인물 색인 만들기…"
+                    editor.scanPeopleInProject(timelineOnly: true, faceOnly: true)
+                    let run = editor.personScanRun
+                    photoScanRun = run
+                    while editor.isScanningPeople && run == editor.personScanRun {
+                        try Task.checkCancellation()
+                        statusText = "얼굴 색인 \(Int(editor.personScanProgress * 100))% · \(editor.personScanStatus)"
+                        try await Task.sleep(for: .milliseconds(200))
+                    }
+                    guard valid() else { return }
+                    photoScanRun = nil
+                    guard run == editor.personScanRun else { say("인물 색인이 중지되었습니다."); return }
+                    if let error = editor.personScanError { say(error); return }
+                }
+                let people = editor.recognizedPeople.filter { $0.recognitionKind != .voice }
+                let entries = PersonIndex.entries(people: people, in: project)
+                guard !entries.isEmpty else {
+                    say("타임라인에 비교할 얼굴이 없습니다. 인물 탭에서 얼굴 색인을 다시 만들거나 다른 영상을 선택해 주세요.")
+                    return
+                }
+                statusText = "사진과 타임라인 속 얼굴을 비교하는 중…"
+                let ids = Set(entries.map(\.id))
+                let ranked = try await PersonRecognitionService.shared.photoMatches(
+                    reference, people: people.filter { ids.contains($0.id) }, threshold: Float(editor.faceClusterSensitivity))
+                guard valid() else { return }
+                guard !editor.isScanningPeople, people == editor.recognizedPeople.filter({ $0.recognitionKind != .voice }) else {
+                    say("인물 색인이 바뀌었습니다. 사진으로 다시 찾아 주세요."); return
+                }
+                let matches = ranked.compactMap { id in entries.first { $0.id == id } }
+                say(matches.isEmpty
+                    ? "사진과 충분히 비슷한 얼굴을 찾지 못했습니다. 다른 각도의 사진으로 시도하거나 인물 색인을 갱신해 주세요."
+                    : "비슷한 얼굴 \(matches.count)명을 가까운 순서로 표시했습니다. 시각을 눌러 같은 사람인지 확인하세요.", people: matches)
+            } catch is CancellationError {
+            } catch {
+                if valid() { say(error.localizedDescription) }
+            }
+        }
+    }
+}
+
+private struct ChatPhotoSearch: View {
+    let editor: VideoEditorModel
+    let chat: EditChat
+    let disabled: Bool
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Button("사진으로 인물 찾기…", systemImage: "person.crop.rectangle.badge.plus") {
+                chat.choosePersonPhoto(editor)
+            }
+            Button("사진 붙여넣기", systemImage: "doc.on.clipboard") { chat.pastePersonPhoto(editor) }
+            Spacer(minLength: 0)
+        }
+        .buttonStyle(.borderless).controlSize(.small)
+        .help("사진을 선택하거나 이곳에 놓으세요. 이 Mac에서만 얼굴을 비교합니다.")
+        .disabled(disabled)
+        if !chat.photoFaces.isEmpty {
+            HStack {
+                ScrollView(.horizontal) {
+                    HStack {
+                        ForEach(Array(chat.photoFaces.enumerated()), id: \.element.id) { i, face in
+                            Button {
+                                chat.searchPhoto(nil, selected: face, editor: editor)
+                            } label: {
+                                if let data = face.sample.thumbnailJPEGData, let image = NSImage(data: data) {
+                                    Image(nsImage: image).resizable().scaledToFill().frame(width: 52, height: 52)
+                                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                                } else { Text("\(i + 1)번") }
+                            }
+                            .buttonStyle(.plain).accessibilityLabel("왼쪽에서 \(i + 1)번째 얼굴 찾기")
+                        }
+                    }
+                }
+                Button("취소") { chat.photoFaces = [] }
+            }
+        }
+    }
+}
+
 struct EditChatPane: View {
     @Environment(AppModel.self) private var app
     let editor: VideoEditorModel
@@ -1223,6 +1395,7 @@ struct EditChatPane: View {
                 Text(error).font(.caption).foregroundStyle(.orange).textSelection(.enabled)
             }
 
+            ChatPhotoSearch(editor: editor, chat: chat, disabled: disabled)
             HStack(alignment: .bottom, spacing: 6) {
                 Button { chat.mic(editor, app: app) } label: {
                     Image(systemName: chat.voice.state == .idle ? "mic.fill" : "stop.circle.fill")
@@ -1254,6 +1427,12 @@ struct EditChatPane: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(11)
+        .dropDestination(for: URL.self) { urls, _ in
+            guard !disabled, urls.count == 1, let url = urls.first, url.isFileURL,
+                  UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true else { return false }
+            chat.searchPhoto(.file(url), editor: editor)
+            return true
+        }
         .onAppear { chat.refreshInsights(editor) }
         .onChange(of: editor.project.id, initial: true) { chat.attach(editor) }
         .sheet(isPresented: $chat.managesMemory) { EditChatMemorySheet(editor: editor) }
