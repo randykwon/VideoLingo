@@ -725,6 +725,11 @@ import VideoLingoCore
         var target = EditRequestTarget(e)
         let key = e.project.id
         let state = memory(key)
+        if let command = text.firstMatch(of: /^(?:편집\s*)?기능\s*위키(?:\s+|$)/) {
+            let query = String(text[command.range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            say(EditFeatureWiki.manual(query))
+            return
+        }
         if text == "편집 기억 초기화" {
             UserDefaults.standard.removeObject(forKey: memoryKey(key))
             UserDefaults.standard.removeObject(forKey: EditAgentExampleBank.storageKey)
@@ -741,6 +746,10 @@ import VideoLingoCore
         }
         // "지난번에 말한 대로 해줘"처럼 지난 이야기를 가리키면 정해진 말 풀이 대신 기억과 지난 대화를 붙여 모델에게 맡깁니다.
         let known = PersonIndex.entries(people: e.recognizedPeople, in: e.project)
+        if EditFeatureWiki.isHelpQuestion(text), !ChatRecall.refersToPast(text) {
+            askModel(text, editor: e, app: app, target: target, state: state, featureHelp: true)
+            return
+        }
         if ChatHighlight.requested(text) {
             highlight(text, editor: e, app: app, named: PersonIndex.mentioned(in: text, entries: known))
             return
@@ -856,7 +865,7 @@ import VideoLingoCore
         let basic = EditUtterance.parse(text, duration: p.totalDuration, playhead: t, selection: span)
         switch basic {
         case .help:
-            say("예시: ‘9:16으로 바꾸고 시네마 색감 넣고 잡음 제거해 줘’, ‘여기에 우쉬 효과음 넣어 줘’, ‘예능 템플릿 적용해 줘’, ‘모든 클립에 줌인 전환 넣어 줘’, ‘4K 60fps로 설정해 줘’. 복잡한 편집도 말로 요청하면 대신 실행합니다.")
+            say("‘기능 위키’로 전체 기능을 보고 ‘기능 위키 전환’처럼 검색할 수 있습니다.\n예시: ‘9:16으로 바꾸고 시네마 색감 넣고 잡음 제거해 줘’, ‘여기에 우쉬 효과음 넣어 줘’, ‘예능 템플릿 적용해 줘’, ‘모든 클립에 줌인 전환 넣어 줘’, ‘4K 60fps로 설정해 줘’. 복잡한 편집도 말로 요청하면 대신 실행합니다.")
             return
         case .status:
             let lut = p.colorEffect.advanced?.lutPreset.title ?? "없음"
@@ -918,7 +927,7 @@ import VideoLingoCore
         return "- 인물 색인: \(e.recognizedPeople.count)명" + (known.isEmpty ? ", 이름을 아는 사람 없음" : ", 이름을 아는 사람: " + known.joined(separator: ", "))
     }
 
-    private func askModel(_ text: String, editor e: VideoEditorModel, app: AppModel, target: EditRequestTarget, state: Memory, recalls: Bool = false, answersOnly: Bool = false) {
+    private func askModel(_ text: String, editor e: VideoEditorModel, app: AppModel, target: EditRequestTarget, state: Memory, recalls: Bool = false, answersOnly: Bool = false, featureHelp: Bool = false) {
         let id = UUID()
         let learnedBlock = isPrivate ? nil : EditAgentExampleBank.promptBlock(EditAgentExampleBank.relevant(to: text, in: examples))
         let hits = recalls && !isPrivate && store.memory.searchesPast ? ChatRecall.search(store.chats, query: text, excluding: record.id) : []
@@ -942,9 +951,15 @@ import VideoLingoCore
                     conversation: conversation,
                     recalled: recalls && ChatRecall.isVague(text) ? recalled : nil,
                     answersOnly: answersOnly,
+                    featureHelp: featureHelp,
                     extraBlocks: [Self.peopleBlock(e), learnedBlock, recalled].compactMap { $0 },
                     onLookup: { [weak self] tools in
                         guard let self, self.requestID == id else { return }
+                        if tools.first == "feature_wiki" {
+                            let matches = tools.dropFirst().joined(separator: " · ")
+                            self.statusText = matches.isEmpty ? "기능 위키 전체 목록 확인 중…" : "기능 위키 · " + matches
+                            return
+                        }
                         let names = tools.map { ["search_transcript": "대사", "find_shots": "샷", "list_clips": "클립 목록", "review_edit": "편집 점검", "repair": "답 고치기"][$0] ?? $0 }
                         self.statusText = "\(Set(names).sorted().joined(separator: "·")) 찾아보는 중…"
                     }
@@ -954,6 +969,7 @@ import VideoLingoCore
                 if recalls { response.rawJSON = nil }
                 self.busy = false
                 self.statusText = ""
+                if featureHelp { self.say(response.reply); return }
                 self.handleAgentResponse(response, on: e, app: app, target: target, request: text, recalled: recalls && ChatRecall.isVague(text) ? recalled : nil)
                 self.tidyUp(editor: e, app: app)
             } catch is CancellationError {
@@ -964,6 +980,10 @@ import VideoLingoCore
                 guard self.requestID == id else { return }
                 self.busy = false
                 self.statusText = ""
+                if featureHelp {
+                    self.say("모델 응답을 받지 못해 기능 위키를 표시합니다.\n" + EditFeatureWiki.manual(text))
+                    return
+                }
                 self.say("AI 에이전트 호출 실패: \(error.localizedDescription)")
             }
         }

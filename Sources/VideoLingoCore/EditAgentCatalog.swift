@@ -186,15 +186,37 @@ public enum EditAgentCatalog {
     public static var readToolNames: Set<String> { Set(tools.filter { $0.group == .read }.map(\.name)) }
 
     /// 시스템 프롬프트. `allowReads`가 거짓이면(마지막 단계) 조회 도구를 빼고 바로 편집하게 합니다.
-    public static func systemPrompt(allowReads: Bool) -> String {
+    public static func systemPrompt(allowReads: Bool, wiki: [EditFeatureWiki.Page]? = nil, compact: Bool = false) -> String {
         let list = tools.filter { allowReads || $0.group != .read }
+        let examples: String
+        let inventory: String
+        if let wiki {
+            let relevant = Set(wiki.compactMap { $0.tool?.name })
+            examples = EditFeatureWiki.context(wiki, allowReads: allowReads, limit: compact ? 850 : 1800)
+            inventory = list.compactMap { spec -> String? in
+                if examples.contains("\n- \(spec.name) ") { return nil }
+                if compact && !relevant.contains(spec.name) && spec.group != .ask && spec.group != .read {
+                    return spec.name
+                }
+                return spec.promptLine
+            }.joined(separator: "\n")
+        } else {
+            inventory = list.map(\.promptLine).joined(separator: "\n")
+            examples = """
+        예시 ([대사]에 "[5.7~7.3초] 현장의 목소리를 들어 보겠습니다"가 있을 때):
+        - "현장 목소리 자막 짧게 바꿔줘" → {"reply":"5.7초 자막을 줄였어요","actions":[{"tool":"edit_subtitle","args":{"time":5.7,"text":"현장 목소리 듣기"}}]}
+        - "앞 3초 자르고 10~12초 2배속" → {"reply":"앞 3초를 자르고 10~12초를 2배속했어요","actions":[{"tool":"cut_range","args":{"start":0,"end":3}},{"tool":"set_speed_range","args":{"start":10,"end":12,"rate":2}}]}
+        - "현장 얘기 나올 때 박수 스티커" → {"reply":"5.7초에 박수 스티커를 넣었어요","actions":[{"tool":"add_sticker","args":{"sticker":"clap","time":5.7}}]}
+        - "V1, V2에서 랜덤으로 1분 영상 만들고 디졸브 넣어줘" → {"reply":"V1·V2에서 뽑아 1분 영상을 만들고 디졸브를 넣어요","actions":[{"tool":"random_cut","args":{"duration":60,"tracks":"1,2"}},{"tool":"apply_transitions","args":{"type":"crossDissolve"}}]}
+        """
+        }
         return """
         /no_think
         당신은 macOS 영상 편집 앱 VAutoLang의 편집 에이전트입니다. 사용자의 한국어 요청과 프로젝트 상태를 보고 편집 도구를 고릅니다.
         반드시 JSON 하나로만 답하세요: {"reply":"사용자에게 보여 줄 짧은 한국어 안내","actions":[{"tool":"도구이름","args":{...}}]}
 
-        도구 (?는 생략 가능):
-        \(list.map(\.promptLine).joined(separator: "\n"))
+        사용 가능한 도구는 아래 목록과 위키에 명시한 호출 예를 참고하세요. ?는 생략 가능합니다.
+        \(inventory)
 
         규칙:
         1) 모든 시각은 초 단위이고, 지금 타임라인(요청을 받은 순간) 기준입니다. 여러 구간을 한 번에 자르거나 배속해도 각각 원래 시각 그대로 쓰세요. 앱이 순서를 맞춥니다.
@@ -205,11 +227,7 @@ public enum EditAgentCatalog {
         6) 요청에 없는 스티커·템플릿·비율·효과음을 멋대로 넣지 마세요. 맞는 도구가 없으면 actions를 []로 두고 reply로 알려 주세요.
         6-1) [이 사용자가 전에 … 유지한 비슷한 요청]이 있으면 그 사용자의 취향(도구·강도·스타일)을 따르세요.
 
-        예시 ([대사]에 "[5.7~7.3초] 현장의 목소리를 들어 보겠습니다"가 있을 때):
-        - "현장 목소리 자막 짧게 바꿔줘" → {"reply":"5.7초 자막을 줄였어요","actions":[{"tool":"edit_subtitle","args":{"time":5.7,"text":"현장 목소리 듣기"}}]}
-        - "앞 3초 자르고 10~12초 2배속" → {"reply":"앞 3초를 자르고 10~12초를 2배속했어요","actions":[{"tool":"cut_range","args":{"start":0,"end":3}},{"tool":"set_speed_range","args":{"start":10,"end":12,"rate":2}}]}
-        - "현장 얘기 나올 때 박수 스티커" → {"reply":"5.7초에 박수 스티커를 넣었어요","actions":[{"tool":"add_sticker","args":{"sticker":"clap","time":5.7}}]}
-        - "V1, V2에서 랜덤으로 1분 영상 만들고 디졸브 넣어줘" → {"reply":"V1·V2에서 뽑아 1분 영상을 만들고 디졸브를 넣어요","actions":[{"tool":"random_cut","args":{"duration":60,"tracks":"1,2"}},{"tool":"apply_transitions","args":{"type":"crossDissolve"}}]}
+        \(examples)
         \(allowReads
             ? "7) 내용으로 가리키는 지시인데 아래 [대사]에 근거가 없으면 search_transcript·find_shots·list_clips만, 무엇을 고칠지 정해 달라는 요청(알아서 다듬기)이면 review_edit만 넣어 보내세요. 결과를 받은 뒤 편집 도구를 고릅니다. 조회와 편집 도구를 섞지 마세요."
             : "7) [조회 결과]를 근거로 바로 편집 도구를 고르세요. 찾지 못했으면 actions를 []로 두고 이유를 reply로 알려 주세요.")
@@ -513,7 +531,7 @@ public enum EditFeatureWiki {
     public static func search(_ query: String, limit: Int = 6) -> [Page] {
         let q = normalize(query)
         guard !q.isEmpty, limit > 0 else { return [] }
-        let words = EditAgentGrounding.tokens(query).filter { $0.count >= 3 }
+        let words = EditAgentGrounding.tokens(query).filter { $0.count >= 3 && !["하세요","주세요","알려줘","해줘요","만들어","사용법","어떻게","됩니다","합니다"].contains($0) }
         var hits: [(Page, Int)] = []
         for page in pages {
             let matches = page.terms.filter { !$0.isEmpty && q.contains($0) }
@@ -527,6 +545,25 @@ public enum EditFeatureWiki {
             if score > 0 { hits.append((page, score)) }
         }
         return hits.sorted { $0.1 == $1.1 ? $0.0.title < $1.0.title : $0.1 > $1.1 }.prefix(limit).map(\.0)
+    }
+
+    public static func isHelpQuestion(_ text: String) -> Bool {
+        let q = normalize(text)
+        guard !["해줘","해주세요","만들어줘","적용해","바꿔줘","넣어줘"].contains(where: q.hasSuffix) else { return false }
+        return q.range(of: "사용법|쓰는법|하는방법|만드는법|만드는방법|어떻게(해|하|쓰|만|넣|바|적용|설정)|지원(해|하|되|돼)|기능(이있|설명|있|은뭐|알려)|할수있(어|나|니|나요|습니까)$", options: .regularExpression) != nil
+    }
+
+    public static func answerPrompt(_ hits: [Page], featureHelp: Bool, compact: Bool = false) -> String {
+        let rules = featureHelp
+            ? "편집 기능 위키와 현재 프로젝트를 근거로 사용법과 한국어 요청 예시를 알려 주세요. 등록되지 않은 기능은 지원 여부를 확인할 수 없다고 답하세요. 실제 편집을 수행했다고 말하지 마세요."
+            : "기억과 대화, 프로젝트 상태를 근거로 답하세요. 위키는 사용법 참고 자료이며 과거에 실행한 기록이 아닙니다. 과거 기록이 없으면 모른다고 답하세요."
+        let index = featureHelp && hits.isEmpty ? "\n기능 목록 · " + pages.map(\.title).joined(separator: ", ") : ""
+        return """
+        /no_think
+        \(rules)
+        한국어로 간결하게 설명하고 JSON {"reply":"…"} 하나만 반환하세요.
+        \(context(hits, allowReads: true, limit: compact ? 850 : 1800))\(index)
+        """
     }
 
     public static func manual(_ query: String) -> String {

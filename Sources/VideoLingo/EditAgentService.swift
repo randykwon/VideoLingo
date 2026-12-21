@@ -54,9 +54,14 @@ enum EditAgentService {
         conversation: ChatRecord,
         recalled: String? = nil,
         answersOnly: Bool = false,
+        featureHelp: Bool = false,
         extraBlocks: [String] = [],
         onLookup: (@MainActor ([String]) -> Void)? = nil
     ) async throws -> EditAgentResponse {
+        // Search once per turn. Only static catalog prose can enter the system message.
+        var wiki = EditFeatureWiki.search(userRequest)
+        if wiki.isEmpty, let recalled { wiki = EditFeatureWiki.search(String(recalled.prefix(1200)), limit: 3) }
+        onLookup?(["feature_wiki"] + wiki.prefix(3).map(\.title))
         let llm = try await AIEditPlannerService.resolveLLM(
             preference: editor.aiEditPreference,
             appModel: appModel
@@ -71,6 +76,7 @@ enum EditAgentService {
         // 대화가 길면 앞부분은 요약으로 넘기고, 그래도 모델 입력 한도를 넘으면 최근 말만 남겨 한 번 더 맞춥니다.
         let isLocal = ["127.0.0.1", "localhost"].contains(llm.configuration.endpoint.host ?? "")
         let budget = historyBudget(contextSize: llm.contextSize ?? (isLocal ? 32768 : nil))
+        let compact = (llm.contextSize ?? 32768) <= 8192
         func fit(system: String, blocks: [String]) async throws -> String {
             func prompt(_ budget: Int) -> String {
                 EditAgentPromptBuilder.buildUserPrompt(
@@ -87,8 +93,9 @@ enum EditAgentService {
                 return try await llm.fittedPrompt(system: system, user: prompt(500))
             }
         }
-        if answersOnly {
-            raw = try await client.complete(instructions: ChatRecall.answerInstructions, prompt: try await fit(system: ChatRecall.answerInstructions, blocks: extraBlocks),
+        if answersOnly || featureHelp {
+            let system = EditFeatureWiki.answerPrompt(wiki, featureHelp: featureHelp, compact: compact)
+            raw = try await client.complete(instructions: system, prompt: try await fit(system: system, blocks: extraBlocks),
                                             maximumTokens: 400, schema: ChatRecall.answerSchema)
             try Task.checkCancellation()
             var answer = EditAgentPromptBuilder.parseLLMResponse(raw, engineLabel: llm.displayLabel, duration: target.project.totalDuration, playhead: target.time)
@@ -99,7 +106,7 @@ enum EditAgentService {
         let maxRounds = 3
         for round in 1...maxRounds {
             let allowReads = round < maxRounds
-            let system = EditAgentCatalog.systemPrompt(allowReads: allowReads)
+            let system = EditAgentCatalog.systemPrompt(allowReads: allowReads, wiki: wiki, compact: compact)
             let fitted = try await fit(system: system, blocks: extraBlocks)
             try Task.checkCancellation()
             raw = try await client.complete(
@@ -122,12 +129,12 @@ enum EditAgentService {
         var adjustments: [String] = []
         let duration = target.project.totalDuration
         // "지난번처럼"은 지난 대화의 내용까지 봐야 무엇을 부탁했는지 알 수 있습니다.
-        let evidence = request + (recalled.map { " " + $0 } ?? "")
+        let evidence = userRequest + (recalled.map { " " + $0 } ?? "")
         let problems = EditAgentRepair.problems(in: raw, duration: duration, playhead: target.time, allowReads: false, request: evidence)
         if !problems.isEmpty {
             try Task.checkCancellation()
             onLookup?(["repair"])
-            let system = EditAgentCatalog.systemPrompt(allowReads: false)
+            let system = EditAgentCatalog.systemPrompt(allowReads: false, wiki: wiki, compact: compact)
             let fitted = try await fit(system: system, blocks: extraBlocks + [EditAgentRepair.repairBlock(problems: problems, previous: raw)])
             if let fixed = try? await client.complete(
                 instructions: system, prompt: fitted,

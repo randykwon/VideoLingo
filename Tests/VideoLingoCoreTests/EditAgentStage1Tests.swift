@@ -163,3 +163,48 @@ import Testing
     #expect(second.sceneInterval(start: 0, end: 3) == nil)
     #expect(second.sceneInterval(start: 3, end: 6) == 0..<4)
 }
+
+@Test func featureWikiTracksRealCatalogAndRespectsLookupRounds() {
+    let docs = EditFeatureWiki.pages
+    #expect(docs.compactMap(\.tool) == EditAgentCatalog.tools)
+    for page in docs {
+        #expect(EditFeatureWiki.search(page.title).contains(page))
+        if let spec = page.tool {
+            #expect(page.markdown.contains(spec.example))
+            #expect(EditFeatureWiki.search(spec.name).first?.tool?.name == spec.name)
+        }
+    }
+    let hits = EditFeatureWiki.search("대사 검색 후 자막 고쳐줘")
+    #expect(hits.contains { $0.tool?.name == "search_transcript" })
+    #expect(hits.contains { $0.tool?.name == "edit_subtitle" })
+    for compact in [true, false] {
+        let prompt = EditAgentCatalog.systemPrompt(allowReads: true, wiki: hits, compact: compact)
+        #expect(prompt.contains("## 편집 기능 위키 검색 결과"))
+        #expect(prompt.contains("자막 수정"))
+        #expect(prompt.contains("search_transcript"))
+        let final = EditAgentCatalog.systemPrompt(allowReads: false, wiki: hits, compact: compact)
+        #expect(!final.contains("search_transcript"))
+        #expect(final.contains("edit_subtitle"))
+    }
+}
+
+@Test func featureWikiSearchDistinguishesEditingFromLookupAndQuestions() {
+    for query in ["하일라이트 영상 만들어", "하이라이트 만드는 방법"] {
+        let hits = EditFeatureWiki.search(query)
+        #expect(hits.first?.title == "하이라이트 편집")
+        #expect(!hits.contains { $0.tool?.name == "find_people_info" })
+    }
+    let hits = EditFeatureWiki.search("노이즈 줄이고 디졸브 넣고 4K 60fps로 바꿔줘")
+    let names = Set(hits.compactMap { $0.tool?.name })
+    #expect(names.isSuperset(of: ["configure_voice", "apply_transitions", "set_export_preset"]))
+    #expect(EditFeatureWiki.search("인물 이름 찾아줘").first?.tool?.name == "find_people_info")
+    #expect(EditFeatureWiki.search("자막 오타 고쳐줘").first?.tool?.name == "edit_subtitle")
+    #expect(EditFeatureWiki.search("잡음 줄이기").first?.tool?.name == "configure_voice")
+    #expect(EditFeatureWiki.search("무음 제거").first?.tool?.name == "remove_silences")
+    #expect(EditFeatureWiki.isHelpQuestion("하이라이트 어떻게 만들어?"))
+    #expect(EditFeatureWiki.isHelpQuestion("잔향 제거 기능 지원해?"))
+    #expect(!EditFeatureWiki.isHelpQuestion("하이라이트 영상 만들어줘"))
+    #expect(EditFeatureWiki.search("xyz987xyz").isEmpty)
+    #expect(EditFeatureWiki.context(hits, allowReads: true, limit: 850).count <= 850)
+    #expect(!EditFeatureWiki.context(EditFeatureWiki.search("노이즈 ZZ_PRIVATE_42"), allowReads: true).contains("ZZ_PRIVATE_42"))
+}
