@@ -29,6 +29,11 @@ import VideoLingoCore
         guard value != draft(id) else { return }
         rooms.drafts[id] = value.isEmpty ? nil : value
         draftSave?.cancel()
+        if value.isEmpty {
+            draftSave = nil
+            write(rooms, to: roomsURL)
+            return
+        }
         draftSave = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
             guard let self else { return }

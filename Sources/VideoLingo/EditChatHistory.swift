@@ -238,6 +238,7 @@ struct EditRoomTabs: View {
             }
             .labelStyle(.iconOnly)
             .buttonStyle(.borderless)
+            .keyboardShortcut("o", modifiers: [.command, .shift])
             .help(canSwitch ? "새 채팅방 만들기 (⇧⌘O)" : "진행 중인 작업을 마치거나 중지한 뒤 방을 만들 수 있습니다.")
         }
         .disabled(!canSwitch)

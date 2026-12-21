@@ -306,7 +306,8 @@ import VideoLingoCore
         guard messages.isEmpty, !isPrivate else { return }
         let last = store.chats.first(where: { $0.belongs(to: id, sourcePath: sourcePath) })
         let layout = store.layout(id) ?? last.flatMap { store.layout($0.projectID) }
-        openRooms = (layout?.ids ?? []).filter { store.chat($0) != nil }
+        var seen = Set<UUID>()
+        openRooms = (layout?.ids ?? []).filter { seen.insert($0).inserted && store.chat($0) != nil }
         if let selected = layout?.selected.flatMap({ store.chat($0) }) ?? openRooms.last.flatMap({ store.chat($0) }) ?? (layout == nil ? last : nil) {
             show(selected, editor: editor)
         } else {
@@ -350,7 +351,11 @@ import VideoLingoCore
     }
 
     private func parkRoom(_ editor: VideoEditorModel) {
-        guard !isPrivate, store.chat(record.id) != nil else { return }
+        guard !isPrivate else { return }
+        if store.chat(record.id) == nil, local != nil || pendingAgent != nil || editor.pendingAIPlan != nil || production != nil {
+            nameEmptyRoom()
+        }
+        guard store.chat(record.id) != nil else { return }
         states[record.id] = RoomState(messages: messages, proposal: local, agent: pendingAgent, target: pendingTarget,
             lesson: pendingLesson, roles: directorRoles, suggestions: suggestions, lookedUp: lookedUp, context: context,
             production: production, plan: editor.pendingAIPlan, source: editor.pendingSource,
@@ -1483,21 +1488,13 @@ struct EditChatPane: View {
                     Divider()
                     Button("기억 관리…", systemImage: "brain") { chat.managesMemory = true }
                 } label: {
-                    Image(systemName: "square.and.pencil")
-                } primaryAction: {
-                    chat.createRoom(editor, app: app)
+                    Label("채팅방 메뉴", systemImage: "ellipsis.circle")
                 }
                 .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
                 .fixedSize()
                 .disabled(disabled || !chat.canSwitchChat)
-                .help("새 채팅방 (⇧⌘O) · 지금 대화는 다른 탭에 유지됩니다.")
-                .background {
-                    Button("새 채팅방") { chat.createRoom(editor, app: app) }
-                        .keyboardShortcut("o", modifiers: [.command, .shift])
-                        .disabled(disabled || !chat.canSwitchChat)
-                        .opacity(0)
-                        .accessibilityHidden(true)
-                }
+                .help("새 채팅방 · 시크릿 채팅 · 기억 관리")
                 Button("5축 분석 · 테마", systemImage: "wand.and.rays") {
                     editor.isShowingMultimodalAgentSheet = true
                 }
@@ -1614,6 +1611,7 @@ struct EditChatPane: View {
                     .textFieldStyle(.roundedBorder)
                     .disabled(chat.voice.state != .idle)
                     .onSubmit { chat.submit(editor, app: app) }
+                    .id(chat.record.id)
 
                 Button { chat.submit(editor, app: app) } label: {
                     Image(systemName: "arrow.up").frame(height: 24)
