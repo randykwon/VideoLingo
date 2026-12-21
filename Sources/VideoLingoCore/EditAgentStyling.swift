@@ -322,7 +322,7 @@ public struct EditColorRange: Sendable, Equatable {
         guard !has(c, "자막|글씨|글자|배경|인물|전환|시네마|파스텔|틸|필름|레트로|스티커|소리|음성") else { return nil }
         let step = has(c, "조금|살짝|약간") ? 0.6 : has(c, "많이|훨씬|아주|확") ? 1.7 : 1
         var out = EditColorRange(start: 0, end: 0)
-        if has(c, "흑백|모노") { out.saturation = -1 }
+        if has(c, "흑백|모노|색(?:감|상)?(?:을|만|은)?(?:빼|없애|제거)") { out.saturation = -1 }
         else if has(c, "채도") { out.saturation = has(c, "높|올|강") ? 0.3 * step : has(c, "낮|내|줄|빼") ? -0.3 * step : nil }
         else if has(c, "진하|진한") { out.saturation = 0.3 * step } else if has(c, "연하게|옅") { out.saturation = -0.3 * step }
         if has(c, "밝게|밝고|환하게|밝기(?:를)?(?:좀|조금|살짝|약간|더|많이)*(?:올|높)") { out.brightness = 0.1 * step } else if has(c, "어둡게|어둡고|밝기(?:를)?(?:좀|조금|살짝|약간|더|많이)*(?:내|낮|줄)") { out.brightness = -0.1 * step }

@@ -276,3 +276,15 @@ private func direct(_ q: String, playhead: Double = 0) -> [EditAgentAction.Kind]
     #expect(run("앞에 5초는 따뜻하게 뒤에 5초는 차갑게", .colorRange(.init(start: 0, end: 5, warmth: 0.35)), .colorRange(.init(start: 55, end: 60, warmth: -0.35))).actions.count == 2)
     #expect(EditAgentIntent.place("맛있네요 자막만 핑크색으로 바꿔줘", project: trip()) == 20)
 }
+
+@Test func fourthHeldOutMistakesStayFixed() {
+    #expect(direct("영상 소리 끄고 음악만 틀어줘") == [.setVolume(.init(.original, .mute(true)))])
+    #expect(run("영상 소리 끄고 음악만 틀어줘", .setVolume(.init(.music, .mute(true)))).actions.isEmpty)
+    #expect(direct("오프닝 5초는 밝게") == [.colorRange(.init(start: 0, end: 5, brightness: 0.1))])
+    #expect(direct("40초부터 45초까지 색 빼줘") == [.colorRange(.init(start: 40, end: 45, saturation: -1))])
+    #expect(direct("15초에 우쉬, 15초부터 20초까지 흑백")?.count == 2)
+    #expect(direct("20초에 화면 3초 멈추고 자막은 노란색") == [.insertFreezeFrame(duration: 3, time: 20), .styleSubtitles(.init(color: .yellow))])
+    #expect(run("20초에 화면 3초 멈추고 자막은 노란색", .editSubtitle(time: 20, text: "노란색")).actions.isEmpty)
+    var pink = GraphicCommand(.caption); pink.ink = .pink
+    if case .graphic(let moved)? = EditAgentIntent.placing([.init(kind: .graphic(pink))], at: 20)?.first?.kind { #expect(moved.time == 20) } else { Issue.record("시각을 옮기지 않음") }
+}

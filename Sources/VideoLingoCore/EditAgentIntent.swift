@@ -83,7 +83,7 @@ public enum EditAgentIntent {
     public static func direct(_ request: String, project: VideoEditProject, playhead: Double) -> [EditAgentAction]? {
         let c = compact(request)
         guard c.count <= 60, !request.contains(where: { "‘’“”\"'?".contains($0) }), !has(c, prohibition + "|말고|빼고|제외|방법|어떻게|어때|할까|되나|돼$"),
-              has(c, #"(?:줘|주세요|줄래|해라|하자|부탁해|게|로|기|해|요|아|어|커|제거|삭제)[.!~]*$"#) else { return nil }
+              has(c, #"(?:줘|주세요|줄래|해라|하자|부탁해|게|로|기|해|요|아|어|커|제거|삭제|색|흑백)[.!~]*$"#) else { return nil }
         let parts = clauses(request)
         var out: [EditAgentAction] = [], topic = "", own = false
         func add(_ actions: [EditAgentAction]) {
@@ -104,7 +104,7 @@ public enum EditAgentIntent {
                 return nil
             }
             // "배경음악만 들리게"는 다른 쪽을 끄라는 말입니다.
-            if has(pc, "만(?:들리|나오|남)"), let sound = EditSoundCommand.target(pc), sound == .music || sound == .original {
+            if has(pc, "만(?:들리|나오|남|틀)"), let sound = EditSoundCommand.target(pc), sound == .music || sound == .original {
                 add([.init(kind: .setVolume(.init(sound == .music ? .original : .music, .mute(true))))])
                 own = true
             } else if let kind = solve(part) ?? (out.isEmpty ? nil : solve(topic + part)) {
@@ -325,7 +325,7 @@ public enum EditAgentIntent {
                     continue
                 }
             case .addSubtitleAtPlayhead, .addSubtitleAt, .editSubtitle:
-                if has(c, "자막[^,]*색(?:으로|을|은|깔)"), !has(c, "넣|추가|달아|띄워|써줘|적어") {
+                if has(c, "자막[^,]*색(?:으로|을|은|깔|$)"), !has(c, "넣|추가|달아|띄워|써줘|적어") {
                     add(action, "자막 색을 바꾸는 요청인데 글을 넣거나 고치는 작업입니다. style_subtitle의 color를 쓰세요.")
                     continue
                 }
@@ -418,8 +418,10 @@ public enum EditAgentIntent {
                 let asked = parts.filter { removesSubtitles(compact($0)) }
                 let nth = Set(asked.flatMap { ordinals(compact($0)) }.filter { $0 < lines.count })
                 if nth.count > 1 {
-                    let gone = actions.compactMap { if case .removeSubtitles(let a?, let b) = $0.kind { a...max(a, b ?? a) } else { nil } }
-                    let hit = Set(lines.indices.filter { i in gone.contains { $0.lowerBound < lines[i].end - 0.05 && $0.upperBound >= lines[i].start - 0.05 && (lines[i].start - 0.05 <= $0.lowerBound || $0.upperBound > lines[i].start + 0.05) } })
+                    var left = project
+                    for case .removeSubtitles(let a?, let b) in actions.map(\.kind) { _ = left.removeSubtitles(in: a...max(a, b ?? a)) }
+                    let kept = EditAgentGrounding.transcript(of: left).map(\.start)
+                    let hit = Set(lines.indices.filter { !kept.contains(lines[$0].start) })
                     if hit != nth { add(action, "\(nth.sorted().map { "\($0 + 1)번째(\(sec(lines[$0].start))초)" }.joined(separator: "·")) 자막을 지워 달라고 하셨는데 계획이 다릅니다. delete_subtitle을 한 줄에 하나씩 쓰세요.", stop: true) }
                     break
                 }
@@ -440,7 +442,7 @@ public enum EditAgentIntent {
                 let about = parts.filter { EditSoundCommand.target(compact($0)) != nil }.map(compact).joined(separator: ",")
                 if EditSoundCommand.isPartial(about) {
                     add(action, "소리 크기는 영상 전체에만 바꿀 수 있습니다. 일부 구간만 바꾸는 기능은 아직 없습니다.", stop: true)
-                } else if command.change == .mute(true), parts.contains(where: { EditSoundCommand.target(compact($0)) == command.target && has(compact($0), "들리|켜|그대로|놔|두고|키워|크게|끄지|없애지") }) {
+                } else if command.change == .mute(true), parts.contains(where: { EditSoundCommand.target(compact($0)) == command.target && has(compact($0), "들리|틀어|나오게|켜|그대로|놔|두고|키워|크게|끄지|없애지") }) {
                     add(action, "\(command.target.rawValue)는 들리게 해 달라고 하셨는데 끄는 계획입니다.", stop: true)
                 } else if case .scale(let x) = command.change, case .scale(let y)? = parts.compactMap(EditSoundCommand.parse).first?.change, (x > 1) != (y > 1) {
                     add(action, y > 1 ? "소리를 키워 달라고 하셨는데 줄이는 계획입니다." : "소리를 줄여 달라고 하셨는데 키우는 계획입니다.", stop: true)
@@ -536,8 +538,8 @@ public enum EditAgentIntent {
         func range(_ a: Double, _ b: Double) -> Range<Double>? { let e = min(b, total); return a >= 0 && a < e ? a..<e : nil }
         if let m = c.firstMatch(of: /([0-9]+(?:\.[0-9]+)?)초?(?:부터|에서|~|-)([0-9]+(?:\.[0-9]+)?)초/), let a = Double(m.1), let b = Double(m.2) { return range(a, b) }
         if let m = c.firstMatch(of: /([0-9]+(?:\.[0-9]+)?)초?(?:부터|에서)(?:맨)?끝/), let a = Double(m.1) { return range(a, total) }
-        if let m = c.firstMatch(of: /(?:처음|첫|앞|앞부분|시작)에?([0-9]+(?:\.[0-9]+)?)초/), let n = Double(m.1) { return range(0, n) }
-        if let m = c.firstMatch(of: /(?:마지막|끝|끝부분|뒷부분|^뒤)에?([0-9]+(?:\.[0-9]+)?)초/), let n = Double(m.1) { return range(max(0, total - n), total) }
+        if let m = c.firstMatch(of: /(?:처음|첫|앞|앞부분|시작|오프닝|인트로)에?([0-9]+(?:\.[0-9]+)?)초/), let n = Double(m.1) { return range(0, n) }
+        if let m = c.firstMatch(of: /(?:마지막|끝|끝부분|뒷부분|엔딩|아웃트로|^뒤)에?([0-9]+(?:\.[0-9]+)?)초/), let n = Double(m.1) { return range(max(0, total - n), total) }
         if let m = c.firstMatch(of: /([0-9]+(?:\.[0-9]+)?)초(?:뒤|이후)(?:는|은|로|부터|를|전부|다)/), let a = Double(m.1) { return range(a, total) }
         return nil
     }
@@ -581,6 +583,9 @@ public enum EditAgentIntent {
             case .addSticker(let id, nil, let duration, let position): action = .init(id: action.id, kind: .addSticker(id: id, time: time, duration: duration, position: position), isEnabled: action.isEnabled)
             case .insertSFX(let id, let title, nil): action = .init(id: action.id, kind: .insertSFX(sfxID: id, title: title, time: time), isEnabled: action.isEnabled)
             case .insertFreezeFrame(let duration, nil): action = .init(id: action.id, kind: .insertFreezeFrame(duration: duration, time: time), isEnabled: action.isEnabled)
+            case .graphic(var command) where command.mode == .caption && command.time == nil:
+                command.time = time
+                action = .init(id: action.id, kind: .graphic(command), isEnabled: action.isEnabled)
             case .graphic(let command) where command.mode == .add && command.time == nil: break
             default: return action
             }
