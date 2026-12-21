@@ -315,6 +315,9 @@ final class MediaReadCache {
     /// 프로젝트의 원본을 살펴 캐시 계획을 세우고, 재생 위치를 따라가는 감시를 켭니다.
     func prepare(project: VideoEditProject, playhead: TimeInterval, editor: VideoEditorModel) {
         self.editor = editor
+        #if DEBUG
+        PlaybackSmoothnessProbe.shared.attach(editor)
+        #endif
         startPlannerIfNeeded()
         startWarmerIfNeeded()
         guard mode != .off else { return }
