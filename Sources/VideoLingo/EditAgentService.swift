@@ -89,6 +89,11 @@ enum EditAgentService {
             evidenceBlock = info.block
             onLookup?(["planning"])
         }
+        let playhead = target.time
+        let transcript = await Task.detached(priority: .utility) { [grounded] in
+            featureHelp ? "" : EditAgentGrounding.contextBlock(for: userRequest, project: grounded, playhead: playhead, budget: compact ? 800 : 2400)
+        }.value
+        try Task.checkCancellation()
         func fit(system: String, blocks: [String]) async throws -> String {
             func prompt(_ budget: Int, short: Bool = false) -> String {
                 EditAgentPromptBuilder.buildUserPrompt(
@@ -97,7 +102,7 @@ enum EditAgentService {
                     conversation: ChatRecall.history(conversation, request: request, budget: budget).text,
                     readResults: readResults, extraBlocks: blocks,
                     videoEvidence: short ? evidenceBlock.split(separator: "\n").prefix(3).joined(separator: "\n") : evidenceBlock,
-                    transcriptBudget: featureHelp ? 0 : short ? 320 : compact ? 800 : 2400
+                    dialogue: short ? String(transcript.prefix(320)) : transcript
                 )
             }
             do { return try await llm.fittedPrompt(system: system, user: prompt(budget)) }

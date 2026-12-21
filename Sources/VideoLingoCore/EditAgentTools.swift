@@ -634,7 +634,7 @@ public enum EditAgentPromptBuilder {
         readResults: [String] = [],
         extraBlocks: [String] = [],
         videoEvidence: String = "",
-        transcriptBudget: Int = 2400
+        dialogue: String? = nil
     ) -> String {
         let adv = project.colorEffect.advanced
         let voice = project.exportOptions.voiceEnhancement
@@ -657,8 +657,10 @@ public enum EditAgentPromptBuilder {
             lines.append("- 화면 그래픽 \(layer.kind.rawValue) · \(layer.ink.rawValue) · \(layer.locked ? "잠김" : "편집 가능") · \(layer.text.prefix(48))")
         }
         if !videoEvidence.isEmpty { lines.append(videoEvidence) }
-        if transcriptBudget > 0 {
-            lines.append(EditAgentGrounding.contextBlock(for: userRequest, project: project, playhead: currentTime, budget: transcriptBudget))
+        if let dialogue {
+            if !dialogue.isEmpty { lines.append(dialogue) }
+        } else {
+            lines.append(EditAgentGrounding.contextBlock(for: userRequest, project: project, playhead: currentTime))
         }
         lines.append(contentsOf: extraBlocks)
         if !readResults.isEmpty {

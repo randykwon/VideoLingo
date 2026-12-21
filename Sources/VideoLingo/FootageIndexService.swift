@@ -397,6 +397,19 @@ extension FootageIndexService {
                     if sampled.count == 4 { break }
                 }
             }
+            var sounds: [String: [SceneEvidence]] = [:]
+            let labels = ["박수","웃음","환호","음악","대화"].filter { query.contains($0) }
+            if !labels.isEmpty && (query.contains("장면") || query.contains("구간") || query.contains("소리") || query.contains("나오")) {
+                let selected = placements.filter { selection.contains($0.clip.id) }
+                let candidates = selected.isEmpty ? placements : selected
+                for item in candidates {
+                    try Task.checkCancellation()
+                    let clip = item.clip
+                    guard sounds[clip.sourcePath] == nil else { continue }
+                    let detected = try? await SoundEvents.analyze(clip.sourceURL)
+                    sounds[clip.sourcePath] = (detected ?? []).filter { labels.contains($0.label) }
+                }
+            }
             var signals = profile
             if let old = signals, let revision = try? URL(filePath: old.sourcePath).resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
                revision > old.analyzedAt { signals = nil }
@@ -409,7 +422,7 @@ extension FootageIndexService {
             }
             try Task.checkCancellation()
             return EditAgentGrounding.videoEvidence(project: snapshot, request: query, playhead: time, selected: selection,
-                people: people, profile: signals, frames: frames, budget: budget)
+                people: people, profile: signals, sounds: sounds, frames: frames, budget: budget)
         }
         let block = try await withTaskCancellationHandler(operation: { try await job.value }, onCancel: { job.cancel() })
         return (snapshot, block)

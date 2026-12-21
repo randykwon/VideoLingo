@@ -358,18 +358,21 @@ public enum EditAgentGrounding {
     }
 
     public static func findShots(_ project: VideoEditProject, query: String, limit: Int = 6) -> [String] {
-        guard let shots = project.footageIndex?.cards, !shots.isEmpty else { return ["(영상 색인이 없습니다. AI 탭에서 '영상 색인'을 먼저 만들어야 합니다.)"] }
-        let q = tokens(query)
-        let hits = shots.map { shot in (shot, score(shot.searchText, q)) }
-            .filter { $0.1 > 0 }
-            .sorted { $0.1 > $1.1 }
-            .prefix(limit)
-        guard !hits.isEmpty else { return ["(일치하는 샷 없음)"] }
-        return hits.map { shot, _ in
-            let where_ = timelineRange(sourcePath: shot.sourcePath, start: shot.start, end: shot.end, in: project)
-                .map { "타임라인 \(stamp($0.0))~\(stamp($0.1))초" } ?? "타임라인에 없음"
-            return "샷\(shot.id) [\(where_)] \(shot.shot) · \(shot.visual)\(shot.transcript.isEmpty ? "" : " · 대사: \(shot.transcript.prefix(60))")"
+        guard let index = project.footageIndex, index.covers(project), !index.cards.isEmpty else {
+            return ["(영상 색인이 없습니다. ‘영상 전체 분석’으로 색인을 만들 수 있습니다.)"]
         }
+        let q = tokens(query)
+        var hits: [(weight: Int, start: Double, line: String)] = []
+        for (shot, start, end) in index.timelineCards(for: project) {
+            let summary = [shot.shot, shot.visual, shot.screenText ?? "", shot.tags.joined(separator: " "), shot.transcript]
+                .filter { !$0.isEmpty }.joined(separator: " · ")
+            let weight = score(summary, q)
+            guard weight > 0 else { continue }
+            hits.append((weight, start, "샷\(shot.id) [타임라인 \(stamp(start))~\(stamp(end))초] \(summary.prefix(200))"))
+        }
+        guard !hits.isEmpty else { return ["(일치하는 샷 없음)"] }
+        return hits.sorted { $0.weight == $1.weight ? $0.start < $1.start : $0.weight > $1.weight }
+            .prefix(max(0, limit)).map(\.line)
     }
 
     public static func clipList(_ project: VideoEditProject) -> [String] {
@@ -414,20 +417,34 @@ public enum EditAgentGrounding {
     public static func contextBlock(for request: String, project: VideoEditProject, playhead: Double, budget: Int = 2400) -> String {
         let lines = transcript(of: project)
         guard !lines.isEmpty else { return "[대사]\n(자막 없음 — 내용으로 가리키는 지시는 find_shots를 쓰거나 사용자에게 시각을 물어보세요)" }
-        let all = lines.map(format)
-        if all.joined(separator: "\n").count <= budget {
-            return "[대사 — 전체 \(lines.count)줄]\n" + all.joined(separator: "\n")
-        }
-        var picked = Set(searchTranscript(project, query: request, limit: 10).map(\.start))
-        for line in lines where abs(line.start - playhead) < 15 || (line.start <= playhead && line.end >= playhead) { picked.insert(line.start) }
         var out: [String] = []
         var size = 0
-        for line in lines where picked.contains(line.start) {
-            let s = format(line)
-            guard size + s.count < budget else { break }
-            out.append(s)
-            size += s.count + 1
+        for line in lines {
+            let text = format(line)
+            guard size + text.count + 1 <= budget else { break }
+            out.append(text)
+            size += text.count + 1
         }
+        if out.count == lines.count { return "[대사 — 전체 \(lines.count)줄]\n" + out.joined(separator: "\n") }
+        let terms = tokens(request)
+        var matches: [(index: Int, rank: Int)] = []
+        for (i, line) in lines.enumerated() {
+            let match = score((line.speaker ?? "") + " " + line.text, terms)
+            let distance = max(0, max(line.start - playhead, playhead - line.end))
+            if match > 0 || distance <= 15 {
+                matches.append((i, match * 20 + Int(15 - min(15, distance))))
+            }
+        }
+        matches.sort { $0.rank == $1.rank ? $0.index < $1.index : $0.rank > $1.rank }
+        size = 0
+        var selected: [(Int,String)] = []
+        for hit in matches.prefix(32) {
+            let text = String(format(lines[hit.index]).prefix(max(80, budget / 3)))
+            guard size + text.count + 1 <= budget else { continue }
+            selected.append((hit.index, text))
+            size += text.count + 1
+        }
+        out = selected.sorted { $0.0 < $1.0 }.map(\.1)
         return "[대사 — 전체 \(lines.count)줄 중 요청·재생 위치 관련 \(out.count)줄. 더 필요하면 search_transcript]\n" + out.joined(separator: "\n")
     }
 }
@@ -543,6 +560,9 @@ public enum EditFeatureWiki {
         Page("편집 감독", "편집감독|연출계획", "편집 감독으로 계획 세워줘", "영상 전체에 대한 편집 계획을 검토하고 필요한 작업을 선택합니다."),
         Page("소리별 장면 모으기", "박수모아|환호모아|웃음모아|음악모아|소리모아", "박수 모아줘",
              "소리 분류를 켜고 V1 장면 분석을 마친 뒤 해당 소리가 있는 구간만 남기는 편집안을 만듭니다."),
+        Page("영상 정보 보기", "영상정보|화면분석결과|영상근거", "영상 정보", "현재 타임라인의 장면과 대사 수, 관련 시각을 보여 줍니다. 색인이 없으면 표본 화면을 분석합니다."),
+        Page("영상 전체 분석", "영상전체분석|전체영상분석|영상색인|장면분석", "영상 전체 분석", "V1의 장면 전환과 화질, 화면 글자를 기기에서 분석합니다. 장면 분석의 소리 분류 설정을 켜면 소리도 분류합니다."),
+        Page("음성 대화 목록", "음성대화목록|음성대화기록|음성기록", "음성 대화 목록", "받아쓰기로 보낸 질문과 답변을 모아 봅니다. 원본 음성은 보관하지 않습니다."),
         Page("편집안 검토와 적용", "계획적용|타임라인에적용|편집안검토|미리보기", "검토", "대기 중인 편집안을 ‘검토’한 뒤 ‘적용’으로 반영합니다.")
     ]
 
@@ -624,7 +644,7 @@ public enum EditFeatureWiki {
 public extension EditAgentGrounding {
     static func videoEvidence(project: VideoEditProject, request: String, playhead: Double,
                               selected: Set<UUID>, people: [RecognizedPerson] = [],
-                              profile: VideoEditSignalProfile? = nil, frames: [(Double, String)] = [],
+                              profile: VideoEditSignalProfile? = nil, sounds: [String: [SceneEvidence]] = [:], frames: [(Double, String)] = [],
                               budget: Int = 1500) -> String {
         guard budget > 0, !project.clips.isEmpty else { return "" }
         let terms = tokens(request).filter { !["영상","편집","만들어","정보","화면","장면을","구간"].contains($0) }
@@ -664,6 +684,9 @@ public extension EditAgentGrounding {
                 if let r = clip.sceneInterval(start: start, end: end) {
                     add(t+r.lowerBound,t+r.upperBound,"V1 신호", label, base: 2)
                 }
+            }
+            for sound in sounds[clip.sourcePath] ?? [] {
+                interval(sound.start, sound.end, sound.label)
             }
             for card in events[clip.sourcePath] ?? [] {
                 for event in card.evidence ?? [] where event.confidence >= 0.4 {
