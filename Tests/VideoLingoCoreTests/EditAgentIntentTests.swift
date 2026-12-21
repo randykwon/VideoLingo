@@ -140,7 +140,7 @@ private func direct(_ q: String, playhead: Double = 0) -> [EditAgentAction.Kind]
     #expect(direct("자막 글씨가 너무 작아 크게 키워줘") == [.styleSubtitles(.init(size: 1.35))])
     #expect(direct("자막이 너무 커") == [.styleSubtitles(.init(size: 0.75))])
     #expect(direct("자막 위로 올려줘") == [.styleSubtitles(.init(position: .top))])
-    #expect(direct("자막을 노랗고 크게 해줘") == [.styleSubtitles(.init(color: .yellow)), .styleSubtitles(.init(size: 1.35))])
+    #expect(direct("자막을 노랗고 크게 해줘") == [.styleSubtitles(.init(size: 1.35, color: .yellow))])
     #expect(direct("자막 배경 없애줘") == [.styleSubtitles(.init(background: false))])
     #expect(direct("자막 숨겨줘") == [.styleSubtitles(.init(visible: false))])
     #expect(direct("배경음악 볼륨을 반으로 줄여줘") == [.setVolume(.init(.music, .scale(0.5)))])
@@ -231,4 +231,20 @@ private func direct(_ q: String, playhead: Double = 0) -> [EditAgentAction.Kind]
     #expect(direct("원본 소리는 아예 끄고 배경음악만 들리게 해줘") == [.setVolume(.init(.original, .mute(true)))])
     #expect(run("원본 소리는 끄고 배경음악만 들리게 해줘", .setVolume(.init(.music, .mute(true)))).actions.isEmpty)
     #expect(run("소리는 그대로 두고 화면만 1.5배 빠르게", .applySpeedCurvePreset(.montage)).actions.isEmpty)
+}
+
+@Test func oneLineAndOneRangeStayInTheirPlace() {
+    #expect(direct("인사말 자막만 빨간색으로") == nil && direct("바람 부는 자막 크게 해줘") == nil)
+    #expect(direct("좀 답답하니까 자막 크게 해줘") == [.styleSubtitles(.init(size: 1.35))] && direct("화면에 나오는 자막 크게 해줘") == [.styleSubtitles(.init(size: 1.35))])
+    #expect(direct("자막이 너무 아래에 있어") == [.styleSubtitles(.init(position: .higher))])
+    #expect(direct("전체 소리를 70%로 맞춰줘") == [.setVolume(.init(.all, .set(0.7)))])
+    #expect(run("인사말 자막만 빨간색으로", .styleSubtitles(.init(color: .red))).actions.isEmpty)
+    let dark = EditAgentAction.Kind.adjustColor(brightnessDelta: -0.1, contrastDelta: nil, saturationDelta: nil, warmthDelta: nil, reset: false)
+    #expect(run("마지막 8초는 점점 말고 그냥 어둡게", dark).actions.map(\.kind) == [.colorRange(.init(start: 52, end: 60, brightness: -0.1))])
+    #expect(run("바다 부분 따뜻한 색으로 바꾸고 느리게", .applyLUTPreset(.kodakFilm), .setSpeedRange(start: 30, end: 32.5, rate: 0.5)).actions.first?.kind == .colorRange(.init(start: 30, end: 32.5, warmth: 0.35)))
+    #expect(run("바다 부분에 시네마 필터 씌워줘", .applyLUTPreset(.tealOrange)).actions.isEmpty)
+    #expect(run("5초부터 9초까지 지우고 시네마 색감 넣어줘", .cutRange(start: 5, end: 9), .applyLUTPreset(.tealOrange)).actions.count == 2)
+    #expect(run("흑돼지 자막을 삼겹살로 고치고 노랗게", .addSubtitleAtPlayhead(text: "삼겹살"), .styleSubtitles(.init(color: .yellow))).actions.isEmpty)
+    #expect(run("음악은 끄지 말고 조금만 줄여줘", .setVolume(.init(.music, .scale(0.75)))).actions.count == 1)
+    #expect(run("음악은 끄지 말고 조금만 줄여줘", .setVolume(.init(.music, .mute(true)))).actions.isEmpty)
 }

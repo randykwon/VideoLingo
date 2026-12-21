@@ -67,7 +67,7 @@ public struct EditSubtitleStyle: Sendable, Equatable {
         let c = squeezed(text)
         guard !text.contains(where: { "‘’“”\"'".contains($0) }), has(c, "자막|글씨|글자|캡션"),
               !has(c, "넣|추가|달아|띄워|써줘|적어|제목|말풍선|번역|오타|스티커|효과음|음악|소리|글꼴|폰트|서체|화자|사람마다|단어|키워드|핵심|강조|효과|지워|지우|삭제"),
-              !pointsAtOne(c) else { return nil }
+              !pointsAtOne(text) else { return nil }
         var style = EditSubtitleStyle()
         // "너무 작아"는 바꿀 방향의 반대말이므로 떼고 봅니다.
         let small = has(c, "너무작|작아(?:서|요)?|안보여|잘안보"), large = has(c, "너무(?:크|커|큼)|커서")
@@ -77,7 +77,10 @@ public struct EditSubtitleStyle: Sendable, Equatable {
         if up != down { style.size = up ? (much ? 2 : little ? 1.15 : 1.35) : (much ? 0.5 : little ? 0.87 : 0.75) }
         else if !up, small != large { style.size = small ? 1.35 : 0.75 }
         let raise = has(c, "위로|위쪽|위에|상단|맨위|올려"), lower = has(c, "아래|하단|내려")
-        if has(c, "가운데|중앙") { style.position = .middle }
+        // "너무 아래에 있어"는 올려 달라는 말입니다.
+        if has(c, "너무(?:아래|밑|낮)") { style.position = has(c, "가운데|중앙") ? .middle : .higher }
+        else if has(c, "너무(?:위|높)") { style.position = has(c, "가운데|중앙") ? .middle : .lower }
+        else if has(c, "가운데|중앙") { style.position = .middle }
         else if raise != lower { style.position = raise ? (little ? .higher : .top) : (little ? .lower : .bottom) }
         if has(c, "배경|박스|상자") {
             if has(c, "없애|빼|투명|끄|꺼|제거") { style.background = false } else if has(c, "깔아|켜|보이게") { style.background = true } else { return nil }
@@ -90,8 +93,20 @@ public struct EditSubtitleStyle: Sendable, Equatable {
     }
 
     /// 자막 하나만 가리키는 말인지.
-    static func pointsAtOne(_ c: String) -> Bool {
-        has(c, "(?:첫|첫번째|번째|마지막|맨끝|맨처음|이|현재|지금|여기|하는|할때|나오는|초에?|초에있는|초의)(?:줄)?(?:자막|글씨|글자|캡션)")
+    static func pointsAtOne(_ text: String) -> Bool {
+        let plain = EditAgentIntent.unquoted(text)
+        guard let at = plain.range(of: "자막|글씨|글자|캡션", options: .regularExpression) else { return false }
+        let words = plain[..<at.lowerBound].split(whereSeparator: { $0.isWhitespace || $0 == "," }).map(String.init)
+        guard let last = words.last else { return false }
+        if words.count > 1, has(words[words.count - 2], "^화면|^영상"), has(last, "^(?:나오는|보이는|있는|달린|뜨는)$") { return false }
+        // 꾸미는 말("인사말", "흑돼지 나오는")이 바로 앞에 있으면 그 자막만 가리키는 것으로 봅니다.
+        return !has(last, "^(?:모든|모두|전체|전부|전체적으로|영상|화면|화면에|영상에|그냥|그리고|좀|조금|근데|일단|먼저|제발|밑에|아래|하단|이제|그럼|혹시|기존|큰|작은)$|(?:니까|어서|아서|여서|워서|면|게|고|데|로|은|만|도|줘|요|색|란|간|얀)$|^(?:노란|빨간|파란|하얀|흰|검은|분홍)")
+    }
+
+    /// 두 말을 하나로 합칩니다("크게 하고 노랗게").
+    func adding(_ other: EditSubtitleStyle) -> EditSubtitleStyle {
+        .init(size: other.size ?? size, position: other.position ?? position, color: other.color ?? color, bold: other.bold ?? bold,
+              background: other.background ?? background, visible: other.visible ?? visible)
     }
 
     /// 모델이 덧붙인, 요청에 없는 값은 뺍니다.
@@ -201,7 +216,7 @@ public struct EditSoundCommand: Sendable, Equatable {
     public static func parse(_ text: String) -> EditSoundCommand? {
         let c = squeezed(text)
         guard let target = target(c), !text.contains(where: { "‘’“”\"'".contains($0) }), !isPartial(c),
-              !has(c, "넣|추가|깔아|잡음|노이즈|소음|울려|울림|잔향|에코|또렷|분리|박자|비트|자막|때문|맞춰|찾아|그대로|스티커") else { return nil }
+              !has(c, "넣|추가|깔아|잡음|노이즈|소음|울려|울림|잔향|에코|또렷|분리|박자|비트|자막|때문|찾아|그대로|스티커") else { return nil }
         let up = has(c, "크게|키워|키우|올려|올리|높여|높이"), down = has(c, "작게|줄여|줄이|낮춰|낮추|조용히")
         if let m = c.firstMatch(of: /([0-9]+(?:\.[0-9]+)?)(?:%|퍼센트|프로)(로|으로|까지)?/), let n = Double(m.1) {
             if m.2 != nil { return .init(target, .set(n / 100)) }

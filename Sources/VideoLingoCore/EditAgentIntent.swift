@@ -84,7 +84,13 @@ public enum EditAgentIntent {
               has(c, #"(?:줘|주세요|줄래|해라|하자|부탁해|게|로|기|해|요|아|어|커|제거|삭제)[.!~]*$"#) else { return nil }
         let parts = clauses(request)
         var out: [EditAgentAction] = [], topic = "", own = false
-        func add(_ actions: [EditAgentAction]) { out += actions.filter { new in !out.contains { $0.kind == new.kind } } }
+        func add(_ actions: [EditAgentAction]) {
+            for new in actions where !out.contains(where: { $0.kind == new.kind }) {
+                if case .styleSubtitles(let more) = new.kind, let i = out.firstIndex(where: { if case .styleSubtitles = $0.kind { true } else { false } }), case .styleSubtitles(let old) = out[i].kind {
+                    out[i] = .init(kind: .styleSubtitles(old.adding(more)))
+                } else { out.append(new) }
+            }
+        }
         for part in parts {
             let pc = compact(part)
             if has(pc, "자막|글씨|글자") { topic = "자막 " } else if let sound = EditSoundCommand.target(pc) { topic = sound == .all ? "소리 " : sound.rawValue + " " }
@@ -177,12 +183,17 @@ public enum EditAgentIntent {
         let shown = EditAgentGrounding.transcript(of: project)
         // 색을 말한 절이 구간을 가리키면, 전체에 거는 작업도 그 구간에만 겁니다.
         let toned = clauses(request).filter { has(compact($0), EditAgentRelevance.evidence["adjust_color"]!) && !has(compact($0), "자막|글씨|글자") }
-        let spot = toned.count == 1 ? colorSpan(toned[0], project: project, playhead: nil) : nil
+        // "마지막 8초는 점점 말고 그냥 어둡게"는 구간이 앞 절에만 있습니다.
+        let spot = toned.count == 1 ? colorSpan(toned[0], project: project, playhead: nil)
+            ?? prohibited(request).compactMap { colorSpan($0, project: project, playhead: nil) }.first : nil
         return actions.map { action in
             func with(_ kind: EditAgentAction.Kind) -> EditAgentAction { .init(id: action.id, kind: kind, isEnabled: action.isEnabled) }
             switch action.kind {
-            case .applyLUTPreset(.monoNoir) where spot != nil:
-                return with(.colorRange(.init(start: spot!.lowerBound, end: spot!.upperBound, saturation: -1)))
+            case .applyLUTPreset where spot != nil && EditColorRange.tone(toned[0]) != nil:
+                var range = EditColorRange.tone(toned[0])!
+                range.start = spot!.lowerBound
+                range.end = spot!.upperBound
+                return with(.colorRange(range))
             case .adjustColor(let b, let k, let s, let w, false) where spot != nil && (b ?? k ?? s ?? w) != nil:
                 let (bright, warm) = tone(c, b, w)
                 return with(.colorRange(.init(start: spot!.lowerBound, end: spot!.upperBound, brightness: bright, contrast: k, saturation: c.contains("흑백") ? -1 : s, warmth: warm)))
@@ -249,6 +260,7 @@ public enum EditAgentIntent {
         let slow = has(c, "느리|느려|천천|슬로"), fast = has(c, "빠르|빨리|빨라")
         let paced = targets(parts.filter { has(compact($0), EditAgentRelevance.evidence["set_speed_range"]!) && !has(compact($0), "뒤|다음|이후|직전|까지") }, lines: lines, total: total)
         let cool = has(c, "시원한|시원하|차가운|차갑")
+        let lutSpot = parts.filter { has(compact($0), "색|필터|느낌|톤|룩") }.compactMap { colorSpan($0, project: project, playhead: playhead) }.first
         var out: [Problem] = []
         func add(_ action: EditAgentAction, _ message: String, stop: Bool = false) {
             out.append(.init(actionID: action.id, message: message, stopsAll: stop))
@@ -257,7 +269,7 @@ public enum EditAgentIntent {
 
         let removed = union(actions.compactMap { if case .cutRange(let a, let b) = $0.kind, $0.isEnabled { a..<max(a, b) } else { nil } })
         for action in actions where action.isEnabled {
-            if let tool = EditAgentRelevance.tool(of: action), banned.contains(tool), !wanted.contains(tool) {
+            if let tool = EditAgentRelevance.tool(of: action), banned.contains(tool), !wanted.contains(tool), !wanted.isEmpty || !has(wantedText, "줄여|낮춰|키워|올려|크게|작게") {
                 add(action, "하지 말라고 하신 작업입니다: \(action.summary)")
                 continue
             }
@@ -319,6 +331,8 @@ public enum EditAgentIntent {
                 add(action, slow ? "느리게 해 달라고 하셨는데 빠르게 하는 계획입니다. rate를 1보다 작게 쓰세요." : "빠르게 해 달라고 하셨는데 느리게 하는 계획입니다. rate를 1보다 크게 쓰세요.", stop: true)
             case .setSpeedRange(let a, let b, _) where !paced.isEmpty && !paced.contains(where: { overlap($0, a..<b) > 0.5 }):
                 add(action, "\(span(paced[0].lowerBound, paced[0].upperBound))의 속도를 바꿔 달라고 하셨는데 \(span(a, b))를 바꾸는 계획입니다.", stop: true)
+            case .applyLUTPreset where lutSpot != nil:
+                add(action, "필터는 구간에 걸 수 없습니다. 구간에는 밝기·대비·채도·색온도를 바꿀 수 있습니다. adjust_color에 start와 end를 쓰세요.", stop: true)
             case .applyLUTPreset(.kodakFilm) where cool:
                 add(action, "시원한 색을 원하셨는데 따뜻한 필터입니다. adjust_color의 warmth를 음수로 쓰세요.")
             case .randomCut:
@@ -327,7 +341,9 @@ public enum EditAgentIntent {
                 }
             case .addSubtitleAtPlayhead(let text), .addSubtitleAt(_, let text):
                 let new = compact(text)
-                if ["자막내용", "고친자막"].contains(new), !compact(request).contains(new) {
+                if has(c, "자막[을은도][^,]*(?:고쳐|고치|바꿔|바꾸|수정|변경)"), !has(c, "넣|추가|달아|띄워|써줘|적어|새로") {
+                    add(action, "있는 자막을 고쳐 달라고 하셨는데 새 자막을 넣는 계획입니다. edit_subtitle을 쓰세요.", stop: true)
+                } else if ["자막내용", "고친자막"].contains(new), !compact(request).contains(new) {
                     add(action, "자막에 넣을 말이 정해지지 않았습니다.")
                 } else if new.count >= 4, !compact(request).contains(new), !has(c, "복사|한번더|반복|다시넣|똑같이"),
                    lines.contains(where: { let old = compact($0.text); return old == new || (new.count >= 6 && old.hasPrefix(new)) }) {
@@ -352,9 +368,9 @@ public enum EditAgentIntent {
                 }
             case .styleSubtitles(let style):
                 if style.isEmpty { add(action, "자막 모양에서 무엇을 바꿀지 정해지지 않았습니다.") }
-                else if parts.contains(where: { EditSubtitleStyle.pointsAtOne(compact($0)) }), style != EditSubtitleStyle(color: style.color) {
+                else if parts.contains(where: { EditSubtitleStyle.pointsAtOne($0) }), style != EditSubtitleStyle(color: style.color) {
                     add(action, "크기·위치·굵기는 자막 전체에 함께 적용됩니다. 한 줄만 바꾸는 기능은 아직 없습니다.", stop: true)
-                } else if parts.contains(where: { EditSubtitleStyle.pointsAtOne(compact($0)) }) {
+                } else if parts.contains(where: { EditSubtitleStyle.pointsAtOne($0) }) {
                     add(action, "한 줄의 색만 바꾸는 요청인데 자막 전체의 색을 바꾸는 계획입니다. graphic의 mode ‘자막색’과 time을 쓰세요.", stop: true)
                 } else if has(c, "배경색|바탕색"), style.color != nil {
                     add(action, "채팅에서 자막 배경 상자의 색을 바꾸는 기능은 아직 없습니다.")
@@ -378,7 +394,7 @@ public enum EditAgentIntent {
                 let about = parts.filter { EditSoundCommand.target(compact($0)) != nil }.map(compact).joined(separator: ",")
                 if EditSoundCommand.isPartial(about) {
                     add(action, "소리 크기는 영상 전체에만 바꿀 수 있습니다. 일부 구간만 바꾸는 기능은 아직 없습니다.", stop: true)
-                } else if command.change == .mute(true), parts.contains(where: { EditSoundCommand.target(compact($0)) == command.target && has(compact($0), "들리|켜|그대로|놔|두고|키워|크게") }) {
+                } else if command.change == .mute(true), parts.contains(where: { EditSoundCommand.target(compact($0)) == command.target && has(compact($0), "들리|켜|그대로|놔|두고|키워|크게|끄지|없애지") }) {
                     add(action, "\(command.target.rawValue)는 들리게 해 달라고 하셨는데 끄는 계획입니다.", stop: true)
                 } else if case .scale(let x) = command.change, case .scale(let y)? = parts.compactMap(EditSoundCommand.parse).first?.change, (x > 1) != (y > 1) {
                     add(action, y > 1 ? "소리를 키워 달라고 하셨는데 줄이는 계획입니다." : "소리를 줄여 달라고 하셨는데 키우는 계획입니다.", stop: true)
