@@ -26,7 +26,8 @@ struct PersonSuggestion: Equatable {
             }
         }
         // 아직 모르는 사람 가운데 오래 나온 순서로. "나머지도 찾아줘"라고 하면 다음 사람들로 이어집니다.
-        let known = Set(editor.recognizedPeople.filter { $0.profile != nil }.map(\.id))
+        // 목소리만 있는 사람은 견줘 볼 얼굴이 없어 빼 둡니다(이름을 콕 집으면 찾습니다).
+        let known = Set(editor.recognizedPeople.filter { $0.profile != nil || $0.recognitionKind == .voice }.map(\.id))
         return Array(all.filter { !known.contains($0.id) && editor.editChat.suggestions[$0.id] == nil }.prefix(batch))
     }
 

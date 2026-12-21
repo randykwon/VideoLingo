@@ -24,7 +24,7 @@ import Testing
 
 @Test func lastingWishesAreToldFromOneOffEdits() {
     for t in ["앞으로 자막은 노란색으로 해줘", "나는 컷이 빠른 걸 좋아해", "항상 9:16으로 만들어줘", "효과음 많은 건 싫어", "우리 채널 이름은 빈고TV야", "다음부터 전환은 디졸브만 써줘"] { #expect(ChatRecall.isLasting(t), "\(t)") }
-    for t in ["5초 앞으로 이동해줘", "클립을 앞으로 당겨줘", "앞으로 3초 가줘", "자막을 노란색으로 바꿔줘", "9:16으로 바꿔줘", "자막은 노란색으로 기억해 줘"] { #expect(!ChatRecall.isLasting(t), "\(t)") }
+    for t in ["5초 앞으로 이동해줘", "클립을 앞으로 당겨줘", "앞으로 3초 가줘", "자막을 노란색으로 바꿔줘", "9:16으로 바꿔줘", "자막은 노란색으로 기억해 줘", "인사말 자막을 내 취향 색으로 넣어줘"] { #expect(!ChatRecall.isLasting(t), "\(t)") }
     for t in ["지난번에 말한 색으로 해줘", "전에 부탁한 대로 해줘", "내가 좋아하는 자막 색이 뭐야?", "늘 하던 대로 편집해줘"] { #expect(ChatRecall.refersToPast(t), "\(t)") }
     for t in ["박수 2초 전에 했던 말 잘라줘", "3초 전에 말한 부분 잘라줘", "자막 색 바꿔줘"] { #expect(!ChatRecall.refersToPast(t), "\(t)") }
 }
@@ -65,7 +65,7 @@ import Testing
 @Test func modelAnswersThatInventThingsAreDropped() {
     let says = ["앞으로 자막은 48pt 노란색으로 해줘", "나는 빠른 컷을 좋아해"]
     let known = [ChatMemoryItem(text: "자막은 흰색을 좋아함"), ChatMemoryItem(text: "배경 음악은 재즈")]
-    let raw = #"{"remember":[{"from":1,"text":"자막은 48pt 노란색","replaces":1},{"from":1,"text":"자막은 52pt","replaces":0},{"from":2,"text":"빠른 컷을 좋아함","replaces":2},{"from":2,"text":"고양이를 키움","replaces":0},{"from":7,"text":"빠른 컷","replaces":0}]}"#
+    let raw = #"{"remember":[{"from":1,"text":"자막은 48pt 노란색","replaces":1},{"from":1,"text":"자막은 52pt","replaces":0},{"from":2,"text":"빠른 컷을 좋아함","replaces":2},{"from":2,"text":"고양이를 키움","replaces":0},{"from":2,"text":"빠른 컷과 재즈를 좋아함","replaces":0},{"from":7,"text":"빠른 컷","replaces":0}]}"#
     let facts = ChatRecall.learned(from: raw, says: says, known: known)!
     #expect(facts.map(\.text) == ["자막은 48pt 노란색", "빠른 컷을 좋아함"])
     #expect(facts.map(\.replaces) == [known[0].id, nil])

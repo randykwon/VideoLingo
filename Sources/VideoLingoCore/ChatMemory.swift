@@ -381,7 +381,7 @@ public enum ChatRecall {
     /// 한 번 쓰고 마는 편집 지시가 아니라 앞으로도 쓸 취향·사실을 말한 것 같은지.
     public static func isLasting(_ text: String) -> Bool {
         guard ChatMemoryCommand.parse(text) == nil, !text.hasSuffix("?"), !text.hasPrefix("💡") else { return false }
-        let cue = "(?<![초분클립번]\\s?)앞으로(?:도|는)?(?!\\s*(?:가|이동|옮|당|돌|넘|빨리|보내|밀|[0-9]))|항상|언제나|매번|다음부터|이제부터|평소|기본(?:으로|은|적으로)|좋아해|좋아하|좋아합|좋아한|싫어|선호|원칙|취향|(?:나는|난|저는|우리는|우린)\\s|(?:내|제|우리)\\s*(?:유튜브\\s*)?(?:채널|스타일|이름|브랜드|로고)"
+        let cue = "(?<![초분클립번]\\s?)앞으로(?:도|는)?(?!\\s*(?:가|이동|옮|당|돌|넘|빨리|보내|밀|[0-9]))|항상|언제나|매번|다음부터|이제부터|평소|기본(?:으로|은|적으로)|좋아해|좋아하|좋아합|좋아한|싫어|선호|원칙|취향(?:은|이야|입니다)|(?:나는|난|저는|우리는|우린)\\s|(?:내|제|우리)\\s*(?:유튜브\\s*)?(?:채널|스타일|이름|브랜드|로고)"
         return text.range(of: cue, options: .regularExpression) != nil
     }
 
@@ -396,7 +396,7 @@ public enum ChatRecall {
     3) 문장 하나에 사실 하나. 색·숫자·이름은 그대로 살리세요.
     4) from은 근거가 된 말의 번호입니다.
     5) 이미 있는 기억과 어긋나면 새 내용으로 적고 replaces에 그 기억 번호를 넣으세요. 아니면 replaces는 0입니다. 이미 있는 기억과 같은 내용이면 적지 마세요.
-    JSON으로만 답하세요: {"remember":[{"from":1,"text":"자막은 노란색을 좋아함","replaces":0}]}. 적을 것이 없으면 {"remember":[]}.
+    JSON으로만 답하세요: {"remember":[{"from":1,"text":"로고는 오른쪽 위에 두기","replaces":0}]}. 적을 것이 없으면 {"remember":[]}.
     """
 
     public static func memoryPrompt(says: [String], known: [ChatMemoryItem]) -> String {
@@ -411,7 +411,7 @@ public enum ChatRecall {
         public var replaces: UUID?
     }
 
-    /// 모델 답을 읽습니다. 근거가 된 말과 겹치는 낱말이 없는 문장은 지어낸 것으로 보고 버립니다. 답을 못 읽으면 nil.
+    /// 모델 답을 읽습니다. 근거가 된 말에 없는 낱말이 든 문장은 지어낸 것으로 보고 버립니다. 답을 못 읽으면 nil.
     public static func learned(from raw: String, says: [String], known: [ChatMemoryItem]) -> [Learned]? {
         struct Answer: Decodable {
             struct Item: Decodable { var from: Int; var text: String; var replaces: Int? }
@@ -424,7 +424,9 @@ public enum ChatRecall {
             guard says.indices.contains(item.from - 1), (4...160).contains(text.count) else { return nil }
             let said = compact(says[item.from - 1])
             let mine = words(text)
-            guard mine.contains(where: { said.contains($0) || said.contains($0.prefix(2)) }) else { return nil }
+            // 말에 없던 낱말이 하나라도 있으면 지어냈거나 지시문의 예시를 베낀 것입니다(뜻만 정리하는 말은 괜찮음).
+            let own = mine.filter { $0.range(of: "^(?:사용자|좋아|싫어|선호|원함|원해|사용|항상|언제나|매번|앞으로|기본|취향|쓰기|쓰지|않|없|있)", options: .regularExpression) == nil }
+            guard !own.isEmpty, own.allSatisfy({ said.contains($0.prefix(2)) }) else { return nil }
             // 숫자를 바꿔 적으면 버립니다.
             guard text.matches(of: /[0-9]+/).allSatisfy({ said.contains($0.output) }) else { return nil }
             let old = item.replaces.flatMap { known.indices.contains($0 - 1) ? known[$0 - 1] : nil }
