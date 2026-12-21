@@ -112,7 +112,7 @@ public enum EditAgentIntent {
     // MARK: 요청과 견주기
 
     private static let keepWords = "만(?:딱|좀)?(?:남겨|남기|살려|살리|놔두|뽑아)|빼고(?:다|전부|모두|나머지|싹)"
-    private static let cutWords = "지워|지우|잘라|자르|삭제|없애|빼줘|빼고|빼버|날려"
+    private static let cutWords = "지워|지우|잘라|자르|삭제|없애|빼줘|빼고|빼버|빼$|날려"
 
     public static func problems(_ actions: [EditAgentAction], request: String, project: VideoEditProject, playhead: Double) -> [Problem] {
         let c = compact(unquoted(request))

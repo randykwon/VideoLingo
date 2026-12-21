@@ -503,6 +503,7 @@ public enum EditAgentRelevance {
         "toggle_reverse": "거꾸로|역재생|되감|뒤로",
         "set_stabilization": "흔들|안정|손떨림",
         "set_export_preset": "해상도|4k|1080|720|2160|화질|프레임|fps|내보내|출력|uhd",
+        "edit_subtitle": "자막|글자|글씨|문구|캡션|텍스트|바꿔|바꾸|고쳐|고치|수정|오타|맞춤법|번역|다듬|줄여|말투|존댓말|대사|멘트|제목",
         "add_subtitle": "자막|글자|글씨|텍스트|문구|캡션|제목|써|적어|라고|멘트|인사",
     ]
     private static let openEnded = "알아서|멋|재미|재밌|꾸며|꾸미|예쁘|이쁘|스타일|느낌|화려|분위기|완성|다듬|연출|효과|처럼|같이|추천"
@@ -510,7 +511,9 @@ public enum EditAgentRelevance {
     /// 요청에 근거가 없는 꾸미기 도구 이름들.
     public static func unrequested(tools: [String], request: String) -> [String] {
         let s = request.lowercased().filter { !$0.isWhitespace }
-        guard s.count > 8, s.range(of: openEnded, options: .regularExpression) == nil else { return [] }
+        // '전환 효과', '효과음'의 '효과'는 알아서 꾸며 달라는 말이 아닙니다.
+        let free = s.replacingOccurrences(of: "전환효과|효과음", with: "", options: .regularExpression)
+        guard s.count > 8, free.range(of: openEnded, options: .regularExpression) == nil else { return [] }
         return tools.filter { tool in
             guard let pattern = evidence[tool] else { return false }
             return s.range(of: pattern, options: .regularExpression) == nil
@@ -539,6 +542,7 @@ public enum EditAgentRelevance {
         case .setSpeedRange: "set_speed_range"
         case .cutRange: "cut_range"
         case .insertFreezeFrame: "insert_freeze_frame"
+        case .editSubtitle: "edit_subtitle"
         case .toggleReverseSelectedClip: "toggle_reverse"
         case .setStabilizationSelectedClip: "set_stabilization"
         case .setExportPreset: "set_export_preset"

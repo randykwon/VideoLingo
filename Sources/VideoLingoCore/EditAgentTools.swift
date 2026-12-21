@@ -475,6 +475,12 @@ public enum EditAgentLocalParser {
             return [EditAgentAction(kind: .setAspectRatio(.original))]
         }
 
+        // "말소리가 울려서 잘 안 들려"는 색을 선명하게 하는 말이 아닙니다.
+        if compact.range(of: "(?:말소리|목소리|음성|대사).*(?:또렷|선명|안들|울려|울리|웅웅|먹먹)", options: .regularExpression) != nil {
+            let echo = compact.range(of: "울려|울리|웅웅", options: .regularExpression) != nil
+            return [EditAgentAction(kind: .configureVoiceEnhancement(noiseReduction: nil, voiceRestoration: true, dereverb: echo ? true : nil, strength: nil, reset: false))]
+        }
+
         // 4) LUT 프리셋 & 색상 보정
         if compact.contains("틸앤오렌지") || compact.contains("틸오렌지") || (compact.contains("시네마") && (compact.contains("색") || compact.contains("lut") || compact.contains("필터"))) {
             return [EditAgentAction(kind: .applyLUTPreset(.tealOrange))]

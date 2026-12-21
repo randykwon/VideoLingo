@@ -78,10 +78,16 @@ private func run(_ request: String, _ kinds: EditAgentAction.Kind..., playhead: 
               "마지막 인사 자막을 ‘다음에 또 만나요’로 바꿔줘", "맛있다고 할 때 우쉬 효과음 넣어줘"] { #expect(parse(q) == nil, "\(q)") }
     // 하지 말라는 말만 있거나, 구간에 걸 수 없는 작업은 지금처럼 바꾸지 않습니다.
     for q in ["효과음 넣지 마", "9:16으로 바꾸지 말고 그대로 둬", "앞부분 10초만 색을 흑백으로 해줘", "처음 5초만 밝게 해줘"] { #expect(parse(q)?.actions.isEmpty == true, "\(q)") }
-    for q in ["현재 자막을 오늘의 이야기로 바꿔 줘", "여기에 우쉬 효과음 넣어 줘", "흑백으로 해줘", "3초 프리즈 프레임 넣어 줘"] { #expect(parse(q)?.actions.count == 1, "\(q)") }
+    for q in ["현재 자막을 오늘의 이야기로 바꿔 줘", "여기에 우쉬 효과음 넣어 줘", "흑백으로 해줘", "말소리가 울려서 잘 안 들려 좀 또렷하게 해줘", "3초 프리즈 프레임 넣어 줘"] { #expect(parse(q)?.actions.count == 1, "\(q)") }
     let lut = EditAgentAction(kind: .applyLUTPreset(.monoNoir)), ratio = EditAgentAction(kind: .setAspectRatio(.shortForm9x16))
     #expect(EditAgentLocalParser.violatesScope([lut], request: "앞부분 10초만 흑백으로 해줘"))
     #expect(!EditAgentLocalParser.violatesScope([ratio], request: "5초부터 9초까지 지우고 세로로 바꿔줘"))
+}
+
+@Test func relevanceSeesNamedEffects() {
+    #expect(EditAgentRelevance.unrequested(tools: ["insert_freeze_frame"], request: "효과음은 넣지 말고 전환 효과만 넣어줘") == ["insert_freeze_frame"])
+    #expect(EditAgentRelevance.unrequested(tools: ["edit_subtitle", "add_sticker"], request: "맛있다고 하는 순간에 하트 스티커 붙여줘") == ["edit_subtitle"])
+    #expect(EditAgentRelevance.unrequested(tools: ["insert_freeze_frame", "auto_zoom"], request: "알아서 멋지게 꾸며줘 부탁해").isEmpty)
 }
 
 @Test func wordReplacementKeepsTheSentence() {
