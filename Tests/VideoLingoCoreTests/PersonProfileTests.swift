@@ -72,6 +72,6 @@ private let entities = Data(#"""
     let back = try PersonScanVersionArchive.decode(PersonScanVersionArchive.encode(archive))
     #expect(back.versions[0].people[1].name == "허채민" && back.versions[0].people[1].profile?.note == "직접")
     // 정보가 없던 예전 기록도 그대로 열립니다.
-    let old = try JSONDecoder().decode(RecognizedPerson.self, from: Data(#"{"name":"민지","colorHex":"#fff"}"#.utf8))
+    let old = try JSONDecoder().decode(RecognizedPerson.self, from: Data(##"{"name":"민지","colorHex":"#fff"}"##.utf8))
     #expect(old.profile == nil)
 }

@@ -35,6 +35,7 @@ struct PersonProfileSheet: View {
                     TextField("국적", text: $profile.nationality)
                     TextField("소개", text: $profile.summary, axis: .vertical).lineLimit(1...4)
                     TextField("링크", text: $profile.link)
+                    if let url = profile.url { Link("링크 열기", destination: url) }
                     TextField("메모", text: $profile.note, axis: .vertical).lineLimit(1...3)
                     if !profile.source.isEmpty { LabeledContent("출처", value: profile.source) }
                 }
