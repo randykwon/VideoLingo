@@ -111,6 +111,7 @@ actor PersonRecognitionService {
         guard !sources.isEmpty else { return [] }
 
         let coreMLModel = loadCoreMLFaceModelIfAvailable()
+        let useSFace = cachedCoreMLModelName == "SFace"
         let backendTag = cachedCoreMLModelName.map { "CoreML · \($0)" } ?? "정렬 Vision+랜드마크"
 
         var allSamples: [FaceSample] = []
@@ -189,7 +190,7 @@ actor PersonRecognitionService {
                     sourcePath: source.path,
                     sourceDuration: loadedDuration,
                     timestamp: ts,
-                    coreMLModel: coreMLModel
+                    coreMLModel: coreMLModel, useSFace: useSFace
                 )
                 allSamples.append(contentsOf: detected)
             }
@@ -283,7 +284,7 @@ actor PersonRecognitionService {
         sourcePath: String,
         sourceDuration: TimeInterval,
         timestamp: TimeInterval,
-        coreMLModel: VNCoreMLModel?
+        coreMLModel: VNCoreMLModel?, useSFace: Bool
     ) -> [FaceSample] {
         let landmarksReq = VNDetectFaceLandmarksRequest()
         let qualityReq = VNDetectFaceCaptureQualityRequest()
@@ -321,7 +322,9 @@ actor PersonRecognitionService {
             // 3) Horizontal-Flip TTA (원본 + 좌우 반전 평균으로 좌우 조명/각도 편향 제거)
             let embedding: [Float]?
             if let coreMLModel {
-                guard let chip = alignAndCropCanonicalFace(from: cgImage, face: face, outputSize: 112) else { continue }
+                guard let chip = useSFace
+                    ? alignOnEyesAndMouth(from: cgImage, face: face, outputSize: 112)
+                    : alignAndCropCanonicalFace(from: cgImage, face: face, outputSize: 112) else { continue }
                 embedding = computeCoreMLFaceEmbeddingTTA(for: chip, model: coreMLModel)
             } else {
                 guard let chip = alignOnEyesAndMouth(from: cgImage, face: face, outputSize: 224) else { continue }
@@ -444,16 +447,25 @@ actor PersonRecognitionService {
         let l = averagePoint(left), r = averagePoint(right), mouth = averagePoint(lips)
         let eyes = CGPoint(x: (l.x + r.x) / 2, y: (l.y + r.y) / 2)
         // 옆얼굴은 눈 사이가 좁아지므로 눈–입 거리와 견줘 큰 쪽을 씁니다.
-        let span = max(hypot(r.x - l.x, r.y - l.y), hypot(mouth.x - eyes.x, mouth.y - eyes.y)) * 3.4
+        let eyeDistance = hypot(r.x - l.x, r.y - l.y)
+        let mouthDistance = hypot(mouth.x - eyes.x, mouth.y - eyes.y)
+        // SFace 112px template: eye midpoint (56, 52 from top), lips (56, 92).
+        let span = outputSize == 112 ? 112 * max(eyeDistance / 35.2, mouthDistance / 40)
+            : max(eyeDistance, mouthDistance) * 3.4
         guard span >= 20, let ctx = CGContext(
             data: nil, width: outputSize, height: outputSize, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else { return nil }
         ctx.interpolationQuality = .high
-        ctx.translateBy(x: CGFloat(outputSize) / 2, y: CGFloat(outputSize) / 2)
-        ctx.rotate(by: -atan2(r.y - l.y, r.x - l.x))
+        ctx.translateBy(x: CGFloat(outputSize) / 2, y: outputSize == 112 ? 60 : CGFloat(outputSize) / 2)
+        let dx = r.x - l.x, dy = r.y - l.y
+        ctx.rotate(by: -atan2(dx < 0 ? -dy : dy, abs(dx)))
         ctx.scaleBy(x: CGFloat(outputSize) / span, y: CGFloat(outputSize) / span)
-        ctx.translateBy(x: -(eyes.x * 0.55 + mouth.x * 0.45), y: -(eyes.y * 0.55 + mouth.y * 0.45))
+        if outputSize == 112 {
+            ctx.translateBy(x: -eyes.x, y: -eyes.y)
+        } else {
+            ctx.translateBy(x: -(eyes.x * 0.55 + mouth.x * 0.45), y: -(eyes.y * 0.55 + mouth.y * 0.45))
+        }
         ctx.draw(cgImage, in: CGRect(origin: .zero, size: size))
         return ctx.makeImage()
     }
@@ -610,7 +622,7 @@ extension PersonRecognitionService {
         }
         let backend = activeBackendName()
         let samples = Self.extractFaces(from: image, sourcePath: "", sourceDuration: 1,
-                                        timestamp: 0, coreMLModel: cachedCoreMLModel)
+                                        timestamp: 0, coreMLModel: cachedCoreMLModel, useSFace: cachedCoreMLModelName == "SFace")
         guard !samples.isEmpty else {
             throw VideoLingoError.modelUnavailable("얼굴이 선명하게 보이지 않습니다. 얼굴이 크게 나온 정면 사진을 사용해 주세요.")
         }

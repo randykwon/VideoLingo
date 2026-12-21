@@ -977,7 +977,7 @@ import VideoLingoCore
             }
             if count != response.actions.count {
                 response.rawJSON = nil
-                response.reply = "요청과 관련 없는 인물 검색은 제외했습니다."
+                response = .init(reply: "요청과 관련 없는 인물 검색은 제외했습니다.", actions: response.actions, source: response.source)
                 if response.actions.isEmpty { say("편집할 구간이나 원하는 결과를 조금 더 구체적으로 알려 주세요."); return }
             }
         }

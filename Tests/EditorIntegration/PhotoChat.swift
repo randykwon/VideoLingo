@@ -73,6 +73,21 @@ import VideoLingoCore
             _ = try PersonWebSearch.parse(Data(#"{"responses":[{"error":{"code":403}}]}"#.utf8), candidates: ["김민수"])
             check(false, 11)
         } catch {}
+        if args.count > 4 && !args[3].hasPrefix("-") {
+            let scans = editor.completedPersonScans
+            for request in ["하일라이트 영상 만들어", "2초 하이라이트 만들어줘"] {
+                chat.draft = request
+                chat.submit(editor, app: app)
+                for _ in 0..<1200 where chat.busy { try await Task.sleep(for: .milliseconds(50)) }
+                print(chat.messages.last?.text ?? "")
+                check(!chat.busy && editor.completedPersonScans == scans && editor.pendingAIPlan?.summary.contains("하이라이트") == true, 12)
+                check(editor.project.clips == original.clips, 13)
+            }
+            chat.draft = "적용"
+            chat.submit(editor, app: app)
+            check(editor.pendingAIPlan == nil && abs(editor.project.totalDuration - 2) < 0.1, 14)
+            print("PASS highlight chat → timeline")
+        }
         print("PASS PhotoChat")
     }
 }

@@ -161,3 +161,24 @@ private let entities = Data(#"""
     #expect(PersonLookup.winner(["a": rival, "b": verified], dedicated: true) == nil)
     #expect(PersonLookup.portraitScore(rows: [[.nan]], linked: 1, dedicated: false) == nil)
 }
+
+@Test func highlightIntentAndTimelineFocus() {
+    for text in ["하일라이트 영상 만들어", "하이라이트 영상 만들어줘", "인물 1 하이라이트 30초로 편집해 줘", "highlight"] {
+        #expect(ChatHighlight.requested(text))
+    }
+    for text in ["인물 이름 찾아줘", "하이라이트 만들지 마", "자막 키워드 하이라이트 해줘", "하이라이트 만드는 방법"] {
+        #expect(!ChatHighlight.requested(text))
+    }
+    #expect(ChatHighlight.seconds("1분 30초 하이라이트 만들어") == 90)
+    var project = VideoEditProject(clips: [.init(sourcePath: "/a", sourceDuration: 40)])
+    let cards = (0..<4).map { i in
+        ShotCard(id: i + 1, sourcePath: "/a", start: Double(i * 10), end: Double(i * 10 + 10), transcript: i == 3 ? "결정적 반전!" : "", quality: i == 0 ? "black" : "ok")
+    }
+    project.footageIndex = .init(cards: cards, visionLabel: "Test", sourceDurations: ["/a": 40])
+    let ranges = ChatHighlight.ranges(project, request: "10초 하이라이트")
+    #expect(ranges.contains { $0.start >= 30 })
+    #expect(ranges.allSatisfy { $0.start >= 10 && $0.end <= 40 })
+    #expect(abs(ranges.reduce(0) { $0 + $1.duration } - 10) < 0.01)
+    let focus = ChatHighlight.ranges(project, request: "10초 하이라이트", focus: [.init(track: 1, start: 15, end: 19)])
+    #expect(!focus.isEmpty && focus.allSatisfy { $0.start >= 15 && $0.end <= 19 })
+}
