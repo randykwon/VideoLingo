@@ -39,11 +39,11 @@ import VideoLingoCore
       print(ok ? "OK" : "FAIL", what)
       if !ok { print(chat.messages.suffix(2).map(\.text)); exit(1) }
     }
-    func pixel(_ asset: AVAsset, _ time: Double, _ composition: AVVideoComposition? = nil) async throws -> (r: Int, g: Int, b: Int) {
+    func pixel(_ asset: AVAsset, _ time: Double, _ composition: AVVideoComposition? = nil) throws -> (r: Int, g: Int, b: Int) {
       let maker = AVAssetImageGenerator(asset: asset)
       maker.requestedTimeToleranceBefore = .zero; maker.requestedTimeToleranceAfter = .zero
       maker.videoComposition = composition
-      let color = NSBitmapImageRep(cgImage: try await maker.image(at: CMTime(seconds: time, preferredTimescale: 600)).image).colorAt(x: 40, y: 40)!
+      let color = NSBitmapImageRep(cgImage: try maker.copyCGImage(at: CMTime(seconds: time, preferredTimescale: 600), actualTime: nil)).colorAt(x: 40, y: 40)!
       return (Int(color.redComponent * 255), Int(color.greenComponent * 255), Int(color.blueComponent * 255))
     }
 
@@ -51,7 +51,7 @@ import VideoLingoCore
     check(editor.project.colorLayers.count == 1, "구간별 색이 조정 레이어로 들어감")
     let built = try await VideoEditCompositionBuilder.build(project: editor.project, useProxies: true)
     let effects = VideoEditCompositionBuilder.makeVideoComposition(for: built, project: editor.project, burnInSubtitles: false, previewHeight: 720)
-    let before = try await pixel(built.composition, 1, effects), inside = try await pixel(built.composition, 3, effects), after = try await pixel(built.composition, 5, effects)
+    let before = try pixel(built.composition, 1, effects), inside = try pixel(built.composition, 3, effects), after = try pixel(built.composition, 5, effects)
     print("미리보기", before, inside, after)
     check(before.r - before.g > 80 && abs(inside.r - inside.g) < 12 && after.r - after.g > 80, "미리보기는 2~4초만 흑백")
     var plain = editor.project
@@ -59,7 +59,7 @@ import VideoLingoCore
     let out = folder.appending(path: "out.mp4")
     _ = try await VideoEditExporter().export(project: plain, to: out, onProgress: { _, _ in })
     let file = AVURLAsset(url: out)
-    let e1 = try await pixel(file, 1), e3 = try await pixel(file, 3), e5 = try await pixel(file, 5)
+    let e1 = try pixel(file, 1), e3 = try pixel(file, 3), e5 = try pixel(file, 5)
     print("내보낸 파일", e1, e3, e5)
     check(e1.r - e1.g > 80 && abs(e3.r - e3.g) < 12 && e5.r - e5.g > 80 && abs(e3.r - inside.r) < 25, "내보낸 파일도 같은 구간만 흑백이고 밝기가 비슷함")
     editor.undo()

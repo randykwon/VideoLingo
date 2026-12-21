@@ -603,7 +603,7 @@ import VideoLingoCore
 
     func mic(_ editor: VideoEditorModel, app: AppModel) {
         if voice.state != .idle {
-            voice.finish()
+            voice.finishForReview()
             return
         }
         speaker.stop()
@@ -1573,6 +1573,34 @@ private struct ChatPhotoSearch: View {
     }
 }
 
+struct ChatSpeechControls: View {
+    @Bindable var chat: EditChat
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Toggle(isOn: $chat.speakReplies) {
+                Label(chat.speakReplies ? "음성 답변" : "글자 답변",
+                      systemImage: chat.speakReplies ? "speaker.wave.2.fill" : "text.bubble")
+            }
+            .accessibilityLabel("답변 읽어주기")
+            .accessibilityValue(chat.speakReplies ? "음성과 글자" : "글자만")
+            .help(chat.speakReplies ? "읽기를 멈추고 글자로만 답변 받기" : "채팅 답변을 한국어 음성으로도 듣기")
+            Toggle(isOn: $chat.handsFreeVoice) {
+                Label(chat.handsFreeVoice ? "자동 전송" : "받아쓰기",
+                      systemImage: chat.handsFreeVoice ? "paperplane.fill" : "keyboard")
+            }
+            .disabled(chat.voice.state != .idle)
+            .accessibilityLabel("음성 입력 자동 전송")
+            .accessibilityValue(chat.handsFreeVoice ? "자동 전송" : "받아쓰기 후 직접 전송")
+            .help(chat.handsFreeVoice ? "받아쓰기로 전환해 말한 내용을 수정한 뒤 직접 보내기" : "말을 멈추면 1.6초 후 자동으로 보내기")
+            Spacer(minLength: 0)
+        }
+        .labelStyle(.titleAndIcon)
+        .toggleStyle(.button)
+        .controlSize(.small)
+    }
+}
+
 struct EditChatPane: View {
     @Environment(AppModel.self) private var app
     let editor: VideoEditorModel
@@ -1680,10 +1708,6 @@ struct EditChatPane: View {
             HStack(spacing: 10) {
                 Toggle("즉시 실행", isOn: $chat.autoApply)
                     .help("켜면 명령 즉시 타임라인에 적용하고 1클릭 되돌리기를 제공합니다. 끄면 체크리스트 검토 후 적용합니다.")
-                Toggle("자동 전송", isOn: $chat.handsFreeVoice)
-                    .help("마이크로 말한 뒤 1.6초 침묵하면 자동으로 전송합니다.")
-                Toggle("음성 안내", isOn: $chat.speakReplies)
-                    .help("완료 요약을 한국어 음성으로 읽어줍니다.")
                 Toggle("능동 제안", isOn: $chat.proactive)
                     .help("편집을 스스로 살펴 군말·빈 구간·반복 촬영 같은 다듬을 곳을 먼저 알려 줍니다.")
                 Spacer()
@@ -1750,15 +1774,18 @@ struct EditChatPane: View {
             }
 
             ChatPhotoSearch(editor: editor, chat: chat, disabled: disabled)
+            ChatSpeechControls(chat: chat)
             HStack(alignment: .bottom, spacing: 6) {
                 Button { chat.mic(editor, app: app) } label: {
                     Image(systemName: chat.voice.state == .idle ? "mic.fill" : "stop.circle.fill")
                         .frame(width: 20, height: 24)
                 }
                 .foregroundStyle(chat.voice.state == .idle ? Color.primary : Color.red)
-                .help(chat.voice.state == .idle ? "한국어로 말하기 (침묵 시 자동 전송)" : "받아쓰기 중지")
+                .help(chat.voice.state == .idle
+                    ? (chat.handsFreeVoice ? "말을 멈추면 1.6초 후 자동 전송" : "말한 내용을 글자로 입력하고 직접 전송")
+                    : "녹음을 멈추고 입력한 글 확인")
                 .accessibilityLabel(chat.voice.state == .idle ? "말하기" : "중지")
-                .disabled(editor.isRunningAIEdit || chat.busy || editor.isExporting)
+                .disabled(chat.voice.state == .finishing || (chat.voice.state == .idle && (editor.isRunningAIEdit || chat.busy || editor.isExporting)))
 
                 TextField("말하거나 입력해서 대신 편집시키기…", text: $chat.draft, axis: .vertical)
                     .lineLimit(1...4)
@@ -1890,7 +1917,7 @@ struct EditChatPane: View {
     private var hint: String {
         switch chat.voice.state {
         case .authorizing: "마이크와 음성 인식 권한을 확인하고 있습니다."
-        case .listening: chat.handsFreeVoice ? "듣고 있습니다… 말을 멈추면 1.6초 후 자동 실행됩니다." : "듣고 있습니다. 중지 후 문장을 확인하고 보내세요."
+        case .listening: chat.handsFreeVoice ? "듣고 있습니다… 말을 멈추면 1.6초 후 자동 전송됩니다." : "듣고 있습니다. 중지 후 문장을 확인하고 보내세요."
         case .finishing: "받아쓰기를 마무리하고 있습니다."
         case .idle:
             editor.aiEditPreference.mode == .managedLocal

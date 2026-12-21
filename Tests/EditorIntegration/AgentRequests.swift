@@ -56,6 +56,8 @@ import VideoLingoCore
       let messages = chat.messages.dropFirst(seen + 1)
       let reply = messages.map(\.text).joined(separator: " / ").replacingOccurrences(of: "\n", with: " / ")
       let result = Result(kinds: (chat.pendingAgent?.actions.map(\.kind) ?? []).filter { if case .seek = $0 { false } else { true } }, after: editor.project, reply: reply, steps: messages.flatMap(\.steps).filter(\.succeeded).map(\.summary))
+      // 서버가 고장 난 것을 '멈춤'으로 세면 점수가 거짓이 됩니다.
+      if reply.contains("호출 실패") { print("서버 오류: \(item.text)\n      \(reply.prefix(300))"); exit(2) }
       var same = editor.project
       same.updatedAt = base.updatedAt
       let idle = same == base && result.kinds.isEmpty

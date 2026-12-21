@@ -93,13 +93,7 @@ private final class SpeechFeed: @unchecked Sendable {
                         self.silenceTimer=Task { [weak self] in
                             try? await Task.sleep(for:.milliseconds(1600))
                             guard !Task.isCancelled,let self,self.token==id,self.state == .listening else{return}
-                            let cb=self.onAutoFinishCallback
-                            self.onAutoFinishCallback=nil
                             self.finish()
-                            try? await Task.sleep(for:.milliseconds(250))
-                            guard self.state == .idle || self.state == .finishing else{return}
-                            if self.state != .idle { self.cancel() }
-                            cb?()
                         }
                     }
                 }
@@ -129,16 +123,26 @@ private final class SpeechFeed: @unchecked Sendable {
         feed?.request.endAudio()
         feed=nil
     }
-    func finish(){
+    // A manual stop leaves the transcript in the composer, even in hands-free mode.
+    func finishForReview() {
+        onAutoFinishCallback = nil
+        finish()
+    }
+
+    private func finish(){
         guard state == .listening else {cancel();return}
         state = .finishing
         silenceTimer?.cancel()
         silenceTimer=nil
         stopInput()
         timer?.cancel()
-        timer=Task {[weak self] in
-            try? await Task.sleep(for:.seconds(2))
-            if !Task.isCancelled {self?.cancel()}
+        let id = token
+        timer = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled, let self, self.token == id, self.state == .finishing else { return }
+            let send = self.hasHeardSpeech ? self.onAutoFinishCallback : nil
+            self.cancel()
+            send?()
         }
     }
     private func fail(_ message:String){error=message;cancel()}
