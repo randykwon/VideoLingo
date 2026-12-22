@@ -310,3 +310,17 @@ import Testing
     #expect(block([.scenes]).contains("해변") && !block([.scenes]).contains("축제"))
     #expect(!block([.people]).contains("해변") && !block([.people]).contains("축제"))
 }
+
+@Test func agentPersonEvidenceUsesEditedTimelineAndExcludesUnrequestedNames() {
+    var clip = VideoClipSegment(sourcePath: "/edited.mov", sourceDuration: 30, sourceStart: 10, sourceEnd: 20)
+    clip.playbackRate = 2
+    let seen = PersonAppearanceSegment(sourcePath: clip.sourcePath, sourceDuration: 30, startTime: 12, endTime: 16)
+    let person = RecognizedPerson(name: "민지", colorHex: "#fff", appearances: [seen])
+    let project = VideoEditProject(clips: [clip])
+    func block(_ source: EditEvidenceSource) -> String {
+        EditAgentGrounding.videoEvidence(project: project, request: "누가", playhead: 0, selected: [],
+            people: [person], sources: [source])
+    }
+    #expect(block(.people).contains("1.0–3.0초 · V1 인물 · 민지"))
+    #expect(!block(.screen).contains("민지"))
+}
