@@ -698,7 +698,9 @@ public enum EditAgentIntent {
             let mine = out.indices.filter { EditAgentRelevance.tool(of: out[$0]) == tool }
             let about = parts.filter { part in EditAgentRelevance.evidence[tool].map { has(compact(part), $0) } ?? false }
             // 어느 절의 것인지 하나로 정해질 때만 옮깁니다.
-            guard mine.count == 1, about.count == 1, !has(compact(about[0]), "뒤|다음|이후|직후|나서|끝나|전에|직전|부터|까지|사이"), let time = place(about[0], project: project) else { continue }
+            guard mine.count == 1, about.count == 1, !has(compact(about[0]), "뒤|다음|이후|직후|나서|끝나|전에|직전|부터|까지|사이"),
+                  // "흑돼지 나올 때 불꽃 붙이고 붐 소리도"처럼 제 절에 곳이 없으면 앞에서 말한 곳입니다.
+                  let time = place(about[0], project: project) ?? place(request, project: project) else { continue }
             var action = out[mine[0]]
             switch action.kind {
             case .addSticker(let id, _, let duration, let position): action = .init(id: action.id, kind: .addSticker(id: id, time: time, duration: duration, position: position), isEnabled: action.isEnabled)

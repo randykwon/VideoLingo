@@ -93,6 +93,7 @@ private func talk() -> VideoEditProject {
     #expect(fixed(two, .insertSFX(sfxID: "sfx-whoosh", title: "우쉬", time: 55), .insertFreezeFrame(duration: 1, time: 12)) == [whoosh])
     let direct = EditAgentIntent.direct(two, project: p, playhead: 0)?.map(\.kind) ?? []
     #expect(direct.contains { if case .insertSFX("sfx-whoosh", _, 12) = $0 { return true }; return false } && direct.contains(hold))
+    #expect(fixed("흑돼지 나올 때 불꽃 스티커 붙이고 붐 소리도 넣어줘", .insertSFX(sfxID: "sfx-boom", title: "붐", time: 40)) == [.insertSFX(sfxID: "sfx-boom", title: "붐", time: 12)])
     // 제목은 자막이 아니라 제목으로, 먹는 장면에 넣습니다.
     let title = "먹는 장면에 제목 ‘먹방 시작’ 띄우고 자막은 노랗게"
     for plan in [EditAgentAction.Kind.addSubtitleAt(time: 2, text: "먹방 시작"), .addSubtitleAtPlayhead(text: "먹방 시작")] {
