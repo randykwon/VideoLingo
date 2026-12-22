@@ -9,12 +9,19 @@ d="${DEBUG_PRODUCTS:-$PWD/../../.build/DerivedData/Build/Products/Debug}"
 app="$d/VAutoLang.app/Contents/MacOS"
 scratch=$(mktemp -d); pid=""
 trap '[[ -n "$pid" ]] && kill "$pid" 2>/dev/null; rm -rf "$scratch"' EXIT
+if curl -s "http://127.0.0.1:$port/health" > /dev/null; then echo "포트 $port를 다른 서버가 쓰고 있습니다."; exit 3; fi
 "$server" -m "$model" --host 127.0.0.1 --port "$port" -c "${CTX:-32768}" -ngl 99 -t 4 --parallel 2 --reasoning off > "$scratch/server.log" 2>&1 & pid=$!
 ffmpeg -v error -f lavfi -i testsrc2=duration=60:size=320x180:rate=24 -f lavfi -i sine=frequency=440:duration=60 -c:v libx264 -preset ultrafast -c:a aac "$scratch/trip.mp4"
 swiftc -parse-as-library -swift-version 6 -target "$(uname -m)-apple-macos26.0" -I "$d" -F "$d" \
     -Xlinker -rpath -Xlinker "$d" -Xlinker -rpath -Xlinker "$app" \
     -framework VideoLingoCore "$app/VAutoLang.debug.dylib" AgentRequests.swift AgentPhrases.swift -o "$scratch/AgentRequests"
-for _ in $(seq 120); do curl -s "http://127.0.0.1:$port/health" | grep -q ok && break; sleep 0.5; done
+# 느린 외장 드라이브의 큰 모델은 처음 읽는 데 몇 분 걸립니다.
+for _ in $(seq 800); do
+    curl -s "http://127.0.0.1:$port/health" | grep -q '"ok"' && break
+    kill -0 "$pid" 2>/dev/null || { tail -5 "$scratch/server.log"; exit 3; }
+    sleep 0.5
+done
+curl -s "http://127.0.0.1:$port/health" | grep -q '"ok"' || { echo "모델 서버가 준비되지 않았습니다."; exit 3; }
 for part in 0 1; do
     "$scratch/AgentRequests" "$scratch/trip.mp4" "http://127.0.0.1:$port/v1" $part 2 -editor.backgroundSheets YES -editChat.speakReplies NO \
         > "$scratch/$part.txt" 2>/dev/null & jobs[$part]=$!
