@@ -63,7 +63,8 @@ import VideoLingoCore
       try fm.createDirectory(at: folder, withIntermediateDirectories: true)
       let node = PairedWorkerNode(name: name, platform: .macosArm64, address: "127.0.0.1", workerPort: base + 1 + offset, workerToken: "token\(offset)")
       nodes.append(node)
-      try WorkerWatchdogScript.source.write(to: folder.appending(path: "watchdog.py"), atomically: true, encoding: .utf8)
+      // 첫 워커는 예전 관리 프로그램에서 시작해 배포본의 것으로 스스로 바꿉니다.
+      try (WorkerWatchdogScript.source + (offset == 0 ? "\n# old\n" : "")).write(to: folder.appending(path: "watchdog.py"), atomically: true, encoding: .utf8)
       try JSONEncoder().encode(WorkerPairResponse(workerID: node.id, workerToken: node.workerToken, masterBaseURL: masterURL,
         signingKeyFingerprint: "", manifestURL: masterURL + "/manifest.json")).write(to: folder.appending(path: "pairing.json"))
     }
@@ -95,6 +96,8 @@ import VideoLingoCore
       try await Task.sleep(for: .seconds(1))
     }
     check(center.readiness(a, for: .scenes) == .ready && center.readiness(b, for: .scenes) == .ready, "배포본 설치 뒤 분석 가능")
+    check(try String(contentsOf: root.appending(path: "w0/watchdog.py"), encoding: .utf8) == WorkerWatchdogScript.source && processes[0].isRunning,
+      "관리 프로그램이 스스로 새 버전으로 바뀜")
     check(center.readiness(b, for: .faces) == .ready, "얼굴 모델 일치")
 
     let fixture = CommandLine.arguments[1]
