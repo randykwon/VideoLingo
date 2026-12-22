@@ -56,6 +56,8 @@ enum EditAgentService {
         answersOnly: Bool = false,
         featureHelp: Bool = false,
         extraBlocks: [String] = [],
+        /// 실행해 본 결과를 보고 다시 세우는 계획인지. 조회 없이 한 번만 묻고, 도구는 전부 보여 줍니다.
+        revising: Bool = false,
         onLookup: (@MainActor ([String]) -> Void)? = nil
     ) async throws -> EditAgentResponse {
         // Search once per turn. Only static catalog prose can enter the system message.
@@ -121,9 +123,9 @@ enum EditAgentService {
             answer.actions = []
             return answer
         }
-        let maxRounds = 3
+        let maxRounds = revising ? 1 : 3
         // 요청에 어울리는 도구만 보여 줍니다. 다시 묻는 단계에서는 전부 보여 주므로 빠뜨린 도구가 있어도 되살아납니다.
-        let only = recalled == nil ? EditAgentCatalog.relevantNames(for: userRequest, wiki: wiki) : nil
+        let only = recalled == nil && !revising ? EditAgentCatalog.relevantNames(for: userRequest, wiki: wiki) : nil
         for round in 1...maxRounds {
             let allowReads = round < maxRounds
             let system = EditAgentCatalog.systemPrompt(allowReads: allowReads, wiki: wiki, compact: compact, only: only)
@@ -156,6 +158,7 @@ enum EditAgentService {
             let fixed = EditAgentIntent.corrected(answer?.actions ?? [], request: userRequest, project: target.project)
             return EditAgentRepair.problems(in: raw, duration: duration, playhead: target.time, allowReads: false, request: evidence)
                 + EditAgentIntent.problems(fixed, request: userRequest, project: target.project, playhead: target.time).map(\.message)
+                + EditAgentIntent.missed(fixed, request: userRequest).map { "요청한 ‘\($0)’ 부분을 하는 작업이 빠졌습니다. 다른 작업은 그대로 두고 이 작업을 더하세요." }
                 + (answer.map { $0.actions.isEmpty && $0.question == nil && !ChatRecall.isQuestion(userRequest) && EditAgentIntent.claimsWork($0.reply) } == true
                     ? ["한다고 답했지만 actions가 비어 있습니다. 맞는 도구를 넣고, 없으면 할 수 없다고 답하세요."] : [])
         }

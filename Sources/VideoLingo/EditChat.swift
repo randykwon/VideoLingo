@@ -203,6 +203,10 @@ import VideoLingoCore
     }
 
     private var requestID = UUID()
+    /// 보여 준 하이라이트 후보. 영상이 바뀌면 시각이 어긋나므로 그때의 프로젝트를 함께 둡니다.
+    @ObservationIgnored private var offer: (project: VideoEditProject, list: [HighlightCandidate], shown: Range<Int>, vertical: Bool)?
+    /// 검토를 기다리는 계획의 원래 요청.
+    @ObservationIgnored private var pendingGoal: (request: String, recalled: String?)?
     var photoFaces: [PersonRecognitionService.Reference] = []
     private var photoScanRun: Int?
 
@@ -476,6 +480,8 @@ import VideoLingoCore
         pendingAgent = nil
         pendingTarget = nil
         pendingLesson = nil
+        pendingGoal = nil
+        offer = nil
         directorRoles.removeAll()
         editor.discardPendingAIPlan()
         askedRequest = nil
@@ -675,11 +681,13 @@ import VideoLingoCore
             }
             directorRoles.removeAll()
             // 하나라도 빼고 실행했으면 그대로 배우지 않습니다.
+            let goal = enabled.count == pending.actions.count ? pendingGoal : nil
+            pendingGoal = nil
             let lesson = enabled.count == pending.actions.count && pending.rawJSON != nil ? pendingLesson : nil
             pendingLesson = nil
             var factual = false
             if case .llmAgent = pending.source { factual = votes.isEmpty }
-            runAgentActions(enabled, replyPrefix: factual ? "" : votes.isEmpty ? pending.reply : "선택한 감독 제안을 적용했습니다.", on: e, app: app, target: target, votes: votes, lesson: lesson, factual: factual)
+            runAgentActions(enabled, replyPrefix: factual ? "" : votes.isEmpty ? pending.reply : "선택한 감독 제안을 적용했습니다.", on: e, app: app, target: target, votes: votes, lesson: lesson, factual: factual, goal: factual ? goal : nil)
             return
         }
         if let local {
@@ -762,6 +770,103 @@ import VideoLingoCore
             self.local = nil
             editor.stageAIPlan(.init(summary: summary, operations: [.init(kind: .keepRanges(ranges), reason: "장면 품질과 대사, 주요 반응을 고려해 원래 순서로 구성")], engineLabel: "하이라이트 편집"), for: snapshot)
             self.say(summary + " 편집안을 만들었습니다. 선택한 구간만 남깁니다. ‘검토’로 확인하거나 ‘적용’으로 타임라인에 반영하세요.")
+        }
+    }
+
+    private static let makeSuffix = "번으로 만들기"
+
+    /// 재밌는 부분·쇼츠: 대사와 장면에서 후보를 추리고, 모델이 있으면 읽고 고르게 합니다. 자르는 것은 사용자가 고른 뒤입니다.
+    private func offerHighlights(_ text: String, _ wish: HighlightRequest, editor: VideoEditorModel, app: AppModel, named: [PersonIndex.Entry]) {
+        let source = editor.project
+        guard !source.clips.isEmpty else { say("먼저 타임라인에 영상을 추가해 주세요."); return }
+        if let seconds = wish.seconds, seconds >= source.totalDuration - 0.5 {
+            say("영상이 \(Int(source.totalDuration.rounded()))초라서 \(Int(seconds))초짜리를 고를 수 없습니다. 더 짧은 길이를 말해 주세요."); return
+        }
+        let focus = named.flatMap(\.spans).filter { $0.track == 1 }
+        let id = UUID()
+        requestID = id
+        busy = true
+        statusText = "\(wish.mood.rawValue) 부분을 찾는 중…"
+        agentTask?.cancel()
+        agentTask = Task { [weak self, weak editor, weak app] in
+            guard let self, let editor, let app else { return }
+            defer { if self.requestID == id { self.busy = false; self.statusText = "" } }
+            var analysis = source
+            var heard = true
+            if await !FootageIndexService.isCurrent(source) {
+                do {
+                    analysis.footageIndex = try await FootageIndexService.build(project: source, vision: nil,
+                        analyzeSounds: editor.classifySceneSounds, highlightsOnly: true) { [weak self] message in
+                            if self?.requestID == id { self?.statusText = "후보 찾기 · " + message }
+                        }
+                } catch {
+                    // 장면을 못 읽어도 대사만으로 고를 수 있습니다.
+                    guard self.requestID == id, !Task.isCancelled else { return }
+                    analysis.footageIndex = nil
+                    heard = false
+                }
+            }
+            guard self.requestID == id, !Task.isCancelled else { return }
+            let job = Task.detached(priority: .userInitiated) { [analysis] in HighlightPicker.candidates(analysis, request: wish, focus: focus) }
+            var list = await withTaskCancellationHandler(operation: { await job.value }, onCancel: { job.cancel() })
+            guard self.requestID == id, !Task.isCancelled else { return }
+            if list.count > 1, list.contains(where: { !$0.lines.isEmpty }) {
+                self.statusText = "후보 \(list.count)개를 읽고 고르는 중…"
+                let ask = HighlightPicker.prompt(list, request: text)
+                if let reply = try? await EditAgentService.complete(instructions: ask.system, prompt: ask.user, maximumTokens: 300, schema: HighlightPicker.schema, editor: editor, app: app) {
+                    list = HighlightPicker.ranked(list, reply: reply)
+                }
+            }
+            guard self.requestID == id, !Task.isCancelled else { return }
+            guard editor.project == source else { self.say("찾는 동안 편집이 바뀌었습니다. 다시 요청해 주세요."); return }
+            guard !list.isEmpty else {
+                self.say(named.isEmpty ? "고를 만한 구간을 찾지 못했습니다. 영상이 너무 짧거나 대사와 장면 정보가 없습니다." : "\(named.map(\.name).joined(separator: "·")) 중심으로 고를 만한 구간을 찾지 못했습니다."); return
+            }
+            self.pendingAgent = nil
+            self.pendingTarget = nil
+            self.local = nil
+            editor.discardPendingAIPlan()
+            self.offer = (source, list, 0..<min(3, list.count), wish.vertical)
+            let note = !heard ? "\n장면을 분석하지 못해 대사만 보고 골랐습니다." : list.allSatisfy(\.lines.isEmpty) ? "\n대사가 없어 소리와 화면만 보고 골랐습니다. 자막을 만들면 더 잘 고를 수 있습니다." : ""
+            self.showOffer("\(wish.mood.rawValue) 부분 후보 \(min(3, list.count))개입니다." + note)
+        }
+    }
+
+    private func showOffer(_ title: String) {
+        guard let offer else { return }
+        let list = Array(offer.list[offer.shown])
+        say(title + "\n" + HighlightPicker.describe(list, from: offer.shown.lowerBound + 1)
+            + "\n\n고르면 그 구간만 남기\(offer.vertical ? "고 9:16 세로로 바꿉" : "")니다. ⌘Z로 되돌릴 수 있습니다. ‘\(offer.shown.lowerBound + 1)번 보여줘’라고 하면 먼저 재생합니다.",
+            options: offer.shown.map { "\($0 + 1)" + Self.makeSuffix } + (offer.shown.upperBound < offer.list.count ? ["다른 후보 보기"] : []))
+    }
+
+    private func choose(_ choice: HighlightPicker.Choice, editor: VideoEditorModel, app: AppModel) {
+        guard let offer, offer.project == editor.project else {
+            offer = nil
+            say("후보를 고른 뒤 영상이 바뀌었거나 후보가 사라졌습니다. ‘재밌는 부분 골라줘’처럼 다시 요청해 주세요."); return
+        }
+        func item(_ n: Int) -> HighlightCandidate? {
+            guard n >= 1, n <= offer.shown.upperBound else {
+                say("1번부터 \(offer.shown.upperBound)번까지 있습니다."); return nil
+            }
+            return offer.list[n - 1]
+        }
+        switch choice {
+        case .more:
+            let next = offer.shown.upperBound..<min(offer.list.count, offer.shown.upperBound + 3)
+            guard !next.isEmpty else { showOffer("다른 후보가 더 없습니다."); return }
+            self.offer?.shown = next
+            showOffer("다른 후보입니다.")
+        case .preview(let n):
+            guard let item = item(n) else { return }
+            editor.seek(to: item.start)
+            editor.play()
+            showOffer("\(n)번을 \(FootageIndexer.clock(item.start))부터 재생합니다.")
+        case .make(let n):
+            guard let item = item(n) else { return }
+            self.offer = nil
+            runAgentActions([.init(kind: .keepRange(start: item.start, end: item.end))] + (offer.vertical ? [.init(kind: .setAspectRatio(.shortForm9x16))] : []),
+                            replyPrefix: "", on: editor, app: app, target: EditRequestTarget(editor), factual: true)
         }
     }
 
@@ -964,6 +1069,14 @@ import VideoLingoCore
         let known = PersonIndex.entries(people: e.recognizedPeople, in: e.project)
         if EditFeatureWiki.isHelpQuestion(text), !ChatRecall.refersToPast(text) {
             askModel(text, editor: e, app: app, target: target, state: state, featureHelp: true)
+            return
+        }
+        if let choice = HighlightPicker.choice(text), offer != nil || text.hasSuffix(Self.makeSuffix) {
+            choose(choice, editor: e, app: app)
+            return
+        }
+        if let wish = HighlightRequest.parse(text) {
+            offerHighlights(text, wish, editor: e, app: app, named: PersonIndex.mentioned(in: text, entries: known))
             return
         }
         if ChatHighlight.requested(text) {
@@ -1265,24 +1378,12 @@ import VideoLingoCore
             runAgentActions([EditAgentAction(id: response.actions[n].id, kind: .findPeopleInfo(who: who))], replyPrefix: "", on: editor, app: app, target: target)
             return
         }
-        // 모델이 내용으로 정한 자르기 경계는 말이 끊기지 않게 문장 경계로 맞춥니다(사용자가 숫자로 지정한 경우는 그대로).
-        if case .llmAgent = response.source {
-            let kept = EditAgentRelevance.filtered(response, request: request + (recalled.map { " " + $0 } ?? ""))
-            guard !kept.actions.isEmpty else { say(kept.reply); return }
-            response = kept
-        }
-        // 남길 곳을 지우거나, 이미 있는 자막을 또 넣는 것처럼 요청과 어긋난 작업은 실행하지 않습니다.
-        var target = target
-        if let time = EditAgentIntent.place(request, project: target.project), let moved = EditAgentIntent.placing(response.actions, at: time) {
-            response.actions = moved
-            target.time = time
-        }
-        response = EditAgentIntent.enforced(response, request: request, project: target.project, playhead: target.time)
+        let vetted = Self.vet(response, target: target, request: request, recalled: recalled)
+        response = vetted.response
+        let target = vetted.target
         guard !response.actions.isEmpty else { say(response.reply); return }
-        if case .llmAgent = response.source, !request.contains(where: \.isNumber) {
-            let snapped = EditAgentRepair.snapToSpeech(response.actions, project: target.project)
-            response.actions = snapped.actions
-            response.adjustments += snapped.notes
+        if case .llmAgent = response.source {
+            response.adjustments += EditAgentIntent.missed(response.actions, request: request).prefix(2).map { "하지 못한 부분: ‘\($0)…’. 따로 말해 주시면 다시 해 보겠습니다." }
         }
         let lesson = response.rawJSON.flatMap(EditAgentExampleBank.actionsJSON(fromRaw:)).map { (request, $0) }
         // 모델이 말한 결과 대신 앱이 확인한 사실로 답합니다. 고른 이유 같은 설명만 남깁니다.
@@ -1300,7 +1401,7 @@ import VideoLingoCore
         if (autoApply && !needsReview) || controlOnly {
             pendingAgent = nil
             local = nil
-            runAgentActions(response.actions, replyPrefix: replyText, on: editor, app: app, target: target, lesson: lesson, factual: factual && !controlOnly)
+            runAgentActions(response.actions, replyPrefix: replyText, on: editor, app: app, target: target, lesson: lesson, factual: factual && !controlOnly, goal: factual && !controlOnly ? (request, recalled) : nil)
         } else {
             local = nil
             editor.discardPendingAIPlan()
@@ -1308,8 +1409,64 @@ import VideoLingoCore
             pendingTarget = target
             pendingAgent = response
             pendingLesson = lesson
+            pendingGoal = (request, recalled)
             say(([factual ? EditAgentIntent.planSummary(response.actions, project: target.project) : "", replyText].filter { !$0.isEmpty } + ["아래 체크리스트를 확인한 뒤 실행하세요."] + warnings).joined(separator: "\n"))
         }
+    }
+
+    /// 요청에 없던 작업을 빼고, 말로 가리킨 시각에 맞추고, 요청과 어긋난 작업을 막습니다. actions가 비면 reply가 그 이유입니다.
+    private static func vet(_ response: EditAgentResponse, target: EditRequestTarget, request: String, recalled: String?) -> (response: EditAgentResponse, target: EditRequestTarget) {
+        var response = response, target = target
+        var isModel = false
+        if case .llmAgent = response.source { isModel = true }
+        if isModel {
+            response = EditAgentRelevance.filtered(response, request: request + (recalled.map { " " + $0 } ?? ""))
+            guard !response.actions.isEmpty else { return (response, target) }
+        }
+        // 남길 곳을 지우거나, 이미 있는 자막을 또 넣는 것처럼 요청과 어긋난 작업은 실행하지 않습니다.
+        if let time = EditAgentIntent.place(request, project: target.project), let moved = EditAgentIntent.placing(response.actions, at: time) {
+            response.actions = moved
+            target.time = time
+        }
+        response = EditAgentIntent.enforced(response, request: request, project: target.project, playhead: target.time)
+        // 모델이 내용으로 정한 자르기 경계는 말이 끊기지 않게 문장 경계로 맞춥니다(사용자가 숫자로 지정한 경우는 그대로).
+        if isModel, !response.actions.isEmpty, !request.contains(where: \.isNumber) {
+            let snapped = EditAgentRepair.snapToSpeech(response.actions, project: target.project)
+            response.actions = snapped.actions
+            response.adjustments += snapped.notes
+        }
+        return (response, target)
+    }
+
+    /// 실행 결과를 모델에게 보여 주고 계획을 다시 세웁니다. 고칠 것이 없거나, 새로 지우는 곳이 생기면 nil.
+    private func revise(_ actions: [EditAgentAction], report: EditAgentReport, outcome: String, goal: (request: String, recalled: String?),
+                        editor: VideoEditorModel, app: AppModel, target: EditRequestTarget) async -> (actions: [EditAgentAction], target: EditRequestTarget)? {
+        guard var answer = try? await EditAgentService.planWithLLM(
+            userRequest: goal.request, target: target, editor: editor, appModel: app, conversation: record, recalled: goal.recalled,
+            extraBlocks: [Self.peopleBlock(editor), report.block(outcome: outcome)].compactMap { $0 }, revising: true), answer.question == nil else { return nil }
+        answer.actions = EditAgentIntent.corrected(answer.actions, request: goal.request, project: target.project)
+        guard !EditAgentLocalParser.violatesScope(answer.actions, request: goal.request) else { return nil }
+        let vetted = Self.vet(answer, target: target, request: goal.request, recalled: goal.recalled)
+        let next = vetted.response.actions.filter(\.isEnabled)
+        // 지우는 곳은 사용자가 확인했거나 처음 계획에서 검사한 그대로여야 합니다.
+        func cuts(_ list: [EditAgentAction]) -> [String] { list.filter(\.isDestructiveCut).map(\.summary).sorted() }
+        guard !next.isEmpty, next.map(\.kind) != actions.filter(\.isEnabled).map(\.kind), cuts(next) == cuts(actions.filter(\.isEnabled)),
+              next.allSatisfy({ $0.mutatesProject && !Self.isBackground($0) }) else { return nil }
+        return (next, vetted.target)
+    }
+
+    private static func isBackground(_ action: EditAgentAction) -> Bool {
+        switch action.kind { case .runDynamicReframe, .removeSilences, .indexPeople, .findPeopleInfo: true; default: false }
+    }
+
+    /// 이 요청이 한 일만 거둬들입니다. 그사이 다른 편집이 끼었으면 건드리지 않습니다.
+    private static func rollBack(_ editor: VideoEditorModel, to before: VideoEditProject, from after: VideoEditProject) -> Bool {
+        guard editor.project == after else { return false }
+        var count = 0
+        while editor.project != before, editor.canUndo, count < 20 { editor.undo(); count += 1 }
+        if editor.project == before { return true }
+        while count > 0 { editor.redo(); count -= 1 }
+        return false
     }
 
     private func runAgentActions(
@@ -1317,7 +1474,9 @@ import VideoLingoCore
         replyPrefix: String,
         on editor: VideoEditorModel,
         app: AppModel, target: EditRequestTarget? = nil, votes: [String:Int] = [:],
-        lesson: (request: String, json: String)? = nil, factual: Bool = false
+        lesson: (request: String, json: String)? = nil, factual: Bool = false,
+        /// 모델이 세운 계획이면 원래 요청. 실행 결과에 문제가 있을 때 한 번 다시 세웁니다.
+        goal: (request: String, recalled: String?)? = nil
     ) {
         let anchor = target ?? EditRequestTarget(editor)
         let id = UUID()
@@ -1335,6 +1494,36 @@ import VideoLingoCore
             var steps = await EditAgentService.execute(actions: actions, on: editor, appModel: app, target: anchor)
             guard self.requestID == id else { return }
             defer { if self.requestID == id { self.busy = false; self.statusText = "" } }
+            // 결과를 보고 고치기: 실패했거나 이상이 생겼을 때만, 한 번만, 정말 나아졌을 때만 바꿉니다.
+            var ran = actions
+            var fixedNote: String?
+            if let goal, didMutateAny, !actions.contains(where: Self.isBackground) {
+                let first = editor.project
+                func inspect(_ list: [EditAgentAction], _ steps: [EditAgentExecutionStep]) -> EditAgentReport {
+                    .init(steps: steps, warnings: steps.contains(where: \.succeeded) ? EditAgentVerifier.check(before: before, after: editor.project, actions: list, steps: steps) : [])
+                }
+                let report = inspect(actions, steps)
+                if report.needsAnotherTry {
+                    self.statusText = "결과를 확인하고 고치는 중…"
+                    let next = await self.revise(actions, report: report, outcome: EditAgentIntent.outcome(before: before, after: first, succeeded: report.done.count), goal: goal, editor: editor, app: app, target: anchor)
+                    guard self.requestID == id, !Task.isCancelled else { return }
+                    if let next, Self.rollBack(editor, to: before, from: first) {
+                        let retried = await EditAgentService.execute(actions: next.actions, on: editor, appModel: app, target: next.target)
+                        if inspect(next.actions, retried).improves(on: report) {
+                            steps = retried
+                            ran = next.actions
+                            fixedNote = "✳︎ 결과를 확인하고 계획을 한 번 고쳐 다시 했습니다: " + (report.failed + report.warnings).prefix(1).joined()
+                        } else {
+                            // 나아지지 않았으면 처음 결과로 돌아갑니다.
+                            let second = editor.project
+                            if second == before || Self.rollBack(editor, to: before, from: second) {
+                                steps = await EditAgentService.execute(actions: actions, on: editor, appModel: app, target: anchor)
+                            }
+                        }
+                        guard self.requestID == id else { return }
+                    }
+                }
+            }
             let okCount = steps.filter(\.succeeded).count
             let failCount = steps.count - okCount
             let background = actions.contains {
@@ -1344,7 +1533,7 @@ import VideoLingoCore
                 }
             }
             if didMutateAny && okCount > 0 && !background {
-                var notes = warnings + EditAgentVerifier.check(before: before, after: editor.project, actions: actions, steps: steps)
+                var notes = warnings + EditAgentVerifier.check(before: before, after: editor.project, actions: ran, steps: steps)
                 if !votes.isEmpty {
                     let output = editor.project
                     let qc = await Task.detached(priority: .utility) { EditDirector.review(output) }.value
@@ -1374,7 +1563,7 @@ import VideoLingoCore
                 : people.isEmpty ? "" : "\n시각을 누르면 그 장면으로 갑니다. ‘\(people[0].name) 나오는 장면 찾아줘’처럼 물어볼 수도 있습니다. 어둡거나 흐린 얼굴은 나뉘거나 섞일 수 있습니다. 이름 바꾸기·합치기\(FaceModelManager.shared.hasInstalledCoreMLModel ? "" : "와 더 정확한 얼굴 모델 설치")는 전문가 화면의 ‘인물’ 탭에서 합니다."
             // "앞으로 자막은 노란색으로 해줘"처럼 앞으로도 쓸 말이면 기억도 한다고 알립니다.
             let lasting = !self.isPrivate && self.store.memory.isOn && self.record.turns.last.map { $0.user && ChatRecall.isLasting($0.text) } == true
-            let told = facts.map { [failCount == 0 ? $0 : $0 + " \(failCount)개는 하지 못했습니다.", replyPrefix].filter { !$0.isEmpty }.joined(separator: "\n") } ?? headline
+            let told = facts.map { [failCount == 0 ? $0 : $0 + " \(failCount)개는 하지 못했습니다.", replyPrefix, fixedNote ?? ""].filter { !$0.isEmpty }.joined(separator: "\n") } ?? headline
             self.say(told + hint + (lasting ? "\n앞으로도 참고하도록 기억하겠습니다." : ""), steps: steps, canUndoAction: changed, people: people, findsNames: looked)
             if changed, let message = self.messages.last {
                 var state = self.memory(before.id)
@@ -1383,7 +1572,7 @@ import VideoLingoCore
                 }
                 self.checkpoints[message.id] = (before,editor.project,state)
                 // 모두 성공한 LLM 편집은 비슷한 요청의 예시로 남깁니다(되돌리면 지움).
-                if failCount == 0, !self.isPrivate, let lesson {
+                if failCount == 0, fixedNote == nil, !self.isPrivate, let lesson {
                     self.examples = EditAgentExampleBank.adding(.init(request: lesson.request, actionsJSON: lesson.json), to: self.examples)
                     self.learned[message.id] = lesson.request
                 }
