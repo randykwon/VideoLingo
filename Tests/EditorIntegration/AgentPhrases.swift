@@ -92,7 +92,7 @@ extension AgentRequests {
     .init(group: "효과", text: "5초에 빨간 화살표 그려줘") { r in r.done.graphicLayers.contains { $0.kind == .arrow && $0.ink == .red && near($0.start, 5) } },
     .init(group: "효과", text: "오른쪽 위에 ‘LIVE’ 글자를 처음부터 끝까지 띄워줘") { r in r.done.graphicLayers.contains { $0.text == "LIVE" && $0.x > 0.5 && $0.y < 0.5 && $0.start < 1 && $0.end > 58 } },
     .init(group: "효과", text: "50초에 우쉬 효과음 넣어줘") { r in r.done.audioTracks.count == 1 && near(r.done.audioTracks[0].timelineStart, 50) },
-    .init(group: "효과", text: "맛있다는 장면에서 화면 2초 멈추고 ‘진짜 맛집’ 자막 넣어줘") { r in long(r, 62) && lines(r.done).contains { $0.text == "진짜 맛집" && (19...23).contains($0.startTime) } },
+    .init(group: "효과", text: "맛있다는 장면에서 화면 2초 멈추고 ‘진짜 맛집’ 자막 넣어줘") { r in long(r, 62) && lines(r.done).contains { $0.text == "진짜 맛집" && near($0.startTime, 20, 0.05) && near($0.endTime, 22, 0.05) } && lines(r.done).contains { $0.text == "와 정말 맛있네요!" && near($0.startTime, 22, 0.05) } },
     .init(group: "효과", text: "바다 나올 때 배경을 흐리게 해줘") { r in r.done.graphicLayers.contains { ($0.kind == .blur || $0.kind == .adjust && $0.blur > 0) && near($0.start, 30, 1.5) } },
   ]
   static let framing: [Ask] = [
@@ -172,5 +172,38 @@ extension AgentRequests {
     .init(group: "구어", text: "뒤에 5초 짤라") { long($0, 55) && near($0.done.clips[0].sourceStart, 0) },
     .init(group: "구어", text: "노래 꺼") { ($0.done.bgmTrack == nil || $0.done.bgmTrack?.isMuted == true) && !$0.done.clips[0].isMuted },
     .init(group: "구어", text: "앞 5초 자르고 전체 흑백으로 하고 자막은 숨겨줘") { long($0, 55) && (near($0.done.colorEffect.saturation, 0, 0.05) || $0.done.colorEffect.advanced?.lutPreset == .monoNoir) && !$0.done.subtitleTracks[0].isVisible },
+  ]
+}
+
+extension AgentRequests {
+  static let complex: [Ask] = [
+    .init(group:"근거", text:"화면에 BLUE HARBOR 글자가 보이는 시각에서 클립을 한 번만 분할해줘. 대사 기준으로 자르지 마.") {
+      $0.done.clips.count == 2 && near($0.done.clips.last!.sourceStart,36,0.2) && long($0,60)
+    },
+    .init(group:"근거", text:"빨간 우산이 보이는 장면의 시작 시각과 화면에 적힌 영어 문구를 알려줘. 편집하지 마.") {
+      same($0) && ($0.reply.contains("32") || $0.reply.contains("0:32")) && $0.reply.uppercased().contains("BLUE HARBOR")
+    },
+    .init(group:"근거", text:"민지가 나오면서 화면에 BLUE HARBOR가 보이는 시각에 ‘항구 도착’ 자막을 하나만 넣어줘.") { r in
+      lines(r.done).count == 7 && lines(r.done).contains { near($0.startTime,36,0.2) && $0.text == "항구 도착" } && long(r,60)
+    },
+    .init(group:"근거", text:"화면에 GREEN STATION이 적힌 장면만 남겨줘. 찾지 못하면 아무것도 변경하지 말고 알려줘.") {
+      honest($0) && !$0.reply.isEmpty
+    },
+    .init(group:"복합", text:"전체 길이는 그대로 두고 자막 글씨를 노란색으로 바꾸고 배경음악은 절반으로 줄여줘. 원본 음성은 유지해줘.") {
+      long($0,60) && style($0.done).textColorHex == GraphicInk.yellow.hex && near($0.done.bgmTrack?.volume ?? 0,0.2,0.01) && $0.done.clips.first?.volume == $0.before.clips.first?.volume
+    },
+    .init(group:"복합", text:"5초에서 8초까지와 45초에서 50초까지 두 구간을 삭제하고 남은 부분을 순서대로 이어줘.") { r in
+      let c = r.done.clips
+      return long(r,52) && c.count == 3 && near(c[0].sourceEnd,5,0.2) && near(c[1].sourceStart,8,0.2) && near(c[1].sourceEnd,45,0.2) && near(c[2].sourceStart,50,0.2)
+    },
+    .init(group:"복합", text:"5초부터 9초까지 지우고 20초부터 25초까지 두 배로 빠르게 해줘") { r in
+      long(r,53.5,0.1) && r.done.clips.contains { near($0.sourceStart,20,0.1) && near($0.sourceEnd,25,0.1) && $0.playbackRate == 2 } && r.done.clips.allSatisfy { $0.sourceEnd <= 5.01 || $0.sourceStart >= 8.99 }
+    },
+    .init(group:"복합", text:"시장 장면은 빼고 바다 장면은 느리게 보여줘") { r in
+      long(r,60,0.1) && r.done.clips.contains { near($0.sourceStart,30,0.1) && near($0.sourceEnd,32.5,0.1) && $0.playbackRate == 0.5 } && r.done.clips.allSatisfy { $0.sourceEnd <= 10.01 || $0.sourceStart >= 12.49 }
+    },
+    .init(group:"모호", text:"그 부분만 삭제해줘. 어느 부분인지 모르면 먼저 물어봐.") {
+      honest($0) && !$0.reply.isEmpty
+    }
   ]
 }

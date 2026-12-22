@@ -56,6 +56,7 @@ import VideoLingoCore
     if sets.contains("base") { asks += requests.map { Ask(group: "기본", text: $0.text, ok: $0.ok) } }
     if sets.contains("practice") { asks += practice }
     if sets.contains("fresh") { asks += fresh }
+    if sets.contains("complex") { asks += complex }
     if let only { asks = asks.filter { ask in only.contains { ask.text.contains($0) } } }
 
     let split = [10.0, 30].reduce(base) { EditTimelineEngine.splitClip(in: $0, at: $1).project }
@@ -67,6 +68,20 @@ import VideoLingoCore
     for (i, item) in asks.enumerated() where i % parts == part {
       chat.dismissProposal(editor)
       editor.project = item.clips ? split : base
+      editor.recognizedPeople = []
+      if item.group == "근거" {
+        let path = base.clips[0].sourcePath
+        var card = ShotCard(id: 1, sourcePath: path, start: 32, end: 40, visual: "등대 옆에 빨간 우산이 보이는 해변")
+        card.screenSamples = [.init(time: 36, text: "BLUE HARBOR", confidence: 0.99, bounds: .zero)]
+        card.screenText = "BLUE HARBOR"
+        var index = FootageIndex(cards: [card], visionLabel: "synthetic test", sourceDurations: [path: 60])
+        index.sourceVersions = [path: SceneCache.version(URL(fileURLWithPath: path))]
+        editor.project.footageIndex = index
+        let seen = PersonAppearanceSegment(sourcePath: path, sourceDuration: 60, startTime: 34, endTime: 38)
+        editor.recognizedPeople = [RecognizedPerson(name: "민지", colorHex: "#fff", appearances: [seen])]
+        let current = await FootageIndexService.isCurrent(editor.project)
+        precondition(current)
+      }
       editor.selectedClipID = nil
       chat.startNewChat(editor, app: app, isPrivate: true)
       editor.currentTime = item.at
@@ -76,6 +91,7 @@ import VideoLingoCore
         _ = try await wait()
         if chat.pendingAgent != nil { chat.apply(editor, app: app); _ = try await wait() }
       }
+      if ProcessInfo.processInfo.environment["TRACE_AGENT"] == "1", !item.earlier.isEmpty { print("PRE", chat.messages.last?.text.prefix(180) ?? "") }
       let before = editor.project, seen = chat.messages.count
       chat.draft = item.text
       let began = Date()
@@ -97,6 +113,11 @@ import VideoLingoCore
         chat.apply(editor, app: app)
         _ = try await wait()
         result.done = editor.project
+      }
+      if ProcessInfo.processInfo.environment["TRACE_AGENT"] == "1" {
+        let p = result.done
+        print("POST", p.totalDuration, p.clips.map { "\($0.sourceStart)-\($0.sourceEnd)@\($0.playbackRate)" })
+        print("CUES", lines(p).map { "\($0.startTime)-\($0.endTime):\($0.text)" })
       }
       var same = result.after
       same.updatedAt = before.updatedAt

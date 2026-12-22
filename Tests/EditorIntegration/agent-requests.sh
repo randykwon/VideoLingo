@@ -1,6 +1,6 @@
 #!/bin/bash
 # 실제 모델로 편집 요청을 채점합니다. 사용법: agent-requests.sh 모델.gguf [llama-server 경로] [포트]
-# SET=base,practice,fresh로 문장 묶음을, ONLY="자막|흑백"으로 문장을 고릅니다. fresh는 고치는 동안 보지 않는 문장입니다.
+# SET=base,practice,fresh,complex로 문장 묶음을, ONLY="자막|흑백"으로 문장을 고릅니다. fresh는 고치는 동안 보지 않는 문장입니다.
 # 시험용 서버를 따로 켜고 끝나면 끕니다. 틀림이 MAX_WRONG(기본 2)보다 많으면 실패합니다. 메모리가 모자라 서버 오류가 나면 CTX=20480처럼 줄이세요.
 set -euo pipefail
 cd "$(dirname "$0")"
