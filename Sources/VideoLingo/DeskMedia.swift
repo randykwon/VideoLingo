@@ -1,6 +1,7 @@
 import AVKit
 import Metal
 import SwiftUI
+import Synchronization
 import VideoLingoCore
 
 @MainActor @Observable final class DeskMedia {
@@ -320,6 +321,11 @@ struct DeskSave: Sendable {
     var kind: EditHistoryKind
     var note: String?
     var file: URL
+    /// 만든 순서입니다. 늦게 도착한 옛 저장이 새 저장을 덮어쓰지 않게 합니다.
+    var serial: Int = 0
+
+    @MainActor private static var lastSerial = 0
+    @MainActor static func nextSerial() -> Int { lastSerial += 1; return lastSerial }
 }
 
 enum DeskHistoryError: LocalizedError {
@@ -347,7 +353,18 @@ actor DeskHistory {
 
     func write(_ save: DeskSave) throws { try Self.save(save) }
 
+    /// 파일마다 마지막으로 쓴 저장의 순서입니다. 잠금이 있어 종료·전환 때의 즉시 저장과 뒤에서 쓰던 저장이 겹치지 않습니다.
+    private static let written = Mutex<[String: Int]>([:])
+
     static func save(_ save: DeskSave) throws {
+        try written.withLock { written in
+            if let last = written[save.file.path], save.serial < last { return }
+            defer { written[save.file.path] = save.serial }
+            try write(contentsOf: save)
+        }
+    }
+
+    private static func write(contentsOf save: DeskSave) throws {
         let data = try JSONEncoder().encode(save.project)
         try FileManager.default.createDirectory(at: save.file.deletingLastPathComponent(), withIntermediateDirectories: true)
         // 처음 기록할 때만, 덮어쓰기 전의 프로젝트 파일과 예전 자동 저장본을 함께 보존합니다.

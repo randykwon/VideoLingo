@@ -493,7 +493,7 @@ final class AppModel {
                 player.pause()
                 mpvEngine?.pause()
                 isPlaying = false
-                editor.syncFromAppModel(self)
+                syncEditor()
             } else if oldValue == .editing {
                 editor.pause()
             }
@@ -503,7 +503,35 @@ final class AppModel {
     var isViewingMultiView = false
     let multiView = ViewingMultiViewController()
     /// 편집 모드(.editing)의 비파괴 타임라인·자막·내보내기 모델입니다.
-    let editor = VideoEditorModel()
+    /// 프로젝트마다 새로 만듭니다. 이전 프로젝트에서 늦게 끝난 작업은 버려진 모델에만 남아 새 프로젝트에 닿지 않습니다.
+    private(set) var editor = VideoEditorModel()
+    /// 앱을 켜고 처음 편집 모드에 들어갈 때 마지막 프로젝트를 이어서 열지 여부입니다.
+    @ObservationIgnored var restoresLastProject = false
+    @ObservationIgnored var didSyncEditor = false
+    /// 편집기에 마지막으로 반영한 플레이어 영상입니다. 목록에서 다른 프로젝트를 열어도 이 영상이 그대로면 되돌리지 않습니다.
+    @ObservationIgnored var syncedMedia: URL?
+    var isShowingProjects = false
+    var isSwitchingProject = false
+    /// 진행 중인 작업을 멈춰도 되는지 묻는 동안 기다리는 전환입니다.
+    var pendingProjectTarget: EditProjectTarget?
+    var projectProblem: EditProjectProblem?
+    var projectNamePrompt: EditProjectNamePrompt?
+    var projectToDelete: EditProjectRecord?
+
+    /// 지금 편집기를 멈추고 새 편집기로 바꿉니다. 저장은 부르는 쪽에서 먼저 끝냅니다.
+    func replaceEditor(_ build: (VideoEditorModel) -> Void) {
+        let next = VideoEditorModel()
+        next.adoptLayout(from: editor)
+        editor.retire()
+        next.sessionMediaPath = mediaURL?.standardizedFileURL.path(percentEncoded: false)
+        build(next)
+        editor = next
+    }
+
+    /// 이 프로젝트를 열어 둔 다른 창의 편집기입니다.
+    func otherEditor(showing id: UUID) -> VideoEditorModel? {
+        Self.liveModels.compactMap(\.model).first { $0 !== self && !$0.playerWindowClosed && $0.editor.projectFile != nil && $0.editor.project.id == id }?.editor
+    }
     /// 모든 영상을 libmpv 리얼 코덱 엔진(VideoToolbox 하드웨어 디코딩)으로 재생할지 여부입니다.
     var alwaysUseMPVEngine = UserDefaults.standard.bool(forKey: "alwaysUseMPVEngine") {
         didSet {
@@ -929,6 +957,7 @@ final class AppModel {
         player.volume = Float(playerVolume)
         connectService()
         beginServiceMonitoring()
+        restoresLastProject = autoloadLastVideo
         if autoloadLastVideo {
             AppModel.hasAutoloadedInitialVideo = true
             restoreLastVideo()
