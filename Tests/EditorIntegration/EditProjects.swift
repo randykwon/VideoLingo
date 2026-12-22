@@ -80,19 +80,19 @@ import VideoLingoCore
     app.editor.addClips([a])
     for _ in 0..<100 where app.editor.project.clips.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
     try await app.editor.finishSaving()
-    check(16, library.record(blank)?.clipCount == 1 && (try Data(contentsOf: sidecar)) == kept)
+    check(16, try library.record(blank)?.clipCount == 1 && Data(contentsOf: sidecar) == kept)
 
     // 이름, 복제, 삭제와 되살리기.
     app.renameProject(blank, to: "  여행  ")
     try await app.editor.finishSaving()
-    check(17, library.record(blank)?.title == "여행" && (try saved(blank)).title == "여행")
+    check(17, try library.record(blank)?.title == "여행" && saved(blank).title == "여행")
     app.renameProject(old, to: "첫 편집")
     for _ in 0..<50 where library.record(old)?.title != "첫 편집" { try await Task.sleep(for: .milliseconds(20)) }
     check(18, try saved(old).title == "첫 편집" && saved(old).clips[0].sourceEnd == 5)
     let copy = await app.duplicateProject(second)!
-    check(19, app.editor.project.id == blank && (try saved(copy)).totalCueCount == 1 && copy != second)
+    check(19, try app.editor.project.id == blank && saved(copy).totalCueCount == 1 && copy != second)
     await app.deleteProject(blank)
-    check(20, app.editor.project.id != blank && library.record(blank)?.deletedAt != nil && (try saved(blank)).title == "여행")
+    check(20, try app.editor.project.id != blank && library.record(blank)?.deletedAt != nil && saved(blank).title == "여행")
     library.setDeleted(blank, false)
     try await go(.project(blank), app)
     check(21, app.editor.project.title == "여행" && app.editor.project.clips.count == 1)
@@ -121,7 +121,7 @@ import VideoLingoCore
     try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: home.path)
     app.switchProject(to: .project(second))
     try await settle(app)
-    check(26, app.editor.project.id == second && (try saved(blank)).title == "아직 못 쓴 편집")
+    check(26, try app.editor.project.id == second && saved(blank).title == "아직 못 쓴 편집")
 
     // 다른 영상을 열면 그 영상의 프로젝트로 가고, 돌아오면 그 영상에서 마지막에 쓴 프로젝트가 열립니다.
     app.mediaURL = b
