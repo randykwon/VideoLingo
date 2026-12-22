@@ -10,9 +10,17 @@ import VideoLingoCore
 final class WorkerDeployServer {
     static let shared = WorkerDeployServer()
 
+    struct NetworkInterfaceAddress: Identifiable, Hashable, Sendable {
+        let interfaceName: String
+        let ip: String
+        var id: String { "\(interfaceName)-\(ip)" }
+        var label: String { "\(interfaceName) (\(ip))" }
+    }
+
     var port: UInt16 = 8890
     private(set) var isRunning = false
-    private(set) var lanAddress: String = "127.0.0.1"
+    private(set) var availableLANAddresses: [NetworkInterfaceAddress] = []
+    var lanAddress: String = "127.0.0.1"
     private(set) var bootstrapToken = WorkerBootstrapToken()
     private(set) var manifest: WorkerReleaseManifest?
     private(set) var pairedWorkers: [PairedWorkerNode] = []
@@ -90,8 +98,19 @@ final class WorkerDeployServer {
             try? fresh.write(to: keyURL, atomically: true, encoding: .utf8)
             signingKey = fresh
         }
-        lanAddress = Self.detectLANIPv4() ?? "127.0.0.1"
+        refreshNetworkAddresses()
         loadPersistedState()
+    }
+
+    func refreshNetworkAddresses() {
+        let found = Self.detectAllLANIPv4()
+        availableLANAddresses = found
+        if !found.contains(where: { $0.ip == lanAddress }) {
+            // 192.168.x.x (일반 공유기 Wi-Fi/LAN) 우선 선택, 없으면 첫 번째 활성 인터페이스
+            lanAddress = found.first(where: { $0.ip.hasPrefix("192.168.") })?.ip
+                ?? found.first?.ip
+                ?? "127.0.0.1"
+        }
     }
 
     // MARK: - 서버 시작 / 중지
@@ -99,7 +118,7 @@ final class WorkerDeployServer {
     func start() {
         guard !isRunning else { return }
         lastError = nil
-        lanAddress = Self.detectLANIPv4() ?? "127.0.0.1"
+        refreshNetworkAddresses()
         if Date.now >= bootstrapToken.expiresAt {
             bootstrapToken = WorkerBootstrapToken()
         }
@@ -366,10 +385,16 @@ final class WorkerDeployServer {
             }
         }
         let peerIP = Self.extractIPv4(from: conn.endpoint) ?? "127.0.0.1"
+        let requestBaseURL: String = {
+            if let hostHeader = headers["host"], !hostHeader.isEmpty {
+                return "http://\(hostHeader)"
+            }
+            return masterBaseURL
+        }()
 
         if method == "GET" && (path == "/" || path == "/deploy") {
             let page = WorkerDeployWebPage.html(
-                masterBaseURL: masterBaseURL,
+                masterBaseURL: requestBaseURL,
                 bootstrapToken: bootstrapToken.token,
                 expiresAt: bootstrapToken.expiresAt,
                 manifest: manifest
@@ -384,7 +409,7 @@ final class WorkerDeployServer {
                 await sendHTTP(conn, status: "403 Forbidden", contentType: "text/plain; charset=utf-8", body: Data("설치 토큰이 만료되었거나 유효하지 않습니다. 마스터에서 새 링크를 확인하세요.\n".utf8))
                 return
             }
-            let script = WorkerInstallerScriptBuilder.buildUnixInstallScript(masterBaseURL: masterBaseURL, bootstrapToken: tok)
+            let script = WorkerInstallerScriptBuilder.buildUnixInstallScript(masterBaseURL: requestBaseURL, bootstrapToken: tok)
             await sendHTTP(conn, status: "200 OK", contentType: "text/x-shellscript; charset=utf-8", body: Data(script.utf8))
             return
         }
@@ -395,7 +420,7 @@ final class WorkerDeployServer {
                 await sendHTTP(conn, status: "403 Forbidden", contentType: "text/plain; charset=utf-8", body: Data("Bootstrap token expired or invalid.\n".utf8))
                 return
             }
-            let script = WorkerInstallerScriptBuilder.buildWindowsInstallScript(masterBaseURL: masterBaseURL, bootstrapToken: tok)
+            let script = WorkerInstallerScriptBuilder.buildWindowsInstallScript(masterBaseURL: requestBaseURL, bootstrapToken: tok)
             await sendHTTP(conn, status: "200 OK", contentType: "text/plain; charset=utf-8", body: Data(script.utf8))
             return
         }
@@ -457,9 +482,9 @@ final class WorkerDeployServer {
             let resp = WorkerPairResponse(
                 workerID: newWorkerID,
                 workerToken: newToken,
-                masterBaseURL: masterBaseURL,
+                masterBaseURL: requestBaseURL,
                 signingKeyFingerprint: String(WorkerDeployCrypto.sha256Hex(of: Data(signingKey.utf8)).prefix(16)),
-                manifestURL: "\(masterBaseURL)/v1/deploy/manifest.json"
+                manifestURL: "\(requestBaseURL)/v1/deploy/manifest.json"
             )
             let payload = (try? JSONEncoder().encode(resp)) ?? Data()
             await sendHTTP(conn, status: "200 OK", contentType: "application/json", body: payload)
@@ -533,11 +558,34 @@ final class WorkerDeployServer {
     }
 
     private func receiveRequest(on conn: NWConnection) async -> Data? {
-        await withCheckedContinuation { continuation in
-            conn.receive(minimumIncompleteLength: 1, maximumLength: 131_072) { data, _, _, _ in
-                continuation.resume(returning: data)
+        var buffer = Data()
+        let delimiter = Data("\r\n\r\n".utf8)
+        while buffer.count < 262_144 {
+            let chunk: Data? = await withCheckedContinuation { continuation in
+                conn.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, isComplete, _ in
+                    if let data, !data.isEmpty {
+                        continuation.resume(returning: data)
+                    } else if isComplete {
+                        continuation.resume(returning: nil)
+                    } else {
+                        continuation.resume(returning: nil)
+                    }
+                }
+            }
+            guard let chunk, !chunk.isEmpty else { break }
+            buffer.append(chunk)
+            if let headerEnd = buffer.range(of: delimiter) {
+                let headerStr = String(decoding: buffer[..<headerEnd.lowerBound], as: UTF8.self)
+                let contentLength = headerStr.components(separatedBy: "\r\n").compactMap { line -> Int? in
+                    let kv = line.split(separator: ":", maxSplits: 1)
+                    guard kv.count == 2, kv[0].lowercased() == "content-length" else { return nil }
+                    return Int(kv[1].trimmingCharacters(in: .whitespaces))
+                }.first ?? 0
+                let bodyCount = buffer.count - headerEnd.upperBound
+                if bodyCount >= contentLength { break }
             }
         }
+        return buffer.isEmpty ? nil : buffer
     }
 
     private func sendHTTP(_ conn: NWConnection, status: String, contentType: String, body: Data) async {
@@ -545,10 +593,11 @@ final class WorkerDeployServer {
         var payload = Data(header.utf8)
         payload.append(body)
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            conn.send(content: payload, completion: .contentProcessed { _ in
+            conn.send(content: payload, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in
                 continuation.resume()
             })
         }
+        try? await Task.sleep(for: .milliseconds(80))
     }
 
     private func parseQuery(_ raw: String) -> [String: String] {
@@ -573,11 +622,11 @@ final class WorkerDeployServer {
         return nil
     }
 
-    private static func detectLANIPv4() -> String? {
+    private static func detectAllLANIPv4() -> [NetworkInterfaceAddress] {
         var ifaddr: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return nil }
+        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return [] }
         defer { freeifaddrs(ifaddr) }
-        var fallback: String?
+        var out: [NetworkInterfaceAddress] = []
         var ptr: UnsafeMutablePointer<ifaddrs>? = first
         while let current = ptr {
             let flags = Int32(current.pointee.ifa_flags)
@@ -589,12 +638,18 @@ final class WorkerDeployServer {
                 if getnameinfo(addr, socklen_t(addr.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 {
                     let ip = String(decoding: host.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
                     let name = String(cString: current.pointee.ifa_name)
-                    if name == "en0" || name == "en1" { return ip }
-                    if fallback == nil { fallback = ip }
+                    if !ip.hasPrefix("169.254.") {
+                        out.append(NetworkInterfaceAddress(interfaceName: name, ip: ip))
+                    }
                 }
             }
             ptr = current.pointee.ifa_next
         }
-        return fallback
+        return out.sorted { lhs, rhs in
+            let lPref = lhs.ip.hasPrefix("192.168.") ? 0 : (lhs.interfaceName.hasPrefix("en") ? 1 : 2)
+            let rPref = rhs.ip.hasPrefix("192.168.") ? 0 : (rhs.interfaceName.hasPrefix("en") ? 1 : 2)
+            if lPref != rPref { return lPref < rPref }
+            return lhs.interfaceName < rhs.interfaceName
+        }
     }
 }

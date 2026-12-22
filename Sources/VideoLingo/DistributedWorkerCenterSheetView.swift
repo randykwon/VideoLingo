@@ -78,6 +78,29 @@ struct DistributedWorkerCenterSheetView: View {
         GroupBox("1. 최초 설치용 배포 웹서비스 (다른 노트북 브라우저에서 접속)") {
             HStack(alignment: .top, spacing: 16) {
                 VStack(alignment: .leading, spacing: 8) {
+                    if server.availableLANAddresses.count > 1 {
+                        HStack(spacing: 8) {
+                            Text("접속 네트워크")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                            Picker("접속 네트워크", selection: $server.lanAddress) {
+                                ForEach(server.availableLANAddresses) { item in
+                                    Text(item.label).tag(item.ip)
+                                }
+                            }
+                            .labelsHidden()
+                            .controlSize(.small)
+                            .frame(width: 195)
+                            Button("새로고침", systemImage: "arrow.clockwise") {
+                                server.refreshNetworkAddresses()
+                            }
+                            .labelStyle(.iconOnly)
+                            .controlSize(.small)
+                            .buttonStyle(.borderless)
+                            Spacer()
+                        }
+                    }
+
                     HStack(spacing: 8) {
                         Text(server.deployPortalURL)
                             .font(.system(.caption, design: .monospaced))
