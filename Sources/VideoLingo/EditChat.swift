@@ -1140,7 +1140,7 @@ import VideoLingoCore
             return
         }
         if EditAgentIntent.rewriteInstruction(text) != nil { askModel(text, editor: e, app: app, target: target, state: state); return }
-        // 자막 모양·소리 크기·구간 색처럼 뜻이 하나로 정해지는 말은 모델을 기다리지 않습니다.
+        // 명확한 수치와 대상은 앱에서 후보로 고정하고 모델 검토 후 적용합니다.
         if let actions = EditAgentIntent.direct(text, project: e.project, playhead: target.time) {
             let reply = actions.map(\.summary).joined(separator: ", ")
             handleAgentResponse(.init(reply: reply, actions: actions, source: .localFastParser), on: e, app: app, target: target, request: text); return
@@ -1173,10 +1173,22 @@ import VideoLingoCore
         }
         if compactRequest.hasPrefix("편집감독") || compactRequest.hasPrefix("AI편집감독") {
             guard !EditAgentLocalParser.scoped(text) else { say("편집 감독은 영상 전체에 대한 계획을 만듭니다."); return }
-            direct(text, target: target, editor: e, audit: false); return
+            let captured = target
+            askModel(text, editor: e, app: app, target: captured, state: state,
+                     candidates: ["전체 타임라인 구성과 편집 기준 확인", "편집 감독의 작업 목록을 만들어 검토 요청"]) { [weak self, weak e] in
+                guard let self, let e else { return }
+                self.direct(text, target: captured, editor: e, audit: false)
+            }
+            return
         }
         if ["품질검수","영상검수","자동검수","자막자동교정"].contains(where: compactRequest.hasPrefix) {
-            direct(text, target: target, editor: e, audit: true); return
+            let captured = target
+            askModel(text, editor: e, app: app, target: captured, state: state,
+                     candidates: ["영상과 자막 품질 검수", "문제점과 수정 가능 항목을 제안"]) { [weak self, weak e] in
+                guard let self, let e else { return }
+                self.direct(text, target: captured, editor: e, audit: true)
+            }
+            return
         }
         // 색인한 인물 이름을 부르며 어디 나오는지 물으면 색인에서 바로 답합니다.
         if compactRequest.count <= 40, compactRequest.range(of: "(?:찾아|보여|알려)(?:줘|주세요|봐)?[.!?]?$|(?:어디|언제)(?:에)?(?:나와|나오|있어)", options: .regularExpression) != nil,
@@ -1225,6 +1237,14 @@ import VideoLingoCore
                 handleAgentResponse(.init(reply: "\(index + 1)번째 클립 · \(action.summary)", actions: [action], source: .localFastParser), on: e, app: app, target: target, request: text)
                 return
             }
+        }
+        if let theme = ProductionTheme.detect(text) {
+            askModel(text, editor: e, app: app, target: target, state: state,
+                     candidates: ["\(theme.rawValue) 제작 조건 정리", "원본을 유지하고 테마 초안 만들기"]) { [weak self, weak e, weak app] in
+                guard let self, let e, let app else { return }
+                _ = self.productionRequest(text, editor: e, app: app)
+            }
+            return
         }
         if productionRequest(text, editor: e, app: app) { return }
 
@@ -1291,7 +1311,7 @@ import VideoLingoCore
             return
         }
 
-        // 2) 고속 한국어 로컬 에이전트 파서 (24종 도구 + 복합 명령 즉시 해석)
+        // 2) 한국어 파서가 알아낸 작업도 실행 전에 두 단계로 검토합니다.
         let spot = EditAgentIntent.place(text, project: p)
         if let localResponse = EditAgentLocalParser.parse(text, duration: p.totalDuration, playhead: spot ?? t, selection: span, placed: spot != nil) {
             handleAgentResponse(localResponse, on: e, app: app, target: target, request: text)
