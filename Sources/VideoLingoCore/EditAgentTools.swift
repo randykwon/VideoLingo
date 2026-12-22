@@ -46,6 +46,7 @@ public struct EditAgentAction: Sendable, Equatable, Identifiable {
         case timeSubtitle(time: Double?, shift: Double, extend: Double)
         /// 자막 전체를 한 가지 방식으로 다시 쓰기(번역·말투). lines는 실행 전에 앱이 모델에게 나눠 물어 채웁니다.
         case rewriteSubtitles(instruction: String, lines: [SubtitleRewrite])
+        case removeStickers(id: String?, time: Double?)
         /// 클립 순서. 번호는 1부터.
         case moveClip(from: Int, to: Int, swap: Bool)
         case setVolume(EditSoundCommand)
@@ -149,6 +150,8 @@ public struct EditAgentAction: Sendable, Equatable, Identifiable {
             let what = shift != 0 ? String(format: "%.1f초 %@", abs(shift), shift > 0 ? "늦추기" : "당기기") : String(format: "%.1f초 %@", abs(extend), extend > 0 ? "더 보이기" : "짧게")
             return "\(time.map { formatSec($0) + " 자막" } ?? "모든 자막") \(what)"
         case .rewriteSubtitles(let instruction, let lines): return "자막 \(lines.count)줄 다시 쓰기 (\(instruction.prefix(24)))"
+        case .removeStickers(let id, let time):
+            return [time.map(formatSec), id.flatMap { id in StickerLibrary.catalog.first { $0.id == id }?.title }].compactMap { $0 }.joined(separator: " ") + (id == nil && time == nil ? "모든 스티커 지우기" : " 스티커 지우기")
         case .moveClip(let from, let to, let swap): return swap ? "\(from)번과 \(to)번 클립 순서 바꾸기" : "\(from)번 클립을 \(to)번째로 옮기기"
         case .colorRange(let range): return range.summary
         case .insertFreezeFrame(let duration, let time):
@@ -920,6 +923,10 @@ public enum EditAgentPromptBuilder {
         case "rewrite_subtitles":
             guard let instruction = strVal("instruction"), !instruction.isEmpty else { return nil }
             return EditAgentAction(kind: .rewriteSubtitles(instruction: instruction, lines: []))
+        case "remove_sticker":
+            let id = strVal("sticker").flatMap { id in StickerLibrary.catalog.contains { $0.id == id } ? id : nil }
+            guard id != nil || doubleVal("time") != nil || boolVal("all") == true else { return nil }
+            return EditAgentAction(kind: .removeStickers(id: id, time: doubleVal("time")))
         case "move_clip":
             guard let from = doubleVal("clip"), let to = doubleVal("to"), from >= 1, to >= 1, from <= 9999, to <= 9999, Int(from) != Int(to) else { return nil }
             return EditAgentAction(kind: .moveClip(from: Int(from), to: Int(to), swap: boolVal("swap") ?? false))

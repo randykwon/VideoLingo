@@ -384,6 +384,11 @@ enum EditAgentService {
                 didMutateDraft = didMutateDraft || count > 0
                 steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: count > 0, detail: count > 0 ? "자막 \(count)줄" : "바꿀 자막이 없습니다."))
 
+            case .removeStickers(let id, let time):
+                let count = draft.removeStickers(id: id, time: time)
+                if count > 0 { didMutateDraft = true; needsRebuild = true }
+                steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: count > 0, detail: count > 0 ? "\(count)개" : "지울 스티커가 없습니다."))
+
             case .moveClip(let from, let to, let swap):
                 let made = draft.rearranged(from: from, to: to, swap: swap)
                 if let made { draft = made; didMutateDraft = true; needsRebuild = true }

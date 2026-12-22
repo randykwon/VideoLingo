@@ -487,6 +487,7 @@ public struct RandomTrackCut: Sendable, Equatable {
 public enum EditAgentRelevance {
     static let evidence: [String: String] = [
         "add_sticker": "스티커|이모지|이모티콘|박수|하트|불꽃|폭죽",
+        "remove_sticker": "스티커|이모지|이모티콘|박수|하트|불꽃|폭죽",
         "set_aspect_ratio": "비율|세로|가로|정사각|9:16|16:9|1:1|쇼츠|숏츠|숏폼|릴스|틱톡|인스타|유튜브",
         "apply_design_template": "템플릿|디자인|예능|시네마|브이로그|다큐|리뷰|레트로|vhs|쇼츠|숏츠|숏폼|릴스|틱톡",
         "insert_sfx": "효과음|소리|사운드|sfx|우쉬|딩동|붐|셔터|글리치|비프|팝",
@@ -552,6 +553,7 @@ public enum EditAgentRelevance {
         case .timeSubtitle: "time_subtitle"
         case .rewriteSubtitles: "rewrite_subtitles"
         case .moveClip: "move_clip"
+        case .removeStickers: "remove_sticker"
         case .setVolume: "set_volume"
         case .configureVoiceEnhancement: "configure_voice"
         case .splitAt: "split_at"

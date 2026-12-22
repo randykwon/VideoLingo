@@ -63,6 +63,13 @@ extension EditAgentIntent {
     static func phrase(_ text: String, project: VideoEditProject) -> [EditAgentAction]? {
         let c = compact(unquoted(text)), total = project.totalDuration
         if let made = clips(c, project: project) { return made }
+        if c.contains("스티커"), has(c, "스티커(?:들)?(?:를|을|만|도)?(?:좀|다|전부|모두|싹)*(?:지워|빼(?!고)|없애|삭제|제거)") {
+            let one = StickerLibrary.catalog.first { c.contains(compact($0.title) + "스티커") }
+            let time = place(text, project: project)
+            // 말한 종류를 모르면 다른 스티커까지 지우지 않게 모델에게 맡깁니다.
+            guard one != nil || time != nil || has(c, "^(?:모든|전체|넣은)?스티커") else { return nil }
+            return [.init(kind: .removeStickers(id: one?.id, time: time))]
+        }
         if let sound = EditSoundCommand.fade(c) { return [.init(kind: .setVolume(sound))] }
         if let made = oneSubtitle(text, c, project: project) { return made }
         let span = spokenSpan(text, project: project) ?? (aboutLayer(c) ? nil : saidRange(c, total: total))

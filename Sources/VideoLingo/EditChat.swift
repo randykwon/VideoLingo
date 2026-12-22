@@ -99,6 +99,8 @@ import VideoLingoCore
     var pendingAgent: EditAgentResponse?
     @ObservationIgnored private var pendingLesson: (request: String, json: String)?
     private var directorRoles: [UUID:String] = [:]
+    /// 직전에 실행한 작업과 그 결과를 알린 말. "그거 지워줘"를 풀 때 씁니다.
+    @ObservationIgnored private var lastRun: (message: UUID, actions: [EditAgentAction])?
     private var pendingTarget: EditRequestTarget?
     private struct Memory: Codable {
         var brief = ""
@@ -136,6 +138,24 @@ import VideoLingoCore
         askedRequest = nil
         draft = base.isEmpty ? option : "\(base) → \(option)"
         submit(editor, app: app)
+    }
+
+    /// 직전 편집에 기대는 말이면 그 편집을 바탕으로 바로 합니다. 그 뒤에 다른 편집을 했으면 풀지 않습니다.
+    private func followUp(_ text: String, editor: VideoEditorModel, app: AppModel, target: EditRequestTarget) -> Bool {
+        guard let last = lastRun, messages.last(where: \.canUndoAction)?.id == last.message, let point = checkpoints[last.message] else { return false }
+        var now = editor.project
+        now.updatedAt = point.1.updatedAt
+        guard now == point.1, let next = EditAgentFollowUp.read(text, last: last.actions, project: now) else { return false }
+        switch next {
+        case .undoLast:
+            revert(last.message, editor: editor)
+        case .also(let actions):
+            handleAgentResponse(.init(reply: actions.map(\.summary).joined(separator: ", "), actions: actions, source: .localFastParser), on: editor, app: app, target: target, request: text)
+        case .instead(let actions):
+            guard editor.commitProject(point.0, rebuildComposition: true) else { return false }
+            runAgentActions(actions, replyPrefix: "앞서 한 것을 물리고 " + actions.map(\.summary).joined(separator: ", "), on: editor, app: app)
+        }
+        return true
     }
 
     func revert(_ id: UUID, editor: VideoEditorModel) {
@@ -1083,6 +1103,7 @@ import VideoLingoCore
             highlight(text, editor: e, app: app, named: PersonIndex.mentioned(in: text, entries: known))
             return
         }
+        if followUp(text, editor: e, app: app, target: target) { return }
         let asksPast = ChatRecall.refersToPast(text)
         if asksPast || (ChatRecall.isQuestion(text) && !memories.isEmpty && !ChatRecall.relevant(memories, to: text).isEmpty && PersonIndex.mentioned(in: text, entries: known).isEmpty) {
             askModel(text, editor: e, app: app, target: target, state: state, recalls: true, answersOnly: ChatRecall.isQuestion(text)); return
@@ -1599,6 +1620,7 @@ import VideoLingoCore
                     self.checkpoints[oldest] = nil
                 }
                 self.checkpoints[message.id] = (before,editor.project,state)
+                self.lastRun = (message.id, zip(ran, ran.map(\.isEnabled)).compactMap { $1 ? $0 : nil })
                 // 모두 성공한 LLM 편집은 비슷한 요청의 예시로 남깁니다(되돌리면 지움).
                 if failCount == 0, fixedNote == nil, !self.isPrivate, let lesson {
                     self.examples = EditAgentExampleBank.adding(.init(request: lesson.request, actionsJSON: lesson.json), to: self.examples)

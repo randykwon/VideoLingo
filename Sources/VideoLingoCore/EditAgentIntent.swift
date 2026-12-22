@@ -89,6 +89,8 @@ public enum EditAgentIntent {
         let c = compact(request)
         // "첫 자막을 ‘…’로 바꿔줘", "두 번째 클립 지워줘"처럼 한 절로 끝나는 말.
         if c.count <= 80, !request.contains("?"), !has(compact(unquoted(request)), prohibition + "|말고|방법|어떻게|어때|할까|되나"), clauses(request).count == 1, let made = phrase(request, project: project) { return made }
+        // "여기서 잘라서 나눠줘"
+        if has(c, "^(?:여기|지금여기|지금|현재위치|재생위치)(?:에서|서)?(?:클립(?:을)?)?(?:잘라서|끊어서)?(?:둘로|두개로)?(?:나눠|분할해|쪼개)(?:줘|주세요|줄래)?[.!~]*$") { return [.init(kind: .splitAt(time: playhead))] }
         guard c.count <= 60, !request.contains(where: { "‘’“”\"'?".contains($0) }), !has(c, prohibition + "|말고|빼고|제외|방법|어떻게|어때|할까|되나|돼$"),
               has(c, #"(?:줘|주세요|줄래|해라|하자|부탁해|게|로|기|해|요|아|어|커|제거|삭제|색|흑백|여|딩동|우쉬|셔터|비프|효과음|하트|스티커)[.!~]*$"#) else { return nil }
         let parts = clauses(request)

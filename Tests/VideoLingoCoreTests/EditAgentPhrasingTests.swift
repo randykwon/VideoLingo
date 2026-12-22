@@ -87,3 +87,31 @@ private func solve(_ text: String, clips: Bool = false) -> [EditAgentAction.Kind
     let placed = EditAgentIntent.corrected([.init(kind: .graphic(g))], request: "오른쪽 위에 ‘LIVE’ 글자를 처음부터 끝까지 띄워줘", project: trip())
     if case .graphic(let c)? = placed.first?.kind { #expect(c.time == 0 && c.duration == 60 && (c.x ?? 0) > 0.7 && (c.y ?? 1) < 0.3) } else { Issue.record("그래픽") }
 }
+
+@Test func followUpsUseWhatWasJustDone() {
+    let p = trip()
+    func next(_ text: String, _ last: EditAgentAction.Kind...) -> EditAgentFollowUp? {
+        let made = EditAgentFollowUp.read(text, last: last.map { .init(kind: $0) }, project: p)
+        return made
+    }
+    func kinds(_ f: EditAgentFollowUp?) -> [EditAgentAction.Kind] { switch f { case .also(let a), .instead(let a): a.map(\.kind); default: [] } }
+    let heart = EditAgentAction.Kind.addSticker(id: "heart", time: 20, duration: 2, position: "topRight")
+    for text in ["그거 지워줘", "방금 한 거 취소해줘", "아니 그냥 원래대로 해줘", "그거 빼줘"] { #expect(next(text, heart) == .undoLast, "\(text)") }
+    #expect(kinds(next("하트 말고 불꽃으로 바꿔줘", heart)) == [.addSticker(id: "fire", time: 20, duration: 2, position: "topRight")])
+    #expect(kinds(next("시장 장면도 똑같이 해줘", .colorRange(.init(start: 30, end: 32.5, brightness: -0.1)))) == [.colorRange(.init(start: 10, end: 12.5, brightness: -0.1))])
+    if case .styleSubtitles(let s)? = kinds(next("조금만 더 크게", .styleSubtitles(.init(size: 1.35)))).first { #expect((s.size ?? 0) > 1) } else { Issue.record("크게") }
+    if case .styleSubtitles(let s)? = kinds(next("아니 파란색으로 해줘", .styleSubtitles(.init(color: .yellow)))).first { #expect(s.color == .blue) } else { Issue.record("색") }
+    // 다른 이야기는 건드리지 않습니다.
+    for text in ["자막 지워줘", "그거 말고 음악 줄여줘", "바다 장면 지워줘", "그거 뭐야?"] { #expect(next(text, heart) == nil, "\(text)") }
+    #expect(next("그거 지워줘") == nil)
+}
+
+@Test func stickersCanBeRemoved() {
+    var p = trip()
+    let heart = StickerLibrary.catalog.first { $0.id == "heart" }!, fire = StickerLibrary.catalog.first { $0.id == "fire" }!
+    p.trackedAttachments = [StickerLibrary.attachment(heart, start: 20, duration: 2), StickerLibrary.attachment(fire, start: 40, duration: 2)]
+    p.audioTracks = [AudioBGMTrack(sourcePath: "/d.wav", displayName: "하트 효과음", sourceDuration: 1, timelineStart: 20), AudioBGMTrack(sourcePath: "/b.wav", displayName: "내 음악", sourceDuration: 1, timelineStart: 20)]
+    #expect(solve("하트 스티커 지워줘") == [.removeStickers(id: "heart", time: nil)] && solve("스티커 다 지워줘") == [.removeStickers(id: nil, time: nil)])
+    #expect(p.removeStickers(id: "heart", time: nil) == 1 && p.trackedAttachments.count == 1 && p.audioTracks.map(\.displayName) == ["내 음악"])
+    #expect(p.removeStickers(id: nil, time: 5) == 0 && p.removeStickers(id: nil, time: nil) == 1)
+}
