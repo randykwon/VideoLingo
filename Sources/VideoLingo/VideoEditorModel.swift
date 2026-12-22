@@ -734,6 +734,8 @@ final class VideoEditorModel {
     @ObservationIgnored private var pendingSave: DeskSave?
     /// 디스크에 쓰고 있는 마지막 저장입니다. 전환하기 전에 끝나기를 기다립니다.
     @ObservationIgnored private var writeTask: Task<Void, any Error>?
+    /// 새 프로젝트의 영상 길이를 재는 작업입니다. 임시 길이가 프로젝트로 저장되지 않게 저장 전에 기다립니다.
+    @ObservationIgnored private var measureTask: Task<Void, Never>?
     /// 편집 기록에 마지막으로 남긴 상태이며, 다음 기록의 '편집 전'이 됩니다.
     @ObservationIgnored private var historyBase: VideoEditProject?
     var isShowingEditHistory = false
@@ -1152,7 +1154,7 @@ final class VideoEditorModel {
         refreshOverlayPlayerPool()
 
         // 실제 정확한 영상 길이를 비동기로 확정해 클립에 반영합니다. (MKV/WebM 등은 ffprobe 폴백)
-        Task { [weak self] in
+        measureTask = Task { [weak self] in
             var resolvedDuration: TimeInterval?
             let asset = AVURLAsset(url: mediaURL)
             if let loaded = try? await asset.load(.duration), loaded.seconds.isFinite, loaded.seconds > 0.2 {
@@ -4205,6 +4207,7 @@ final class VideoEditorModel {
 
     /// 프로젝트를 바꾸기 전에 쓰던 저장과 대기 중인 저장을 모두 끝냅니다. 아직 파일이 없는 프로젝트도 이때 만듭니다.
     func finishSaving() async throws {
+        await measureTask?.value
         saveTask?.cancel()
         if pendingSave == nil, EditProjectLibrary.shared.record(project.id) == nil, !project.clips.isEmpty {
             historyBase = nil

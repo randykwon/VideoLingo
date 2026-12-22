@@ -136,6 +136,7 @@ import VideoLingoCore
     app.syncEditor()
     try await app.editor.finishSaving()
     let lost = library.record(app.editor.project.id)!
+    check(31, abs(lost.duration - 12) < 0.2) // 열자마자 저장해도 임시 길이(1초)가 남지 않습니다.
     app.mediaURL = a
     app.syncEditor()
     try FileManager.default.removeItem(at: lost.fileURL)

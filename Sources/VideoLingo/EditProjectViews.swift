@@ -218,7 +218,7 @@ struct EditProjectsSheet: View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("편집 프로젝트").font(.headline)
-                Text("프로젝트를 바꿔도 각각 하던 곳에서 이어집니다.")
+                Text("각각 하던 곳에서 이어집니다.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -231,7 +231,7 @@ struct EditProjectsSheet: View {
             .fixedSize()
             TextField("검색", text: $search)
                 .textFieldStyle(.roundedBorder)
-                .frame(width: 140)
+                .frame(width: 120)
         }
         .padding(16)
     }

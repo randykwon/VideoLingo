@@ -779,7 +779,7 @@
 "‘%@’ 프로젝트를 휴지통으로 옮길까요?" = "Move the project “%@” to the Trash?";
 "휴지통으로 이동…" = "Move to Trash…";
 "프로젝트 파일과 편집 기록이 Finder 휴지통으로 갑니다. 원본 영상과 자막 결과는 그대로입니다." = "The project file and its edit history go to the Finder Trash. Original videos and subtitle results are kept.";
-"프로젝트를 바꿔도 각각 하던 곳에서 이어집니다." = "Each project picks up where you left off.";
+"각각 하던 곳에서 이어집니다." = "Each project picks up where you left off.";
 "프로젝트" = "Projects";
 "최근 삭제한 프로젝트" = "Recently Deleted";
 "검색" = "Search";
