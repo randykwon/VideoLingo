@@ -85,7 +85,7 @@ final class AnalysisWorkerCenter {
 
     // MARK: 나눠 맡기기
 
-    private final class Run {
+    @MainActor private final class Run {
         var queue: WorkerAnalysisQueue
         var notes: [String] = []
         var fractions: [Double]
