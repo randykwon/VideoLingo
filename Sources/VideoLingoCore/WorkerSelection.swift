@@ -48,9 +48,9 @@ public struct WorkerSelection: Codable, Sendable, Equatable {
 
     // MARK: 저장
 
-    public static func load(from defaults: UserDefaults, key: String) -> WorkerSelection {
+    public static func load(from defaults: UserDefaults, key: String, default fallback: WorkerSelection = .all) -> WorkerSelection {
         guard let data = defaults.data(forKey: key),
-              let decoded = try? JSONDecoder().decode(WorkerSelection.self, from: data) else { return .all }
+              let decoded = try? JSONDecoder().decode(WorkerSelection.self, from: data) else { return fallback }
         return decoded
     }
 

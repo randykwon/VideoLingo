@@ -116,8 +116,21 @@ actor SceneCutDetectionService {
         duration: TimeInterval,
         threshold: Double
     ) async throws -> String {
+        let args = Self.sceneArguments(sourceURL: sourceURL, start: start, duration: duration, threshold: threshold)
+        let key = Self.sceneKey(ffmpegURL: ffmpegURL, sourceURL: sourceURL, args: args)
+        if let raw = SceneCache.read(String.self, key: key) { return raw }
+        let raw = try await runTool(ffmpegURL, args)
+        SceneCache.write(raw, key: key)
+        return raw
+    }
+
+    private static func sceneKey(ffmpegURL: URL, sourceURL: URL, args: [String]) -> String {
+        SceneCache.version(sourceURL) + args.joined(separator: "|") + ffmpegURL.path
+    }
+
+    private static func sceneArguments(sourceURL: URL, start: TimeInterval, duration: TimeInterval, threshold: Double) -> [String] {
         let vf = String(format: "scale=320:-2,select='gt(scene,%.3f)',metadata=print:file=-", threshold)
-        let args = [
+        return [
             "-hide_banner", "-loglevel", "error",
             "-ss", String(format: "%.3f", max(0, start)),
             "-t", String(format: "%.3f", max(0.5, duration)),
@@ -126,17 +139,34 @@ actor SceneCutDetectionService {
             "-vf", vf,
             "-f", "null", "-"
         ]
+    }
 
-        let key = SceneCache.version(sourceURL) + args.joined(separator: "|") + ffmpegURL.path
-        if let raw = SceneCache.read(String.self, key: key) { return raw }
-        let raw = try await runTool(ffmpegURL, args)
-        SceneCache.write(raw, key: key)
-        return raw
+    /// 화면 전환 원자료입니다. 워커가 계산해 돌려보내고, 이 Mac은 `storeCuts`로 저장해 이어서 씁니다.
+    func rawCuts(url: URL, range: WorkerAnalysisJob.CutRange) async throws -> String {
+        guard let ffmpeg = FFmpegToolLocator.executable(named: "ffmpeg") else { throw CocoaError(.fileNoSuchFile) }
+        return try await runFFmpegSceneFilter(ffmpegURL: ffmpeg, sourceURL: url, start: range.start,
+                                              duration: range.duration, threshold: range.threshold)
+    }
+
+    /// 이 Mac에 FFmpeg가 없으면 저장한 원자료를 쓸 수 없어 nil입니다.
+    nonisolated static func cutsKey(url: URL, range: WorkerAnalysisJob.CutRange) -> String? {
+        guard let ffmpeg = FFmpegToolLocator.executable(named: "ffmpeg") else { return nil }
+        return sceneKey(ffmpegURL: ffmpeg, sourceURL: url,
+                        args: sceneArguments(sourceURL: url, start: range.start, duration: range.duration, threshold: range.threshold))
+    }
+
+    nonisolated static func qualityKey(_ url: URL) -> String { "quality-v2/" + SceneCache.version(url) }
+
+    /// 분석할 만한 길이의 클립만 전환을 찾습니다.
+    nonisolated static func cutRange(of clip: VideoClipSegment, sensitivity: SceneCutDetectionSensitivity,
+                                     minCutGap: TimeInterval) -> WorkerAnalysisJob.CutRange? {
+        guard clip.trimmedSourceDuration >= max(1.0, minCutGap + 0.5), clip.freezeFrame == nil else { return nil }
+        return .init(start: clip.sourceStart, duration: clip.trimmedSourceDuration, threshold: sensitivity.ffmpegSceneThreshold)
     }
 
     func quality(url: URL, duration: Double) async throws -> [SceneEvidence] {
         guard let ffmpeg = FFmpegToolLocator.executable(named: "ffmpeg") else { throw CocoaError(.fileNoSuchFile) }
-        let key = "quality-v2/" + SceneCache.version(url)
+        let key = Self.qualityKey(url)
         if let cached = SceneCache.read([SceneEvidence].self, key: key) { return cached }
         let base = ["-v","error","-i",url.path,"-sn","-dn"]
         let video = try await runTool(ffmpeg,base + ["-an","-vf",
@@ -311,6 +341,7 @@ enum SceneCache {
         let digest = SHA256.hash(data: Data(key.utf8)).map { String(format:"%02x",$0) }.joined()
         return URL.cachesDirectory.appending(path: "VideoLingo/SceneAnalysis/v2/\(digest.prefix(2))/\(digest).json")
     }
+    static func has(_ key: String) -> Bool { FileManager.default.fileExists(atPath: file(key).path) }
     static func read<T:Decodable>(_ type: T.Type, key: String) -> T? {
         guard let data = try? Data(contentsOf:file(key)) else { return nil }
         return try? JSONDecoder().decode(type, from:data)

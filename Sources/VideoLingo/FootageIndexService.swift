@@ -49,6 +49,8 @@ enum FootageIndexService {
         var durations: [String:Double] = [:], versions: [String:String] = [:]
         var boundaries: [String:[Double]] = [:]
         var warnings: [String] = []
+        // 워커를 쓰기로 했으면 워커가 먼저 계산해 저장해 둡니다. 아래 과정은 저장된 결과를 쓰고, 없는 것만 이 Mac에서 계산합니다.
+        warnings += try await AnalysisWorkerCenter.prepareScenes(sources: sources, sounds: analyzeSounds, frames: !highlightsOnly, status: status)
         for (offset,source) in sources.enumerated() {
             try Task.checkCancellation()
             let path = source.sourcePath, duration = source.sourceDuration
@@ -117,24 +119,11 @@ enum FootageIndexService {
             for (offset, card) in batch.enumerated() {
                 try Task.checkCancellation()
                 let i = batchStart + offset
-                let key = "local-v4/\(versions[card.sourcePath] ?? "")/\(card.start)/\(card.end)"
+                let key = recordKey(version: versions[card.sourcePath] ?? "", start: card.start, end: card.end)
                 var record = SceneCache.read(VisualRecord.self,key:key)
                 if record == nil {
-                    let url = URL(fileURLWithPath: card.sourcePath)
-                    var frames: [CGImage] = []
-                    var samples: [ScreenTextSample] = []
-                    for time in FootageIndexer.sampleTimes(for:card) {
-                        try Task.checkCancellation()
-                        if let frame = await VideoEditSignalAnalyzer.extractFrame(url:url,maxDimension:960,at:time) {
-                            frames.append(frame)
-                            samples.append(contentsOf: recognizeText(frame, at: time))
-                        }
-                    }
-                    if !frames.isEmpty {
-                        let result = describe(frames, samples: samples)
-                        SceneCache.write(result,key:key)
-                        record = result
-                    }
+                    record = try await visualRecord(for: card, url: URL(fileURLWithPath: card.sourcePath))
+                    if let record { SceneCache.write(record, key: key) }
                 }
                 guard let record else {
                     failedFrames += 1
@@ -282,7 +271,7 @@ enum FootageIndexService {
 extension FootageIndexService {
     static func thumbnail(for card: ShotCard) async -> CGImage? {
         let url = URL(fileURLWithPath: card.sourcePath)
-        let key = "local-v4/\(SceneCache.version(url))/\(card.start)/\(card.end)"
+        let key = recordKey(version: SceneCache.version(url), start: card.start, end: card.end)
         if let record = SceneCache.read(VisualRecord.self, key: key),
            let source = CGImageSourceCreateWithData(record.jpeg as CFData, nil),
            let sheet = CGImageSourceCreateImageAtIndex(source, 0, nil) {
@@ -296,7 +285,23 @@ extension FootageIndexService {
         return await VideoEditSignalAnalyzer.extractFrame(url: url, maxDimension: 160, at: (card.start + card.end) / 2)
     }
 
-    private struct VisualRecord: Codable {
+    static func recordKey(version: String, start: Double, end: Double) -> String { "local-v4/\(version)/\(start)/\(end)" }
+
+    /// 샷 하나의 화면 글자·설명·얼굴 수·대표 화면입니다. 화면을 한 장도 못 읽으면 nil입니다.
+    static func visualRecord(for card: ShotCard, url: URL) async throws -> VisualRecord? {
+        var frames: [CGImage] = []
+        var samples: [ScreenTextSample] = []
+        for time in FootageIndexer.sampleTimes(for: card) {
+            try Task.checkCancellation()
+            if let frame = await VideoEditSignalAnalyzer.extractFrame(url: url, maxDimension: 960, at: time) {
+                frames.append(frame)
+                samples.append(contentsOf: recognizeText(frame, at: time))
+            }
+        }
+        return frames.isEmpty ? nil : describe(frames, samples: samples)
+    }
+
+    struct VisualRecord: Codable, Sendable {
         var description: String
         var tags: [String]
         var people: Int
@@ -336,7 +341,7 @@ extension FootageIndexService {
     }
 }
 
-private final class SoundEvents: NSObject, SNResultsObserving, Sendable {
+final class SoundEvents: NSObject, SNResultsObserving, Sendable {
     let events = Mutex<[SceneEvidence]>([])
     let failure = Mutex(false)
     func request(_ request: SNRequest, didProduce result: SNResult) {
@@ -355,8 +360,10 @@ private final class SoundEvents: NSObject, SNResultsObserving, Sendable {
     func request(_ request: SNRequest, didFailWithError error: Error) { failure.withLock { $0 = true } }
     func requestDidComplete(_ request: SNRequest) {}
 
+    static func key(_ url: URL) -> String { "sound-v1/" + SceneCache.version(url) }
+
     static func analyze(_ url: URL) async throws -> [SceneEvidence] {
-        let key = "sound-v1/" + SceneCache.version(url)
+        let key = key(url)
         if let cache = SceneCache.read([SceneEvidence].self,key:key) { return cache }
         let asset = AVURLAsset(url:url)
         guard try await !asset.loadTracks(withMediaType:.audio).isEmpty else { return [] }
