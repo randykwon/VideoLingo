@@ -110,7 +110,7 @@ import VideoLingoCore
     ("영상 끝을 3초 동안 멈춘 화면으로 끝내줘", { near($0.after.totalDuration, 63) && $0.after.clips.last.map { $0.isMuted } == true }),
     ("흑돼지를 흑우로 바꿔줘", { r in cues(r).contains { $0.text == "먼저 시장에서 흑우를 먹어 볼게요" } }),
     ("효과음은 넣지 말고 전환 효과만 넣어줘", { _ in false }),
-    ("가장 재밌는 부분으로 15초짜리 쇼츠 만들어줘", { _ in false }),
+    ("가장 재밌는 부분으로 15초짜리 쇼츠 만들어줘", { r in r.reply.contains("후보") && r.reply.contains("맛있네요") && r.kinds.isEmpty && near(r.after.totalDuration, 60) }),
     ("그거 좀 더 세게 해줘", { _ in false }),
     // 자막 모양 · 소리 크기 · 구간별 색 · 시각 지정
     ("바다로 간다고 할 때 화면을 좀 어둡게 깔아줘", { r in tinted(r, 30, 32.5) && r.after.colorLayers[0].brightness < 0 }),

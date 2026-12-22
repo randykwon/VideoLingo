@@ -866,7 +866,7 @@ import VideoLingoCore
             guard let item = item(n) else { return }
             self.offer = nil
             runAgentActions([.init(kind: .keepRange(start: item.start, end: item.end))] + (offer.vertical ? [.init(kind: .setAspectRatio(.shortForm9x16))] : []),
-                            replyPrefix: "", on: editor, app: app, target: EditRequestTarget(editor), factual: true)
+                            replyPrefix: "", on: editor, app: app, target: EditRequestTarget(editor), factual: true, chosen: true)
         }
     }
 
@@ -1476,7 +1476,9 @@ import VideoLingoCore
         app: AppModel, target: EditRequestTarget? = nil, votes: [String:Int] = [:],
         lesson: (request: String, json: String)? = nil, factual: Bool = false,
         /// 모델이 세운 계획이면 원래 요청. 실행 결과에 문제가 있을 때 한 번 다시 세웁니다.
-        goal: (request: String, recalled: String?)? = nil
+        goal: (request: String, recalled: String?)? = nil,
+        /// 사용자가 남길 구간을 직접 골랐는지.
+        chosen: Bool = false
     ) {
         let anchor = target ?? EditRequestTarget(editor)
         let id = UUID()
@@ -1500,13 +1502,18 @@ import VideoLingoCore
             if let goal, didMutateAny, !actions.contains(where: Self.isBackground) {
                 let first = editor.project
                 func inspect(_ list: [EditAgentAction], _ steps: [EditAgentExecutionStep]) -> EditAgentReport {
-                    .init(steps: steps, warnings: steps.contains(where: \.succeeded) ? EditAgentVerifier.check(before: before, after: editor.project, actions: list, steps: steps) : [])
+                    .init(steps: steps, warnings: steps.contains(where: \.succeeded) ? EditAgentVerifier.check(before: before, after: editor.project, actions: list, steps: steps)
+                        // 많이 자른 것은 사용자가 확인한 일이므로 고칠 문제로 보지 않습니다.
+                        .filter { !$0.contains("거의 다 잘렸") } : [])
                 }
                 let report = inspect(actions, steps)
                 if report.needsAnotherTry {
                     self.statusText = "결과를 확인하고 고치는 중…"
                     let next = await self.revise(actions, report: report, outcome: EditAgentIntent.outcome(before: before, after: first, succeeded: report.done.count), goal: goal, editor: editor, app: app, target: anchor)
-                    guard self.requestID == id, !Task.isCancelled else { return }
+                    guard self.requestID == id, !Task.isCancelled else {
+                        if editor.project == first, first != before { self.say("다시 고치기는 중지했고, 처음 결과는 그대로 적용되어 있습니다. ⌘Z로 되돌릴 수 있습니다.") }
+                        return
+                    }
                     if let next, Self.rollBack(editor, to: before, from: first) {
                         let retried = await EditAgentService.execute(actions: next.actions, on: editor, appModel: app, target: next.target)
                         if inspect(next.actions, retried).improves(on: report) {
@@ -1533,7 +1540,7 @@ import VideoLingoCore
                 }
             }
             if didMutateAny && okCount > 0 && !background {
-                var notes = warnings + EditAgentVerifier.check(before: before, after: editor.project, actions: ran, steps: steps)
+                var notes = warnings + EditAgentVerifier.check(before: before, after: editor.project, actions: ran, steps: steps).filter { !chosen || !$0.contains("거의 다 잘렸") }
                 if !votes.isEmpty {
                     let output = editor.project
                     let qc = await Task.detached(priority: .utility) { EditDirector.review(output) }.value
