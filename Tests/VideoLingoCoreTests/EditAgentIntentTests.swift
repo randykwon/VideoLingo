@@ -59,7 +59,7 @@ private func run(_ request: String, _ kinds: EditAgentAction.Kind..., playhead: 
     #expect(run("10초에 자막 ‘가’ 넣고 20초에 딩동 넣어줘", .insertSFX(sfxID: "sfx-ding", title: "딩동")).actions.map(\.kind) == [.insertSFX(sfxID: "sfx-ding", title: "딩동", time: 20)])
     #expect(run("여기서 3초 멈춰줘", .insertFreezeFrame(duration: 3)).actions.count == 1)
     let mixed = run("15초에 ‘점심시간’이라고 자막 넣고 딩동 소리도 같이 넣어줘", .editSubtitle(time: 15, text: "점심시간"), .insertSFX(sfxID: "sfx-ding", title: "딩동"))
-    #expect(mixed.actions.map(\.kind) == [.addSubtitleAt(time: 15, text: "점심시간"), .insertSFX(sfxID: "sfx-ding", title: "딩동")])
+    #expect(mixed.actions.map(\.kind) == [.addSubtitleAt(time: 15, text: "점심시간"), .insertSFX(sfxID: "sfx-ding", title: "딩동", time: 15)])
 }
 
 @Test func intentFixesResetAndDropsForbidden() {
