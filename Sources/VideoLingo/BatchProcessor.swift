@@ -3984,7 +3984,7 @@ struct BatchMonitorExpandedPreviewView: View {
 
 /// 대량 번역 설정에서 원격 STT·번역 서버(STTLMMServer)를 주소만으로 등록합니다.
 /// 등록된 서버는 앱 전체가 공유하므로 설정 화면에서 추가한 서버도 여기에 함께 보입니다.
-private struct BatchRemoteServerSection: View {
+struct BatchRemoteServerSection: View {
     @Environment(BatchProcessor.self) private var processor
     @State private var pool = RemoteWorkerPool.shared
     @State private var address = ""
