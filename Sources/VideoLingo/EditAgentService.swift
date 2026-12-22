@@ -192,8 +192,21 @@ enum EditAgentService {
                 readResults.append(String(result.prefix(compact ? 500 : 1200)))
             }
             onLookup?(["details", String(direction.tasks.count)])
-            if !candidateSteps.isEmpty {
-                let steps = candidateSteps.enumerated().map { "\($0.offset + 1). \($0.element.prefix(140))" }
+            var candidates = candidateSteps
+            var anchored: EditAgentAction?
+            if !featureHelp, !answersOnly, candidates.isEmpty,
+               let anchor = EditAgentIntent.screenAnchor(userRequest, project: grounded, people: editor.recognizedPeople) {
+                switch anchor {
+                case .unclear(let question):
+                    return .init(reply: question, actions: [], source: .llmAgent(llm.displayLabel))
+                case .resolved(let action, let basis):
+                    anchored = action
+                    candidates = [action.summary + " · " + basis]
+                    onLookup?(["time_intersection"])
+                }
+            }
+            if !candidates.isEmpty {
+                let steps = candidates.enumerated().map { "\($0.offset + 1). \($0.element.prefix(140))" }
                 let system = """
                 \(evidenceBlock.isEmpty && transcript.isEmpty ? "" : evidenceRule)
                 기능 위키 기반 2차 검토입니다. 원문과 앱의 후보만 비교하세요. decisions에 후보 순서대로 정확히 \(steps.count)개의 판단을 쓰세요.
@@ -212,6 +225,9 @@ enum EditAgentService {
                 guard vote.decisions.count == steps.count, vote.decisions.allSatisfy({ $0 == "ok" }) else {
                     return .init(reply: vote.question.isEmpty ? "세부 작업과 요청이 일치하지 않아 보류했습니다. 대상과 범위를 확인해 주세요." : vote.question,
                                  actions: [], source: .llmAgent(llm.displayLabel))
+                }
+                if let anchored {
+                    return .init(reply: "", actions: [anchored], source: .llmAgent(llm.displayLabel))
                 }
                 // An approval cannot introduce a new action or change any arguments.
                 var accepted = EditAgentResponse(reply: "", actions: [], source: .llmAgent(llm.displayLabel))
@@ -260,15 +276,16 @@ enum EditAgentService {
             }
             return (.init(kind: .rewriteSubtitles(instruction: instruction, lines: out)), out.count < source.count ? "자막 \(source.count - out.count)줄은 다시 쓰지 못해 그대로 두었습니다." : nil)
         }
-        if !answersOnly, !featureHelp, !revising, recalled == nil, let instruction = EditAgentIntent.rewriteInstruction(request) {
+        let readOnly = EditAgentIntent.readOnlyQuestion(userRequest)
+        if !readOnly, !answersOnly, !featureHelp, !revising, recalled == nil, let instruction = EditAgentIntent.rewriteInstruction(request) {
             guard !SubtitleRewrite.source(target.project).isEmpty else { return .init(reply: "바꿀 자막이 없습니다.", actions: [], source: .llmAgent(llm.displayLabel)) }
             let made = try await rewritten(instruction)
             var response = EditAgentResponse(reply: "", actions: [made.action], source: .llmAgent(llm.displayLabel))
             response.adjustments = [made.note].compactMap { $0 }
             return response
         }
-        if answersOnly || featureHelp {
-            let system = EditFeatureWiki.answerPrompt(wiki, featureHelp: featureHelp, compact: compact)
+        if answersOnly || featureHelp || readOnly {
+            let system = readOnly ? evidenceRule + " 편집 없이 영상 자료만 조회합니다. 장면 시작 시각과 OCR 관측 시각을 구분하고 요청한 내용만 한국어 JSON {\"reply\":\"…\"}으로 답하세요." : EditFeatureWiki.answerPrompt(wiki, featureHelp: featureHelp, compact: compact)
             raw = try await client.complete(instructions: system, prompt: try await fit(system: system, blocks: planningBlocks),
                                             maximumTokens: 400, schema: ChatRecall.answerSchema)
             try Task.checkCancellation()
@@ -311,14 +328,16 @@ enum EditAgentService {
         func issues(_ raw: String) -> [String] {
             let answer = EditAgentPromptBuilder.parseLLMResponse(raw, engineLabel: "", duration: duration, playhead: target.time)
             let fixed = EditAgentIntent.corrected(answer?.actions ?? [], request: userRequest, project: target.project)
-            return EditAgentRepair.problems(in: raw, duration: duration, playhead: target.time, allowReads: false, request: evidence)
+            let validation = EditAgentVerifier.preview(fixed, project: target.project, request: userRequest, trackID: target.track?.id)
+            return validation.problems + EditAgentRepair.problems(in: raw, duration: duration, playhead: target.time, allowReads: false, request: evidence)
                 + EditAgentIntent.problems(fixed, request: userRequest, project: target.project, playhead: target.time).map(\.message)
                 + EditAgentIntent.missed(fixed, request: userRequest).map { "요청한 ‘\($0)’ 부분을 하는 작업이 빠졌습니다. 다른 작업은 그대로 두고 이 작업을 더하세요." }
                 + (answer.map { $0.actions.isEmpty && $0.question == nil && !ChatRecall.isQuestion(userRequest) && EditAgentIntent.claimsWork($0.reply) } == true
                     ? ["한다고 답했지만 actions가 비어 있습니다. 맞는 도구를 넣고, 없으면 할 수 없다고 답하세요."] : [])
         }
-        let problems = issues(raw)
-        if !problems.isEmpty {
+        var problems = issues(raw)
+        for _ in 0..<2 {
+            guard !problems.isEmpty else { break }
             try Task.checkCancellation()
             onLookup?(["repair"])
             let system = EditAgentCatalog.systemPrompt(allowReads: false, wiki: wiki, compact: compact)
@@ -333,10 +352,12 @@ enum EditAgentService {
                 if left.count < problems.count {
                     raw = fixed
                     adjustments.append("처음 계획에서 어긋난 곳 \(problems.count - left.count)개를 스스로 고쳤어요.")
-                }
-            }
+                    problems = left
+                } else { break }
+            } else { break }
         }
 
+        try Task.checkCancellation()
         if var parsed = EditAgentPromptBuilder.parseLLMResponse(
             raw,
             engineLabel: llm.displayLabel,
@@ -404,6 +425,14 @@ enum EditAgentService {
         let originalProject = target.project
         guard editor.project == originalProject, !Task.isCancelled else {
             return [.init(summary: "요청 후 프로젝트가 변경되어 실행을 중지했습니다.", succeeded: false)]
+        }
+        let preview = EditAgentVerifier.preview(enabled, project: originalProject, trackID: target.track?.id)
+        if let problem = preview.problems.first {
+            return [.init(summary: "적용 전 검증 실패", succeeded: false, detail: problem)]
+        }
+        if preview.pairedFreeze {
+            let applied = editor.commitProject(preview.project, rebuildComposition: true, targetTime: nil)
+            return enabled.map { .init(summary: $0.summary, succeeded: applied) }
         }
         let graphicPlayhead = target.time
         var graphicID = target.graphic
@@ -763,6 +792,10 @@ enum EditAgentService {
 
         guard !Task.isCancelled, editor.project == originalProject else {
             return [.init(summary: "작업이 취소되었거나 타임라인이 변경되었습니다.", succeeded: false)]
+        }
+        if enabled.count > 1 && steps.contains(where: { !$0.succeeded }) {
+            return [.init(summary: "일부 작업을 적용할 수 없어 일괄 편집을 중단했습니다.", succeeded: false,
+                          detail: steps.filter { !$0.succeeded }.map(\.summary).joined(separator: ", "))]
         }
         if didMutateDraft {
             guard editor.commitProject(draft, rebuildComposition: needsRebuild, targetTime: seekToStart ? 0 : nil) else {

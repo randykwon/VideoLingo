@@ -414,7 +414,7 @@ extension EditAgentIntent {
     public static func needsScreenTime(_ request: String) -> Bool {
         let c = compact(unquoted(request))
         return !readOnlyQuestion(request) && !has(c, "어떻게|방법|가능|[?]|편집하지|분할하지|넣지|추가하지") &&
-              has(c, "화면|ocr|자체자막|내장자막|간판"), has(c, "보이는|적힌|표시되|나오는|뜨는|나올때|뜰때") &&
+              has(c, "화면|ocr|자체자막|내장자막|간판") && has(c, "보이는|적힌|표시되|나오는|뜨는|나올때|뜰때") &&
               has(c, "분할|나눠|쪼개|자막.*(?:넣|추가|달아)")
     }
 

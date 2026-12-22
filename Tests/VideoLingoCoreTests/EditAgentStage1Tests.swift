@@ -324,3 +324,60 @@ import Testing
     #expect(block(.people).contains("1.0–3.0초 · V1 인물 · 민지"))
     #expect(!block(.screen).contains("민지"))
 }
+
+@Test func previewRequiresAllOriginalCutIntervals() {
+    let p = VideoEditProject(clips: [.init(sourcePath: "/a", sourceDuration: 60)])
+    let q = "5초에서 8초까지와 45초에서 50초까지 두 구간을 삭제하고 남은 부분을 순서대로 이어줘."
+    let cuts = EditAgentIntent.requestedCuts(q) ?? []
+    #expect(cuts.count == 2)
+    #expect(!EditAgentVerifier.preview(Array(cuts.prefix(1)), project: p, request: q).problems.isEmpty)
+    let preview = EditAgentVerifier.preview(cuts, project: p, request: q)
+    #expect(preview.problems.isEmpty)
+    #expect(preview.project.totalDuration == 52)
+    #expect(preview.project.clips.map(\.sourceStart) == [0, 8, 50])
+    #expect(p.totalDuration == 60)
+    #expect(EditAgentIntent.requestedCuts("5초부터 10초까지와 30초부터 40초까지 삭제하지 마") == nil)
+    #expect(EditAgentIntent.requestedCuts("5초부터 10초까지 삭제하고 30초부터 40초까지 두 배속") == nil)
+}
+
+@Test func readOnlyAndConditionalNegation() {
+    let q = "빨간 우산의 시각을 알려줘. 편집하지 마."
+    #expect(EditAgentIntent.isMixed(q))
+    #expect(EditAgentIntent.readOnlyQuestion(q))
+    #expect(!EditAgentIntent.readOnlyQuestion("‘편집하지 마’ 자막 넣어줘"))
+    #expect(!EditAgentIntent.readOnlyQuestion("색은 바꾸지 말고 1.5배속으로 해줘"))
+    let p = VideoEditProject(clips: [.init(sourcePath: "/a", sourceDuration: 60)])
+    #expect(!EditAgentVerifier.preview([.init(kind: .splitAt(time: 15))], project: p, request: q).problems.isEmpty)
+}
+
+@Test func timedOCRRequiresSimultaneousAppearance() {
+    var p = VideoEditProject(clips: [.init(sourcePath: "/a", sourceDuration: 60)])
+    var card = ShotCard(id: 1, sourcePath: "/a", start: 32, end: 40)
+    card.screenSamples = [33.0, 36.0].map { .init(time: $0, text: "BLUE HARBOR", confidence: 1, bounds: .zero) }
+    p.footageIndex = .init(cards: [card], visionLabel: "test", sourceDurations: ["/a":60])
+    let seen = PersonAppearanceSegment(sourcePath: "/a", sourceDuration: 60, startTime: 34, endTime: 38)
+    let person = RecognizedPerson(name: "민지", colorHex: "#fff", appearances: [seen])
+    let q = "민지가 나오면서 화면에 BLUE HARBOR가 보이는 시각에 ‘항구 도착’ 자막을 하나만 넣어줘."
+    if case .resolved(let action, _) = EditAgentIntent.screenAnchor(q, project: p, people: [person]) {
+        #expect(action.kind == .addSubtitleAt(time: 36, text: "항구 도착"))
+    } else { Issue.record("교집합을 찾지 못함") }
+    if case .unclear = EditAgentIntent.screenAnchor(q, project: p, people: []) {} else { Issue.record("인물 정보 누락") }
+    let split = "화면에 BLUE HARBOR 글자가 보이는 시각에서 클립을 한 번만 분할해줘. 대사 기준으로 자르지 마."
+    if case .unclear = EditAgentIntent.screenAnchor(split, project: p, people: []) {} else { Issue.record("복수 시각") }
+}
+
+@Test func newCaptionCoversExactlyTheFreezeAndPreservesSpeech() {
+    var p = VideoEditProject(clips: [.init(sourcePath: "/a", sourceDuration: 60)])
+    let track = EditableSubtitleTrack(name: "대사")
+    p.subtitleTracks = [track]
+    p = EditTimelineEngine.addCue(in: p, trackID: track.id, startTime: 20, text: "원래 대사").project
+    let actions: [EditAgentAction] = [.init(kind: .editSubtitle(time: 20, text: "새 제목")), .init(kind: .insertFreezeFrame(duration: 2, time: 20))]
+    let request = "화면 2초 멈추고 ‘새 제목’ 자막 넣어줘"
+    let fixed = EditAgentIntent.corrected(actions, request: request, project: p)
+    let preview = EditAgentVerifier.preview(fixed, project: p, request: request)
+    #expect(preview.pairedFreeze)
+    #expect(preview.project.totalDuration == 62)
+    let cues = preview.project.subtitleTracks.flatMap(\.cues)
+    #expect(cues.contains { $0.startTime == 20 && $0.endTime == 22 && $0.text == "새 제목" })
+    #expect(cues.contains { $0.startTime == 22 && $0.text == "원래 대사" })
+}

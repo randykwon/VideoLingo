@@ -1092,6 +1092,10 @@ import VideoLingoCore
         }
         // "지난번에 말한 대로 해줘"처럼 지난 이야기를 가리키면 정해진 말 풀이 대신 기억과 지난 대화를 붙여 모델에게 맡깁니다.
         let known = PersonIndex.entries(people: e.recognizedPeople, in: e.project)
+        if EditAgentIntent.readOnlyQuestion(text) || EditAgentIntent.needsScreenTime(text) {
+            askModel(text, editor: e, app: app, target: target, state: state)
+            return
+        }
         if EditFeatureWiki.isHelpQuestion(text), !ChatRecall.refersToPast(text) {
             askModel(text, editor: e, app: app, target: target, state: state, featureHelp: true)
             return
@@ -1368,7 +1372,7 @@ import VideoLingoCore
                         self.statusText = "\(Set(names).sorted().joined(separator: "·")) 찾아보는 중…"
                     }
                 )
-                guard self.requestID == id else { return }
+                guard self.requestID == id, self.record.id == conversation.id, !Task.isCancelled else { return }
                 // 지난 이야기를 가리킨 말은 그 말만으로는 뜻이 없으므로 비슷한 요청의 예시로 남기지 않습니다.
                 if recalls { response.rawJSON = nil }
                 self.busy = false
@@ -1383,7 +1387,7 @@ import VideoLingoCore
                     approved()
                     return
                 }
-                if featureHelp { self.say(response.reply); return }
+                if featureHelp || EditAgentIntent.readOnlyQuestion(text) { self.say(response.reply); return }
                 self.handleAgentResponse(response, on: e, app: app, target: target, request: text, recalled: recalls && ChatRecall.isVague(text) ? recalled : nil)
                 self.tidyUp(editor: e, app: app)
             } catch is CancellationError {
@@ -1479,8 +1483,17 @@ import VideoLingoCore
         response = vetted.response
         let target = vetted.target
         guard !response.actions.isEmpty else { say(response.reply); return }
-        if case .llmAgent = response.source {
-            response.adjustments += EditAgentIntent.missed(response.actions, request: request).prefix(2).map { "하지 못한 부분: ‘\($0)…’. 따로 말해 주시면 다시 해 보겠습니다." }
+        if response.actions.contains(where: \.mutatesProject) {
+            planningStages.append("preview")
+            let preview = EditAgentVerifier.preview(response.actions, project: target.project, request: request, trackID: target.track?.id)
+            var failures = preview.problems
+            if case .llmAgent = response.source {
+                failures += EditAgentIntent.missed(response.actions, request: request).map { "빠진 요청 · \($0)" }
+            }
+            if !failures.isEmpty {
+                say("적용 전 검증에서 중단했습니다. " + failures.prefix(3).joined(separator: " / "))
+                return
+            }
         }
         let lesson = response.rawJSON.flatMap(EditAgentExampleBank.actionsJSON(fromRaw:)).map { (request, $0) }
         // 모델이 말한 결과 대신 앱이 확인한 사실로 답합니다. 고른 이유 같은 설명만 남깁니다.
@@ -1521,13 +1534,13 @@ import VideoLingoCore
             guard !response.actions.isEmpty else { return (response, target) }
         }
         // 남길 곳을 지우거나, 이미 있는 자막을 또 넣는 것처럼 요청과 어긋난 작업은 실행하지 않습니다.
-        if let time = EditAgentIntent.place(request, project: target.project), let moved = EditAgentIntent.placing(response.actions, at: time) {
+        if !EditAgentIntent.needsScreenTime(request), let time = EditAgentIntent.place(request, project: target.project), let moved = EditAgentIntent.placing(response.actions, at: time) {
             response.actions = moved
             target.time = time
         }
         response = EditAgentIntent.enforced(response, request: request, project: target.project, playhead: target.time)
         // 모델이 내용으로 정한 자르기 경계는 말이 끊기지 않게 문장 경계로 맞춥니다(사용자가 숫자로 지정한 경우는 그대로).
-        if isModel, !response.actions.isEmpty, !request.contains(where: \.isNumber) {
+        if isModel, !EditAgentIntent.needsScreenTime(request), !response.actions.isEmpty, !request.contains(where: \.isNumber) {
             let snapped = EditAgentRepair.snapToSpeech(response.actions, project: target.project)
             response.actions = snapped.actions
             response.adjustments += snapped.notes
