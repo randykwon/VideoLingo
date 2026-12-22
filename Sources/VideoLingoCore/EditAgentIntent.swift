@@ -118,8 +118,14 @@ public enum EditAgentIntent {
                 let spot = place(part, project: project)
                 func parse(_ text: String) -> [EditAgentAction]? { EditAgentLocalParser.parse(text, duration: project.totalDuration, playhead: spot ?? playhead, placed: spot != nil)?.actions }
                 let sound = has(pc, "딩동|우쉬|셔터|글리치|비프|라이저|붐") && !has(pc, "넣|추가")
-                let sticker = has(pc, "(?:하트|박수|불꽃|폭죽|별)(?:스티커)?(?:하나)?(?:를|만)?(?:붙이|달|넣)?$")
-                guard let more = (sound ? parse(part + " 효과음 넣어줘") : sticker ? parse(part + " 스티커 붙여줘") : nil) ?? parse(part), !more.isEmpty else { return nil }
+                // 이름이 딱 맞는 스티커 하나를 말로 가리킨 곳에 붙이라는 절은 모델 없이 정해집니다.
+                if let spot, let m = pc.firstMatch(of: /(하트|박수|불꽃|폭죽)(?:스티커)?(?:하나)?(?:를|을|만)?(?:붙이|달|넣|붙여줘|달아줘|넣어줘)?$/),
+                   let one = StickerLibrary.catalog.first(where: { $0.title == m.1 }) {
+                    add([.init(kind: .addSticker(id: one.id, time: spot, duration: 2, position: "topRight"))])
+                    own = true
+                    continue
+                }
+                guard let more = (sound ? parse(part + " 효과음 넣어줘") : nil) ?? parse(part), !more.isEmpty else { return nil }
                 add(spot.flatMap { placing(more, at: $0) } ?? more)
                 if spot != nil { own = true }
             } else { return nil }
