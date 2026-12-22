@@ -52,7 +52,7 @@ private final class CheckWindow: NSWindow {
     let fixture = URL(filePath: CommandLine.arguments[1])
     let total = 500
     let base = Date(timeIntervalSince1970: 1_700_000_000)
-    func file(_ n: Int) -> URL { root.appending(path: n % 2 == 0 ? "짝수" : "홀수").appending(path: "영상 \(n).mp4") }
+    func file(_ n: Int) -> URL { root.appending(path: n % 2 == 0 ? "짝수" : "홀수").appending(path: n == 5 ? "영상 5 FC2-PPV-5003408 아주 긴 이름의 영상 파일.mp4" : "영상 \(n).mp4") }
     for name in ["짝수", "홀수"] { try fm.createDirectory(at: root.appending(path: name), withIntermediateDirectories: true) }
     for n in 1...total {
       // 499번만 4초짜리 1920×1080 영상이고 나머지는 2초입니다.
@@ -60,6 +60,8 @@ private final class CheckWindow: NSWindow {
       let handle = try FileHandle(forWritingTo: file(n))
       try handle.seekToEnd()
       try handle.write(contentsOf: Data(count: (n * 7919 % 1009) * 16))
+      // 자리만 차지하는 빈 구간이라 디스크는 거의 쓰지 않습니다.
+      if n == 3 { try handle.truncate(atOffset: 987_600_000) }
       try handle.close()
       try fm.setAttributes([.modificationDate: base + Double(n * 7907 % 1013) * 86_400], ofItemAtPath: file(n).path)
     }

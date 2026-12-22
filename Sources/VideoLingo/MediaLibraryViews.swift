@@ -476,20 +476,14 @@ struct PlayerMediaLibraryView: View {
                         .foregroundStyle(.orange)
                         .lineLimit(1)
                 } else {
-                    Text(verbatim: basicInfo(item).joined(separator: " · "))
-                        .font(.caption)
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
                     HStack(spacing: 6) {
-                        Text(item.directoryName).lineLimit(1)
-                        if item.resultSummary.hasTranscript { Text("STT \(item.resultSummary.transcriptSegmentCount)") }
-                        if !item.resultSummary.translationLanguages.isEmpty {
-                            Text(item.resultSummary.translationLanguages.map { $0.uppercased() }.joined(separator: ", "))
-                        }
+                        Text(verbatim: (basicInfo(item) + statusInfo(item)).joined(separator: " · "))
+                            .monospacedDigit()
+                            .lineLimit(1)
                         if bgJob?.status == .completed {
                             Label("완료", systemImage: "checkmark.circle.fill")
                                 .foregroundStyle(.green)
+                                .fixedSize()
                         }
                     }
                     .font(.caption2)
@@ -651,13 +645,19 @@ struct PlayerMediaLibraryView: View {
             .compactMap(\.self)
     }
 
+    private func statusInfo(_ item: MediaLibraryItem) -> [String] {
+        var parts = [item.directoryName]
+        if item.resultSummary.hasTranscript { parts.append("STT \(item.resultSummary.transcriptSegmentCount)") }
+        if !item.resultSummary.translationLanguages.isEmpty {
+            parts.append(item.resultSummary.translationLanguages.map { $0.uppercased() }.joined(separator: ", "))
+        }
+        return parts
+    }
+
     private func rowHelp(_ item: MediaLibraryItem, job: BackgroundTranslationManager.BackgroundJob?) -> String {
         var lines = [item.id, basicInfo(item).joined(separator: " · ")]
         if let date = sortDateText(item) { lines.append(date) }
-        if item.resultSummary.hasTranscript { lines.append("STT \(item.resultSummary.transcriptSegmentCount)") }
-        if !item.resultSummary.translationLanguages.isEmpty {
-            lines.append(item.resultSummary.translationLanguages.map { $0.uppercased() }.joined(separator: ", "))
-        }
+        if item.hasResults { lines.append(statusInfo(item).dropFirst().joined(separator: " · ")) }
         if let job, job.isActive { lines.append("\(Int((job.progress * 100).rounded()))% · \(job.message)") }
         if let job, job.status == .failed, let error = job.error { lines.append(error) }
         return lines.joined(separator: "\n")
