@@ -455,7 +455,8 @@ struct PlayerMediaLibraryView: View {
                 Text(item.videoURL.lastPathComponent)
                     .font(isCompact ? .callout : .body)
                     .fontWeight(isPlayingThis ? .semibold : .regular)
-                    .foregroundStyle(isPlayingThis ? Color.accentColor : Color.primary)
+                    // 선택한 줄의 배경도 강조색이라 그때는 기본 글자색을 씁니다.
+                    .foregroundStyle(isPlayingThis && listSelection.wrappedValue != item.id ? Color.accentColor : Color.primary)
                     .accessibilityValue(isPlayingThis ? Text("재생 중") : Text(verbatim: ""))
                     .lineLimit(1)
                     .truncationMode(.middle)

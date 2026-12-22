@@ -167,6 +167,10 @@ private final class CheckWindow: NSWindow {
     try await click(row: 1) // 새 창에 보내는 첫 합성 클릭은 AppKit이 흘려보냅니다.
     try await click(row: 1)
     try await wait("클릭하면 재생: 이름순 둘째는 영상 2") { playing == "영상 2" }
+    snapshot("viewing-selected")
+    try await press(125)
+    snapshot("viewing-playing")
+    try await press(126)
     try await press(125); try await press(125)
     check(playing == "영상 2", "화살표는 재생을 바꾸지 않음")
     try await press(36)
