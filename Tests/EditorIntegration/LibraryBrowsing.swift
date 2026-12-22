@@ -73,7 +73,7 @@ private final class CheckWindow: NSWindow {
       try sidecar.saveTranscripts([line])
       if n == 1 {
         try sidecar.saveTranslations([.init(transcriptID: line.id, jobID: job, targetLanguage: "ko", modelID: "test", text: "네")],
-                                     language: "ko", modelID: "test")
+                                     language: "ko", modelID: "test", transcripts: [line])
       }
     }
     // 앱에서 받은 기록이 있는 파일: 300번이 가장 최근입니다.

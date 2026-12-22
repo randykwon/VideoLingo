@@ -196,7 +196,6 @@
 "짧은 것부터" = "짧은 것부터";
 "긴 것부터" = "긴 것부터";
 "library.badge.translated" = "번역";
-"library.badge.stt" = "STT";
 "STT: %lld개 구간" = "STT: %lld개 구간";
 "STT: 없음" = "STT: 없음";
 "번역: %@" = "번역: %@";

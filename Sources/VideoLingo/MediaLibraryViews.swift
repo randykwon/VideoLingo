@@ -451,16 +451,12 @@ struct PlayerMediaLibraryView: View {
         HStack(spacing: isCompact ? 4 : 8) {
             rowStatus(item, job: bgJob)
                 .frame(width: 28)
-            if isPlayingThis {
-                Image(systemName: "play.fill")
-                    .font(.caption2)
-                    .foregroundStyle(Color.accentColor)
-                    .accessibilityLabel("재생 중")
-            }
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.videoURL.lastPathComponent)
                     .font(isCompact ? .callout : .body)
                     .fontWeight(isPlayingThis ? .semibold : .regular)
+                    .foregroundStyle(isPlayingThis ? Color.accentColor : Color.primary)
+                    .accessibilityValue(isPlayingThis ? Text("재생 중") : Text(verbatim: ""))
                     .lineLimit(1)
                     .truncationMode(.middle)
                 if isCompact {
@@ -600,15 +596,15 @@ struct PlayerMediaLibraryView: View {
                 .accessibilityLabel("백그라운드 실패")
         } else {
             switch LibraryResultStatus(item.resultSummary) {
-            case .translated: statusBadge("library.badge.translated", tint: .green)
-            case .transcribed: statusBadge("library.badge.stt", tint: .orange)
+            case .translated: statusBadge(String(localized: "library.badge.translated", defaultValue: "번역"), tint: .green)
+            case .transcribed: statusBadge("STT", tint: .orange)
             case .none: Color.clear.frame(height: 1).accessibilityHidden(true)
             }
         }
     }
 
-    private func statusBadge(_ title: LocalizedStringKey, tint: Color) -> some View {
-        Text(title)
+    private func statusBadge(_ title: String, tint: Color) -> some View {
+        Text(verbatim: title)
             .font(.caption2.weight(.medium))
             .fixedSize()
             .frame(width: 28)
@@ -628,20 +624,22 @@ struct PlayerMediaLibraryView: View {
         case .modified: date = item.modifiedAt
         case .name, .size, .duration: return nil
         }
-        return date?.formatted(.dateTime.year(.twoDigits).month(.twoDigits).day(.twoDigits)) ?? "–"
+        // 한국어 날짜("26. 12. 23.")는 좁은 열에 맞게 붙여 씁니다.
+        return date?.formatted(.dateTime.year(.twoDigits).month(.twoDigits).day(.twoDigits))
+            .replacingOccurrences(of: ". ", with: ".").trimmingCharacters(in: CharacterSet(charactersIn: ".")) ?? "–"
     }
 
     /// 촘촘한 목록의 오른쪽 열. 좁으면 포맷은 파일 이름의 확장자로 대신하고, 날짜로 정렬한 동안은 크기 자리에 날짜를 둡니다.
     @ViewBuilder
     private func compactInfo(_ item: MediaLibraryItem) -> some View {
         let date = sortDateText(item)
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             if isWide {
                 Text(verbatim: LibraryMediaInfo.formatText(path: item.id) ?? "–").frame(width: 32, alignment: .leading)
             }
-            Text(verbatim: mediaInfo.info(for: item)?.durationText ?? "–").frame(width: 44, alignment: .trailing)
+            Text(verbatim: mediaInfo.info(for: item)?.durationText ?? "–").frame(width: 42, alignment: .trailing)
             if isWide || date == nil { Text(verbatim: sizeText(item)).frame(width: 52, alignment: .trailing) }
-            if let date { Text(verbatim: date).frame(width: 56, alignment: .trailing) }
+            if let date { Text(verbatim: date).frame(width: 48, alignment: .trailing) }
         }
         .font(.caption)
         .monospacedDigit()
