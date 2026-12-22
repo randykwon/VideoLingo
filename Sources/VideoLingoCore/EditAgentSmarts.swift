@@ -836,7 +836,9 @@ public struct EditRequestPlan: Sendable, Equatable {
         var items: [Item] = []
         // "철수가 나오고 화면에 ‘할인’이 보이는 장면만 남겨줘"의 앞 절처럼 동작 없이 조건만 있는 절은 다음 절의 조건입니다.
         var carried: (text: String, conditions: [EditMoments.Condition])?
-        let all = EditAgentIntent.clauses(masked)
+        // "v1, v2, v3"·"1, 2번"의 쉼표는 절 경계가 아닙니다.
+        let listed = masked.replacingOccurrences(of: #"(?<=[0-9A-Za-z])\s*,\s*(?=[vV]?\s*[0-9])"#, with: "·", options: .regularExpression)
+        let all = EditAgentIntent.clauses(listed)
         for (n, clause) in all.enumerated() {
             let plain = EditAgentIntent.compact(clause.replacingOccurrences(of: #"⟦[0-9]+⟧"#, with: "‘’", options: .regularExpression))
             let role: Role = EditAgentIntent.has(plain, EditAgentIntent.prohibition) ? .forbid : .task
