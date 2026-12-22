@@ -67,3 +67,12 @@ public struct LibraryMediaInfo: Codable, Sendable, Equatable {
         return name.isEmpty ? nil : name.uppercased()
     }
 }
+
+/// 파일 목록에 보여주는 STT·번역 여부. 저장된 결과가 있는지만 보며, 일부 구간만 끝난 결과도 포함합니다.
+public enum LibraryResultStatus: Sendable, Equatable {
+    case none, transcribed, translated
+
+    public init(_ summary: MediaSidecarSummary) {
+        self = summary.translationFileCount > 0 ? .translated : summary.hasTranscript ? .transcribed : .none
+    }
+}

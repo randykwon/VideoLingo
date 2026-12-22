@@ -65,6 +65,17 @@ private final class CheckWindow: NSWindow {
       try handle.close()
       try fm.setAttributes([.modificationDate: base + Double(n * 7907 % 1013) * 86_400], ofItemAtPath: file(n).path)
     }
+    // 1번은 번역까지, 2번은 STT까지만 된 상태입니다.
+    for n in [1, 2] {
+      let job = UUID()
+      let sidecar = try MediaSidecarStore(mediaURL: file(n), jobID: job, sttModel: "test", sourceLanguage: "ja")
+      let line = TranscriptSegment(jobID: job, chunkIndex: 0, startTime: 0, endTime: 1, text: "はい", language: "ja")
+      try sidecar.saveTranscripts([line])
+      if n == 1 {
+        try sidecar.saveTranslations([.init(transcriptID: line.id, jobID: job, targetLanguage: "ko", modelID: "test", text: "네")],
+                                     language: "ko", modelID: "test")
+      }
+    }
     // 앱에서 받은 기록이 있는 파일: 300번이 가장 최근입니다.
     let history = try required(YouTubeDownloadHistoryStore.defaultHistoryFileURL())
     check(history.path.hasPrefix(support), "다운로드 기록도 임시 홈")
@@ -135,6 +146,8 @@ private final class CheckWindow: NSWindow {
     let known = library.items.filter { media.info(for: $0) != nil }.count
     print("보이는 줄 완료", ContinuousClock.now - began, "그때까지 읽은 파일", known)
     check(known < total, "나머지를 기다리지 않고 보이는 줄부터 표시")
+    func status(_ n: Int) -> LibraryResultStatus? { library.items.first { $0.title == "영상 \(n)" }.map { .init($0.resultSummary) } }
+    check(status(1) == .translated && status(2) == .transcribed && status(4) == LibraryResultStatus.none, "번역·STT·없음 구분")
     let compact = visible()
     snapshot("viewing-compact")
     UserDefaults.standard.set(false, forKey: "playerLibraryCompact")

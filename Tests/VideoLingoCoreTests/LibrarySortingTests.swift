@@ -114,3 +114,13 @@ private func order(_ sort: LibrarySort, _ files: [LibrarySort.Fields]) -> [Strin
     #expect(LibraryMediaInfo.formatText(path: "/v/a b.mkv") == "MKV")
     #expect(LibraryMediaInfo.formatText(path: "/v/none") == nil)
 }
+
+@Test func libraryResultStatusTellsTranscribedFromTranslated() {
+    func status(stt: Bool, translations: Int) -> LibraryResultStatus {
+        .init(.init(hasTranscript: stt, transcriptSegmentCount: stt ? 3 : 0, translationLanguages: translations > 0 ? ["ko"] : [],
+                    translationFileCount: translations, newestUpdate: nil))
+    }
+    #expect(status(stt: false, translations: 0) == .none)
+    #expect(status(stt: true, translations: 0) == .transcribed)
+    #expect(status(stt: true, translations: 1) == .translated)
+}

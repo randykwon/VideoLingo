@@ -896,3 +896,9 @@
 "길이" = "Duration";
 "짧은 것부터" = "Shortest First";
 "긴 것부터" = "Longest First";
+"library.badge.translated" = "TR";
+"library.badge.stt" = "STT";
+"STT: %lld개 구간" = "STT: %lld segments";
+"STT: 없음" = "STT: none";
+"번역: %@" = "Translation: %@";
+"번역: 없음" = "Translation: none";

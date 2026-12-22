@@ -449,8 +449,14 @@ struct PlayerMediaLibraryView: View {
         let bgJob = backgroundManager.job(for: item.videoURL)
 
         HStack(spacing: isCompact ? 4 : 8) {
-            rowIcon(item, isPlayingThis: isPlayingThis, job: bgJob)
-                .frame(width: 16)
+            rowStatus(item, job: bgJob)
+                .frame(width: 28)
+            if isPlayingThis {
+                Image(systemName: "play.fill")
+                    .font(.caption2)
+                    .foregroundStyle(Color.accentColor)
+                    .accessibilityLabel("재생 중")
+            }
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.videoURL.lastPathComponent)
                     .font(isCompact ? .callout : .body)
@@ -581,29 +587,33 @@ struct PlayerMediaLibraryView: View {
         .disabled(isTrashing || AppModel.videoIsBeingProcessed(item.videoURL))
     }
 
+    /// 줄 맨 앞의 STT·번역 여부. 촘촘한 목록에서는 진행 중이거나 실패한 백그라운드 작업을 그 자리에 보여줍니다.
     @ViewBuilder
-    private func rowIcon(_ item: MediaLibraryItem, isPlayingThis: Bool, job: BackgroundTranslationManager.BackgroundJob?) -> some View {
+    private func rowStatus(_ item: MediaLibraryItem, job: BackgroundTranslationManager.BackgroundJob?) -> some View {
         if isCompact, let job, job.isActive {
             ProgressView(value: job.progress)
                 .progressViewStyle(.circular)
                 .controlSize(.mini)
-        } else if isPlayingThis {
-            Image(systemName: "play.circle.fill")
-                .foregroundStyle(Color.accentColor)
-                .accessibilityLabel("재생 중")
         } else if isCompact, job?.status == .failed {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(.orange)
                 .accessibilityLabel("백그라운드 실패")
-        } else if item.hasResults {
-            Image(systemName: "captions.bubble")
-                .foregroundStyle(.secondary)
-                .accessibilityLabel("번역 결과 있음")
         } else {
-            Image(systemName: "film")
-                .foregroundStyle(.tertiary)
-                .accessibilityHidden(true)
+            switch LibraryResultStatus(item.resultSummary) {
+            case .translated: statusBadge("library.badge.translated", tint: .green)
+            case .transcribed: statusBadge("library.badge.stt", tint: .orange)
+            case .none: Color.clear.frame(height: 1).accessibilityHidden(true)
+            }
         }
+    }
+
+    private func statusBadge(_ title: LocalizedStringKey, tint: Color) -> some View {
+        Text(title)
+            .font(.caption2.weight(.medium))
+            .fixedSize()
+            .frame(width: 28)
+            .padding(.vertical, 1)
+            .background(tint.opacity(0.22), in: RoundedRectangle(cornerRadius: 4))
     }
 
     private func sizeText(_ item: MediaLibraryItem) -> String {
@@ -657,7 +667,12 @@ struct PlayerMediaLibraryView: View {
     private func rowHelp(_ item: MediaLibraryItem, job: BackgroundTranslationManager.BackgroundJob?) -> String {
         var lines = [item.id, basicInfo(item).joined(separator: " · ")]
         if let date = sortDateText(item) { lines.append(date) }
-        if item.hasResults { lines.append(statusInfo(item).dropFirst().joined(separator: " · ")) }
+        let summary = item.resultSummary
+        lines.append(summary.hasTranscript
+            ? String(localized: "STT: \(summary.transcriptSegmentCount)개 구간") : String(localized: "STT: 없음"))
+        lines.append(summary.translationFileCount > 0
+            ? String(localized: "번역: \(summary.translationLanguages.map { $0.uppercased() }.joined(separator: ", "))")
+            : String(localized: "번역: 없음"))
         if let job, job.isActive { lines.append("\(Int((job.progress * 100).rounded()))% · \(job.message)") }
         if let job, job.status == .failed, let error = job.error { lines.append(error) }
         return lines.joined(separator: "\n")
