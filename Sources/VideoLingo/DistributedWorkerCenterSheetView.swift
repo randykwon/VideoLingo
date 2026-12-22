@@ -7,6 +7,7 @@ import VideoLingoCore
 /// 마스터 노트북에서 분산 워커 웹 배포 포털(:8890)과 중앙 OTA 업데이트를 관리하는 창입니다.
 struct DistributedWorkerCenterSheetView: View {
     @Bindable private var server = WorkerDeployServer.shared
+    @State private var analysis = AnalysisWorkerCenter.shared
     @State private var copiedLabel: String?
 
     var body: some View {
@@ -46,6 +47,12 @@ struct DistributedWorkerCenterSheetView: View {
         }
         .padding(18)
         .frame(minWidth: 760, minHeight: 560)
+        .task {
+            while !Task.isCancelled {
+                await analysis.refresh(all: true)
+                try? await Task.sleep(for: .seconds(15))
+            }
+        }
     }
 
     // MARK: - 상단 헤더
@@ -270,6 +277,7 @@ struct DistributedWorkerCenterSheetView: View {
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
+                                if worker.platform == .macosArm64 { analysisLine(worker) }
                                 if let err = worker.lastError, !err.isEmpty {
                                     Text(err)
                                         .font(.caption2)
@@ -300,6 +308,21 @@ struct DistributedWorkerCenterSheetView: View {
             }
             .padding(4)
         }
+    }
+
+    /// 이 워커가 영상 분석을 맡을 수 있는지, 아니면 무엇을 해야 하는지 알려 줍니다.
+    private func analysisLine(_ worker: PairedWorkerNode) -> some View {
+        let state = analysis.readiness(worker.id, for: .scenes)
+        let text = switch state {
+        case .ready: String(localized: "영상 분석 가능")
+        case .needsReinstall: String(localized: "영상 분석: 그 Mac에서 설치 명령을 한 번 더 실행해야 합니다")
+        case .failed(let reason) where !reason.isEmpty: String(localized: "영상 분석 불가: \(reason)")
+        default: String(localized: "영상 분석: \(AnalysisWorkerCenter.reason(state) ?? "")")
+        }
+        return Text(text)
+            .font(.caption2)
+            .foregroundStyle(state == .ready ? Color.green : state == .checking ? .secondary : .orange)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     private func copyToClipboard(_ value: String, label: String) {

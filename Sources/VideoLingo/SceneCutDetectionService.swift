@@ -141,7 +141,7 @@ actor SceneCutDetectionService {
         ]
     }
 
-    /// 화면 전환 원자료입니다. 워커가 계산해 돌려보내고, 이 Mac은 `storeCuts`로 저장해 이어서 씁니다.
+    /// 화면 전환 원자료입니다. 워커가 계산해 돌려보내고, 이 Mac은 `cutsKey`로 저장해 이어서 씁니다.
     func rawCuts(url: URL, range: WorkerAnalysisJob.CutRange) async throws -> String {
         guard let ffmpeg = FFmpegToolLocator.executable(named: "ffmpeg") else { throw CocoaError(.fileNoSuchFile) }
         return try await runFFmpegSceneFilter(ffmpegURL: ffmpeg, sourceURL: url, start: range.start,

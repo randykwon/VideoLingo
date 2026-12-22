@@ -21,6 +21,18 @@ enum FootageIndexService {
         }.value
     }
 
+    /// 색인에서 컷 사이의 최소 간격(초)입니다.
+    static let cutGap = 0.4
+
+    /// 원본 하나를 화면 전환 기준으로 나눈 샷입니다.
+    static func shots(url: URL, duration: Double) async throws -> [ShotCard] {
+        let full = VideoClipSegment(sourcePath: url.path, sourceDuration: duration)
+        let cuts = try await SceneCutDetectionService.shared.detectCuts(
+            placements: EditTimelineEngine.clipPlacements(in: [full]), sensitivity: .balanced, minCutGap: cutGap,
+            thumbnails: false, onProgress: { _, _ in }).cuts.map(\.sourceTime)
+        return FootageIndexer.visualCards(path: url.path, duration: duration, cuts: cuts, firstID: 1)
+    }
+
     /// 비전 LLM에 한 번에 보내는 샷 수입니다(이미지 4장).
     static let batchSize = 4
 
@@ -66,7 +78,7 @@ enum FootageIndexService {
             let full = VideoClipSegment(sourcePath:path,sourceDuration:duration)
             do {
                 let result = try await SceneCutDetectionService.shared.detectCuts(
-                    placements:EditTimelineEngine.clipPlacements(in:[full]), sensitivity:.balanced, minCutGap:0.4,
+                    placements:EditTimelineEngine.clipPlacements(in:[full]), sensitivity:.balanced, minCutGap:cutGap,
                     thumbnails:false, onProgress:{ _,_ in })
                 boundaries[path] = result.cuts.map(\.sourceTime)
             } catch is CancellationError { throw CancellationError() }
@@ -363,7 +375,7 @@ final class SoundEvents: NSObject, SNResultsObserving, Sendable {
     static func key(_ url: URL) -> String { "sound-v1/" + SceneCache.version(url) }
 
     static func analyze(_ url: URL) async throws -> [SceneEvidence] {
-        let key = key(url)
+        let key = Self.key(url)
         if let cache = SceneCache.read([SceneEvidence].self,key:key) { return cache }
         let asset = AVURLAsset(url:url)
         guard try await !asset.loadTracks(withMediaType:.audio).isEmpty else { return [] }

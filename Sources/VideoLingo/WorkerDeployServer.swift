@@ -26,7 +26,7 @@ final class WorkerDeployServer {
     private(set) var pairedWorkers: [PairedWorkerNode] = []
     var autoUpdatePolicy: WorkerAutoUpdatePolicy = .masterPush {
         didSet {
-            if var m = manifest {
+            if autoUpdatePolicy != oldValue, var m = manifest, m.autoUpdatePolicy != autoUpdatePolicy {
                 m.autoUpdatePolicy = autoUpdatePolicy
                 manifest = m
                 saveManifest(m)
@@ -190,6 +190,7 @@ final class WorkerDeployServer {
         let releasesDir = releasesDirectory
         let key = signingKey
         let policy = autoUpdatePolicy
+        let appBundle = Bundle.main.bundleURL
 
         Task.detached(priority: .userInitiated) {
             do {
@@ -215,14 +216,27 @@ final class WorkerDeployServer {
                 """
                 try versionMeta.write(to: stagingDir.appending(path: "worker_version.json"), atomically: true, encoding: .utf8)
 
+                // Mac에는 영상 분석용으로 이 앱을 함께 보냅니다. 받아쓰기·번역 모델 서비스는 쓰지 않아 뺍니다.
+                let macStaging = stagingDir.appendingPathExtension("mac")
+                defer { try? FileManager.default.removeItem(at: macStaging) }
+                try FileManager.default.copyItem(at: stagingDir, to: macStaging)
+                try WorkerWatchdogScript.source.write(to: macStaging.appending(path: "watchdog.py"), atomically: true, encoding: .utf8)
+                try Self.addAnalysisApp(from: appBundle, to: macStaging)
+
                 var artifacts: [String: WorkerArtifactDescriptor] = [:]
                 for platform in [WorkerDeployPlatform.macosArm64, .windowsX64] {
                     let archiveURL = versionDir.appending(path: platform.archiveFilename)
                     try? FileManager.default.removeItem(at: archiveURL)
                     let proc = Process()
-                    proc.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
-                    proc.currentDirectoryURL = stagingDir
-                    proc.arguments = ["-r", "-q", archiveURL.path, "."]
+                    if platform == .macosArm64 {
+                        // 실행 권한과 심볼릭 링크를 지키려면 ditto로 묶어야 합니다.
+                        proc.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+                        proc.arguments = ["-c", "-k", "--norsrc", macStaging.path, archiveURL.path]
+                    } else {
+                        proc.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+                        proc.currentDirectoryURL = stagingDir
+                        proc.arguments = ["-r", "-q", archiveURL.path, "."]
+                    }
                     try proc.run()
                     proc.waitUntilExit()
                     guard proc.terminationStatus == 0 else {
@@ -260,6 +274,30 @@ final class WorkerDeployServer {
                     self.lastError = "패키지 생성 실패: \(error.localizedDescription)"
                 }
             }
+        }
+    }
+
+    /// 앱을 복사해 분석에 필요 없는 부분을 빼고 다시 서명합니다. 내용이 바뀐 앱은 서명을 고쳐야 다른 Mac에서 실행됩니다.
+    nonisolated static func addAnalysisApp(from app: URL, to folder: URL) throws {
+        guard app.pathExtension == "app" else { return }
+        let copy = folder.appending(path: "VAutoLang.app")
+        try runTool("/usr/bin/ditto", ["--norsrc", "--noextattr", app.path, copy.path])
+        for unused in ["Contents/XPCServices", "Contents/Resources/ManagedRuntime/llama-server", "Contents/Resources/ManagedRuntime/whisper-server"] {
+            let url = copy.appending(path: unused)
+            if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+        }
+        try runTool("/usr/bin/codesign", ["--force", "--deep", "--sign", "-", copy.path])
+    }
+
+    nonisolated private static func runTool(_ path: String, _ arguments: [String]) throws {
+        let process = Process()
+        process.executableURL = URL(filePath: path)
+        process.arguments = arguments
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else {
+            throw VideoLingoError.modelUnavailable("워커용 앱 준비 실패(\(URL(filePath: path).lastPathComponent))")
         }
     }
 
@@ -458,7 +496,8 @@ final class WorkerDeployServer {
                 await sendHTTP(conn, status: "403 Forbidden", contentType: "application/json", body: Data("{\"error\":\"invalid_bootstrap_token\"}".utf8))
                 return
             }
-            let newWorkerID = UUID()
+            // 같은 기기를 다시 설치하면 번호를 이어 써서 워커 선택이 풀리지 않게 합니다.
+            let newWorkerID = pairedWorkers.first { $0.address == peerIP && $0.name == req.name }?.id ?? UUID()
             let newToken = WorkerDeployCrypto.randomHexToken(byteCount: 24)
             let node = PairedWorkerNode(
                 id: newWorkerID,

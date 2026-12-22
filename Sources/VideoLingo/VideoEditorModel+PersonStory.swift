@@ -76,7 +76,7 @@ extension VideoEditorModel {
 
                 switch mode {
                 case .face:
-                    faceSamples = try await PersonRecognitionService.shared.scanFaces(
+                    faceSamples = try await AnalysisWorkerCenter.scanFaces(
                         sources: sources,
                         rangeStep: rangeStep,
                         onProgress: { [weak self] progress, message in
@@ -100,7 +100,7 @@ extension VideoEditorModel {
                         }
                     )
                 case .faceAndVoice:
-                    faceSamples = try await PersonRecognitionService.shared.scanFaces(
+                    faceSamples = try await AnalysisWorkerCenter.scanFaces(
                         sources: sources,
                         rangeStep: rangeStep,
                         onProgress: { [weak self] progress, message in

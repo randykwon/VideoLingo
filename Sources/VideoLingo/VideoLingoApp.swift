@@ -16,7 +16,10 @@ extension FocusedValues {
 enum VideoLingoEntryPoint {
     @MainActor
     static func main() {
-        if LibraryWebServer.isDaemonProcess {
+        if AnalysisWorkerCommand.isRequested {
+            // 페어링한 Mac에서 영상 분석만 하고 끝나는 창 없는 실행입니다.
+            AnalysisWorkerCommand.main()
+        } else if LibraryWebServer.isDaemonProcess {
             // 순수 헤드리스 백그라운드 데몬 모드: SwiftUI/AppKit 창·XPC 없이 최소 메모리로 스트리밍 서버만 실행합니다.
             signal(SIGTERM, SIG_IGN)
             signal(SIGINT, SIG_IGN)

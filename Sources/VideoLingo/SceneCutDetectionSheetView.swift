@@ -80,6 +80,8 @@ struct SceneCutDetectionSheetView: View {
                 .disabled(editor.isDetectingSceneCuts || editor.project.clips.isEmpty)
             }
 
+            AnalysisWorkerControl(kind: .cuts)
+
             // 진행 상태 / 오류
             if editor.sceneCutsAreStale {
                 Label("분석 이후 영상 구간이 바뀌었습니다. 다시 분석하세요.", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)

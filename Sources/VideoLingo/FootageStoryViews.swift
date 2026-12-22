@@ -31,6 +31,8 @@ struct FootageStorySection: View {
                     .help("편집용 LLM과 같은 서버에서 이 이름의 모델로 화면을 봅니다. 예: qwen2.5vl:7b")
             }
 
+            AnalysisWorkerControl(kind: .scenes)
+
             HStack(spacing: 6) {
                 Button(editor.isBuildingFootageIndex ? "색인 중…" : (editor.footageIndex == nil ? "색인 만들기" : "다시 색인")) {
                     editor.buildFootageIndex(appModel: appModel)
@@ -458,6 +460,7 @@ struct SceneBrowser: View {
             Toggle("설정한 비전 LLM으로 화면 설명",isOn:$useModel)
                 .disabled(!editor.aiUseVisionLLM || editor.isBuildingFootageIndex)
                 .help("외부 모델을 사용하면 장면 이미지와 대사가 설정한 서버로 전달됩니다.")
+            AnalysisWorkerControl(kind: .scenes)
             HStack {
                 if editor.isBuildingFootageIndex {
                     ProgressView().controlSize(.small)

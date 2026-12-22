@@ -104,6 +104,9 @@ struct PersonStorySidebarView: View {
                     .font(.caption)
             }
 
+            // 목소리 분석은 이 Mac에서만 됩니다.
+            if editor.personRecognitionMode != .voice { AnalysisWorkerControl(kind: .faces) }
+
             HStack(spacing: 8) {
                 Button {
                     editor.scanPeopleInProject(includeMediaBin: includeMediaBin)

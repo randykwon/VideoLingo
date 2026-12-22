@@ -4229,7 +4229,7 @@ private struct BatchDeployOnlyWorkerNote: View {
         let names = deploy.pairedWorkers.filter { !hosts.contains($0.address) }.map(\.name)
         if !names.isEmpty {
             Label(
-                String(localized: "배포 센터의 \(names.joined(separator: ", "))은(는) 업데이트만 받는 상태라 아직 고를 수 없습니다. 그 기기에서 STTLMMServer를 실행하고 주소를 추가하세요."),
+                String(localized: "배포 센터의 \(names.joined(separator: ", "))은(는) 대량번역 작업을 받지 못합니다. 그 기기에서 STTLMMServer를 실행하고 주소를 추가하세요."),
                 systemImage: "info.circle"
             )
             .font(.caption)

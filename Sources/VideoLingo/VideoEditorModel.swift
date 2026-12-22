@@ -2961,6 +2961,11 @@ final class VideoEditorModel {
             guard let self, self.cutRun == token else { return }
             defer { if self.cutRun == token { self.sceneCutTask = nil; self.isDetectingSceneCuts = false } }
             do {
+                try await AnalysisWorkerCenter.prepareCuts(placements: placements, sensitivity: sensitivity, minCutGap: minGap) { [weak self] value, message in
+                    guard self?.cutRun == token, self?.isDetectingSceneCuts == true else { return }
+                    self?.sceneCutProgress = 0.02 + value * 0.68
+                    self?.sceneCutStatus = message
+                }
                 let result = try await SceneCutDetectionService.shared.detectCuts(
                     placements: placements,
                     sensitivity: sensitivity,

@@ -108,6 +108,7 @@ actor PersonRecognitionService {
         rangeStep: TimeInterval = 0.8,
         onProgress: (@Sendable (Double, String) -> Void)? = nil
     ) async throws -> [FaceSample] {
+        unreadableSources = []
         guard !sources.isEmpty else { return [] }
 
         let coreMLModel = loadCoreMLFaceModelIfAvailable()
@@ -116,7 +117,6 @@ actor PersonRecognitionService {
 
         var allSamples: [FaceSample] = []
         let totalSources = sources.count
-        unreadableSources = []
 
         for (sourceIdx, source) in sources.enumerated() {
             try Task.checkCancellation()

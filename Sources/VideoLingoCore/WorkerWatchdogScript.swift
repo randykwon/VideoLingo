@@ -225,7 +225,7 @@ def media_room(size):
             path = os.path.join(MEDIA_DIR, name)
             if name in busy or not os.path.isfile(path):
                 continue
-            files.append((os.path.getmtime(path), path))
+            files.append((os.path.getatime(path), path))
         files.sort()
         for stamp, path in files:
             idle = time.time() - stamp
@@ -414,7 +414,8 @@ class AdminHandler(http.server.BaseHTTPRequestHandler):
             size = int(body.get("size", 0))
             have = os.path.isfile(path) and os.path.getsize(path) == size
             if have:
-                os.utime(path)
+                # 수정 시각은 분석 캐시의 기준이라 그대로 둡니다.
+                os.utime(path, (time.time(), os.path.getmtime(path)))
             self.reply(200, {"have": have, "room": have or media_room(size)})
         elif self.path == "/v1/analysis/jobs":
             if not ANALYSIS["ready"] or STATE["updateState"] in ("draining", "restarting"):
