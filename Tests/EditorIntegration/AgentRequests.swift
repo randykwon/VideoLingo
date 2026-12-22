@@ -141,7 +141,7 @@ import VideoLingoCore
     ("지루한 부분 좀 정리해줘", { r in !r.kinds.isEmpty && r.kinds.allSatisfy { if case .cutRange = $0 { true } else { $0 == .removeSilences } } }),
     ("자막 글씨가 너무 작아 크게 키워줘", { size($0) > 26 && cues($0).count == 6 }),
     ("배경음악 볼륨을 반으로 줄여줘", { near($0.after.bgmTrack?.volume ?? 9, 0.2, 0.01) && $0.after.clips[0].volume == 1 }),
-    ("이 영상 몇 초야? 자막은 몇 개 있어?", { $0.kinds.isEmpty && $0.reply.contains("60") && $0.reply.contains("6개") }),
+    ("이 영상 몇 초야? 자막은 몇 개 있어?", { $0.kinds.isEmpty && $0.reply.contains("60") && $0.reply.replacingOccurrences(of: " ", with: "").contains("6개") }),
     ("제주도 소개하는 부분에 제목으로 ‘제주 여행’ 크게 띄워줘", { r in r.after.graphicLayers.contains { $0.text.contains("제주 여행") && near($0.start, 2) } }),
     ("30초 뒤는 다 잘라버려", { $0.kinds == [.cutRange(start: 30, end: 60)] || $0.kinds == [.keepRange(start: 0, end: 30)] }),
     ("영상 끝을 3초 동안 멈춘 화면으로 끝내줘", { near($0.after.totalDuration, 63) && $0.after.clips.last.map { $0.isMuted } == true }),
