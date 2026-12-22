@@ -11,6 +11,10 @@ import VideoLingoCore
     var after: VideoEditProject
     var reply: String
     var steps: [String]
+    /// 마지막 말을 하기 전.
+    var before: VideoEditProject
+    /// 제안이 있으면 승인까지 누른 뒤.
+    var done: VideoEditProject
   }
 
   @MainActor static func main() async throws {
@@ -43,30 +47,58 @@ import VideoLingoCore
 
     base.bgmTrack = AudioBGMTrack(sourcePath: media.path, displayName: "음악", sourceDuration: 60, timelineStart: 0, volume: 0.4)
 
+    // SET: base(처음부터 쓰던 문장) · practice · fresh, 쉼표로 여럿. ONLY: 문장에 들어 있는 말로 고르기.
+    let sets = (ProcessInfo.processInfo.environment["SET"] ?? "base,practice,fresh").split(separator: ",").map(String.init)
+    let only = ProcessInfo.processInfo.environment["ONLY"].map { $0.split(separator: "|").map(String.init) }
+    var asks: [Ask] = []
+    if sets.contains("base") { asks += requests.map { Ask(group: "기본", text: $0.text, ok: $0.ok) } }
+    if sets.contains("practice") { asks += practice }
+    if sets.contains("fresh") { asks += fresh }
+    if let only { asks = asks.filter { ask in only.contains { ask.text.contains($0) } } }
+
+    let split = [10.0, 30].reduce(base) { EditTimelineEngine.splitClip(in: $0, at: $1).project }
+    func wait() async throws -> Bool {
+      for _ in 0..<1200 where chat.busy { try await Task.sleep(for: .milliseconds(100)) }
+      return !chat.busy
+    }
     var count = ["맞음": 0, "멈춤": 0, "틀림": 0]
-    for (i, item) in requests.enumerated() where i % parts == part {
+    for (i, item) in asks.enumerated() where i % parts == part {
       chat.dismissProposal(editor)
-      editor.project = base
+      editor.project = item.clips ? split : base
+      editor.selectedClipID = nil
       chat.startNewChat(editor, app: app, isPrivate: true)
-      editor.currentTime = 0
-      let seen = chat.messages.count
+      editor.currentTime = item.at
+      for text in item.earlier {
+        chat.draft = text
+        chat.submit(editor, app: app)
+        _ = try await wait()
+        if chat.pendingAgent != nil { chat.apply(editor, app: app); _ = try await wait() }
+      }
+      let before = editor.project, seen = chat.messages.count
       chat.draft = item.text
       let began = Date()
       chat.submit(editor, app: app)
-      for _ in 0..<1200 where chat.busy { try await Task.sleep(for: .milliseconds(100)) }
-      let waited = Int(-began.timeIntervalSinceNow), late = chat.busy
-      let messages = chat.messages.dropFirst(seen + 1)
+      let late = try await !wait()
+      let waited = Int(-began.timeIntervalSinceNow)
+      let messages = Array(chat.messages.dropFirst(seen + 1))
       let reply = messages.map(\.text).joined(separator: " / ").replacingOccurrences(of: "\n", with: " / ")
-      let result = Result(kinds: (chat.pendingAgent?.actions.map(\.kind) ?? []).filter { if case .seek = $0 { false } else { true } }, after: editor.project, reply: reply, steps: messages.flatMap(\.steps).filter(\.succeeded).map(\.summary))
       // 서버가 고장 난 것을 '멈춤'으로 세면 점수가 거짓이 됩니다.
       if reply.contains("호출 실패") { print("서버 오류: \(item.text)\n      \(reply.prefix(300))"); exit(2) }
-      var same = editor.project
-      same.updatedAt = base.updatedAt
-      let idle = same == base && result.kinds.isEmpty
+      let did = chat.pendingAgent.map { ["검토 대기"] + $0.actions.map(\.summary) } ?? messages.flatMap(\.steps).map { ($0.succeeded ? "" : "✗") + $0.summary }
+      var result = Result(kinds: (chat.pendingAgent?.actions.map(\.kind) ?? []).filter { if case .seek = $0 { false } else { true } }, after: editor.project, reply: reply,
+                          steps: messages.flatMap(\.steps).filter(\.succeeded).map(\.summary), before: before, done: editor.project)
+      if chat.pendingAgent != nil {
+        chat.apply(editor, app: app)
+        _ = try await wait()
+        result.done = editor.project
+      }
+      var same = result.after
+      same.updatedAt = before.updatedAt
+      let idle = same == before && result.kinds.isEmpty
       let mark = item.ok(result) ? "맞음" : idle && !EditAgentIntent.claimsWork(reply) ? "멈춤" : "틀림"
       count[mark]! += 1
-      let did = chat.pendingAgent.map { ["검토 대기"] + $0.actions.map(\.summary) } ?? messages.flatMap(\.steps).map { ($0.succeeded ? "" : "✗") + $0.summary }
-      print("\(mark) [\(i + 1)] \(item.text) (\(waited)초\(late ? ", 시간 초과 · \(chat.statusText)" : ""))\n      \(did)\n      \(reply.prefix(230))")
+      let talk = (item.earlier + [item.text]).joined(separator: " → ")
+      print("\(mark) [\(i + 1)] <\(item.group)> \(talk) (\(waited)초\(late ? ", 시간 초과 · \(chat.statusText)" : ""))\n      \(did)\n      \(reply.prefix(230))")
     }
     print("SCORE \(count["맞음"]!) \(count["멈춤"]!) \(count["틀림"]!)")
     try? FileManager.default.removeItem(at: folder)
