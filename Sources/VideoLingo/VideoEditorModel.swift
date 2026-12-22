@@ -1018,8 +1018,8 @@ final class VideoEditorModel {
 
     // MARK: - 프로젝트 로드 / 연동
 
-    /// 현재 플레이어(AppModel)의 영상과 AI 번역 자막을 편집 프로젝트로 즉시 불러옵니다.
-    func syncFromAppModel(_ appModel: AppModel, forceReload: Bool = false) {
+    /// 플레이어의 언어·모델 설정과 지금 영상의 자막을 받아 둡니다. 프로젝트는 바꾸지 않습니다.
+    func readPreferences(from appModel: AppModel) {
         preferredSubtitleLanguage = appModel.selectedLanguage.isEmpty ? "ko" : appModel.selectedLanguage
         preferredTranslationModel = appModel.translationModel
         showOriginalSubtitlesPreferred = appModel.showOriginalWithTranslation
@@ -1036,6 +1036,11 @@ final class VideoEditorModel {
             }
             primarySourceSubtitleCache = (currentPath, translated, original)
         }
+    }
+
+    /// 현재 플레이어(AppModel)의 영상과 AI 번역 자막을 편집 프로젝트로 즉시 불러옵니다.
+    func syncFromAppModel(_ appModel: AppModel, forceReload: Bool = false) {
+        readPreferences(from: appModel)
         guard let mediaURL = appModel.mediaURL?.standardizedFileURL else { return }
         if !forceReload, primarySourceURL == mediaURL, !project.clips.isEmpty {
             return
@@ -1188,6 +1193,11 @@ final class VideoEditorModel {
 
     /// 번역 모드의 최신 STT·번역 결과를 새 자막 트랙으로 다시 가져옵니다.
     func importSubtitlesFromAppModel(_ appModel: AppModel) {
+        if let media = appModel.mediaURL?.standardizedFileURL, !project.clips.isEmpty, primarySourceURL?.standardizedFileURL != media,
+           !project.clips.contains(where: { $0.sourceURL.standardizedFileURL == media }) {
+            errorMessage = String(localized: "플레이어에 열린 ‘\(media.lastPathComponent)’은(는) 이 프로젝트의 영상이 아니어서 자막을 가져오지 않았습니다.")
+            return
+        }
         let importedTracks = buildInitialSubtitleTracks(from: appModel).filter { !$0.cues.isEmpty }
         guard !importedTracks.isEmpty else {
             errorMessage = "가져올 STT 또는 번역 자막이 아직 없습니다. 먼저 번역 모드에서 자막을 생성하거나 외부 SRT/VTT 파일을 불러오세요."
@@ -1329,6 +1339,7 @@ final class VideoEditorModel {
         for task in [directorTask, binIndexTask, multiClipTask, multicamSyncTask, personStoryTask, personReclusterTask,
                      voiceAuditionTask, advancedColorRebuildTask] { task?.cancel() }
         isRetired = true
+        multiViewController.stopPollingAndPauseAll()
         teardown()
         saveTask?.cancel()
         pendingSave = nil
@@ -1342,7 +1353,6 @@ final class VideoEditorModel {
         showInspector = other.showInspector
         timelineOnly = other.timelineOnly
         rippleSubtitles = other.rippleSubtitles
-        previewLayoutMode = other.previewLayoutMode == .multicam ? .single : other.previewLayoutMode
     }
 
     func teardown() {

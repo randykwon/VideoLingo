@@ -345,7 +345,7 @@ import VideoLingoCore
             save(old, id)
         }
         guard messages.isEmpty, !isPrivate else { return }
-        let last = store.chats.first(where: { $0.belongs(to: id, sourcePath: sourcePath) })
+        let last = store.chats.first(where: { isThisVideo($0) })
         let layout = store.layout(id) ?? last.flatMap { store.layout($0.projectID) }
         var seen = Set<UUID>()
         openRooms = (layout?.ids ?? []).filter { seen.insert($0).inserted && store.chat($0) != nil }
@@ -445,11 +445,18 @@ import VideoLingoCore
 
     /// 지금 대화가 다른 영상에서 나눈 것이면 그 영상 이름.
     var otherVideoName: String? {
-        guard !messages.isEmpty, let attachedProject, !record.belongs(to: attachedProject, sourcePath: sourcePath) else { return nil }
+        guard !messages.isEmpty, attachedProject != nil, !isThisVideo(record) else { return nil }
         return record.projectName
     }
 
-    func isThisVideo(_ chat: ChatRecord) -> Bool { attachedProject.map { chat.belongs(to: $0, sourcePath: sourcePath) } ?? false }
+    /// 지금 프로젝트의 대화인지. 같은 영상의 다른 프로젝트에서 나눈 대화는 섞지 않습니다.
+    func isThisVideo(_ chat: ChatRecord) -> Bool {
+        attachedProject.map { EditProjectLibrary.shared.shares(owner: chat.projectID, ownerPath: chat.sourcePath, with: $0, path: sourcePath) } ?? false
+    }
+
+    private static func applies(_ item: ChatMemoryItem, to project: UUID, sourcePath: String?) -> Bool {
+        item.projectID.map { EditProjectLibrary.shared.shares(owner: $0, ownerPath: item.sourcePath, with: project, path: sourcePath) } ?? true
+    }
 
     private func show(_ chat: ChatRecord, editor: VideoEditorModel) {
         record = chat
@@ -515,11 +522,11 @@ import VideoLingoCore
     /// 지금 영상에 쓰는 기억.
     var memories: [ChatMemoryItem] {
         guard store.memory.isOn, !isPrivate, let attachedProject else { return [] }
-        return store.memory.items.filter { $0.applies(to: attachedProject, sourcePath: sourcePath) }
+        return store.memory.items.filter { Self.applies($0, to: attachedProject, sourcePath: sourcePath) }
     }
 
     func isThisVideo(_ item: ChatMemoryItem) -> Bool {
-        item.projectID != nil && attachedProject.map { item.applies(to: $0, sourcePath: sourcePath) } == true
+        item.projectID != nil && attachedProject.map { Self.applies(item, to: $0, sourcePath: sourcePath) } == true
     }
 
     /// 직접 적은 기억을 더합니다.
@@ -602,7 +609,7 @@ import VideoLingoCore
         func done() { updateChat(chat.id) { $0.memorized = max($0.memorized, end) } }
         guard !fresh.isEmpty else { done(); return }
         let says = fresh.map(\.text)
-        let known = store.memory.items.filter { $0.applies(to: chat.projectID, sourcePath: chat.sourcePath) }.suffix(30).map { $0 }
+        let known = store.memory.items.filter { Self.applies($0, to: chat.projectID, sourcePath: chat.sourcePath) }.suffix(30).map { $0 }
         let raw = try? await EditAgentService.complete(instructions: ChatRecall.memoryInstructions, prompt: ChatRecall.memoryPrompt(says: says, known: known),
                                                        schema: ChatRecall.memorySchema, editor: editor, app: app)
         // 멈췄거나 모델을 쓸 수 없으면 다음에 다시 봅니다. 그 사이 대화가 지워졌을 수도 있습니다.
@@ -1076,7 +1083,7 @@ import VideoLingoCore
             UserDefaults.standard.removeObject(forKey: EditAgentExampleBank.storageKey)
             learned.removeAll()
             checkpoints.removeAll()
-            store.memory.forget(Set(store.memory.items.filter { $0.projectID != nil && $0.applies(to: key, sourcePath: sourcePath) }.map(\.id)))
+            store.memory.forget(Set(store.memory.items.filter { $0.projectID != nil && Self.applies($0, to: key, sourcePath: sourcePath) }.map(\.id)))
             say("이 영상의 편집 기억을 삭제했습니다. 모든 영상에 쓰는 기억은 ‘기억 관리’에서 지울 수 있습니다."); return
         }
         if text.hasPrefix("편집 기준 기억 ") {

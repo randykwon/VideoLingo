@@ -26,7 +26,7 @@ struct ContentView: View {
         if model.isTheaterMode || model.isMiniViewer {
             Group {
                 if model.playerMode == .editing {
-                    VideoEditorWorkspaceView()
+                    VideoEditorWorkspaceView().id(ObjectIdentifier(model.editor))
                 } else if model.playerMode == .viewing && model.isViewingMultiView {
                     ViewingMultiViewWorkspace()
                 } else {
@@ -44,7 +44,7 @@ struct ContentView: View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             Group {
             if model.playerMode == .editing {
-                EditorSidebarView()
+                EditorSidebarView().id(ObjectIdentifier(model.editor))
             } else if model.playerMode == .viewing {
                 ViewingSidebarView()
             } else if simpleSidebar {
@@ -401,7 +401,7 @@ struct ContentView: View {
             }
         } detail: {
             if model.playerMode == .editing {
-                VideoEditorWorkspaceView()
+                VideoEditorWorkspaceView().id(ObjectIdentifier(model.editor))
             } else if model.playerMode == .viewing && model.isViewingMultiView {
                 ViewingMultiViewWorkspace()
             } else {
@@ -411,6 +411,7 @@ struct ContentView: View {
         }
         }
         }
+        .modifier(EditProjectPresentation(model: model))
         .onAppear {
             columnVisibility = model.isSimpleMode ? .detailOnly : .all
         }

@@ -132,7 +132,7 @@ struct EditorSidebarView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onAppear {
-            editor.syncFromAppModel(model)
+            model.syncEditor()
             if editor.deskMedia.autoProxy {editor.ensurePrimaryClipInMediaBin();editor.deskMedia.requestProxy(editor)}
         }
         .onChange(of: perspectiveRaw) {
@@ -396,12 +396,12 @@ struct EditorSidebarView: View {
                     .controlSize(.small)
 
                     if let mediaURL = model.mediaURL {
-                        Button("현재 영상 불러오기", systemImage: "arrow.clockwise") {
-                            editor.syncFromAppModel(model, forceReload: true)
+                        Button("현재 영상으로 새 프로젝트", systemImage: "plus.square.on.square") {
+                            model.requestProject(.newFromVideo(mediaURL.standardizedFileURL))
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
-                        .help("'\(mediaURL.lastPathComponent)'로 편집 프로젝트 초기화")
+                        .help("‘\(mediaURL.lastPathComponent)’로 처음부터 새 프로젝트를 만듭니다. 지금 프로젝트는 그대로 남습니다")
                     }
                 }
                 HStack(spacing: 5) {
@@ -638,6 +638,7 @@ struct VideoEditorWorkspaceView: View {
         @Bindable var editor = editor
         VStack(spacing: 0) {
             HStack(spacing:4) {
+            EditProjectMenu(model: model).padding(.leading, 12)
             ViewThatFits(in:.horizontal){
                 editorTopToolbar
                 editorTopToolbar.labelStyle(.iconOnly)
@@ -688,7 +689,7 @@ struct VideoEditorWorkspaceView: View {
             }
         }
         .onAppear {
-            editor.syncFromAppModel(model)
+            model.syncEditor()
             // 편집 화면은 트랙 동시 보기로 시작합니다(앱을 켠 뒤 처음 한 번만, 심플 퍼스펙티브는 단일 화면).
             if !editor.didApplyDefaultLayout {
                 editor.didApplyDefaultLayout = true
@@ -702,7 +703,7 @@ struct VideoEditorWorkspaceView: View {
         }
         .onChange(of: model.mediaURL) { _, _ in
             if model.playerMode == .editing {
-                editor.syncFromAppModel(model)
+                model.syncEditor()
             }
         }
         .onChange(of: editor.pendingAppleCueTranslation?.id) { _, _ in
@@ -717,6 +718,7 @@ struct VideoEditorWorkspaceView: View {
         }
         .translationTask(appleTranslationConfig) { session in
             let box = EditorTranslationSessionBox(session: session)
+            let editor = editor // 번역하는 동안 프로젝트를 바꿔도 결과는 요청한 편집기로만 갑니다.
             guard let request = editor.pendingAppleCueTranslation else { return }
             do {
                 let response = try await box.session.translate(request.text)
@@ -901,7 +903,7 @@ struct VideoEditorWorkspaceView: View {
                 }
                 .labelStyle(.iconOnly)
                 .keyboardShortcut("z", modifiers: [.command, .option])
-                .disabled(editor.primarySourceURL == nil)
+                .disabled(editor.projectFile == nil)
                 .help("편집 기록 보기 · 이전 시점으로 복원 (⌥⌘Z)")
             }
             .buttonStyle(.bordered)
@@ -1086,7 +1088,7 @@ struct VideoEditorWorkspaceView: View {
 
     private var emptyEditorState: some View {
         ContentUnavailableView {
-            Label("영상 편집·생성", systemImage: "film.stack")
+            Label(editor.projectFile == nil ? String(localized: "영상 편집·생성") : editor.project.title, systemImage: "film.stack")
         } description: {
             Text("영상을 놓아 편집하거나 테마를 선택해 기획부터 시작하세요.")
         } actions: {
@@ -1102,6 +1104,8 @@ struct VideoEditorWorkspaceView: View {
                     }
                     .buttonStyle(.bordered)
                 }
+                Button("프로젝트 열기…") { model.isShowingProjects = true }
+                    .buttonStyle(.bordered)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

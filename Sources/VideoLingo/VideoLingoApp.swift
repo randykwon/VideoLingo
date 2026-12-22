@@ -220,6 +220,7 @@ private struct VideoLingoCommands: Commands {
                 .disabled(model == nil)
             Button("여러 영상 합치기…", systemImage: "rectangle.stack.badge.plus") { model?.startMergingVideos() }
                 .disabled(model == nil)
+            EditProjectCommands(model: model)
             LibrarySharingButton()
             Button("스트리밍 영상 다운로드…", systemImage: "arrow.down.circle") {
                 openWindow(id: "youtube-download")

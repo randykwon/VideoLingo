@@ -522,9 +522,11 @@ final class AppModel {
     func replaceEditor(_ build: (VideoEditorModel) -> Void) {
         let next = VideoEditorModel()
         next.adoptLayout(from: editor)
+        let showsMultiView = editor.previewLayoutMode == .multiView
         editor.retire()
         next.sessionMediaPath = mediaURL?.standardizedFileURL.path(percentEncoded: false)
         build(next)
+        if showsMultiView, !next.project.clips.isEmpty { next.setPreviewLayoutMode(.multiView) }
         editor = next
     }
 
