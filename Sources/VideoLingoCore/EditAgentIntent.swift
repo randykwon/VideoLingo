@@ -127,13 +127,6 @@ public enum EditAgentIntent {
                 let spot = place(part, project: project)
                 func parse(_ text: String) -> [EditAgentAction]? { EditAgentLocalParser.parse(text, duration: project.totalDuration, playhead: spot ?? playhead, placed: spot != nil)?.actions }
                 let sound = has(pc, "딩동|우쉬|셔터|글리치|비프|라이저|붐") && !has(pc, "넣어|추가")
-                // 이름이 딱 맞는 스티커 하나를 말로 가리킨 곳에 붙이라는 절은 모델 없이 정해집니다.
-                if let spot, let m = pc.firstMatch(of: /(하트|박수|불꽃|폭죽)(?:스티커)?(?:하나)?(?:를|을|만)?(?:붙이|달|넣|붙여줘|달아줘|넣어줘)?$/),
-                   let one = StickerLibrary.catalog.first(where: { $0.title == m.1 }) {
-                    add([.init(kind: .addSticker(id: one.id, time: spot, duration: 2, position: "topRight"))])
-                    own = true
-                    continue
-                }
                 guard let more = (sound ? parse(part.replacingOccurrences(of: #"\s*넣$"#, with: "", options: .regularExpression) + " 효과음 넣어줘") : nil) ?? parse(part), !more.isEmpty else { return nil }
                 add(spot.flatMap { placing(more, at: $0) } ?? more)
                 if spot != nil { own = true }
@@ -518,6 +511,8 @@ public enum EditAgentIntent {
                 } else if has(c, "배경색|바탕색"), style.color != nil {
                     add(action, "채팅에서 자막 배경 상자의 색을 바꾸는 기능은 아직 없습니다.")
                 }
+            case .removeStickers where !has(c, "지워|지우|빼|없애|삭제|제거|취소|치워|떼"):
+                add(action, "스티커를 지워 달라는 말이 없는데 스티커를 지우는 계획입니다. 붙이는 도구는 add_sticker입니다.", stop: true)
             case .removeSubtitles(let start, let end):
                 // "자막이랑 음악 둘 다 없애줘"
                 if has(c, "자막(?:이랑|하고|과|랑)[^,]*(?:지워|삭제|없애|제거|빼줘)") { break }

@@ -75,6 +75,11 @@ extension EditAgentIntent {
            let length = Double(m.1), (0.5...10).contains(length) {
             return [.init(kind: .insertFreezeFrame(duration: length, time: spot))]
         }
+        // 이름이 딱 맞는 스티커 하나를 말로 가리킨 곳에 붙이라는 절은 모델 없이 정해집니다.
+        if let spot = place(text, project: project), let m = c.firstMatch(of: /(하트|박수|불꽃|폭죽)(?:스티커)?(?:하나)?(?:를|을|만)?(?:붙이|달|넣|붙여줘|달아줘|넣어줘)?$/),
+           let one = StickerLibrary.catalog.first(where: { $0.title == m.1 }) {
+            return [.init(kind: .addSticker(id: one.id, time: spot, duration: 2, position: "topRight"))]
+        }
         // "20초에 불꽃 스티커랑 붐 효과음 같이 넣어줘": 이름이 다 정해진 것만.
         if let spot = place(text, project: project), has(c, "스티커.*(?:랑|하고|과|와|도)?.*(?:효과음|소리)|(?:효과음|소리).*스티커"), has(c, "넣|붙|추가|달아") {
             let stickers = StickerLibrary.catalog.filter { c.contains(compact($0.title) + "스티커") }
@@ -239,7 +244,10 @@ public struct SubtitleRewrite: Sendable, Equatable {
         #"{"type":"object","additionalProperties":false,"required":["lines"],"properties":{"lines":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["n","text"],"properties":{"n":{"type":"integer"},"text":{"type":"string"}}}}}}"#)
 
     public static func prompt(_ lines: ArraySlice<SubtitleRewrite>, instruction: String) -> String {
-        "[지시]\n\(instruction)\n\n[자막 \(lines.count)줄]\n" + lines.enumerated().map { "\($0.offset + 1). \($0.element.text.replacingOccurrences(of: "\n", with: " "))" }.joined(separator: "\n")
+        let c = EditAgentIntent.compact(instruction)
+        let hint = EditAgentIntent.has(c, "반말로") ? "\n보기: 좋아요 → 좋아 / 갔습니다 → 갔어 / 볼게요 → 볼게 / 하세요 → 해 / 부탁드려요 → 부탁해. 모든 줄의 끝에서 ‘요’와 ‘니다’를 없앱니다."
+            : EditAgentIntent.has(c, "존댓말로|존대") ? "\n보기: 좋아 → 좋아요 / 갔어 → 갔어요 / 볼게 → 볼게요." : ""
+        return "[지시]\n\(instruction)\(hint)\n\n[자막 \(lines.count)줄]\n" + lines.enumerated().map { "\($0.offset + 1). \($0.element.text.replacingOccurrences(of: "\n", with: " "))" }.joined(separator: "\n")
     }
 
     /// 지시대로 바뀌지 않은 것이 글만 봐도 드러나는지(반말인데 '-요', 영어인데 한글). 그 줄만 다시 묻습니다.

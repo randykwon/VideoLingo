@@ -122,6 +122,8 @@ private func solve(_ text: String, clips: Bool = false) -> [EditAgentAction.Kind
     #expect(solve("3초에서 2초 동안 멈춰줘") == [.insertFreezeFrame(duration: 2, time: 3)] && solve("2초 동안 멈춰줘") == nil)
     #expect(solve("20초에 불꽃 스티커랑 붐 효과음 같이 넣어줘") == [.addSticker(id: "fire", time: 20, duration: 2, position: "topRight"), .insertSFX(sfxID: "sfx-boom", title: "임팩트 붐 (Cinema Boom)", time: 20)])
     #expect(SubtitleRewrite.ignores("전부 반말로 바꿔줘", "바람이 불어요!") && !SubtitleRewrite.ignores("전부 반말로 바꿔줘", "바람이 불어!") && SubtitleRewrite.ignores("영어로 번역해줘", "Hello 바다") && !SubtitleRewrite.ignores("맞춤법 고쳐줘", "불어요"))
+    #expect(solve("맛있다고 하는 순간에 하트 스티커 붙여줘") == [.addSticker(id: "heart", time: 20, duration: 2, position: "topRight")])
+    #expect(EditAgentIntent.problems([.init(kind: .removeStickers(id: "heart", time: 20))], request: "맛있다고 할 때 놀란 스티커 붙여줘", project: trip(), playhead: 0).contains { $0.message.contains("스티커") })
     #expect(solve("소리는 그대로 두고 화면만 1.5배 빠르게") == nil)
     #expect(solve("브금 쫌 줄여바") == [.setVolume(.init(.music, .scale(0.6)))])
     if case .graphic(let g)? = solve("오른쪽 위에 ‘LIVE’ 글자를 처음부터 끝까지 띄워줘")?.first { #expect(g.kind == .title && g.text == "LIVE" && g.time == 0 && g.duration == 60) } else { Issue.record("LIVE") }
