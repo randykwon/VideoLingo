@@ -395,6 +395,7 @@ struct ManagedRuntimeModelsSheet: View {
     @State private var working: Set<ManagedRuntimeRole> = []
     @State private var importing = false
     @State private var showingHub = false
+    @State private var moveTarget: URL?
     @State private var selectedTab: String
     @State private var roleFilter = "all"
 
@@ -412,10 +413,6 @@ struct ManagedRuntimeModelsSheet: View {
                 Text("자체 모델 · 서버 관리")
                     .font(.title2.bold())
                 Spacer()
-                Button("모델 폴더 열기", systemImage: "folder") {
-                    try? FileManager.default.createDirectory(at: manager.store.root, withIntermediateDirectories: true)
-                    NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: manager.store.root.path)
-                }
                 Button("완료") { dismiss() }
                     .keyboardShortcut(.cancelAction)
             }
@@ -423,6 +420,8 @@ struct ManagedRuntimeModelsSheet: View {
             Text("검증된 GGML/GGUF 모델을 다운로드하거나 로컬 .bin/.gguf 파일을 추가하면 외부 Python·Ollama 설치 없이 Metal GPU로 실행합니다.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+
+            storageRow
 
             Picker("관리 화면", selection: $selectedTab) {
                 Text("모델 다운로드 · 적용").tag("models")
@@ -518,6 +517,17 @@ struct ManagedRuntimeModelsSheet: View {
             HubGGUFPicker(manager: manager)
         }
         .confirmationDialog(
+            "모델 파일을 옮길까요?",
+            isPresented: Binding(get: { moveTarget != nil }, set: { if !$0 { moveTarget = nil } }),
+            presenting: moveTarget
+        ) { target in
+            Button("옮기기") { move(to: target) }
+            Button("취소", role: .cancel) { moveTarget = nil }
+        } message: { target in
+            let size = ModelFolderMove.items(in: manager.store.root).reduce(0) { $0 + $1.bytes }
+            Text("모델 \(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))를 ‘\(target.path)’로 옮기고, 앞으로 내려받는 모델도 그곳에 저장합니다. 실행 중인 모델 서버는 멈춥니다. 외장 드라이브로 옮기면 그 드라이브가 연결되어 있어야 모델을 쓸 수 있습니다.")
+        }
+        .confirmationDialog(
             "모델 파일을 삭제할까요?",
             isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
             presenting: removing
@@ -533,6 +543,71 @@ struct ManagedRuntimeModelsSheet: View {
             } else {
                 Text("\(target.name) 파일만 삭제합니다. 저장된 전사·번역 결과는 유지됩니다.")
             }
+        }
+    }
+
+    /// 모델 파일이 있는 폴더와 옮기기.
+    private var storageRow: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Label("저장 위치", systemImage: manager.usesStandardFolder ? "internaldrive" : "externaldrive")
+                Text((manager.store.root.path as NSString).abbreviatingWithTildeInPath)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+                    .help(manager.store.root.path)
+                Spacer(minLength: 12)
+                if manager.moving != nil {
+                    Button("취소") { manager.cancelMove() }
+                } else {
+                    Button("폴더 열기", systemImage: "folder") {
+                        try? FileManager.default.createDirectory(at: manager.store.root, withIntermediateDirectories: true)
+                        NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: manager.store.root.path)
+                    }
+                    .disabled(manager.missingFolder != nil)
+                    if !manager.usesStandardFolder {
+                        Button("기본 위치로…") { moveTarget = manager.standardRoot }
+                            .disabled(storageBusy || manager.missingFolder != nil)
+                    }
+                    Button("위치 변경…") { chooseFolder() }
+                        .disabled(storageBusy || manager.missingFolder != nil)
+                        .help(storageBusy ? "내려받기나 AI 편집이 끝난 뒤 바꿀 수 있습니다." : "모델 파일을 다른 폴더나 외장 드라이브로 옮깁니다.")
+                }
+            }
+            if let moving = manager.moving {
+                ProgressView(value: moving.progress)
+                Text("\(moving.phase) · \(Int((moving.progress * 100).rounded()))% · 끝날 때까지 원본은 지우지 않습니다.")
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            } else if let missing = manager.missingFolder {
+                Label(missing, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            }
+        }
+        .font(.caption)
+        .controlSize(.small)
+    }
+
+    private var storageBusy: Bool { editingBusy || !working.isEmpty || !manager.transfers.isEmpty }
+
+    private func chooseFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.title = "모델을 저장할 폴더 선택"
+        panel.prompt = "선택"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        if let problem = ModelFolderMove.problem(from: manager.store.root, to: url) { manager.lastError = problem } else { moveTarget = url }
+    }
+
+    private func move(to target: URL) {
+        moveTarget = nil
+        Task {
+            do { try await manager.moveModels(to: target) }
+            catch is CancellationError {}
+            catch { manager.lastError = error.localizedDescription }
         }
     }
 

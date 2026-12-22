@@ -503,6 +503,7 @@ actor AIEditPlannerService {
     ) async throws -> ResolvedAIEditLLM? {
         let manager = ManagedRuntimeManager.shared
         manager.refreshInstalled()
+        if requireExplicit, let missing = manager.missingFolder { throw VideoLingoError.modelUnavailable(missing) }
         let role: ManagedRuntimeRole = requireExplicit ? .editing : .translation
         let targetModel = manager.selected(role).flatMap { manager.installed.contains($0.id) ? $0 : nil }
             ?? manager.models(for: role).first { manager.installed.contains($0.id) }

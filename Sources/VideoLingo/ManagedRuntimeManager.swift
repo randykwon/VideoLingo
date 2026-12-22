@@ -54,7 +54,13 @@ final class ManagedRuntimeManager {
     private(set) var selectedSTT: String
     private(set) var selectedTranslation: String
 
-    let store: ManagedRuntimeModelStore
+    private(set) var store: ManagedRuntimeModelStore
+    /// 사용자가 모델 폴더를 옮기지 않았을 때의 위치.
+    let standardRoot: URL
+    /// 모델 폴더를 옮기는 중이면 진행 상태.
+    private(set) var moving: ManagedRuntimeTransfer?
+    private var moveTask: Task<Void, Error>?
+    private static let folderKey = "VideoLingo.managedModelsFolder"
     private let defaults: UserDefaults
     private var downloads: [String: ManagedRuntimeModelDownload] = [:]
     private var processes: [ManagedRuntimeRole: Process] = [:]
@@ -70,7 +76,9 @@ final class ManagedRuntimeManager {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
         let defaultRoot = appSupport.appendingPathComponent("VideoLingo/ManagedModels", isDirectory: true)
-        self.store = ManagedRuntimeModelStore(root: root ?? defaultRoot)
+        self.standardRoot = root ?? defaultRoot
+        let chosen = defaults.string(forKey: Self.folderKey).map { URL(fileURLWithPath: $0, isDirectory: true) }
+        self.store = ManagedRuntimeModelStore(root: chosen ?? root ?? defaultRoot)
         self.selectedEditing = defaults.string(forKey: Self.editingKey) ?? ""
         let context = defaults.integer(forKey: Self.contextKey)
         self.editingContext = Self.contextOptions.contains(context) ? context : 8192
@@ -114,6 +122,61 @@ final class ManagedRuntimeManager {
         let id = role == .stt ? selectedSTT : selectedTranslation
         return catalog.first { $0.id == id }
     }
+
+    var usesStandardFolder: Bool { store.root.path == standardRoot.path }
+
+    /// 옮겨 둔 모델 폴더가 보이지 않으면(드라이브를 뺐으면) 그 이유.
+    var missingFolder: String? {
+        guard !usesStandardFolder, !FileManager.default.fileExists(atPath: store.root.path) else { return nil }
+        return "모델 폴더를 찾을 수 없습니다: \(store.root.path). 드라이브를 연결하거나 저장 위치를 바꿔 주세요."
+    }
+
+    /// 모델 파일을 새 폴더로 옮기고 앞으로 그곳에 내려받습니다. 실패하거나 취소하면 지금 위치를 그대로 씁니다.
+    func moveModels(to folder: URL) async throws {
+        guard moving == nil else { throw VideoLingoError.modelUnavailable("이미 모델을 옮기는 중입니다.") }
+        guard downloads.isEmpty else { throw VideoLingoError.modelUnavailable("모델을 내려받는 중에는 옮길 수 없습니다. 끝난 뒤 다시 해 주세요.") }
+        if let missingFolder { throw VideoLingoError.modelUnavailable(missingFolder) }
+        let from = store.root, standard = standardRoot
+        let returning = folder.standardizedFileURL.path == standard.standardizedFileURL.path
+        // 기본 위치로 돌아올 때는 그 자리에 둔 연결을 먼저 거둡니다.
+        let unlinked = returning && ModelFolderMove.isLink(standard)
+        if unlinked { try FileManager.default.removeItem(at: standard) }
+        moving = .init(progress: 0, phase: "옮기는 중")
+        lastError = nil
+        do {
+            if let problem = ModelFolderMove.problem(from: from, to: folder) { throw VideoLingoError.modelUnavailable(problem) }
+            for role in ManagedRuntimeRole.allCases where processes[role] != nil { await stop(role) }
+            let items = ModelFolderMove.items(in: from)
+            let task = Task.detached(priority: .userInitiated) { [weak self] in
+                var last = Date.distantPast
+                try ModelFolderMove.copy(items, from: from, to: folder, progress: { value in
+                    guard Date().timeIntervalSince(last) > 0.2 else { return }
+                    last = Date()
+                    Task { @MainActor in if self?.moving != nil { self?.moving = .init(progress: value, phase: "옮기고 확인하는 중") } }
+                }, cancelled: { Task.isCancelled })
+            }
+            moveTask = task
+            try await task.value
+            // 여기부터는 새 위치가 진짜입니다.
+            store = ManagedRuntimeModelStore(root: returning ? standard : folder)
+            if returning { defaults.removeObject(forKey: Self.folderKey) } else { defaults.set(folder.path, forKey: Self.folderKey) }
+            await Task.detached(priority: .utility) {
+                ModelFolderMove.removeOriginals(items, from: from, copiedTo: folder)
+                if !returning { ModelFolderMove.link(standard, to: folder) }
+            }.value
+            moveTask = nil
+            moving = nil
+            refreshInstalled()
+        } catch {
+            if unlinked, !ModelFolderMove.isLink(standard) { ModelFolderMove.link(standard, to: from) }
+            moveTask = nil
+            moving = nil
+            refreshInstalled()
+            throw error
+        }
+    }
+
+    func cancelMove() { moveTask?.cancel() }
 
     func setEditingContext(_ size: Int) async throws {
         guard Self.contextOptions.contains(size), size != editingContext else { return }
@@ -160,6 +223,8 @@ final class ManagedRuntimeManager {
             throw VideoLingoError.modelUnavailable("비어 있는 모델 파일은 추가할 수 없습니다.")
         }
 
+        guard moving == nil else { throw VideoLingoError.modelUnavailable("모델 폴더를 옮기는 중입니다. 끝난 뒤 추가해 주세요.") }
+        if let missingFolder { throw VideoLingoError.modelUnavailable(missingFolder) }
         let customFolder = store.root.appendingPathComponent("custom", isDirectory: true)
         try FileManager.default.createDirectory(at: customFolder, withIntermediateDirectories: true)
         let sanitizedBase = sourceURL.deletingPathExtension().lastPathComponent
@@ -238,9 +303,13 @@ final class ManagedRuntimeManager {
             refreshInstalled()
             return
         }
-        if model.remotePath != nil,
-           let free = try? FileManager.default.homeDirectoryForCurrentUser.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage,
-           free < model.bytes {
+        guard moving == nil else { throw VideoLingoError.modelUnavailable("모델 폴더를 옮기는 중입니다. 끝난 뒤 내려받아 주세요.") }
+        if let missingFolder {
+            lastError = missingFolder
+            throw VideoLingoError.modelUnavailable(missingFolder)
+        }
+        // 임시 파일은 내장 디스크에 받은 뒤 모델 폴더로 옮기므로 두 곳 모두 자리가 있어야 합니다.
+        if [FileManager.default.temporaryDirectory, store.root].contains(where: { ModelFolderMove.freeSpace(at: $0).map { $0 < model.bytes } ?? false }) {
             let error = VideoLingoError.modelUnavailable("저장 공간이 부족합니다. 모델 크기는 \(model.sizeLabel)입니다.")
             lastError = error.localizedDescription
             throw error
@@ -281,7 +350,7 @@ final class ManagedRuntimeManager {
     }
 
     func remove(_ model: ManagedRuntimeModel) async {
-        guard downloads[model.id] == nil else { return }
+        guard downloads[model.id] == nil, moving == nil else { return }
         for role in ManagedRuntimeRole.allCases where selected(role)?.id == model.id {
             await stop(role)
         }
@@ -340,6 +409,8 @@ final class ManagedRuntimeManager {
     }
 
     private func launch(_ role: ManagedRuntimeRole) async throws {
+        guard moving == nil else { throw VideoLingoError.modelUnavailable("모델 폴더를 옮기는 중입니다. 끝난 뒤 다시 시도해 주세요.") }
+        if let missingFolder { throw VideoLingoError.modelUnavailable(missingFolder) }
         guard let model = selected(role), store.installed(model) else {
             throw VideoLingoError.modelUnavailable("자체 모델·서버 관리에서 \(role.title) 모델을 먼저 다운로드하고 적용해주세요.")
         }
@@ -409,7 +480,8 @@ final class ManagedRuntimeManager {
         servers[role] = status
 
         do {
-            for _ in 0..<120 {
+            // 외장 드라이브에서 큰 모델을 읽으면 1분을 넘기도 합니다.
+            for _ in 0..<(usesStandardFolder ? 120 : 600) {
                 try Task.checkCancellation()
                 guard generations[role] == generation, process.isRunning else {
                     throw VideoLingoError.modelUnavailable("\(role.title) 서버가 시작 중 종료되었습니다. 로그를 확인해주세요.")
