@@ -4997,6 +4997,41 @@ private func storySourceProject() -> VideoEditProject {
     #expect(parsedLLM[.viralShorts]?.keepRanges.count == 2)
 }
 
+@Test func workerDeployCryptoTokensManifestAndInstallerScriptsWorkEndToEnd() {
+    let payload = Data("vautolang-worker-release-binary".utf8)
+    let sha = WorkerDeployCrypto.sha256Hex(of: payload)
+    #expect(sha.count == 64)
+
+    let sig = WorkerDeployCrypto.signArtifact(version: "1.2.0", platform: .macosArm64, sha256: sha, signingKey: "master-secret")
+    #expect(WorkerDeployCrypto.verifyArtifact(version: "1.2.0", platform: .macosArm64, sha256: sha, signature: sig, signingKey: "master-secret"))
+    #expect(!WorkerDeployCrypto.verifyArtifact(version: "1.2.1", platform: .macosArm64, sha256: sha, signature: sig, signingKey: "master-secret"))
+
+    let now = Date()
+    let tok = WorkerBootstrapToken(token: "abc12345", ttlSeconds: 600, now: now)
+    #expect(tok.isValid(matching: "abc12345", at: now.addingTimeInterval(300)))
+    #expect(!tok.isValid(matching: "wrong", at: now.addingTimeInterval(300)))
+    #expect(!tok.isValid(matching: "abc12345", at: now.addingTimeInterval(601)))
+
+    let manifest = WorkerReleaseManifest(
+        releaseVersion: "1.2.0",
+        buildNumber: 5,
+        artifacts: [WorkerDeployPlatform.macosArm64.rawValue: WorkerArtifactDescriptor(url: "/releases/1.2.0/a.zip", sha256: sha, sizeBytes: 1024, signature: sig)]
+    )
+    let worker = PairedWorkerNode(name: "SubMac", platform: .macosArm64, address: "192.168.0.22", workerToken: "wtok", installedVersion: "1.1.0", installedBuild: 4, lastSeenAt: now)
+    #expect(worker.isOnline(at: now))
+    #expect(worker.needsUpdate(comparedTo: manifest))
+
+    let unixScript = WorkerInstallerScriptBuilder.buildUnixInstallScript(masterBaseURL: "http://192.168.0.10:8890", bootstrapToken: "abc12345")
+    #expect(unixScript.contains("http://192.168.0.10:8890"))
+    #expect(unixScript.contains("/v1/deploy/pair"))
+    #expect(unixScript.contains("watchdog.py"))
+    #expect(unixScript.contains("com.vvv.VideoLingo.worker"))
+
+    let winScript = WorkerInstallerScriptBuilder.buildWindowsInstallScript(masterBaseURL: "http://192.168.0.10:8890", bootstrapToken: "abc12345")
+    #expect(winScript.contains("windows-x64"))
+    #expect(winScript.contains("/v1/deploy/pair"))
+}
+
 @Test func graphicLayerVoiceEditAndLock() throws {
     var p = VideoEditProject(clips: [.init(sourcePath: "/clip", sourceDuration: 8)])
     var selected: UUID?

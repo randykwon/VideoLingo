@@ -118,6 +118,16 @@ struct VideoLingoApp: App {
                 .preferredColorScheme(theme.colorScheme)
         }
         .defaultSize(width: 1_280, height: 820)
+        Window("분산 워커 · 배포 센터", id: "worker-deploy-center") {
+            DistributedWorkerCenterSheetView()
+                .environment(localization)
+                .environment(theme)
+                .environment(\.locale, localization.locale)
+                .tint(theme.accentColor)
+                .controlSize(theme.controlSize)
+                .preferredColorScheme(theme.colorScheme)
+        }
+        .defaultSize(width: 820, height: 640)
         WindowGroup("번역 상세 진행", id: "batch-detail", for: UUID.self) { $itemID in
             BatchTranslationDetailView(itemID: itemID)
                 .environment(batchProcessor)
@@ -220,6 +230,10 @@ private struct VideoLingoCommands: Commands {
                 openWindow(id: "batch")
             }
             .keyboardShortcut("b", modifiers: [.command, .shift])
+            Button("분산 워커 · 배포 센터…", systemImage: "server.rack") {
+                openWindow(id: "worker-deploy-center")
+            }
+            .keyboardShortcut("w", modifiers: [.command, .option, .shift])
         }
         CommandMenu("재생 제어") {
             let hasPlayable = model?.mediaURL != nil
@@ -359,6 +373,10 @@ private struct VideoLingoCommands: Commands {
                 openWindow(id: "batch")
             }
             .keyboardShortcut("b", modifiers: [.command, .shift])
+            Button("분산 워커 · 배포 센터…", systemImage: "server.rack") {
+                openWindow(id: "worker-deploy-center")
+            }
+            .keyboardShortcut("w", modifiers: [.command, .option, .shift])
             Menu("대량 번역 결과 저장 위치") {
                 Button(
                     batchProcessor.alternateResultDirectoryURL == nil ? "폴더 지정…" : "저장 폴더 변경…",

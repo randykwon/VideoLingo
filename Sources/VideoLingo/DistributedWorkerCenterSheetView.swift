@@ -1,0 +1,302 @@
+import AppKit
+import CoreImage
+import CoreImage.CIFilterBuiltins
+import SwiftUI
+import VideoLingoCore
+
+/// 마스터 노트북에서 분산 워커 웹 배포 포털(:8890)과 중앙 OTA 업데이트를 관리하는 창입니다.
+struct DistributedWorkerCenterSheetView: View {
+    @Bindable private var server = WorkerDeployServer.shared
+    @State private var copiedLabel: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            headerBar
+
+            if let err = server.lastError {
+                Label(err, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    deployPortalCard
+                    releasePackagingCard
+                    pairedWorkersCard
+                }
+            }
+
+            Divider()
+
+            HStack {
+                if !server.statusMessage.isEmpty {
+                    Text(server.statusMessage)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+                if let copied = copiedLabel {
+                    Label("\(copied) 복사됨", systemImage: "checkmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.green)
+                }
+            }
+        }
+        .padding(18)
+        .frame(minWidth: 760, minHeight: 560)
+    }
+
+    // MARK: - 상단 헤더
+
+    private var headerBar: some View {
+        HStack(spacing: 10) {
+            Label("분산 워커 · 배포 센터 (마스터)", systemImage: "server.rack")
+                .font(.title3.weight(.semibold))
+            Text(server.isRunning ? "배포 웹서비스 실행 중 (:\(server.port))" : "배포 웹서비스 중지됨")
+                .font(.caption.weight(.medium))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(
+                    (server.isRunning ? Color.green : Color.secondary).opacity(0.16),
+                    in: Capsule()
+                )
+                .foregroundStyle(server.isRunning ? .green : .secondary)
+            Spacer()
+            Button(server.isRunning ? "배포 서버 중지" : "배포 웹서비스 시작") {
+                if server.isRunning { server.stop() } else { server.start() }
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(server.isRunning ? .orange : Color.accentColor)
+        }
+    }
+
+    // MARK: - 1. 배포 웹서비스 & 1줄 설치 포털 카드
+
+    private var deployPortalCard: some View {
+        GroupBox("1. 최초 설치용 배포 웹서비스 (다른 노트북 브라우저에서 접속)") {
+            HStack(alignment: .top, spacing: 16) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        Text(server.deployPortalURL)
+                            .font(.system(.caption, design: .monospaced))
+                            .textSelection(.enabled)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer()
+                        Button("주소 복사") {
+                            copyToClipboard(server.deployPortalURL, label: "포털 주소")
+                        }
+                        .controlSize(.small)
+                        Button("브라우저 열기") {
+                            if let url = URL(string: server.deployPortalURL) {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }
+                        .controlSize(.small)
+                        .disabled(!server.isRunning)
+                    }
+
+                    HStack(spacing: 8) {
+                        Button("macOS / Linux 1줄 설치 복사", systemImage: "terminal") {
+                            copyToClipboard(server.unixOneLineInstallCommand, label: "macOS/Linux 명령")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                        Button("Windows PowerShell 1줄 설치 복사", systemImage: "pc") {
+                            copyToClipboard(server.windowsOneLineInstallCommand, label: "Windows 명령")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                        Spacer()
+
+                        Button("설치 토큰 재발급", systemImage: "arrow.clockwise") {
+                            server.regenerateBootstrapToken()
+                        }
+                        .controlSize(.small)
+                    }
+
+                    Text("1회용 부트스트랩 토큰은 15분간 유효합니다. 설치 스크립트 실행 시 페어링·자동 시작·Watchdog 업데이터가 한 번에 구성됩니다.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+
+                if let qr = makeQRCodeImage(for: server.deployPortalURL) {
+                    Image(nsImage: qr)
+                        .interpolation(.none)
+                        .resizable()
+                        .frame(width: 84, height: 84)
+                        .background(Color.white, in: RoundedRectangle(cornerRadius: 6))
+                        .help("다른 노트북이나 스마트폰으로 스캔해 배포 포털 열기")
+                }
+            }
+            .padding(6)
+        }
+    }
+
+    // MARK: - 2. 중앙 릴리즈 패키지 & 업데이트 정책 카드
+
+    private var releasePackagingCard: some View {
+        GroupBox("2. 마스터 중앙 릴리즈 패키지 & OTA 정책") {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 10) {
+                    if let m = server.manifest {
+                        Label("현재 배포본: v\(m.releaseVersion) (Build \(m.buildNumber))", systemImage: "shippingbox.fill")
+                            .font(.callout.weight(.semibold))
+                            .foregroundStyle(.green)
+                    } else {
+                        Label("배포 패키지 미생성", systemImage: "shippingbox")
+                            .font(.callout.weight(.medium))
+                            .foregroundStyle(.orange)
+                    }
+                    Spacer()
+                    Picker("업데이트 정책", selection: $server.autoUpdatePolicy) {
+                        ForEach(WorkerAutoUpdatePolicy.allCases) { p in
+                            Text(p.title).tag(p)
+                        }
+                    }
+                    .controlSize(.small)
+                    .frame(width: 220)
+
+                    Button {
+                        server.buildReleasePackagesFromCurrentApp()
+                    } label: {
+                        if server.isPackaging {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Label("최신 워커 패키지 생성", systemImage: "hammer.fill")
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(server.isPackaging)
+                }
+
+                if let m = server.manifest, !m.artifacts.isEmpty {
+                    HStack(spacing: 12) {
+                        ForEach(WorkerDeployPlatform.allCases) { p in
+                            if let art = m.artifact(for: p) {
+                                Text("\(p.rawValue): \(String(format: "%.2f MB", Double(art.sizeBytes) / 1_048_576.0)) · SHA256 \(art.sha256.prefix(10))…")
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(6)
+        }
+    }
+
+    // MARK: - 3. 연결된 분산 워커 클러스터 & 중앙 일괄 업데이트
+
+    private var pairedWorkersCard: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("연결된 분산 워커 (\(server.pairedWorkers.count)대)")
+                        .font(.callout.weight(.semibold))
+                    Spacer()
+                    let outdatedCount = server.outdatedOnlineWorkers.count
+                    Button {
+                        server.rollingUpdateAllOutdatedWorkers()
+                    } label: {
+                        Label(
+                            server.isRollingUpdating ? "롤링 업데이트 진행 중…" : "전체 롤링 업데이트 (\(outdatedCount)대)",
+                            systemImage: "arrow.triangle.2.circlepath.circle.fill"
+                        )
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(outdatedCount == 0 || server.isRollingUpdating || server.manifest == nil)
+                }
+
+                if server.pairedWorkers.isEmpty {
+                    ContentUnavailableView(
+                        "아직 페어링된 워커 노트북이 없습니다",
+                        systemImage: "laptopcomputer.and.arrow.down",
+                        description: Text("상단에서 ‘배포 웹서비스 시작’을 켠 뒤, 보조 노트북에서 배포 URL을 열거나 1줄 설치 명령을 실행하면 자동으로 여기에 등록됩니다.")
+                    )
+                    .frame(maxWidth: .infinity, minHeight: 160)
+                } else {
+                    ForEach(server.pairedWorkers) { worker in
+                        let online = worker.isOnline()
+                        let needsUp = worker.needsUpdate(comparedTo: server.manifest)
+                        HStack(spacing: 10) {
+                            Circle()
+                                .fill(online ? Color.green : Color.gray)
+                                .frame(width: 8, height: 8)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(worker.name)
+                                        .font(.callout.weight(.semibold))
+                                    Text(worker.platform.rawValue)
+                                        .font(.caption2)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(.quaternary, in: Capsule())
+                                    Text("v\(worker.installedVersion) (b\(worker.installedBuild))")
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(needsUp ? .orange : .green)
+                                }
+                                Text("\(worker.address):\(worker.workerPort) · \(worker.gpuSummary.isEmpty ? "GPU 정보 대기" : worker.gpuSummary)\(worker.ramGB > 0 ? " · \(worker.ramGB)GB RAM" : "") · 상태: \(worker.updateState.title)")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                if let err = worker.lastError, !err.isEmpty {
+                                    Text(err)
+                                        .font(.caption2)
+                                        .foregroundStyle(.red)
+                                        .lineLimit(1)
+                                }
+                            }
+
+                            Spacer()
+
+                            Button("업데이트") {
+                                server.pushUpdate(to: worker.id)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(!online || server.manifest == nil || server.isRollingUpdating)
+
+                            Button("연결 해제", systemImage: "trash", role: .destructive) {
+                                server.removePairedWorker(id: worker.id)
+                            }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.borderless)
+                        }
+                        .padding(8)
+                        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                }
+            }
+            .padding(4)
+        }
+    }
+
+    private func copyToClipboard(_ value: String, label: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(value, forType: .string)
+        copiedLabel = label
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            if copiedLabel == label { copiedLabel = nil }
+        }
+    }
+
+    private func makeQRCodeImage(for string: String) -> NSImage? {
+        let context = CIContext()
+        let filter = CIFilter.qrCodeGenerator()
+        filter.message = Data(string.utf8)
+        filter.correctionLevel = "M"
+        guard let output = filter.outputImage else { return nil }
+        let scaled = output.transformed(by: CGAffineTransform(scaleX: 6, y: 6))
+        guard let cg = context.createCGImage(scaled, from: scaled.extent) else { return nil }
+        return NSImage(cgImage: cg, size: NSSize(width: 120, height: 120))
+    }
+}
