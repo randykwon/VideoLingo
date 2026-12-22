@@ -564,6 +564,7 @@ public enum EditAgentIntent {
     /// 숫자로 말한 구간: "5초부터 9초", "처음 2초", "마지막 5초", "30초 뒤".
     private static func saidRange(_ c: String, total: Double) -> Range<Double>? {
         func range(_ a: Double, _ b: Double) -> Range<Double>? { let e = min(b, total); return a >= 0 && a < e ? a..<e : nil }
+        if let m = c.firstMatch(of: /([0-9]+(?:\.[0-9]+)?)초(?:부터|에서)([0-9]+(?:\.[0-9]+)?)초(?:간|동안)/), let a = Double(m.1), let n = Double(m.2) { return range(a, a + n) }
         if let m = c.firstMatch(of: /([0-9]+(?:\.[0-9]+)?)초?(?:부터|에서|~|-)([0-9]+(?:\.[0-9]+)?)초/), let a = Double(m.1), let b = Double(m.2) { return range(a, b) }
         if let m = c.firstMatch(of: /([0-9]+(?:\.[0-9]+)?)초?(?:부터|에서)(?:맨)?끝/), let a = Double(m.1) { return range(a, total) }
         if let m = c.firstMatch(of: /(?:처음|첫|앞|앞부분|시작|오프닝|인트로)에?([0-9]+(?:\.[0-9]+)?)초/), let n = Double(m.1) { return range(0, n) }

@@ -10,10 +10,10 @@ public struct HighlightRequest: Sendable, Equatable {
     public static func parse(_ text: String) -> HighlightRequest? {
         let c = EditAgentIntent.unquoted(text).lowercased().filter { !$0.isWhitespace }
         func has(_ pattern: String) -> Bool { EditAgentIntent.has(c, pattern) }
-        guard !has("랜덤|무작위|하지마|지마|지말|말고|빼고|방법|만드는법|어떻게|취소"),
+        guard !has("랜덤|무작위|하지마|지마|지말|말고|빼고|방법|만드는법|어떻게|취소|두고|지루|제외"),
               !has("자막|효과음|스티커|느리|빠르|밝게|어둡|흑백|색|줌|확대|음악|소리|지워|삭제|없애|[0-9]초(?:부터|에서|까지|에)") else { return nil }
         let short = "(?:쇼츠|숏츠|숏폼|쇼트폼|릴스|틱톡)"
-        let good = "(?:재밌|재미있|잼있|웃긴|웃기|웃음|인상|핵심|중요한|명장면|하이라이트|하일라이트|감동|뭉클|슬픈|좋은|베스트|흥미|잘나온|터지는|터진|볼만한)"
+        let good = "(?:재밌|재미있|잼있|웃긴|웃기|웃음|인상|핵심|중요한|명장면|하이라이트|하일라이트|감동|뭉클|슬픈|좋은|베스트|흥미|잘나온|터지는|터진|볼만한|쓸만한|괜찮은)"
         let place = has(good + "[^,]{0,6}(?:부분|장면|대목|구간|순간|곳|데|것|거|만|으로|로)|명장면|하이라이트|하일라이트")
         let make = has("만들|뽑|골라|고르|추려|추천|남겨|남기|짧게|잘라|모아|편집|후보|줄여|부탁")
         let shorts = has("\(short)(?:감|용|후보|거리)|[0-9]+초(?:짜리)?\(short)|\(short)[0-9]+(?:개|편)") && make
@@ -40,7 +40,7 @@ public enum HighlightPicker {
     public static func candidates(_ project: VideoEditProject, request: HighlightRequest, focus: [PersonIndex.Span] = [], limit: Int = 12) -> [HighlightCandidate] {
         let total = project.totalDuration
         guard total > 1 else { return [] }
-        let want = min(request.seconds ?? standardLength, total * (request.seconds == nil ? 0.5 : 1))
+        let want = min(request.seconds ?? standardLength, request.seconds == nil ? max(5, total / 4) : total)
         guard want >= 1, total > want + 0.5 else { return [] }
         let lines = EditAgentGrounding.transcript(of: project)
         let cards = project.footageIndex.map { $0.covers(project) ? $0.timelineCards(for: project) : [] } ?? []
@@ -95,7 +95,9 @@ public enum HighlightPicker {
             // 같은 명대사를 앞뒤로만 옮긴 구간은 다른 후보가 아닙니다.
             if !kept.contains(where: { old in min(old.end, option.end) - max(old.start, option.start) > want * 0.34 || (old.end > option.start && option.end > old.start && old.signs.contains(where: option.signs.contains)) }) { kept.append(option) }
         }
-        return kept
+        // 구독 부탁이나 검은 화면뿐인 구간은 다른 후보가 있으면 권하지 않습니다.
+        let good = kept.filter { $0.score > 0 }
+        return good.isEmpty ? Array(kept.prefix(3)) : good
     }
 
     /// 대사 한 줄의 점수와, 보여 줄 만하면 그 근거.
@@ -142,7 +144,10 @@ public enum HighlightPicker {
             guard let n = (pick["n"] as? NSNumber)?.intValue, list.indices.contains(n - 1), used.insert(n - 1).inserted else { continue }
             var item = list[n - 1]
             let why = (pick["why"] as? String ?? "").split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
-            item.why = why.isEmpty ? nil : String(why.prefix(60))
+            // 앱이 찾지 못한 웃음·박수 같은 소리를 지어낸 이유는 보여 주지 않습니다.
+            let proof = (item.signs + item.lines).joined(separator: " ")
+            let invented = ["소리", "웃음", "박수", "환호", "감탄", "눈물", "반전"].contains { why.contains($0) && !proof.contains($0) }
+            item.why = why.isEmpty || invented ? nil : String(why.prefix(60))
             front.append(item)
         }
         return front + list.indices.filter { !used.contains($0) }.map { list[$0] }

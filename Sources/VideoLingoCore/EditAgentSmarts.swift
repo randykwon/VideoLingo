@@ -532,7 +532,7 @@ public enum EditAgentRelevance {
         return items.compactMap { ($0["tool"] as? String)?.lowercased() }
     }
 
-    static func tool(of action: EditAgentAction) -> String? {
+    public static func tool(of action: EditAgentAction) -> String? {
         switch action.kind {
         case .addSticker: "add_sticker"
         case .setAspectRatio: "set_aspect_ratio"

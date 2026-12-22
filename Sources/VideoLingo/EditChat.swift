@@ -836,7 +836,7 @@ import VideoLingoCore
         guard let offer else { return }
         let list = Array(offer.list[offer.shown])
         say(title + "\n" + HighlightPicker.describe(list, from: offer.shown.lowerBound + 1)
-            + "\n\n고르면 그 구간만 남기\(offer.vertical ? "고 9:16 세로로 바꿉" : "")니다. ⌘Z로 되돌릴 수 있습니다. ‘\(offer.shown.lowerBound + 1)번 보여줘’라고 하면 먼저 재생합니다.",
+            + "\n\n고르면 그 구간만 \(offer.vertical ? "남기고 9:16 세로로 바꿉니다" : "남깁니다"). ⌘Z로 되돌릴 수 있습니다. ‘\(offer.shown.lowerBound + 1)번 보여줘’라고 하면 먼저 재생합니다.",
             options: offer.shown.map { "\($0 + 1)" + Self.makeSuffix } + (offer.shown.upperBound < offer.list.count ? ["다른 후보 보기"] : []))
     }
 
@@ -1451,8 +1451,14 @@ import VideoLingoCore
         // 지우는 곳은 사용자가 확인했거나 처음 계획에서 검사한 그대로여야 합니다.
         func cuts(_ list: [EditAgentAction]) -> [String] { list.filter(\.isDestructiveCut).map(\.summary).sorted() }
         guard !next.isEmpty, next.map(\.kind) != actions.filter(\.isEnabled).map(\.kind), cuts(next) == cuts(actions.filter(\.isEnabled)),
+              // 겹침을 피하려고 원래 있던 자막을 덮어쓰거나 지우면 안 됩니다.
+              Self.subtitleRewrites(next).allSatisfy(Self.subtitleRewrites(actions).contains),
               next.allSatisfy({ $0.mutatesProject && !Self.isBackground($0) }) else { return nil }
         return (next, vetted.target)
+    }
+
+    private static func subtitleRewrites(_ actions: [EditAgentAction]) -> [String] {
+        actions.filter { ["edit_subtitle", "delete_subtitle"].contains(EditAgentRelevance.tool(of: $0) ?? "") }.map(\.summary)
     }
 
     private static func isBackground(_ action: EditAgentAction) -> Bool {

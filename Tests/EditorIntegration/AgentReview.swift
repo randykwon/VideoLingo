@@ -95,7 +95,7 @@ final class FakeModel: @unchecked Sendable {
     try await ask("2번 보여줘")
     check(editor.isPlaying && editor.currentTime > 5 && same(editor.project, base) && !chat.messages.last!.options.isEmpty, "미리 재생해도 영상은 그대로")
     editor.pause()
-    chat.answer("1번으로 만들기", editor: editor, app: app); try await wait()
+    chat.answer("2번으로 만들기", editor: editor, app: app); try await wait()
     check(abs(editor.project.totalDuration - 15) < 3 && editor.project.aspectPreset == .shortForm9x16 && editor.project.subtitleTracks[0].cues.contains { $0.text.contains("맛있네요") }, "고른 구간만 남고 세로가 됨 (\(editor.project.totalDuration)초)")
     editor.undo()
     check(same(editor.project, base), "한 번에 되돌아옴")
@@ -123,6 +123,12 @@ final class FakeModel: @unchecked Sendable {
     try await ask("적당한 데서 클립 좀 나눠줄래")
     check(abs(editor.project.totalDuration - 60) < 0.1 && editor.project.clips.count == 3, "고치면서 새로 지우지는 못함")
     editor.undo()
+    // 겹친 자막을 피하려고 원래 자막을 덮어쓰는 계획도 받지 않습니다.
+    model.plan(#"{"reply":"","actions":[{"tool":"add_subtitle","args":{"start":30.2,"end":31.5,"text":"먹방 시작"}}]}"#, then: #"{"reply":"","actions":[{"tool":"edit_subtitle","args":{"time":30.5,"text":"먹방 시작"}}]}"#)
+    try await ask("먹는 장면에 먹방 시작이라고 자막 좀 띄워줄래")
+    check(editor.project.subtitleTracks.flatMap(\.cues).contains { $0.text.contains("맛있네요") } && model.prompts.count <= 3, "고치면서 원래 자막을 덮어쓰지 않음")
+    print(chat.messages.last!.text, chat.messages.last!.steps.map(\.summary), model.prompts.count)
+    while editor.project != base, editor.canUndo { editor.undo() }
     // 문제가 없으면 모델을 한 번 더 부르지 않습니다.
     model.plan(#"{"reply":"나눕니다","actions":[{"tool":"split_at","args":{"time":20}}]}"#, then: bad)
     try await ask("적당한 데서 클립 좀 나눠줄래")

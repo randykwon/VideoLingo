@@ -15,8 +15,8 @@ private func talk() -> VideoEditProject {
     #expect(short == .init(seconds: 15, vertical: true, mood: .funny))
     #expect(HighlightRequest.parse("감동적인 장면 골라줘") == .init(seconds: nil, vertical: false, mood: .touching))
     #expect(HighlightRequest.parse("핵심만 1분으로 줄여줘")?.mood == .key)
-    for text in ["릴스 3개 뽑아줘", "쇼츠용으로 좋은 부분 추천해줘", "웃긴 장면만 남겨줘", "하이라이트로 숏폼 만들어줘"] { #expect(HighlightRequest.parse(text) != nil, "\(text)") }
-    for text in ["하이라이트 영상 만들어줘", "재밌는 부분은 지워줘", "재밌는 부분 자막 크게", "5초부터 9초까지 남겨줘", "재밌게 꾸며줘", "쇼츠 비율로 바꿔줘", "랜덤으로 쇼츠 만들어줘", "쇼츠 만드는 방법", "흑돼지 얘기 나오는 부분만 남겨줘", "웃긴 장면만 느리게 해줘"] {
+    for text in ["릴스 3개 뽑아줘", "쇼츠용으로 좋은 부분 추천해줘", "웃긴 장면만 남겨줘", "하이라이트로 숏폼 만들어줘", "쇼츠로 쓸만한 부분 추천해줘"] { #expect(HighlightRequest.parse(text) != nil, "\(text)") }
+    for text in ["하이라이트 영상 만들어줘", "재밌는 부분은 지워줘", "재밌는 부분 자막 크게", "5초부터 9초까지 남겨줘", "재밌게 꾸며줘", "쇼츠 비율로 바꿔줘", "랜덤으로 쇼츠 만들어줘", "쇼츠 만드는 방법", "흑돼지 얘기 나오는 부분만 남겨줘", "웃긴 장면만 느리게 해줘", "재밌는 부분은 두고 지루한 데만 잘라줘"] {
         #expect(HighlightRequest.parse(text) == nil, "\(text)")
     }
 }
@@ -28,7 +28,7 @@ private func talk() -> VideoEditProject {
     #expect(funny.start <= 31 && funny.end >= 39 && funny.signs.contains { $0.contains("맛있네요") || $0.contains("흘렸어") })
     #expect(try #require(top(.touching)).lines.contains { $0.contains("눈물") } && #require(top(.key)).lines.contains { $0.contains("예약") })
     let all = HighlightPicker.candidates(p, request: .init(seconds: 15, vertical: false, mood: .funny))
-    #expect(all.count >= 3)
+    #expect(all.count >= 2)
     for (i, a) in all.enumerated() {
         #expect(a.duration >= 12 && a.duration <= 18 && a.start >= 0 && a.end <= 120)
         #expect(!p.subtitleTracks[0].cues.contains { ($0.startTime + 0.05 < a.start && a.start < $0.endTime - 0.05) || ($0.startTime + 0.05 < a.end && a.end < $0.endTime - 0.05) })
@@ -47,6 +47,7 @@ private func talk() -> VideoEditProject {
     let ranked = HighlightPicker.ranked(list, reply: #"{"picks":[{"n":2,"why":"고마움을 말함"},{"n":2,"why":"중복"},{"n":99,"why":"없음"}]}"#)
     #expect(ranked.count == list.count && ranked[0].start == list[1].start && ranked[0].why == "고마움을 말함" && ranked[1] == list[0])
     #expect(HighlightPicker.ranked(list, reply: "모르겠어요") == list)
+    #expect(HighlightPicker.ranked(list, reply: #"{"picks":[{"n":1,"why":"박수 소리가 큼"}]}"#)[0].why == nil)
     #expect(HighlightPicker.choice("2번으로 만들기") == .make(2) && HighlightPicker.choice("첫 번째 걸로 해줘") == nil)
     #expect(HighlightPicker.choice("첫 번째로 해줘") == .make(1) && HighlightPicker.choice("3번 보여줘") == .preview(3) && HighlightPicker.choice("다른 후보 보기") == .more)
     for text in ["2번 클립 지워줘", "10초에 딩동", "두 번째 자막 삭제", "첫 장면 밝게"] { #expect(HighlightPicker.choice(text) == nil, "\(text)") }
@@ -62,6 +63,12 @@ private func talk() -> VideoEditProject {
     #expect(!EditAgentReport(steps: [step("가", false, "타임라인에 배경음악이 없습니다."), step("나", false, "이미 그렇게 되어 있습니다.")], warnings: []).needsAnotherTry)
     let messy = EditAgentReport(steps: [step("가", true)], warnings: ["겹치는 자막이 1곳 생겼습니다."])
     #expect(EditAgentReport(steps: [step("가", true)], warnings: []).improves(on: messy))
+}
+
+@Test func spansSaidWithLengthsAreRead() {
+    let kinds = EditAgentIntent.direct("25초에 붐 소리 넣고 25초부터 5초간 어둡게", project: talk(), playhead: 0)?.map(\.kind) ?? []
+    #expect(kinds.contains { if case .colorRange(let r) = $0 { return r.start == 25 && r.end == 30 }; return false })
+    #expect(kinds.contains { if case .insertSFX("sfx-boom", _, let t) = $0 { return t == 25 }; return false })
 }
 
 @Test func missedPartsAreFound() {
