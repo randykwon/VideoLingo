@@ -28,21 +28,42 @@ struct PlayerMediaLibraryView: View {
     @State private var trashMessage = ""
     @State private var cachedVisibleItems: [MediaLibraryItem] = []
     @State private var cachedMatchingCount = 0
+    @AppStorage("playerLibrarySort") private var sort = LibrarySort(.name)
+    @AppStorage("playerLibraryCompact") private var isCompact = true
+    @State private var downloadDates: [String: Date] = [:]
+    /// 키보드로 옮겨 다니는 줄. 재생은 클릭하거나 Return을 눌렀을 때만 합니다.
+    @State private var highlighted: String?
+    @State private var scrollRequest: ScrollRequest?
+    @FocusState private var focus: Field?
+
+    private enum Field { case search, list }
+    private struct ScrollRequest: Equatable {
+        let id: String
+        let centered: Bool
+        let token = UUID()
+    }
 
     private var isTranslationMode: Bool {
         model.playerMode == .translation
     }
 
+    private var currentMediaID: String? {
+        model.mediaURL?.standardizedFileURL.path(percentEncoded: false)
+    }
+
     @State private var filterTask: Task<Void,Never>?
+    /// 다음 목록 계산이 끝나면 선택한 줄로 스크롤합니다(true면 가운데).
+    @State private var pendingScroll: Bool? = true
     private func recomputeVisibleItems() {
         filterTask?.cancel()
         let folder = model.playerFolderPath
         let prefix = folder.hasSuffix("/") ? folder : folder + "/"
         let query = searchText
         let items = library.items
-        let selected = model.mediaURL?.standardizedFileURL.path(percentEncoded: false)
+        let selected = currentMediaID
+        let sort = sort
         filterTask = Task {
-            let work = Task.detached(priority: .userInitiated) { () -> ([MediaLibraryItem], Int) in
+            let work = Task.detached(priority: .userInitiated) { () -> ([MediaLibraryItem], Int, [String: Date]) in
                 var positions: [String:Int] = [:]
                 var rows: [MediaLibraryItem] = []
                 var count = 0
@@ -59,12 +80,33 @@ struct PlayerMediaLibraryView: View {
                         rows.append(item)
                     }
                 }
-                return (rows,count)
+                let recorded = sort.key == .downloaded
+                    ? YouTubeDownloadHistoryStore.defaultHistoryFileURL().map {
+                        LibraryDownloadDate.recorded(in: YouTubeDownloadHistoryStore.load(from: $0))
+                    } ?? [:] : [:]
+                var dates: [String: Date] = [:]
+                if sort.key == .downloaded {
+                    for item in rows {
+                        dates[item.id] = LibraryDownloadDate.resolve(
+                            recorded: recorded[item.id], added: item.addedAt, created: item.createdAt)
+                    }
+                }
+                let sorted = sort.sorted(rows) {
+                    .init(path: $0.id, name: $0.title, size: $0.size, downloadedAt: dates[$0.id], modifiedAt: $0.modifiedAt)
+                }
+                return (sorted, count, dates)
             }
             let output = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
             guard !Task.isCancelled else { return }
             cachedVisibleItems = output.0
             cachedMatchingCount = output.1
+            downloadDates = output.2
+            if let request = pendingScroll {
+                pendingScroll = nil
+                if let id = highlighted ?? selected, output.0.contains(where: { $0.id == id }) {
+                    scrollRequest = ScrollRequest(id: id, centered: request)
+                }
+            }
         }
     }
 
@@ -72,54 +114,161 @@ struct PlayerMediaLibraryView: View {
         model.playerMode == .viewing && model.isViewingMultiView
     }
 
-    private var playbackSelection: Binding<String?> {
+    /// 클릭하면 재생을 바꾸지 않고 바로 작업을 실행하는 상태(백그라운드 번역·멀티 뷰)인지
+    private var clickRunsAction: Bool {
+        (isTranslationMode && clickToBackgroundTranslate) || isViewingMultiView
+    }
+
+    private var listSelection: Binding<String?> {
         Binding(
-            get: {
-                if (isTranslationMode && clickToBackgroundTranslate) || isViewingMultiView {
-                    return nil
-                }
-                return model.mediaURL?.standardizedFileURL.path(percentEncoded: false)
-            },
+            get: { highlighted ?? (clickRunsAction ? nil : currentMediaID) },
             set: { selected in
-                guard let item = cachedVisibleItems.first(where: { $0.id == selected }) else { return }
-                if isViewingMultiView {
-                    model.multiView.addVideos([item.videoURL], autoPlay: true)
-                } else if isTranslationMode && clickToBackgroundTranslate {
-                    startBackgroundTranslation(for: item)
-                } else {
-                    model.playLibraryVideo(item.videoURL)
-                }
+                guard let selected else { return }
+                let clicked = [.leftMouseDown, .leftMouseUp, .leftMouseDragged].contains(NSApp.currentEvent?.type)
+                // 같은 줄을 다시 클릭해도 실행되도록 이 상태에서는 강조를 남기지 않습니다.
+                highlighted = clicked && clickRunsAction ? nil : selected
+                if clicked { open(selected) }
             }
         )
+    }
+
+    private func open(_ id: String) {
+        guard let item = cachedVisibleItems.first(where: { $0.id == id }) else { return }
+        if isViewingMultiView {
+            model.multiView.addVideos([item.videoURL], autoPlay: true)
+        } else if isTranslationMode && clickToBackgroundTranslate {
+            startBackgroundTranslation(for: item)
+        } else {
+            model.playLibraryVideo(item.videoURL)
+        }
+    }
+
+    private func handleKey(_ key: LibraryListKeys.Key) -> Bool {
+        guard !isTrashing, pendingDeleteItem == nil, let focus else { return false }
+        let items = cachedVisibleItems
+        if focus == .search {
+            switch key {
+            case .down, .open:
+                guard let first = items.first else { return true }
+                self.focus = .list
+                let current = highlighted ?? currentMediaID
+                if searchText.isEmpty, let current, items.contains(where: { $0.id == current }) {
+                    highlight(current)
+                } else {
+                    highlight(first.id)
+                }
+                return true
+            case .leave where !searchText.isEmpty:
+                searchText = ""
+                return true
+            case .up: return true
+            default: return false
+            }
+        }
+        if key == .leave {
+            self.focus = nil
+            highlighted = nil
+            return true
+        }
+        guard !items.isEmpty else { return false }
+        let position = (highlighted ?? currentMediaID).flatMap { id in items.firstIndex { $0.id == id } }
+        let page = isCompact ? 20 : 10
+        let target: Int
+        switch key {
+        case .open:
+            guard let position else { return false }
+            open(items[position].id)
+            return true
+        case .up: target = (position ?? items.count) - 1
+        case .down: target = (position ?? -1) + 1
+        case .pageUp: target = (position ?? 0) - page
+        case .pageDown: target = (position ?? 0) + page
+        case .home: target = 0
+        case .end: target = items.count - 1
+        case .leave: return false
+        }
+        highlight(items[min(max(target, 0), items.count - 1)].id)
+        return true
+    }
+
+    private func highlight(_ id: String) {
+        highlighted = id
+        scrollRequest = ScrollRequest(id: id, centered: false)
+    }
+
+    /// 재생 중인 영상이 검색이나 폴더에 가려져 있으면 그 조건을 풀고 보여줍니다.
+    private func revealCurrent() {
+        guard let id = currentMediaID else { return }
+        highlighted = nil
+        if cachedVisibleItems.contains(where: { $0.id == id }) {
+            scrollRequest = ScrollRequest(id: id, centered: true)
+            return
+        }
+        pendingScroll = true
+        searchText = ""
+        let folder = LibraryFolderPath.normalized(model.playerFolderPath)
+        if !folder.isEmpty, !id.hasPrefix(folder + "/") { model.playerFolderPath = "" }
+    }
+
+    private var folderPaths: [String] {
+        library.folders.map { $0.standardizedFileURL.path(percentEncoded: false) }
+    }
+
+    private func openFolder(_ path: String) {
+        pendingScroll = true
+        // 등록한 폴더는 선택 메뉴와 같은 경로 표기를 씁니다.
+        let key = LibraryFolderPath.normalized(path)
+        model.playerFolderPath = folderPaths.first { LibraryFolderPath.normalized($0) == key } ?? key
+    }
+
+    private var subfolderTitle: String? {
+        let path = LibraryFolderPath.normalized(model.playerFolderPath)
+        guard let root = LibraryFolderPath.root(of: path, in: folderPaths).map(LibraryFolderPath.normalized), root != path else { return nil }
+        return (root as NSString).lastPathComponent + " › " + path.dropFirst(root.count + 1).split(separator: "/").joined(separator: " › ")
     }
 
     var body: some View {
         @Bindable var model = model
         let items = cachedVisibleItems
-        let currentMediaID = model.mediaURL?.standardizedFileURL.path(percentEncoded: false)
-        let selectedItem = currentMediaID.flatMap { id in items.first { $0.id == id } }
+        let currentMediaID = currentMediaID
+        let selectedItem = (highlighted ?? currentMediaID).flatMap { id in items.first { $0.id == id } }
         VStack(alignment: .leading, spacing: 8) {
-            Picker("영상 폴더", selection: $model.playerFolderPath) {
-                Text("모든 폴더").tag("")
-                ForEach(library.folders, id: \.path) { folder in
-                    Text(folder.lastPathComponent)
-                        .help(folder.path)
-                        .tag(folder.standardizedFileURL.path(percentEncoded: false))
+            HStack(spacing: 4) {
+                Picker("영상 폴더", selection: $model.playerFolderPath) {
+                    Text("모든 폴더").tag("")
+                    ForEach(library.folders, id: \.path) { folder in
+                        Text(verbatim: "\(folder.lastPathComponent) (\(library.videoCount(in: folder)))")
+                            .tag(folder.standardizedFileURL.path(percentEncoded: false))
+                    }
+                    if !model.playerFolderPath.isEmpty, !folderPaths.contains(model.playerFolderPath) {
+                        if let subfolderTitle {
+                            Text(verbatim: subfolderTitle).tag(model.playerFolderPath)
+                        } else {
+                            Text("선택한 폴더 (사용 불가)").tag(model.playerFolderPath)
+                        }
+                    }
                 }
-                if !model.playerFolderPath.isEmpty,
-                   !library.folders.contains(where: { $0.standardizedFileURL.path(percentEncoded: false) == model.playerFolderPath }) {
-                    Text("선택한 폴더 (사용 불가)").tag(model.playerFolderPath)
+                .labelsHidden()
+                .help(model.playerFolderPath.isEmpty ? String(localized: "영상 폴더") : model.playerFolderPath)
+                Button("상위 폴더", systemImage: "arrow.up") {
+                    openFolder(LibraryFolderPath.parent(of: model.playerFolderPath, in: folderPaths))
                 }
-            }
-            if !model.playerFolderPath.isEmpty {
-                Text(model.playerFolderPath)
-                    .font(.caption).foregroundStyle(.secondary)
-                    .lineLimit(1).truncationMode(.middle)
-                    .help(model.playerFolderPath)
+                .labelStyle(.iconOnly)
+                .keyboardShortcut(.upArrow, modifiers: .command)
+                .disabled(model.playerFolderPath.isEmpty)
+                .help("상위 폴더로 이동 (⌘↑)")
             }
             HStack(spacing: 8) {
                 TextField("영상 검색", text: $searchText)
                     .textFieldStyle(.roundedBorder)
+                    .focused($focus, equals: .search)
+                    .background {
+                        Button("영상 검색") { focus = .search }
+                            .keyboardShortcut("f", modifiers: .command)
+                            .opacity(0)
+                            .accessibilityHidden(true)
+                    }
+                    .help("이름·경로·번역 언어로 검색 (⌘F) · ↓로 목록 이동")
                 Button("새로 고침", systemImage: "arrow.clockwise") { library.refresh() }
                     .labelStyle(.iconOnly)
                     .disabled(library.isScanning || library.folders.isEmpty)
@@ -156,6 +305,9 @@ struct PlayerMediaLibraryView: View {
                     Button("취소", role: .cancel) { library.cancelScan() }.controlSize(.small)
                 }
             }
+            if !library.folders.isEmpty {
+                LibraryListHeader(sort: $sort, isCompact: $isCompact, canReveal: currentMediaID != nil, onReveal: revealCurrent)
+            }
             if library.folders.isEmpty {
                 ContentUnavailableView {
                     Label("영상 폴더를 추가하세요", systemImage: "folder.badge.plus")
@@ -172,14 +324,33 @@ struct PlayerMediaLibraryView: View {
                     ContentUnavailableView("영상이 없습니다", systemImage: "film.stack", description: Text("폴더가 연결되어 있는지 확인하거나 다른 폴더를 선택하세요."))
                 }
             } else {
-                List(selection: playbackSelection) {
-                    ForEach(items) { item in
-                        libraryRow(item, isPlayingThis: item.id == currentMediaID)
+                ScrollViewReader { proxy in
+                    List(selection: listSelection) {
+                        ForEach(items) { item in
+                            libraryRow(item, isPlayingThis: item.id == currentMediaID)
+                                .listRowInsets(EdgeInsets(top: isCompact ? 0 : 4, leading: 4, bottom: isCompact ? 0 : 4, trailing: 4))
+                                .listRowSeparator(.hidden)
+                        }
+                    }
+                    .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
+                    .environment(\.defaultMinListRowHeight, isCompact ? 20 : 36)
+                    .focused($focus, equals: .list)
+                    .contextMenu(forSelectionType: String.self) { ids in
+                        if let item = items.first(where: { ids.contains($0.id) }) { rowMenu(item) }
+                    } primaryAction: { ids in
+                        // 키보드로 이미 선택한 줄은 한 번 클릭해도 선택이 바뀌지 않으므로 두 번 클릭으로 엽니다.
+                        if let id = ids.first { open(id) }
+                    }
+                    .onChange(of: scrollRequest) { _, request in
+                        guard let request else { return }
+                        proxy.scrollTo(request.id, anchor: request.centered ? .center : nil)
                     }
                 }
                 .frame(minHeight: 100, maxHeight: .infinity)
                 .scrollIndicators(.visible)
                 .disabled(isTrashing)
+                .help("↑↓ 이동 · Return 재생 · Esc 목록에서 나가기")
             }
 
             if backgroundManager.hasJobs {
@@ -200,11 +371,26 @@ struct PlayerMediaLibraryView: View {
                 .help("선택한 실제 영상 파일 하나를 휴지통으로 이동합니다. 번역 중인 영상은 이동할 수 없습니다.")
             }
         }
+        .background { LibraryListKeys(handle: handleKey) }
         .onAppear { recomputeVisibleItems() }
+        .onChange(of: sort) { _, _ in
+            pendingScroll = true
+            recomputeVisibleItems()
+        }
+        .onChange(of: isCompact) { _, _ in
+            if let id = highlighted ?? currentMediaID { scrollRequest = ScrollRequest(id: id, centered: true) }
+        }
         .onChange(of: library.itemsVersion) { _, _ in recomputeVisibleItems() }
         .onChange(of: searchText) { _, _ in recomputeVisibleItems() }
-        .onChange(of: model.mediaURL) { _, _ in recomputeVisibleItems() }
+        .onChange(of: model.mediaURL) { _, _ in
+            // 다른 곳에서 연 영상도 목록에서 따라가되, 이미 보이는 줄이면 스크롤 위치를 바꾸지 않습니다.
+            highlighted = nil
+            pendingScroll = false
+            recomputeVisibleItems()
+        }
         .onChange(of: model.playerFolderPath) { _, _ in
+            highlighted = nil
+            pendingScroll = true
             searchText = ""
             recomputeVisibleItems()
         }
@@ -243,12 +429,18 @@ struct PlayerMediaLibraryView: View {
     private func libraryRow(_ item: MediaLibraryItem, isPlayingThis: Bool) -> some View {
         let bgJob = backgroundManager.job(for: item.videoURL)
 
-        HStack(spacing: 8) {
-            Image(systemName: isPlayingThis ? "play.circle.fill" : "film")
-                .foregroundStyle(isPlayingThis ? Color.accentColor : Color.secondary)
+        HStack(spacing: isCompact ? 4 : 8) {
+            rowIcon(item, isPlayingThis: isPlayingThis, job: bgJob)
+                .frame(width: 16)
             VStack(alignment: .leading, spacing: 2) {
-                Text(item.videoURL.lastPathComponent).lineLimit(1)
-                if let bgJob, bgJob.isActive {
+                Text(item.videoURL.lastPathComponent)
+                    .font(isCompact ? .callout : .body)
+                    .fontWeight(isPlayingThis ? .semibold : .regular)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                if isCompact {
+                    EmptyView()
+                } else if let bgJob, bgJob.isActive {
                     HStack(spacing: 6) {
                         ProgressView(value: bgJob.progress)
                             .frame(width: 56)
@@ -281,6 +473,11 @@ struct PlayerMediaLibraryView: View {
                 }
             }
             Spacer(minLength: 4)
+            Text(rowValue(item))
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .fixedSize()
             if isViewingMultiView {
                 if let slot = model.multiView.slotNumber(for: item.videoURL) {
                     HStack(spacing: 4) {
@@ -318,45 +515,100 @@ struct PlayerMediaLibraryView: View {
             }
         }
         .tag(item.id)
-        .help(item.videoURL.path)
-        .contextMenu {
-            Button("재생", systemImage: "play.fill") { model.playLibraryVideo(item.videoURL) }
-            if let existingTile = model.multiView.tiles.first(where: { $0.url == item.videoURL.standardizedFileURL }) {
-                Button("멀티 뷰에서 제외", systemImage: "minus.circle", role: .destructive) {
-                    model.multiView.removeTile(existingTile.id)
-                }
-            } else {
-                Button("멀티 뷰에 추가 (1~8)", systemImage: "rectangle.grid.2x2") {
-                    model.setViewingMultiView(true)
-                    model.multiView.addVideos([item.videoURL], autoPlay: true)
-                }
-                .disabled(!model.multiView.canAddMore)
+        .help(rowHelp(item, job: bgJob))
+    }
+
+    @ViewBuilder
+    private func rowMenu(_ item: MediaLibraryItem) -> some View {
+        let bgJob = backgroundManager.job(for: item.videoURL)
+        Button("재생", systemImage: "play.fill") { model.playLibraryVideo(item.videoURL) }
+        if let existingTile = model.multiView.tiles.first(where: { $0.url == item.videoURL.standardizedFileURL }) {
+            Button("멀티 뷰에서 제외", systemImage: "minus.circle", role: .destructive) {
+                model.multiView.removeTile(existingTile.id)
             }
-            if let bgJob, bgJob.isActive {
-                Button("백그라운드 STT·번역 중지", systemImage: "stop.circle", role: .destructive) {
-                    backgroundManager.cancel(url: item.videoURL)
-                }
-            } else {
-                Button("백그라운드에서 STT·번역 시작", systemImage: "waveform.badge.plus") {
-                    startBackgroundTranslation(for: item)
-                }
+        } else {
+            Button("멀티 뷰에 추가 (1~8)", systemImage: "rectangle.grid.2x2") {
+                model.setViewingMultiView(true)
+                model.multiView.addVideos([item.videoURL], autoPlay: true)
             }
-            Divider()
-            Button("Finder에서 영상 보기", systemImage: "finder") { library.revealVideo(item) }
-            Button("번역 결과 폴더 열기", systemImage: "captions.bubble") { library.revealResults(item) }
-                .disabled(!item.hasResults)
-            Divider()
-            Button("영상 파일 휴지통 이동…", systemImage: "trash", role: .destructive) {
-                pendingDeleteMode = .moveToTrash
-                pendingDeleteItem = item
-            }
-            .disabled(isTrashing || AppModel.videoIsBeingProcessed(item.videoURL))
-            Button("영상 파일 영구 삭제…", systemImage: "trash.slash.fill", role: .destructive) {
-                pendingDeleteMode = .permanentlyDelete
-                pendingDeleteItem = item
-            }
-            .disabled(isTrashing || AppModel.videoIsBeingProcessed(item.videoURL))
+            .disabled(!model.multiView.canAddMore)
         }
+        if let bgJob, bgJob.isActive {
+            Button("백그라운드 STT·번역 중지", systemImage: "stop.circle", role: .destructive) {
+                backgroundManager.cancel(url: item.videoURL)
+            }
+        } else {
+            Button("백그라운드에서 STT·번역 시작", systemImage: "waveform.badge.plus") {
+                startBackgroundTranslation(for: item)
+            }
+        }
+        Divider()
+        Button("이 영상의 폴더만 보기", systemImage: "folder") {
+            openFolder(item.videoURL.deletingLastPathComponent().path(percentEncoded: false))
+        }
+        Button("Finder에서 영상 보기", systemImage: "finder") { library.revealVideo(item) }
+        Button("번역 결과 폴더 열기", systemImage: "captions.bubble") { library.revealResults(item) }
+            .disabled(!item.hasResults)
+        Divider()
+        Button("영상 파일 휴지통 이동…", systemImage: "trash", role: .destructive) {
+            pendingDeleteMode = .moveToTrash
+            pendingDeleteItem = item
+        }
+        .disabled(isTrashing || AppModel.videoIsBeingProcessed(item.videoURL))
+        Button("영상 파일 영구 삭제…", systemImage: "trash.slash.fill", role: .destructive) {
+            pendingDeleteMode = .permanentlyDelete
+            pendingDeleteItem = item
+        }
+        .disabled(isTrashing || AppModel.videoIsBeingProcessed(item.videoURL))
+    }
+
+    @ViewBuilder
+    private func rowIcon(_ item: MediaLibraryItem, isPlayingThis: Bool, job: BackgroundTranslationManager.BackgroundJob?) -> some View {
+        if isCompact, let job, job.isActive {
+            ProgressView(value: job.progress)
+                .progressViewStyle(.circular)
+                .controlSize(.mini)
+        } else if isPlayingThis {
+            Image(systemName: "play.circle.fill")
+                .foregroundStyle(Color.accentColor)
+                .accessibilityLabel("재생 중")
+        } else if isCompact, job?.status == .failed {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+                .accessibilityLabel("백그라운드 실패")
+        } else if item.hasResults {
+            Image(systemName: "captions.bubble")
+                .foregroundStyle(.secondary)
+                .accessibilityLabel("번역 결과 있음")
+        } else {
+            Image(systemName: "film")
+                .foregroundStyle(.tertiary)
+                .accessibilityHidden(true)
+        }
+    }
+
+    /// 정렬 기준에 맞는 값 하나만 보여줍니다. 이름순일 때는 크기입니다.
+    private func rowValue(_ item: MediaLibraryItem) -> String {
+        let date: Date? = switch sort.key {
+        case .downloaded: downloadDates[item.id]
+        case .modified: item.modifiedAt
+        case .name, .size: nil
+        }
+        if sort.key == .name || sort.key == .size {
+            return item.size > 0 ? ByteCountFormatter.string(fromByteCount: item.size, countStyle: .file) : "–"
+        }
+        return date?.formatted(.dateTime.year(.twoDigits).month(.twoDigits).day(.twoDigits)) ?? "–"
+    }
+
+    private func rowHelp(_ item: MediaLibraryItem, job: BackgroundTranslationManager.BackgroundJob?) -> String {
+        var lines = [item.id]
+        if item.resultSummary.hasTranscript { lines.append("STT \(item.resultSummary.transcriptSegmentCount)") }
+        if !item.resultSummary.translationLanguages.isEmpty {
+            lines.append(item.resultSummary.translationLanguages.map { $0.uppercased() }.joined(separator: ", "))
+        }
+        if let job, job.isActive { lines.append("\(Int((job.progress * 100).rounded()))% · \(job.message)") }
+        if let job, job.status == .failed, let error = job.error { lines.append(error) }
+        return lines.joined(separator: "\n")
     }
 
     @ViewBuilder

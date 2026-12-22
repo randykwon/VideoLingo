@@ -152,7 +152,7 @@ struct ContentView: View {
                 VSplitView {
                     PlayerMediaLibraryView()
                         .padding(12)
-                        .frame(minHeight: 170, idealHeight: 240)
+                        .frame(minHeight: 240, idealHeight: 420)
             Form {
                 Section("현재 영상") {
                     if let url = model.mediaURL {
@@ -393,7 +393,7 @@ struct ContentView: View {
             }
             }
             }
-            .navigationSplitViewColumnWidth(min: 250, ideal: 290, max: 340)
+            .navigationSplitViewColumnWidth(min: 250, ideal: 300, max: 560)
             .background {
                 if theme.translucent {
                     VisualEffectView(material: .sidebar).ignoresSafeArea()

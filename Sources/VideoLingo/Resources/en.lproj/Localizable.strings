@@ -866,3 +866,30 @@
 "영상 분석: 그 Mac에서 설치 명령을 한 번 더 실행해야 합니다" = "Video analysis: run the install command once more on that Mac";
 "영상 분석 불가: %@" = "Video analysis unavailable: %@";
 "영상 분석: %@" = "Video analysis: %@";
+
+/* 번역·감상 모드 파일 목록 */
+"최근 다운로드" = "Recently Downloaded";
+"이름" = "Name";
+"크기" = "Size";
+"수정일" = "Date Modified";
+"오래된 것부터" = "Oldest First";
+"최신부터" = "Newest First";
+"이름 오름차순" = "Name, Ascending";
+"이름 내림차순" = "Name, Descending";
+"작은 것부터" = "Smallest First";
+"큰 것부터" = "Largest First";
+"정렬 기준" = "Sort By";
+"정렬 방향" = "Sort Direction";
+"정렬 기준 선택" = "Choose how to sort the list";
+"재생 중인 영상으로 이동" = "Go to Playing Video";
+"재생 중인 영상을 목록에서 보기 (⌘L)" = "Show the playing video in the list (⌘L)";
+"촘촘한 목록" = "Compact List";
+"한 줄에 한 파일씩 촘촘하게 보기" = "Show one file per line";
+"상위 폴더" = "Enclosing Folder";
+"상위 폴더로 이동 (⌘↑)" = "Go to the enclosing folder (⌘↑)";
+"이름·경로·번역 언어로 검색 (⌘F) · ↓로 목록 이동" = "Search by name, path, or translation language (⌘F) · ↓ moves to the list";
+"↑↓ 이동 · Return 재생 · Esc 목록에서 나가기" = "↑↓ to move · Return to play · Esc to leave the list";
+"이 영상의 폴더만 보기" = "Show Only This Video’s Folder";
+"재생 중" = "Playing";
+"백그라운드 실패" = "Background job failed";
+"번역 결과 있음" = "Has translation results";
