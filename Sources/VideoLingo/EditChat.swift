@@ -1048,8 +1048,8 @@ import VideoLingoCore
             inspectVideo(editor: e, full: true, app: app, vision: true)
             return
         }
-        if ["화면글자분석","화면글자분석해줘","화면글자인식","ocr분석"].contains(photoCommand.lowercased()) {
-            inspectVideo(editor: e, full: true, app: app)
+        if let inspection = EditFeatureWiki.Inspection.match(photoCommand) {
+            inspectVideo(editor: e, full: inspection != .overview, app: app)
             return
         }
         if photoCommand.hasPrefix("화면글자검색") || photoCommand == "화면글자목록" {
@@ -1066,10 +1066,6 @@ import VideoLingoCore
             let lines = hits.prefix(20).map { "\(VideoEditorModel.formatTimestamp($0.time)) · \($0.sample.text)" }
             say(lines.isEmpty ? "일치하는 글자가 없습니다. 이전 분석 결과라면 ‘화면 글자 분석’을 다시 실행하세요." :
                 "화면 글자 \(hits.count)건 중 \(lines.count)건\n" + lines.joined(separator: "\n"))
-            return
-        }
-        if ["영상정보","영상정보보기","영상정보보여줘","영상전체분석","영상전체분석해줘"].contains(photoCommand) {
-            inspectVideo(editor: e, full: photoCommand.contains("전체"), app: app)
             return
         }
         var target = EditRequestTarget(e)
@@ -1328,12 +1324,6 @@ import VideoLingoCore
     }
 
     /// 지금까지 알아낸 인물. 모델이 색인할지 정보를 찾을지 스스로 정하는 데 씁니다.
-    private static func peopleBlock(_ e: VideoEditorModel) -> String? {
-        guard !e.recognizedPeople.isEmpty else { return nil }
-        let known = e.recognizedPeople.filter { !PersonIndex.isAutomaticName($0.name) }.prefix(12).map { $0.name + ($0.profile.map { $0.headline.isEmpty ? "" : "(\($0.headline.prefix(40)))" } ?? "") }
-        return "- 인물 색인: \(e.recognizedPeople.count)명" + (known.isEmpty ? ", 이름을 아는 사람 없음" : ", 이름을 아는 사람: " + known.joined(separator: ", "))
-    }
-
     private func askModel(_ text: String, editor e: VideoEditorModel, app: AppModel, target: EditRequestTarget, state: Memory, recalls: Bool = false, answersOnly: Bool = false, featureHelp: Bool = false,
                           candidates: [String] = [], approved: (@MainActor () -> Void)? = nil) {
         let id = UUID()
@@ -1360,14 +1350,14 @@ import VideoLingoCore
                     recalled: recalls && ChatRecall.isVague(text) ? recalled : nil,
                     answersOnly: answersOnly,
                     featureHelp: featureHelp,
-                    extraBlocks: [Self.peopleBlock(e), learnedBlock, recalled].compactMap { $0 },
+                    extraBlocks: [learnedBlock, recalled].compactMap { $0 },
                     candidateSteps: candidates,
                     onLookup: { [weak self] tools in
                         guard let self, self.requestID == id else { return }
                         if let stage = tools.first { self.planningStages.append(stage) }
                         if tools.first == "direction" { self.statusText = "1단계 · 위키와 요청을 바탕으로 다음 행동 판단 중…"; return }
                         if tools.first == "details" { self.statusText = "2단계 · 세부 작업 \(tools.last ?? "")개 계획 및 검토 중…"; return }
-                        if tools.first == "video_context" { self.statusText = "장면·대사·소리와 인물 구간 확인 중…"; return }
+                        if tools.first == "video_context" { self.statusText = tools.dropFirst().joined(separator: " · ") + " 확인 중…"; return }
                         if tools.first == "planning" { self.statusText = "영상 근거를 바탕으로 편집 계획 작성 중…"; return }
                         if tools.first == "feature_wiki" {
                             let matches = tools.dropFirst().joined(separator: " · ")
@@ -1550,7 +1540,7 @@ import VideoLingoCore
                         editor: VideoEditorModel, app: AppModel, target: EditRequestTarget) async -> (actions: [EditAgentAction], target: EditRequestTarget)? {
         guard var answer = try? await EditAgentService.planWithLLM(
             userRequest: goal.request, target: target, editor: editor, appModel: app, conversation: record, recalled: goal.recalled,
-            extraBlocks: [Self.peopleBlock(editor), report.block(outcome: outcome)].compactMap { $0 }, revising: true), answer.question == nil else { return nil }
+            extraBlocks: [report.block(outcome: outcome)], revising: true), answer.question == nil else { return nil }
         answer.actions = EditAgentIntent.corrected(answer.actions, request: goal.request, project: target.project)
         guard !EditAgentLocalParser.violatesScope(answer.actions, request: goal.request) else { return nil }
         let vetted = Self.vet(answer, target: target, request: goal.request, recalled: goal.recalled)

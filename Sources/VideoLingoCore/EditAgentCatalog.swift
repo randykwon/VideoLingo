@@ -496,6 +496,36 @@ public enum EditAgentGrounding {
 
 // MARK: - 편집 기능 위키
 
+/// Choose secondary evidence from the user's words before considering a model lookup.
+public enum EditEvidenceSource: String, CaseIterable, Sendable {
+    case dialogue = "대사", screen = "화면 OCR", people = "인물", scenes = "장면 분석"
+    public static func route(_ request: String, names: [String] = [], lookup: String = "none",
+                             help: Bool = false) -> Set<Self> {
+        guard !help else { return [] }
+        let q = request.lowercased().filter { !$0.isWhitespace }
+        func has(_ pattern: String) -> Bool { q.range(of: pattern, options: .regularExpression) != nil }
+        var sources = Set<Self>()
+        if has("하이라이트|하일라이트|명장면|영상요약|영상내용|영상정보|편집감독|내용기반|영상분석|편집계획|줄거리|요약해") || ProductionTheme.detect(request) != nil {
+            return Set(allCases)
+        }
+        if has("ocr|화면(에|속|의|에있는|에나오는)?(글|문구|텍스트|자막)|내장자막|자체자막|번인|박힌자막|새겨진|간판|표지판|로고") { sources.insert(.screen) }
+        if has("인물|얼굴|사람|화자|주인공|출연|등장|누구|누가") || names.contains(where: { $0.count >= 2 && q.contains($0.lowercased().filter { !$0.isWhitespace }) }) {
+            sources.insert(.people)
+        }
+        if has("대사|얘기|말하|말한|외치|이야기|발언|인터뷰|stt|대화|언급") ||
+            (!sources.contains(.screen) && has("자막") && !has("숨|표시|꺼줘|켜줘|넣어|넣고|추가|달아|스타일|색상|크기")) {
+            sources.insert(.dialogue)
+        }
+        if has("장면|표정|구도|소리나는|박수|환호|웃음|무음|침묵|어두운|밝은부분|비트|샷|보이는|나오는|등장|클로즈업|화질|전환점") {
+            if sources.isEmpty { sources.insert(.dialogue) }
+            sources.insert(.scenes)
+        }
+        if lookup == "search_transcript" && !sources.contains(.screen) { sources.insert(.dialogue) }
+        if lookup == "find_shots" && !sources.contains(.screen) { sources.insert(.scenes) }
+        return sources
+    }
+}
+
 /// Only catalog entries are callable. Local workflows are documentation, never tool names.
 public enum EditFeatureWiki {
     public struct Page: Sendable, Equatable {
@@ -589,6 +619,22 @@ public enum EditFeatureWiki {
         "ask_user": ("대상 확인","다시물어|선택지|대상확인","")
     ]
 
+    // The chat dispatcher and the manual share the same exact commands.
+    public enum Inspection: CaseIterable, Sendable {
+        case overview, full, ocr
+        fileprivate var definition: (title: String, commands: [String], terms: String, detail: String) {
+            switch self {
+            case .overview: ("영상 정보 보기", ["영상 정보", "영상 정보 보기", "영상 정보 보여줘"], "화면분석결과|영상근거", "타임라인의 장면과 대사 수, 관련 시각을 보여 줍니다. 색인이 없으면 표본 화면을 분석합니다.")
+            case .full: ("영상 전체 분석", ["영상 전체 분석", "영상 전체 분석해줘"], "전체영상분석|영상색인|장면분석", "V1 장면 전환과 화질, 화면 글자를 분석합니다. 소리 분류 설정을 켜면 소리도 분류합니다.")
+            case .ocr: ("화면 글자 분석", ["화면 글자 분석", "화면 글자 분석해줘", "화면 글자 인식", "OCR 분석"], "화면글자검색|화면글자목록|내장자막|자체자막|화면자막|번인자막", "기기에서 영상에 새겨진 자막과 글자의 시각, 위치, 신뢰도를 수집합니다. ‘화면 글자 검색 서울’로 찾을 수 있습니다.")
+            }
+        }
+        public static func match(_ text: String) -> Self? {
+            let key = text.lowercased().filter { !$0.isWhitespace }
+            return allCases.first { item in item.definition.commands.contains { $0.lowercased().filter { !$0.isWhitespace } == key } }
+        }
+    }
+
     public static let pages: [Page] = EditAgentCatalog.tools.map { tool in
         let (title, terms, sample) = guides[tool.name] ?? (tool.name, "", "")
         let detail: String
@@ -607,7 +653,11 @@ public enum EditFeatureWiki {
         case "random_cut": detail = "원하는 트랙 번호와 전체 길이를 지정할 수 있습니다. 내용 기반 하이라이트와 구분하세요."
         default: detail = ""
         }
-        return Page(title, terms, sample, detail, tool: tool)
+        let options = tool.args.flatMap { arg -> [String] in
+            guard case .oneOf(let values) = arg.type else { return [] }
+            return values.filter { $0.count >= 4 && $0.contains(where: \.isLetter) }
+        }
+        return Page(title, ([terms] + options).joined(separator: "|"), sample, detail, tool: tool)
     } + [
         Page("하이라이트 편집", "하이라이트|하일라이트|highlight|명장면", "30초 하이라이트 영상 만들어줘",
              "V1 장면과 대사를 분석해 시간순 편집안을 제시합니다. 인물 지정은 선택 사항입니다. 검토 후 ‘적용’으로 반영합니다. 인물 정보 검색이나 랜덤 편집으로 대체하지 마세요."),
@@ -617,12 +667,14 @@ public enum EditFeatureWiki {
         Page("소리별 장면 모으기", "박수모아|환호모아|웃음모아|음악모아|소리모아", "박수 모아줘",
              "소리 분류를 켜고 V1 장면 분석을 마친 뒤 해당 소리가 있는 구간만 남기는 편집안을 만듭니다."),
         Page("영상 LLM 분석", "영상llm분석|영상분석llm|비전llm|비전모델|vlm분석", "영상 LLM 분석", "V1 장면 대표 화면과 대사 일부를 설정한 비전 모델로 보내 장면 변화, 편집 역할, 중요도와 이유를 수집합니다. 이후 편집 요청의 참고 자료로 씁니다."),
-        Page("영상 정보 보기", "영상정보|화면분석결과|영상근거", "영상 정보", "현재 타임라인의 장면과 대사 수, 관련 시각을 보여 줍니다. 색인이 없으면 표본 화면을 분석합니다."),
-        Page("화면 글자 분석", "화면글자분석|화면글자검색|ocr분석|화면글자목록", "화면 글자 분석", "기기에서 장면별 글자와 시각, 위치, 신뢰도를 수집합니다. ‘화면 글자 검색 서울’로 타임라인 시각을 찾을 수 있습니다."),
-        Page("영상 전체 분석", "영상전체분석|전체영상분석|영상색인|장면분석", "영상 전체 분석", "V1의 장면 전환과 화질, 화면 글자를 기기에서 분석합니다. 장면 분석의 소리 분류 설정을 켜면 소리도 분류합니다."),
         Page("음성 대화 목록", "음성대화목록|음성대화기록|음성기록", "음성 대화 목록", "받아쓰기로 보낸 질문과 답변을 모아 봅니다. 원본 음성은 보관하지 않습니다."),
         Page("편집안 검토와 적용", "계획적용|타임라인에적용|편집안검토|미리보기", "검토", "대기 중인 편집안을 ‘검토’한 뒤 ‘적용’으로 반영합니다.")
-    ]
+    ] + Inspection.allCases.map {
+        let item = $0.definition
+        return Page(item.title, (item.commands + [item.terms]).joined(separator: "|"), item.commands[0], item.detail)
+    } + ProductionTheme.allCases.map {
+        Page("\($0.rawValue) 제작", $0.rawValue, "\($0.rawValue)처럼 만들어줘", $0.guide)
+    }
 
     private static func normalize(_ text: String) -> String {
         text.lowercased().filter { $0.isLetter || $0.isNumber || $0 == ":" }
@@ -703,7 +755,8 @@ public extension EditAgentGrounding {
     static func videoEvidence(project: VideoEditProject, request: String, playhead: Double,
                               selected: Set<UUID>, people: [RecognizedPerson] = [],
                               profile: VideoEditSignalProfile? = nil, sounds: [String: [SceneEvidence]] = [:], frames: [(Double, String)] = [],
-                              budget: Int = 1500) -> String {
+                              sources: Set<EditEvidenceSource> = Set(EditEvidenceSource.allCases),
+                              sampledText: [(Double, String)] = [], budget: Int = 1500) -> String {
         guard budget > 0, !project.clips.isEmpty else { return "" }
         let terms = tokens(request).filter { !["영상","편집","만들어","정보","화면","장면을","구간"].contains($0) }
         let placements = EditTimelineEngine.clipPlacements(in: project.clips)
@@ -723,15 +776,18 @@ public extension EditAgentGrounding {
         }
         let index = project.footageIndex.flatMap { $0.covers(project) ? $0 : nil }
         if let index {
-            for row in index.timelineText(for: project) {
+            for row in sources.contains(.screen) ? index.timelineText(for: project) : [] {
                 add(row.time, row.time, "화면 글자 OCR", row.sample.text, base: 2)
             }
             for (card, a, b) in index.timelineCards(for: project) {
                 if Task.isCancelled { return "" }
+                if sources.contains(.screen), card.screenSamples == nil, let text = card.screenText {
+                    add(a,b,"화면 글자 OCR",text,base: 2)
+                }
+                guard sources.contains(.scenes) else { continue }
                 var parts = [card.visual, card.shot] + Array(card.tags.prefix(5))
                 if card.people > 0 { parts.append("얼굴 \(card.people)명") }
                 if card.quality != "ok" { parts.append("화질 " + card.quality) }
-                if card.screenSamples == nil, let text = card.screenText, !text.isEmpty { parts.insert("화면 글자 ‘\(text.prefix(75))’", at: 0) }
                 if let cue = card.editCue {
                     let observation = String(card.visual.prefix(58))
                     let text = observation + " · " + cue.summary
@@ -741,8 +797,9 @@ public extension EditAgentGrounding {
                 add(a,b,"V1 장면", parts.filter { !$0.isEmpty }.joined(separator: " · "), base: 3)
             }
         }
-        let events = Dictionary(grouping: index?.cards ?? [], by: \.sourcePath)
-        for item in placements {
+        for (t,text) in sampledText { add(t,t,"화면 글자 OCR 표본",text,base: 3) }
+        let events = Dictionary(grouping: sources.contains(.scenes) ? (index?.cards ?? []) : [], by: \.sourcePath)
+        for item in placements where sources.contains(.scenes) {
             let clip = item.clip, t = item.timelineStart
             if selected.contains(clip.id) || (t <= playhead && playhead < item.timelineEnd) {
                 add(t,item.timelineEnd,"V1 클립 \(item.clipIndex+1)",(selected.contains(clip.id) ? "선택" : "현재") + (clip.isReversed ? " · 역재생" : ""), base: 1)
@@ -777,13 +834,19 @@ public extension EditAgentGrounding {
             }
         }
         for (time, description) in frames { add(time,time,"V1 표본 화면",description,base: 4) }
-        for person in PersonIndex.entries(people: people, in: project) {
+        for person in PersonIndex.entries(people: sources.contains(.people) ? people : [], in: project) {
             for span in person.spans { add(span.start,span.end,"V\(span.track) 인물",person.name,base: 1) }
         }
-        let caption = index != nil ? "장면 색인" : frames.isEmpty ? "화면 미분석" : "일부 프레임만 분석"
+        let caption = index != nil ? "장면 색인" : frames.isEmpty && sampledText.isEmpty ? "화면 미분석" : "일부 프레임만 분석"
         var output = "영상 근거 · 타임라인 기준 · \(caption)"
         var seen = Set<String>()
-        for row in rows.sorted(by: { $0.rank == $1.rank ? $0.start < $1.start : $0.rank > $1.rank }) {
+        let sorted = rows.sorted { $0.rank == $1.rank ? $0.start < $1.start : $0.rank > $1.rank }
+        // Reserve a result for each requested modality before filling the remaining budget.
+        var first: [(rank: Int, start: Double, line: String)] = []
+        for label in ["화면 글자 OCR", " 인물 ·", "V1 비전 LLM", "V1 장면", "V1 신호"] {
+            if let row = sorted.first(where: { $0.line.contains(label) }) { first.append(row) }
+        }
+        for row in first.sorted(by: { $0.rank > $1.rank }) + sorted {
             guard seen.insert(row.line).inserted, output.count + row.line.count + 1 <= budget else { continue }
             output += "\n" + row.line
             if seen.count >= 14 { break }

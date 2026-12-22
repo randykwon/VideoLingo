@@ -273,3 +273,39 @@ import Testing
     #expect(EditAgentGrounding.findShots(project, query: "결승선").first?.contains("두 팔") == true)
     #expect(FootageIndexer.line(card).contains("주요 동작"))
 }
+
+@Test func wikiAndInspectionUseTheSameCommands() {
+    for theme in ProductionTheme.allCases {
+        #expect(EditFeatureWiki.search(theme.rawValue).contains { $0.detail == theme.guide })
+    }
+    #expect(EditFeatureWiki.Inspection.match("OCR 분석") == .ocr)
+    #expect(EditFeatureWiki.Inspection.match("영상 전체 분석해줘") == .full)
+    #expect(EditFeatureWiki.Inspection.match("영상 정보 보기") == .overview)
+    #expect(EditFeatureWiki.Inspection.match("영상 정보 보기 방법은?") == nil)
+    #expect(EditFeatureWiki.search("자체 자막").contains { $0.title == "화면 글자 분석" })
+}
+
+@Test func editEvidenceRoutingAndIsolation() {
+    typealias Source = EditEvidenceSource
+    #expect(Source.route("자막 쉽게 넣는 법", lookup: "find_shots", help: true).isEmpty)
+    #expect(Source.route("전체를 1.5배속으로 해줘").isEmpty)
+    #expect(Source.route("자막 잠깐 숨겨줘").isEmpty)
+    #expect(Source.route("시장 장면은 빼고 바다 장면은 느리게 보여줘") == [.dialogue, .scenes])
+    #expect(Source.route("민지가 등장하는 장면", names: ["민지"]) == [.people, .scenes])
+    #expect(Source.route("민지만 찾아줘", names: ["민지"]) == [.people])
+    #expect(Source.route("화면에 나오는 글자 검색", lookup: "search_transcript").contains(.screen))
+    #expect(Source.route("자체 자막 읽어줘", lookup: "search_transcript") == [.screen])
+    #expect(Source.route("바다 얘기 부분") == [.dialogue])
+    #expect(Source.route("하이라이트 만들어줘") == Set(Source.allCases))
+    let clip = VideoClipSegment(sourcePath: "/private/test.mov", sourceDuration: 20, sourceStart: 0, sourceEnd: 20)
+    var project = VideoEditProject(clips: [clip])
+    var shot = ShotCard(id: 1, sourcePath: clip.sourcePath, start: 5, end: 8, visual: "해변")
+    shot.screenText = "축제"
+    project.footageIndex = .init(cards: [shot], visionLabel: "test", sourceDurations: [clip.sourcePath: 20])
+    func block(_ sources: Set<Source>) -> String {
+        EditAgentGrounding.videoEvidence(project: project, request: "영상", playhead: 0, selected: [], sources: sources)
+    }
+    #expect(block([.screen]).contains("축제") && !block([.screen]).contains("해변"))
+    #expect(block([.scenes]).contains("해변") && !block([.scenes]).contains("축제"))
+    #expect(!block([.people]).contains("해변") && !block([.people]).contains("축제"))
+}

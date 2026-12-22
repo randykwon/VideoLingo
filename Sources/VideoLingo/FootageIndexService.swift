@@ -403,14 +403,16 @@ final class SoundEvents: NSObject, SNResultsObserving, Sendable {
 extension FootageIndexService {
     /// A few frames on demand when no current full index exists. Never upload raw frames.
     static func agentEvidence(project: VideoEditProject, query: String, time: Double, selection: Set<UUID>,
-                              people: [RecognizedPerson], profile: VideoEditSignalProfile?, budget: Int)
+                              people: [RecognizedPerson], profile: VideoEditSignalProfile?, budget: Int,
+                              sources: Set<EditEvidenceSource> = Set(EditEvidenceSource.allCases))
         async throws -> (project: VideoEditProject, block: String) {
         var snapshot = project
         let current = await isCurrent(project)
         if !current { snapshot.footageIndex = nil }
         let job = Task.detached(priority: .utility) { [snapshot] in
             var frames: [(Double,String)] = []
-            let wantsVisual = query.range(of: "화면|장면|영상|얼굴|인물|표정|배경|색감|밝기|보이는|나오는|클로즈업|하이라이트|내용|구도|분석|샷|컷|편집해", options: .regularExpression) != nil
+            var sampledText: [(Double,String)] = []
+            let wantsVisual = sources.contains(.scenes) || sources.contains(.screen)
             let placements = EditTimelineEngine.clipPlacements(in: snapshot.clips)
             let total = snapshot.totalDuration
             if !current && wantsVisual && total > 0 {
@@ -428,6 +430,13 @@ extension FootageIndexService {
                     let source = part.clip.sceneSourceTime(offset: pos - part.timelineStart)
                     if let image = await VideoEditSignalAnalyzer.extractFrame(url: part.clip.sourceURL, maxDimension: 480, at: source) {
                         try Task.checkCancellation()
+                        if sources.contains(.screen) {
+                            for line in recognizeText(image, at: pos).prefix(6) { sampledText.append((pos, line.text)) }
+                        }
+                        guard sources.contains(.scenes) else {
+                            if sampled.count == 4 { break }
+                            continue
+                        }
                         let info = localDescription(image)
                         var labels = info.visual.replacingOccurrences(of: "화자 1명", with: "얼굴 1명").components(separatedBy: " · ")
                         if info.people > 0 {
@@ -445,7 +454,7 @@ extension FootageIndexService {
             }
             var sounds: [String: [SceneEvidence]] = [:]
             let labels = ["박수","웃음","환호","음악","대화"].filter { query.contains($0) }
-            if !labels.isEmpty && (query.contains("장면") || query.contains("구간") || query.contains("소리") || query.contains("나오")) {
+            if sources.contains(.scenes) && !labels.isEmpty && (query.contains("장면") || query.contains("구간") || query.contains("소리") || query.contains("나오")) {
                 let selected = placements.filter { selection.contains($0.clip.id) }
                 let candidates = selected.isEmpty ? placements : selected
                 for item in candidates {
@@ -459,7 +468,7 @@ extension FootageIndexService {
             var signals = profile
             if let old = signals, let revision = try? URL(filePath: old.sourcePath).resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
                revision > old.analyzedAt { signals = nil }
-            if query.range(of: "무음|침묵|말없는|말 없는|공백", options: .regularExpression) != nil,
+            if sources.contains(.scenes), query.range(of: "무음|침묵|말없는|말 없는|공백", options: .regularExpression) != nil,
                let clip = (placements.first { selection.contains($0.clip.id) } ?? placements.first { $0.timelineStart <= time && time < $0.timelineEnd })?.clip {
                 try Task.checkCancellation()
                 if let audio = try? await VideoEditSignalAnalyzer.shared.analyze(url: clip.sourceURL, duration: clip.sourceDuration) {
@@ -468,7 +477,7 @@ extension FootageIndexService {
             }
             try Task.checkCancellation()
             return EditAgentGrounding.videoEvidence(project: snapshot, request: query, playhead: time, selected: selection,
-                people: people, profile: signals, sounds: sounds, frames: frames, budget: budget)
+                people: people, profile: signals, sounds: sounds, frames: frames, sources: sources, sampledText: sampledText, budget: budget)
         }
         let block = try await withTaskCancellationHandler(operation: { try await job.value }, onCancel: { job.cancel() })
         return (snapshot, block)
