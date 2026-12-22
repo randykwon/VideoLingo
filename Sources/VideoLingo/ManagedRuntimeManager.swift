@@ -417,12 +417,14 @@ final class ManagedRuntimeManager {
         guard let executable = executableURL(for: role) else {
             throw VideoLingoError.modelUnavailable("\(role.executable) 실행 파일을 찾지 못했습니다. ./scripts/build_managed_runtimes.sh를 실행해 런타임을 준비하세요.")
         }
-        if !Self.portAvailable(role.port) {
+        if !Self.portAvailable(role.standardPort) {
             await Self.reclaimOrphanProcess(for: role)
         }
-        guard Self.portAvailable(role.port) else {
-            throw VideoLingoError.modelUnavailable("로컬 포트 \(role.port)가 이미 사용 중입니다.")
+        // 다른 앱의 서버가 기본 포트를 쓰고 있으면 끄지 않고 옆 포트에 띄웁니다.
+        guard let port = role.candidatePorts.first(where: Self.portAvailable) else {
+            throw VideoLingoError.modelUnavailable("로컬 포트 \(role.standardPort)와 예비 포트가 모두 사용 중입니다. 다른 VAutoLang을 종료한 뒤 다시 시도해 주세요.")
         }
+        role.usePort(port)
         try Task.checkCancellation()
         let generation = UUID()
         generations[role] = generation
@@ -600,47 +602,29 @@ final class ManagedRuntimeManager {
     }
 
     /// 이전 앱 인스턴스가 비정상 종료되며 남아 포트를 점유한 자체 런타임(llama-server / whisper-server) 고아 프로세스를 정리합니다.
+    /// 비정상 종료한 앱이 남긴 서버만 정리합니다. 주인 앱이 살아 있는 서버는 건드리지 않습니다.
     nonisolated private static func reclaimOrphanProcess(for role: ManagedRuntimeRole) async {
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: "/bin/ps")
-        task.arguments = ["-ax", "-o", "pid=,command="]
-        let pipe = Pipe()
-        task.standardOutput = pipe
-        task.standardError = FileHandle.nullDevice
-        guard (try? task.run()) != nil else { return }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        task.waitUntilExit()
-
-        let output = String(decoding: data, as: UTF8.self)
-        let portToken = "--port \(role.port)"
-        let executableToken = role.executable
-        var orphanPIDs: [pid_t] = []
-
-        for rawLine in output.split(separator: "\n") {
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
-            guard line.contains("ManagedRuntime"),
-                  line.contains(executableToken),
-                  line.contains(portToken) else { continue }
-            let parts = line.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
-            if let first = parts.first, let pid = pid_t(first), pid > 0 {
-                orphanPIDs.append(pid)
+        func orphans() -> [pid_t] {
+            let task = Process()
+            task.executableURL = URL(fileURLWithPath: "/bin/ps")
+            task.arguments = ["-ax", "-ww", "-o", "pid=,ppid=,command="]
+            let pipe = Pipe()
+            task.standardOutput = pipe
+            task.standardError = FileHandle.nullDevice
+            guard (try? task.run()) != nil else { return [] }
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            task.waitUntilExit()
+            return role.orphans(in: String(decoding: data, as: UTF8.self))
+        }
+        for (signal, tries) in [(SIGTERM, 15), (SIGKILL, 10)] {
+            // 그 사이 번호가 다른 프로세스에 넘어갔을 수 있으므로 보내기 직전에 다시 봅니다.
+            let found = orphans()
+            guard !found.isEmpty else { return }
+            for pid in found { kill(pid, signal) }
+            for _ in 0..<tries {
+                if portAvailable(role.standardPort) { return }
+                try? await Task.sleep(for: .milliseconds(100))
             }
-        }
-
-        guard !orphanPIDs.isEmpty else { return }
-        for pid in orphanPIDs {
-            kill(pid, SIGTERM)
-        }
-        for _ in 0..<15 {
-            if portAvailable(role.port) { return }
-            try? await Task.sleep(for: .milliseconds(100))
-        }
-        for pid in orphanPIDs {
-            kill(pid, SIGKILL)
-        }
-        for _ in 0..<10 {
-            if portAvailable(role.port) { return }
-            try? await Task.sleep(for: .milliseconds(100))
         }
     }
 

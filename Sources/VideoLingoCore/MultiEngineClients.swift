@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Synchronization
 
 // MARK: - SpikDoum 호환 자체 모델 카탈로그 (whisper.cpp GGML 9종 + llama.cpp GGUF 10종)
 
@@ -17,11 +18,32 @@ public enum ManagedRuntimeRole: String, CaseIterable, Codable, Identifiable, Sen
         }
     }
 
-    public var port: Int {
+    private static let moved = Mutex<[Self: Int]>([:])
+
+    /// 이 앱이 띄운 서버의 포트. 다른 앱이 기본 포트를 쓰고 있으면 옆 포트로 옮겨 갑니다.
+    public var port: Int { Self.moved.withLock { $0[self] } ?? standardPort }
+
+    public var standardPort: Int {
         switch self {
         case .stt: 18882
         case .translation: 18883
         case .editing: 18884
+        }
+    }
+
+    /// 써 볼 포트. 역할끼리 겹치지 않습니다.
+    public var candidatePorts: [Int] { (0..<5).map { standardPort + $0 * 10 } }
+
+    public func usePort(_ port: Int) { Self.moved.withLock { $0[self] = port == standardPort ? nil : port } }
+
+    /// `ps -ax -o pid=,ppid=,command=` 출력에서 주인 앱이 이미 사라진 이 역할의 서버. 주인이 살아 있는 서버는 다른 앱이 쓰는 중이므로 넣지 않습니다.
+    public func orphans(in processList: String) -> [Int32] {
+        processList.split(separator: "\n").compactMap { line in
+            let parts = line.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
+            guard parts.count == 3, let pid = Int32(parts[0]), pid > 1, parts[1] == "1" else { return nil }
+            let command = parts[2] + " "
+            guard command.contains("ManagedRuntime/\(executable) "), candidatePorts.contains(where: { command.contains("--port \($0) ") }) else { return nil }
+            return pid
         }
     }
 
