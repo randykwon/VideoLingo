@@ -113,6 +113,32 @@ enum EditAgentService {
                 return try await llm.fittedPrompt(system: system, user: prompt(350, short: true))
             }
         }
+        // 번역이나 말투처럼 자막 전체를 다시 쓰는 일은 줄이 많아도 빠지지 않게 나눠서 묻습니다.
+        func rewritten(_ instruction: String) async throws -> (action: EditAgentAction, note: String?) {
+            let source = SubtitleRewrite.source(target.project)
+            var out: [SubtitleRewrite] = []
+            for start in stride(from: 0, to: source.count, by: 12) {
+                var left = source[start..<min(start + 12, source.count)]
+                for _ in 0..<2 where !left.isEmpty {
+                    onLookup?(["자막 \(min(start + 12, source.count))/\(source.count)줄"])
+                    let answer = try await client.complete(instructions: SubtitleRewrite.instructions, prompt: SubtitleRewrite.prompt(left, instruction: instruction),
+                                                           maximumTokens: min(2048, max(400, left.reduce(0) { $0 + $1.text.count } * 3)), schema: SubtitleRewrite.schema)
+                    try Task.checkCancellation()
+                    let got = SubtitleRewrite.read(answer, for: left)
+                    out += got
+                    let done = Set(got.map(\.id))
+                    left = left.filter { !done.contains($0.id) }[...]
+                }
+            }
+            return (.init(kind: .rewriteSubtitles(instruction: instruction, lines: out)), out.count < source.count ? "자막 \(source.count - out.count)줄은 다시 쓰지 못해 그대로 두었습니다." : nil)
+        }
+        if !answersOnly, !featureHelp, !revising, recalled == nil, let instruction = EditAgentIntent.rewriteInstruction(request) {
+            guard !SubtitleRewrite.source(target.project).isEmpty else { return .init(reply: "바꿀 자막이 없습니다.", actions: [], source: .llmAgent(llm.displayLabel)) }
+            let made = try await rewritten(instruction)
+            var response = EditAgentResponse(reply: "", actions: [made.action], source: .llmAgent(llm.displayLabel))
+            response.adjustments = [made.note].compactMap { $0 }
+            return response
+        }
         if answersOnly || featureHelp {
             let system = EditFeatureWiki.answerPrompt(wiki, featureHelp: featureHelp, compact: compact)
             raw = try await client.complete(instructions: system, prompt: try await fit(system: system, blocks: extraBlocks),
@@ -190,6 +216,12 @@ enum EditAgentService {
         ) {
             parsed.lookups = readResults
             parsed.adjustments = adjustments
+            for i in parsed.actions.indices {
+                guard case .rewriteSubtitles(let instruction, let lines) = parsed.actions[i].kind, lines.isEmpty else { continue }
+                let made = try await rewritten(instruction)
+                parsed.actions[i] = made.action
+                parsed.adjustments += [made.note].compactMap { $0 }
+            }
             return parsed
         }
 
@@ -341,6 +373,21 @@ enum EditAgentService {
                 let count = draft.removeSubtitles(in: start.map { $0...max($0, end ?? $0) })
                 didMutateDraft = didMutateDraft || count > 0
                 steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: count > 0, detail: count > 0 ? "자막 \(count)줄" : "지울 자막이 없습니다."))
+
+            case .timeSubtitle(let time, let shift, let extend):
+                let count = draft.retimeSubtitles(at: time, shift: shift, extend: extend)
+                didMutateDraft = didMutateDraft || count > 0
+                steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: count > 0, detail: count > 0 ? "자막 \(count)줄" : "옮길 자막이 없거나 더 늘릴 자리가 없습니다."))
+
+            case .rewriteSubtitles(_, let lines):
+                let count = SubtitleRewrite.apply(lines, to: &draft)
+                didMutateDraft = didMutateDraft || count > 0
+                steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: count > 0, detail: count > 0 ? "자막 \(count)줄" : "바꿀 자막이 없습니다."))
+
+            case .moveClip(let from, let to, let swap):
+                let made = draft.rearranged(from: from, to: to, swap: swap)
+                if let made { draft = made; didMutateDraft = true; needsRebuild = true }
+                steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: made != nil, detail: made == nil ? "그 번호의 클립이 없거나 잠겨 있습니다. 클립은 \(draft.clips.count)개입니다." : nil))
 
             case .setVolume(let command):
                 let made = command.apply(to: &draft)

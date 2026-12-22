@@ -17,7 +17,9 @@ public struct HighlightRequest: Sendable, Equatable {
         let place = has(good + "[^,]{0,6}(?:부분|장면|대목|구간|순간|곳|데|것|거|만|으로|로)|명장면|하이라이트|하일라이트")
         let make = has("만들|뽑|골라|고르|추려|추천|남겨|남기|짧게|잘라|모아|편집|후보|줄여|부탁")
         let shorts = has("\(short)(?:감|용|후보|거리)|[0-9]+초(?:짜리)?\(short)|\(short)[0-9]+(?:개|편)") && make
-        guard place && make && (has(short) || has("후보|추천|골라|고르|뽑") || !has("하이라이트|하일라이트")) || shorts else { return nil }
+        // "이 영상을 30초로 줄여줘": 무엇을 남길지 정해지지 않았으므로 후보를 보여 주고 고르게 합니다.
+        let fit = has("[0-9]+(?:초|분)(?:정도|이내|안)?(?:짜리)?(?:으로|로)(?:만)?(?:확)?(?:줄여|줄이|요약|압축|축약|간추)") && !has("클립|장면|구간|부분|처음|마지막|간격|전환|제목|스티커|정지|멈")
+        guard fit || place && make && (has(short) || has("후보|추천|골라|고르|뽑") || !has("하이라이트|하일라이트")) || shorts else { return nil }
         let mood: Mood = has("재밌|재미있|잼있|웃긴|웃기|웃음|터지|터진") ? .funny : has("감동|뭉클|슬픈") ? .touching : has("핵심|중요") ? .key : .any
         return .init(seconds: ChatHighlight.seconds(text), vertical: has(short + "|세로|9:16"), mood: mood)
     }

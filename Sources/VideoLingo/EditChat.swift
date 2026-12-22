@@ -1105,6 +1105,7 @@ import VideoLingoCore
             runAgentActions([EditAgentAction(kind: .findPeopleInfo(who: who))], replyPrefix: "", on: e, app: app, target: target)
             return
         }
+        if EditAgentIntent.rewriteInstruction(text) != nil { askModel(text, editor: e, app: app, target: target, state: state); return }
         // 자막 모양·소리 크기·구간 색처럼 뜻이 하나로 정해지는 말은 모델을 기다리지 않습니다.
         if let actions = EditAgentIntent.direct(text, project: e.project, playhead: target.time) {
             let reply = actions.map(\.summary).joined(separator: ", ")
@@ -1181,9 +1182,15 @@ import VideoLingoCore
                 default: break
                 }
             }
-            guard let action else { say("클립 번호로는 배속·역재생·흔들림 보정을 지정할 수 있습니다."); return }
-            handleAgentResponse(.init(reply: "\(index + 1)번째 클립 · \(action.summary)", actions: [action], source: .localFastParser), on: e, app: app, target: target, request: text)
-            return
+            if action == nil, EditAgentIntent.clauseCount(text) == 1 {
+                if rest.range(of: "거꾸로|역재생|뒤집어재생", options: .regularExpression) != nil { action = .init(kind: .toggleReverseSelectedClip(enable: rest.range(of: "끄|꺼|해제|취소", options: .regularExpression) == nil)) }
+                else if rest.range(of: "흔들|손떨림|안정", options: .regularExpression) != nil { action = .init(kind: .setStabilizationSelectedClip(enabled: rest.range(of: "끄|꺼|해제|취소", options: .regularExpression) == nil, strength: .medium)) }
+            }
+            // 여기서 풀지 못한 말은 그 클립을 고른 것으로 보고 모델에게 맡깁니다.
+            if let action {
+                handleAgentResponse(.init(reply: "\(index + 1)번째 클립 · \(action.summary)", actions: [action], source: .localFastParser), on: e, app: app, target: target, request: text)
+                return
+            }
         }
         if productionRequest(text, editor: e, app: app) { return }
 

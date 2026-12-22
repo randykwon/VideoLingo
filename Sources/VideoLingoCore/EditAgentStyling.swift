@@ -189,6 +189,8 @@ public struct EditSoundCommand: Sendable, Equatable {
         /// 맞출 크기(1 = 100%).
         case set(Double)
         case mute(Bool)
+        /// 처음에 서서히 커지거나 끝에 서서히 작아지는 시간(초). nil이면 그대로 둡니다.
+        case fade(in: Double?, out: Double?)
     }
     public var target: Target
     public var change: Change
@@ -202,7 +204,38 @@ public struct EditSoundCommand: Sendable, Equatable {
         case .scale(let x): "\(target.rawValue) 크기를 지금의 \(Int((x * 100).rounded()))%로"
         case .set(let x): "\(target.rawValue) 크기를 \(Int((x * 100).rounded()))%로"
         case .mute(let on): "\(target.rawValue) \(on ? "끄기" : "켜기")"
+        case .fade(let a, let b):
+            target.rawValue + " " + [a.map { String(format: "처음 %.1f초 서서히 크게", $0) }, b.map { String(format: "끝 %.1f초 서서히 작게", $0) }].compactMap { $0 }.joined(separator: " · ")
         }
+    }
+
+    /// "음악이 마지막에 서서히 작아지게". 길이를 말하지 않으면 3초.
+    static func fade(_ c: String) -> EditSoundCommand? {
+        guard let target = target(c), target != .effects, has(c, "서서히|점점|천천히|페이드|스르륵|자연스럽게(?:작|커|줄|사라|시작|끝)"), !has(c, "장면|구간|클립|얘기|때|부터|방법|어떻게") else { return nil }
+        let down = has(c, "작아|작게|줄어|줄여|사라|페이드아웃|꺼지|끝나"), up = has(c, "커지|크게|커져|페이드인|키워|시작되|나오게")
+        guard down || up else { return nil }
+        let seconds = min(10, max(0.3, c.firstMatch(of: /([0-9]+(?:\.[0-9]+)?)초/).flatMap { Double($0.1) } ?? 3))
+        return .init(target, .fade(in: up ? seconds : nil, out: down ? seconds : nil))
+    }
+
+    private func applyFade(in a: Double?, out b: Double?, to project: inout VideoEditProject) -> EditChange {
+        let before = project
+        func set(_ track: inout AudioBGMTrack) {
+            if let a { track.fadeInDuration = a }
+            if let b { track.fadeOutDuration = b }
+        }
+        if target != .original {
+            if var bgm = project.bgmTrack { set(&bgm); project.bgmTrack = bgm }
+            for i in project.audioTracks.indices where project.audioTracks[i].linkedVideoID == nil && project.audioTracks[i].segment?.detachedID == nil
+                && !project.audioTracks[i].displayName.hasPrefix("🔊") && !project.audioTracks[i].sourcePath.contains("/StockSFX/") { set(&project.audioTracks[i]) }
+            if target == .music, project.mixTracks.isEmpty { return .no("타임라인에 배경음악이 없습니다.") }
+        }
+        if target != .music, !project.clips.isEmpty {
+            if let a { project.clips[0].fadeInDuration = min(a, project.clips[0].effectiveDuration / 2) }
+            let last = project.clips.count - 1
+            if let b { project.clips[last].fadeOutDuration = min(b, project.clips[last].effectiveDuration / 2) }
+        }
+        return project == before ? .no("이미 그렇게 되어 있습니다.") : .ok("")
     }
 
     static func target(_ c: String) -> Target? {
@@ -245,10 +278,12 @@ public struct EditSoundCommand: Sendable, Equatable {
         case .scale(let x): (min(limit, max(0, volume * x)), muted)
         case .set(let x): (min(limit, max(0, x)), x > 0 ? false : muted)
         case .mute(let on): (volume, on)
+        case .fade: (volume, muted)
         }
     }
 
     public func apply(to project: inout VideoEditProject) -> EditChange {
+        if case .fade(let a, let b) = change { return applyFade(in: a, out: b, to: &project) }
         func isEffect(_ t: AudioBGMTrack) -> Bool { t.displayName.hasPrefix("🔊") || t.displayName.hasSuffix("효과음") || t.sourcePath.contains("/StockSFX/") }
         func isOriginal(_ t: AudioBGMTrack) -> Bool { t.linkedVideoID != nil || t.segment?.detachedID != nil }
         var old: [String] = [], new: [String] = [], count = 0

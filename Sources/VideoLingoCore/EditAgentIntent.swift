@@ -21,7 +21,7 @@ public enum EditAgentIntent {
         text.range(of: pattern, options: .regularExpression) != nil
     }
 
-    private static func compact(_ text: String) -> String { text.lowercased().filter { !$0.isWhitespace } }
+    static func compact(_ text: String) -> String { text.lowercased().filter { !$0.isWhitespace } }
 
     /// "~하고", 쉼표로 이어진 말을 나눕니다. "~말고"는 앞쪽이 하지 말라는 말이라는 표시를 남깁니다.
     static func clauses(_ text: String) -> [String] {
@@ -33,7 +33,9 @@ public enum EditAgentIntent {
             .components(separatedBy: "⟂").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
     }
 
-    private static let prohibition = #"지(?:는)?(?:마|말|않)|하지마|금지|건드리지|안돼|안해|안(?:바꿔|넣어|지워|잘라|올려)"#
+    public static func clauseCount(_ text: String) -> Int { clauses(text).count }
+
+    static let prohibition = #"지(?:는)?(?:마|말|않)|하지마|금지|건드리지|안돼|안해|안(?:바꿔|넣어|지워|잘라|올려)"#
 
     static func prohibited(_ text: String) -> [String] { clauses(text).filter { has(compact($0), prohibition) } }
 
@@ -85,6 +87,8 @@ public enum EditAgentIntent {
         let request = request.replacingOccurrences(of: #"줄\s*수\s*(?:있어|있나|있을까)요?\s*\??\s*$"#, with: "줘", options: .regularExpression)
             .replacingOccurrences(of: #"(?<=게\s?)할\s*수\s*(?:있어|있나|있을까)요?\s*\??\s*$"#, with: "해줘", options: .regularExpression)
         let c = compact(request)
+        // "첫 자막을 ‘…’로 바꿔줘", "두 번째 클립 지워줘"처럼 한 절로 끝나는 말.
+        if c.count <= 80, !request.contains("?"), !has(compact(unquoted(request)), prohibition + "|말고|방법|어떻게|어때|할까|되나"), clauses(request).count == 1, let made = phrase(request, project: project) { return made }
         guard c.count <= 60, !request.contains(where: { "‘’“”\"'?".contains($0) }), !has(c, prohibition + "|말고|빼고|제외|방법|어떻게|어때|할까|되나|돼$"),
               has(c, #"(?:줘|주세요|줄래|해라|하자|부탁해|게|로|기|해|요|아|어|커|제거|삭제|색|흑백|여|딩동|우쉬|셔터|비프|효과음|하트|스티커)[.!~]*$"#) else { return nil }
         let parts = clauses(request)
@@ -98,6 +102,9 @@ public enum EditAgentIntent {
         }
         for part in parts {
             let pc = compact(part)
+            // "20초부터 40초까지 들어내고 앞뒤를 이어줘": 자르면 저절로 이어집니다.
+            if has(pc, "^(?:앞뒤|나머지|남은(?:거|것|부분))[^0-9]*(?:이어|붙여|연결)"), out.contains(where: \.isDestructiveCut) { continue }
+            if let made = phrase(part, project: project) { add(made); own = true; continue }
             if has(pc, "자막|글씨|글자") { topic = "자막 " } else if let sound = EditSoundCommand.target(pc) { topic = sound == .all ? "소리 " : sound.rawValue + " " }
             func solve(_ text: String) -> EditAgentAction.Kind? {
                 if let range = subtitleRemoval(text, project: project, playhead: playhead) { return range }
@@ -186,6 +193,7 @@ public enum EditAgentIntent {
         if clips.count > 1 {
             if has(c, "첫(?:번째)?(?:장면|클립|컷)"), let first = clips.first { return first.timelineStart..<first.timelineEnd }
             if has(c, "마지막(?:장면|클립|컷)"), let last = clips.last { return last.timelineStart..<last.timelineEnd }
+            if let named = clipNumbers(c, count: clips.count), named.count == 1 { return clips[named[0]].timelineStart..<clips[named[0]].timelineEnd }
             if let playhead, has(c, "(?:이|현재|지금|여기)(?:장면|클립|컷|부분|구간)|여기만"),
                let now = clips.first(where: { $0.timelineStart <= playhead && playhead < $0.timelineEnd }) { return now.timelineStart..<now.timelineEnd }
         }
@@ -257,6 +265,7 @@ public enum EditAgentIntent {
             case .insertFreezeFrame(let duration, let time) where holds.count == 1 && holds[0] != duration && (0.5...10).contains(holds[0]):
                 return with(.insertFreezeFrame(duration: holds[0], time: time))
             case .styleSubtitles(let style): return with(.styleSubtitles(style.limited(to: request)))
+            case .graphic(let command): return with(.graphic(placedGraphic(command, c, request: request, project: project)))
             case .setVolume(let command):
                 let said = clauses(request).compactMap { EditSoundCommand.target(compact($0)) }
                 guard said.count == 1, said[0] != command.target else { return action }
@@ -344,8 +353,8 @@ public enum EditAgentIntent {
 
     // MARK: 요청과 견주기
 
-    private static let keepWords = "만(?:딱|좀)?(?:남겨|남기|살려|살리|놔두|뽑아)|빼고(?:다|전부|모두|나머지|싹)"
-    private static let cutWords = "지워|지우|잘라|자르|삭제|없애|빼줘|빼고|빼버|빼$|날려"
+    static let keepWords = "만(?:딱|좀)?(?:남겨|남기|살려|살리|놔두|뽑아)|빼고(?:다|전부|모두|나머지|싹)"
+    static let cutWords = "들어내|덜어내|지워|지우|잘라|자르|삭제|없애|빼줘|빼고|빼버|빼$|날려"
 
     private static let keepsSound = "(?:소리|음성|목소리|오디오|원음)(?:는|은|를|을)?(?:그대로|유지|건드리지|놔)"
 
@@ -516,7 +525,7 @@ public enum EditAgentIntent {
                 // "자막이랑 음악 둘 다 없애줘"
                 if has(c, "자막(?:이랑|하고|과|랑)[^,]*(?:지워|삭제|없애|제거|빼줘)") { break }
                 let asked = parts.filter { removesSubtitles(compact($0)) }
-                let nth = Set(asked.flatMap { ordinals(compact($0)) }.filter { $0 < lines.count })
+                let nth = Set(asked.flatMap { subtitleNumbers(compact($0), count: lines.count) })
                 if nth.count > 1 {
                     var left = project
                     for case .removeSubtitles(let a?, let b) in actions.map(\.kind) { _ = left.removeSubtitles(in: a...max(a, b ?? a)) }
@@ -544,7 +553,7 @@ public enum EditAgentIntent {
                 }
             case .setVolume(let command):
                 let about = parts.filter { EditSoundCommand.target(compact($0)) != nil }.map(compact).joined(separator: ",")
-                if EditSoundCommand.isPartial(about) {
+                if case .fade = command.change {} else if EditSoundCommand.isPartial(about) {
                     add(action, "소리 크기는 영상 전체에만 바꿀 수 있습니다. 일부 구간만 바꾸는 기능은 아직 없습니다.", stop: true)
                 } else if command.change == .mute(true), parts.contains(where: { EditSoundCommand.target(compact($0)) == command.target && has(compact($0), "들리|틀어|나오게|켜|그대로|놔|두고|키워|크게|끄지|없애지") }) {
                     add(action, "\(command.target.rawValue)는 들리게 해 달라고 하셨는데 끄는 계획입니다.", stop: true)
@@ -619,7 +628,7 @@ public enum EditAgentIntent {
     }
 
     /// 영상이 아니라 자막·소리·그래픽을 지우라는 말인지("배경음악 없애줘").
-    private static func aboutLayer(_ c: String) -> Bool {
+    static func aboutLayer(_ c: String) -> Bool {
         has(c, "자막|글씨|글자|배경음|음악|bgm|브금|효과음|소리|스티커|그래픽|제목|배경|상자|필터|전환|색|채도") && !has(c, "부분|장면|구간|클립|영상|얘기|이야기|대목")
     }
 
@@ -638,7 +647,7 @@ public enum EditAgentIntent {
     }
 
     /// 숫자로 말한 구간: "5초부터 9초", "처음 2초", "마지막 5초", "30초 뒤".
-    private static func saidRange(_ c: String, total: Double) -> Range<Double>? {
+    static func saidRange(_ c: String, total: Double) -> Range<Double>? {
         func range(_ a: Double, _ b: Double) -> Range<Double>? { let e = min(b, total); return a >= 0 && a < e ? a..<e : nil }
         if let m = c.firstMatch(of: /([0-9]+(?:\.[0-9]+)?)초(?:부터|에서)([0-9]+(?:\.[0-9]+)?)초(?:간|동안)/), let a = Double(m.1), let n = Double(m.2) { return range(a, a + n) }
         if let m = c.firstMatch(of: /([0-9]+(?:\.[0-9]+)?)초?(?:부터|에서|~|-)([0-9]+(?:\.[0-9]+)?)초/), let a = Double(m.1), let b = Double(m.2) { return range(a, b) }
@@ -649,7 +658,7 @@ public enum EditAgentIntent {
         return nil
     }
 
-    private static func mentioned(_ text: String, lines: [EditAgentGrounding.Line]) -> [EditAgentGrounding.Line] {
+    static func mentioned(_ text: String, lines: [EditAgentGrounding.Line]) -> [EditAgentGrounding.Line] {
         let words = unquoted(text).components(separatedBy: CharacterSet.alphanumerics.inverted).flatMap { word -> [String] in
             guard word.count >= 2 else { return [] }
             // 조사를 뗀 말도 봅니다("흑돼지만" → "흑돼지").

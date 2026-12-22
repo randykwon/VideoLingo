@@ -102,6 +102,9 @@ public enum EditAgentCatalog {
               args: [.init("start", .number(min: 0, max: 86400)), .init("end", .number(min: 0, max: 86400)), .init("rate", .number(min: 0.25, max: 3))],
               example: #"{"start":2,"end":6,"rate":2}"#),
         .init("split_at", .edit, "그 시각에서 클립을 나눕니다.", args: [.init("time", .number(min: 0, max: 86400))], example: #"{"time":5}"#),
+        .init("move_clip", .edit, "클립 순서를 바꿉니다. clip번 클립을 to번째로 옮기고, swap true면 두 클립을 맞바꿉니다. 번호는 1부터.",
+              args: [.init("clip", .number(min: 1, max: 9999)), .init("to", .number(min: 1, max: 9999)), .init("swap", .bool, required: false)],
+              example: #"{"clip":3,"to":1}"#),
         .init("remove_silences", .edit, "긴 무음 구간을 자동으로 잘라냅니다."),
         // 자막
         .init("add_subtitle", .edit, "새 자막을 재생 위치(또는 time)에 추가합니다. 이미 있는 자막을 고칠 때는 쓰지 마세요.", args: [.init("text", .text), .init("time", .number(min: 0, max: 86400), required: false)],
@@ -116,6 +119,12 @@ public enum EditAgentCatalog {
         .init("delete_subtitle", .edit, "자막 글자만 지웁니다. 영상은 자르지 않습니다. 한 줄이면 start에 그 줄의 시작 시각, 여러 줄이면 start와 end, 전부면 all true.",
               args: [.init("start", .number(min: 0, max: 86400), required: false), .init("end", .number(min: 0, max: 86400), required: false), .init("all", .bool, required: false)],
               example: #"{"start":3}"#),
+        .init("time_subtitle", .edit, "자막이 나오는 때를 옮기거나(shift, 늦게 +, 빨리 -) 보이는 시간을 늘입니다(extend, 초). 한 줄이면 time에 그 줄의 시작 시각, 전부면 all true.",
+              args: [.init("time", .number(min: 0, max: 86400), required: false), .init("shift", .number(min: -600, max: 600), required: false),
+                     .init("extend", .number(min: -60, max: 60), required: false), .init("all", .bool, required: false)],
+              example: #"{"time":3,"extend":2}"#),
+        .init("rewrite_subtitles", .edit, "자막 전체를 번역하거나 말투·맞춤법을 고쳐 다시 씁니다. 한 줄만 고칠 때는 edit_subtitle. instruction에 지시만 적으면 앱이 모든 줄을 처리합니다.",
+              args: [.init("instruction", .text)], example: #"{"instruction":"영어로 번역"}"#),
         // 연출
         .init("auto_zoom", .edit, "자막 강조 지점(느낌표·강조어·웃음)에 줌인, 화자 전환 컷에 줌아웃을 넣습니다.",
               args: [.init("style", .oneOf(["punch", "smooth", "variety"]))], example: #"{"style":"punch"}"#),
@@ -166,6 +175,9 @@ public enum EditAgentCatalog {
               args: [.init("target", .oneOf(EditSoundCommand.Target.allCases.map(\.rawValue))), .init("percent", .number(min: 0, max: 400), required: false),
                      .init("mute", .bool, required: false)],
               example: #"{"target":"배경음악","percent":50}"#),
+        .init("fade_audio", .edit, "소리가 처음에 서서히 커지거나(in 초) 끝에 서서히 작아지게(out 초) 합니다.",
+              args: [.init("target", .oneOf(["전체", "배경음악", "원본 소리"])), .init("in", .number(min: 0, max: 10), required: false), .init("out", .number(min: 0, max: 10), required: false)],
+              example: #"{"target":"배경음악","out":3}"#),
         .init("configure_voice", .edit, "AI 음성 보정(잡음 제거·대사 복원·잔향 제거).",
               args: [.init("noiseReduction", .bool, required: false), .init("voiceRestoration", .bool, required: false),
                      .init("dereverb", .bool, required: false), .init("strength", .number(min: 0, max: 1), required: false), .init("reset", .bool, required: false)],
@@ -541,6 +553,10 @@ public enum EditFeatureWiki {
         "add_subtitle": ("자막 추가","자막|자막넣|자막달|자막써|캡션|subtitle|caption","여기에 ‘시작’ 자막 넣어줘"),
         "edit_subtitle": ("자막 수정","자막|자막고|자막수정|자막바꿔|자막줄|자막교정|오타|문구수정","5초 자막을 ‘출발’로 바꿔줘"),
         "style_subtitle": ("자막 모양","자막모양|자막크기|자막크|자막작|글씨크|글자크|글씨가|자막위치|자막위|자막아래|자막색|자막굵|자막숨|자막배경","자막 크게 해줘"),
+        "time_subtitle": ("자막 시간","자막싱크|싱크|자막늦|자막빨리|자막오래|자막길게|자막시간|자막타이밍","바람 자막을 2초 뒤로 늦춰줘"),
+        "rewrite_subtitles": ("자막 다시 쓰기","자막번역|번역|반말|존댓말|말투|맞춤법|자막전체","자막을 전부 영어로 번역해줘"),
+        "move_clip": ("클립 순서","순서|클립옮|클립이동|맞바꿔|자리바꿔","두 번째 클립을 맨 앞으로 옮겨줘"),
+        "fade_audio": ("소리 서서히","서서히|점점|페이드인|페이드아웃|음악끝|스르륵","음악이 마지막에 서서히 작아지게 해줘"),
         "delete_subtitle": ("자막 삭제","자막삭제|자막지|자막다|자막없애|자막빼|자막제거","마지막 자막 지워줘"),
         "set_volume": ("소리 크기","볼륨|음량|소리크|소리작|소리줄|소리키|음소거|배경음악|브금|bgm|소리꺼|volume","배경음악을 반으로 줄여줘"),
         "auto_zoom": ("자동 줌","줌인|줌아웃|자동확대|줌효과|autozoom","대사 강조 지점에 자동 줌 넣어줘"),
@@ -632,7 +648,7 @@ public enum EditFeatureWiki {
         let q = normalize(text)
         if ["사용법", "하는법", "만드는법", "사용방법", "만드는방법", "하는방법", "기능설명"].contains(where: q.contains) { return true }
         guard !["해줘","해주세요","만들어줘","적용해","바꿔줘","넣어줘"].contains(where: q.hasSuffix) else { return false }
-        return q.range(of: "쓰는법|어떻게(해|하|쓰|만|넣|바|적용|설정)|지원(해|하|되|돼)|기능(이있|설명|있|은뭐|알려)|(할|들|넣을|쓸|줄일|바꿀)수있(어|나|니|나요|습니까|어요|을까)$|가능(해|한가요|해요|합니까)$", options: .regularExpression) != nil
+        return q.range(of: "쓰는법|어떻게(말|시키|부탁|요청|해|하|쓰|만|넣|바|적용|설정)|지원(해|하|되|돼)|기능(이있|설명|있|은뭐|알려)|(할|들|넣을|쓸|줄일|바꿀)수있(어|나|니|나요|습니까|어요|을까)$|가능(해|한가요|해요|합니까)$", options: .regularExpression) != nil
     }
 
     public static func answerPrompt(_ hits: [Page], featureHelp: Bool, compact: Bool = false) -> String {

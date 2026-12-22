@@ -507,6 +507,10 @@ public enum EditAgentRelevance {
         "set_stabilization": "흔들|안정|손떨림",
         "set_export_preset": "해상도|4k|1080|720|2160|화질|프레임|fps|내보내|출력|uhd",
         "edit_subtitle": "자막|글자|글씨|문구|캡션|텍스트|바꿔|바꾸|고쳐|고치|수정|오타|맞춤법|번역|다듬|줄여|말투|존댓말|대사|멘트|제목",
+        "time_subtitle": "자막|싱크|캡션",
+        "rewrite_subtitles": "자막|번역|말투|반말|존댓말|맞춤법|캡션",
+        "move_clip": "순서|옮겨|옮기|이동|맞바|뒤바|자리|맨앞|맨뒤",
+        "fade_audio": "서서히|점점|천천히|페이드|스르륵|자연스럽게",
         "add_subtitle": "자막|글자|글씨|텍스트|문구|캡션|제목|써|적어|라고|멘트|인사(?!할|하)",
     ]
     private static let openEnded = "알아서|멋|재미|재밌|꾸며|꾸미|예쁘|이쁘|스타일|느낌|화려|분위기|완성|다듬|연출|효과|처럼|같이|추천"
@@ -545,6 +549,9 @@ public enum EditAgentRelevance {
         case .adjustColor, .colorRange: "adjust_color"
         case .styleSubtitles: "style_subtitle"
         case .removeSubtitles: "delete_subtitle"
+        case .timeSubtitle: "time_subtitle"
+        case .rewriteSubtitles: "rewrite_subtitles"
+        case .moveClip: "move_clip"
         case .setVolume: "set_volume"
         case .configureVoiceEnhancement: "configure_voice"
         case .splitAt: "split_at"

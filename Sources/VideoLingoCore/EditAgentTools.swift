@@ -42,6 +42,12 @@ public struct EditAgentAction: Sendable, Equatable, Identifiable {
         case styleSubtitles(EditSubtitleStyle)
         /// 영상은 두고 자막만 지우기. 시각이 없으면 전부.
         case removeSubtitles(start: Double?, end: Double?)
+        /// 자막 시각 옮기기·보이는 시간 늘이기. 시각이 없으면 전부.
+        case timeSubtitle(time: Double?, shift: Double, extend: Double)
+        /// 자막 전체를 한 가지 방식으로 다시 쓰기(번역·말투). lines는 실행 전에 앱이 모델에게 나눠 물어 채웁니다.
+        case rewriteSubtitles(instruction: String, lines: [SubtitleRewrite])
+        /// 클립 순서. 번호는 1부터.
+        case moveClip(from: Int, to: Int, swap: Bool)
         case setVolume(EditSoundCommand)
         case colorRange(EditColorRange)
         case autoZoom(style: String)
@@ -139,6 +145,11 @@ public struct EditAgentAction: Sendable, Equatable, Identifiable {
             guard let end, end - start >= 0.05 else { return "\(formatSec(start)) 자막 지우기 (영상은 그대로)" }
             return "\(formatSec(start)) ~ \(formatSec(end)) 자막 지우기 (영상은 그대로)"
         case .setVolume(let command): return command.summary
+        case .timeSubtitle(let time, let shift, let extend):
+            let what = shift != 0 ? String(format: "%.1f초 %@", abs(shift), shift > 0 ? "늦추기" : "당기기") : String(format: "%.1f초 %@", abs(extend), extend > 0 ? "더 보이기" : "짧게")
+            return "\(time.map { formatSec($0) + " 자막" } ?? "모든 자막") \(what)"
+        case .rewriteSubtitles(let instruction, let lines): return "자막 \(lines.count)줄 다시 쓰기 (\(instruction.prefix(24)))"
+        case .moveClip(let from, let to, let swap): return swap ? "\(from)번과 \(to)번 클립 순서 바꾸기" : "\(from)번 클립을 \(to)번째로 옮기기"
         case .colorRange(let range): return range.summary
         case .insertFreezeFrame(let duration, let time):
             return "\(time.map(formatSec) ?? "현재 위치")에 \(String(format: "%.1f", duration))초 프리즈 프레임 삽입"
@@ -283,7 +294,8 @@ public enum EditAgentLocalParser {
     }
 
     public static func scoped(_ text: String) -> Bool {
-        let compact = text.filter { !$0.isWhitespace }
+        // "클립 사이에 전환"은 구간을 가리킨 말이 아니라 모든 이음매입니다.
+        let compact = text.filter { !$0.isWhitespace }.replacingOccurrences(of: "(?<!번째|첫|마지막)(?:클립|장면|컷)(?:과클립|과장면|들)?(?:사이사이|사이|간|마다)", with: "", options: .regularExpression)
         if ["모든클립", "전체클립", "영상전체", "전체적으로"].contains(where: compact.contains) { return false }
         return compact.range(of: #"장면|클립|구간|여기만|부분만|[데곳때]만|초부터|초까지|번째컷|첫컷|선택한|(?:앞|뒤|처음|끝|마지막|시작|오프닝|인트로|엔딩|아웃트로)(?:부분)?(?:의|에)?[0-9]+초|[0-9]+초(?:동안)?만|(?:앞|뒷|끝|첫|마지막)부분(?:은|만|을|에)"#, options: .regularExpression) != nil
     }
@@ -437,6 +449,14 @@ public enum EditAgentLocalParser {
         // "정사각형으로 만들어"는 사각형을 그리라는 말이 아니라 화면 비율입니다.
         if compact.range(of: "정사각(?:형)?(?:으로|비율|화면|영상)", options: .regularExpression) != nil, compact.range(of: "추가|넣|그려", options: .regularExpression) == nil {
             return [EditAgentAction(kind: .setAspectRatio(.square1x1))]
+        }
+        // "세로 화면에 60프레임으로"는 두 가지를 함께 말한 것입니다.
+        func says(_ pattern: String) -> Bool { compact.range(of: pattern, options: .regularExpression) != nil }
+        let shape: VideoEditAspectPreset? = says("9:16|9대16|세로(?!로자막|글)") ? .shortForm9x16 : says("16:9|16대9|가로(?:로|화면|영상|비율)") ? .landscape16x9 : says("1:1|1대1|정사각") ? .square1x1 : nil
+        let rate: VideoEditFrameRatePreset? = says("60(?:fps|프레임)") ? .fps60 : says("30(?:fps|프레임)") ? .fps30 : says("24(?:fps|프레임)") ? .fps24 : nil
+        let size: VideoEditResolutionPreset? = says("4k|2160") ? .p2160 : says("1080|fhd") ? .p1080 : says("720p?") ? .p720 : nil
+        if let shape, rate != nil || size != nil, !says("자막|제목|넣어|추가") {
+            return [.init(kind: .setAspectRatio(shape)), .init(kind: .setExportPreset(resolution: size, frameRate: rate))]
         }
         if let kind = GraphicCommand.parse(clause, playhead: playhead) { return [.init(kind: kind)] }
         // 1) 기존 EditUtterance 기본 명령 호환
@@ -893,6 +913,20 @@ public enum EditAgentPromptBuilder {
                 return EditAgentAction(kind: .removeSubtitles(start: s, end: doubleVal("end").map { min(duration, max(s, $0)) }))
             }
             return boolVal("all") == true ? EditAgentAction(kind: .removeSubtitles(start: nil, end: nil)) : nil
+        case "time_subtitle":
+            let shift = doubleVal("shift") ?? 0, extend = shift == 0 ? doubleVal("extend") ?? 0 : 0
+            guard shift != 0 || extend != 0, doubleVal("time") != nil || boolVal("all") == true else { return nil }
+            return EditAgentAction(kind: .timeSubtitle(time: doubleVal("time"), shift: shift, extend: extend))
+        case "rewrite_subtitles":
+            guard let instruction = strVal("instruction"), !instruction.isEmpty else { return nil }
+            return EditAgentAction(kind: .rewriteSubtitles(instruction: instruction, lines: []))
+        case "move_clip":
+            guard let from = doubleVal("clip"), let to = doubleVal("to"), from >= 1, to >= 1, from <= 9999, to <= 9999, Int(from) != Int(to) else { return nil }
+            return EditAgentAction(kind: .moveClip(from: Int(from), to: Int(to), swap: boolVal("swap") ?? false))
+        case "fade_audio":
+            guard let target = strVal("target").flatMap(EditSoundCommand.Target.init(rawValue:)), target != .effects else { return nil }
+            let a = doubleVal("in").map { min(10, max(0, $0)) }, b = doubleVal("out").map { min(10, max(0, $0)) }
+            return a == nil && b == nil ? nil : EditAgentAction(kind: .setVolume(.init(target, .fade(in: a, out: b))))
         case "set_volume":
             guard let target = strVal("target").flatMap(EditSoundCommand.Target.init(rawValue:)) else { return nil }
             if let mute = boolVal("mute") { return EditAgentAction(kind: .setVolume(.init(target, .mute(mute)))) }
