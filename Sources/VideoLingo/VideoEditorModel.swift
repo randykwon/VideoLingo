@@ -4124,9 +4124,10 @@ final class VideoEditorModel {
     func scheduleAutoSave(kind: EditHistoryKind = .edit, note: String? = nil) {
         saveTask?.cancel()
         guard !isRetired else { return }
+        let file = projectFile ?? claimProjectFile()
         pendingSave = DeskSave(
             project: project, before: historyBase, kind: kind, note: note,
-            file: projectFile ?? claimProjectFile(), serial: DeskSave.nextSerial()
+            file: file, serial: DeskSave.nextSerial()
         )
         saveTask = Task {
             try? await Task.sleep(for: .milliseconds(500))
@@ -4180,8 +4181,8 @@ final class VideoEditorModel {
 
     /// 쓰지 못한 편집은 버리지 않고 다시 대기시켜, 다음 저장이나 전환 때 한 번 더 씁니다.
     private func saveFailed(_ save: DeskSave, _ error: any Error) {
-        if case DeskHistoryError.historyNotSaved = error { noteSaved(save); return }
         writeTask = nil
+        if case DeskHistoryError.historyNotSaved = error { noteSaved(save); return }
         guard !isRetired else { return }
         if pendingSave == nil {
             pendingSave = save
@@ -4203,7 +4204,6 @@ final class VideoEditorModel {
         repeat {
             do { try await savePendingNow() }
             catch DeskHistoryError.historyNotSaved(let reason) {
-                writeTask = nil
                 statusMessage = DeskHistoryError.historyNotSaved(reason).localizedDescription
             }
         } while pendingSave != nil
