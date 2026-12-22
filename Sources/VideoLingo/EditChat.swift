@@ -1387,7 +1387,7 @@ import VideoLingoCore
                     guard self.record.id == conversation.id, e.project == target.project, !Task.isCancelled else {
                         self.say("계획 중 편집 대상이 변경되어 실행하지 않았습니다."); return
                     }
-                    guard response.source == .localFastParser else {
+                    guard !candidates.isEmpty, response.reviewedSteps == candidates else {
                         self.say("실행 보류 · " + response.reply); return
                     }
                     approved()

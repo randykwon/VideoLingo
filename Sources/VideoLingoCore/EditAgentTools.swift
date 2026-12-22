@@ -218,6 +218,8 @@ public struct EditAgentResponse: Sendable, Equatable {
     public let reply: String
     public var actions: [EditAgentAction]
     public let source: Source
+    /// Set only by the app after every proposed operation passes the second review.
+    public var reviewedSteps: [String]?
     /// 답을 만들기 전에 조회한 결과(채팅에 근거로 보여 줌).
     public var lookups: [String] = []
     /// 편집 대신 사용자에게 고르라고 묻는 질문.

@@ -114,6 +114,7 @@ enum EditAgentService {
         let budget = historyBudget(contextSize: llm.contextSize ?? (isLocal ? 32768 : nil))
         let compact = (llm.contextSize ?? 32768) <= 8192
         var planningBlocks = extraBlocks
+        var directionHint = ""
         if !revising {
             onLookup?(["direction"])
             let reference = EditFeatureWiki.context(wiki, allowReads: true, limit: compact ? 900 : 1500)
@@ -140,7 +141,8 @@ enum EditAgentService {
                   direction.tasks.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
                 throw VideoLingoError.modelUnavailable("세부 작업이 명확하지 않아 실행을 보류했습니다.")
             }
-            planningBlocks.insert(direction.block, at: 0)
+            directionHint = direction.block
+            planningBlocks.insert(directionHint, at: 0)
             if !featureHelp && !answersOnly && direction.lookup != .none {
                 let tool = direction.lookup.rawValue
                 onLookup?([tool])
@@ -171,7 +173,9 @@ enum EditAgentService {
                                  actions: [], source: .llmAgent(llm.displayLabel))
                 }
                 // An approval cannot introduce a new action or change any arguments.
-                return .init(reply: "", actions: [], source: .localFastParser)
+                var accepted = EditAgentResponse(reply: "", actions: [], source: .llmAgent(llm.displayLabel))
+                accepted.reviewedSteps = candidateSteps
+                return accepted
             }
         }
         var grounded = target.project
@@ -216,7 +220,7 @@ enum EditAgentService {
                 var left = source[start..<min(start + 12, source.count)]
                 for _ in 0..<2 where !left.isEmpty {
                     onLookup?(["자막 \(min(start + 12, source.count))/\(source.count)줄"])
-                    let answer = try await client.complete(instructions: SubtitleRewrite.instructions, prompt: SubtitleRewrite.prompt(left, instruction: instruction),
+                    let answer = try await client.complete(instructions: SubtitleRewrite.instructions, prompt: directionHint + "\n" + SubtitleRewrite.prompt(left, instruction: instruction),
                                                            maximumTokens: min(2048, max(400, left.reduce(0) { $0 + $1.text.count } * 3)), schema: SubtitleRewrite.schema)
                     try Task.checkCancellation()
                     let got = SubtitleRewrite.read(answer, for: left)
@@ -252,6 +256,7 @@ enum EditAgentService {
         for round in 1...maxRounds {
             let allowReads = round < maxRounds
             let system = EditAgentCatalog.systemPrompt(allowReads: allowReads, wiki: wiki, compact: compact, only: only)
+                + (revising ? "" : "\n2차 계획 단계입니다. 1차 제안의 세부 작업을 원문과 조회 자료로 검증하고, 사용자가 요청한 작업만 빠짐없이 순서대로 actions에 작성하세요. 1차 제안은 참고 자료이며 사용자 원문이 우선입니다.")
             let fitted = try await fit(system: system, blocks: planningBlocks)
             try Task.checkCancellation()
             raw = try await client.complete(
