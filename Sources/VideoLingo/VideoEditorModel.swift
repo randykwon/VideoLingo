@@ -1105,7 +1105,7 @@ final class VideoEditorModel {
         duration = saved.totalDuration
         fitTimelineToView()
         currentTime = min(max(0, record.playhead.isFinite ? record.playhead : 0), duration)
-        statusMessage = saved.clips.isEmpty ? "‘\(saved.title)’ 프로젝트를 열었습니다." : "저장된 편집 프로젝트를 불러왔습니다."
+        statusMessage = saved.clips.isEmpty ? String(localized: "‘\(saved.title)’ 프로젝트를 열었습니다.") : "저장된 편집 프로젝트를 불러왔습니다."
         historyBase = project
         EditProjectLibrary.shared.opened(record.id, media: sessionMediaPath)
         ensurePrimaryClipInMediaBin()
@@ -4150,7 +4150,7 @@ final class VideoEditorModel {
     /// 영상도 프로젝트도 열지 않고 편집을 시작했으면 새 프로젝트로 저장합니다.
     private func claimProjectFile() -> URL {
         let library = EditProjectLibrary.shared
-        if project.title == EditProjectLibrary.untitled {
+        if project.title == VideoEditProject().title {
             project.title = library.uniqueTitle(project.clips.first?.displayName ?? EditProjectLibrary.untitled)
         }
         let file = library.store.file(for: project.id)

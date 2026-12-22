@@ -131,6 +131,21 @@ import VideoLingoCore
     app.syncEditor()
     check(28, app.editor.project.id == second)
 
+    // 저장 파일이 밖에서 사라졌다가 같은 자리에 다시 생겨도 한 파일을 두 항목이 가리키지 않습니다.
+    app.mediaURL = b
+    app.syncEditor()
+    try await app.editor.finishSaving()
+    let lost = library.record(app.editor.project.id)!
+    app.mediaURL = a
+    app.syncEditor()
+    try FileManager.default.removeItem(at: lost.fileURL)
+    app.mediaURL = b
+    app.syncEditor()
+    try await app.editor.finishSaving()
+    check(30, app.editor.project.id != lost.id && library.projects.filter { $0.file == lost.file }.count == 1)
+    app.mediaURL = a
+    app.syncEditor()
+
     if let shot = env["PROJECT_SHOT"] {
       try await snapshot(EditProjectsSheet(model: app), size: .init(width: 560, height: 520), to: shot + "-list.png")
       app.playerMode = .editing
@@ -159,7 +174,7 @@ import VideoLingoCore
     check(40, project.title == "첫 편집" && project.clips[0].sourceEnd == 5 && project.clips[0].volume == 0.5)
     check(41, abs(app.editor.currentTime - 2) < 0.1)
     check(42, try await app.editor.editHistory().last?.projectID == project.id)
-    check(43, EditProjectLibrary.shared.projects.count == 4)
+    check(43, EditProjectLibrary.shared.projects.count == 5)
     // 영상이 없어도 마지막 프로젝트가 열립니다.
     let empty = AppModel(autoloadLastVideo: false)
     empty.restoresLastProject = true
@@ -194,7 +209,7 @@ import VideoLingoCore
 
   @MainActor static func snapshot(_ view: some View, size: CGSize, to path: String) async throws {
     let window = NSWindow(contentRect: .init(origin: .init(x: -4000, y: 0), size: size), styleMask: [.titled], backing: .buffered, defer: false)
-    window.contentView = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
+    window.contentView = NSHostingView(rootView: view.frame(width: size.width, height: size.height).background(Color(nsColor: .windowBackgroundColor)))
     window.orderBack(nil)
     try await Task.sleep(for: .seconds(2))
     let content = window.contentView!

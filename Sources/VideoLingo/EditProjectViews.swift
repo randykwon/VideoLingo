@@ -143,7 +143,8 @@ private struct EditProjectDialogs: ViewModifier {
                                 presenting: model.projectToDelete) { record in
                 Button("프로젝트 삭제", role: .destructive) { Task { await model.deleteProject(record.id) } }
                 Button("취소", role: .cancel) {}
-            } message: { _ in
+            } message: { record in
+                if record.id == model.editor.project.id, !model.editor.runningJobs.isEmpty { Text("이 프로젝트에서 진행 중인 작업도 멈춥니다.") }
                 Text("원본 영상은 지워지지 않습니다. ‘모든 프로젝트’의 ‘최근 삭제한 프로젝트’에서 되살릴 수 있습니다.")
             }
             .alert("프로젝트 이름 바꾸기", isPresented: shown(model.projectNamePrompt != nil) { model.projectNamePrompt = nil },

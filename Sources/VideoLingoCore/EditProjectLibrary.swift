@@ -51,9 +51,9 @@ public struct EditProjectStore: Sendable {
 
         public var errorDescription: String? {
             switch self {
-            case .unknown: "프로젝트를 목록에서 찾을 수 없습니다."
-            case .missing(let title): "‘\(title)’ 프로젝트 파일을 찾을 수 없습니다. 외장 드라이브가 연결되어 있는지 확인하세요."
-            case .damaged(let title): "‘\(title)’ 프로젝트 파일이 손상되어 열 수 없습니다. 파일은 그대로 두었습니다."
+            case .unknown: String(localized: "프로젝트를 목록에서 찾을 수 없습니다.")
+            case .missing(let title): String(localized: "‘\(title)’ 프로젝트 파일을 찾을 수 없습니다. 외장 드라이브가 연결되어 있는지 확인하세요.")
+            case .damaged(let title): String(localized: "‘\(title)’ 프로젝트 파일이 손상되어 열 수 없습니다. 파일은 그대로 두었습니다.")
             }
         }
     }
@@ -104,6 +104,9 @@ public struct EditProjectStore: Sendable {
         try FileManager.default.createDirectory(at: recordsFolder, withIntermediateDirectories: true)
         try JSONEncoder().encode(record).write(to: recordURL(record.id), options: .atomic)
     }
+
+    /// 목록에서만 뺍니다. 프로젝트 파일은 건드리지 않습니다.
+    public func forget(_ id: UUID) { try? FileManager.default.removeItem(at: recordURL(id)) }
 
     public func session() -> Session? {
         guard let data = try? Data(contentsOf: sessionURL) else { return nil }
@@ -162,7 +165,7 @@ public struct EditProjectStore: Sendable {
             ? [folder]
             : [record.fileURL, folder.appending(path: Self.variantsFilename), folder.appending(path: "EditHistory")]
         for item in items where fm.fileExists(atPath: item.path(percentEncoded: false)) { try trash(item) }
-        try? fm.removeItem(at: recordURL(record.id))
+        forget(record.id)
     }
 
     public static func read(_ file: URL) throws -> VideoEditProject {

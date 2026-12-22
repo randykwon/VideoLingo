@@ -4,12 +4,12 @@ import VideoLingoCore
 /// 편집 프로젝트 목록입니다. 창마다 편집기는 따로지만 목록은 하나를 함께 봅니다.
 @MainActor @Observable final class EditProjectLibrary {
     static let shared = EditProjectLibrary(store: EditProjectStore(directory: defaultDirectory))
-    static let untitled = "새 편집 프로젝트"
+    static let untitled = String(localized: "새 편집 프로젝트")
 
     let store: EditProjectStore
     /// 지운 것까지 모두, 최근에 연 순서입니다.
     private(set) var records: [EditProjectRecord]
-    @ObservationIgnored private var searchedForOlder = false
+    @ObservationIgnored private var searchedMedia: Set<String> = []
 
     var projects: [EditProjectRecord] { records.filter { $0.deletedAt == nil } }
     var deleted: [EditProjectRecord] {
@@ -84,6 +84,11 @@ import VideoLingoCore
             if store.manages(known) || known.sourcePath == nil { known.sourcePath = sourcePath }
             put(known)
         } else {
+            // 파일이 사라졌던 자리에 새로 저장했으면 옛 항목은 뺍니다. 두 항목이 한 파일을 가리키지 않게 합니다.
+            while let stale = record(file: file) {
+                records.removeAll { $0.id == stale.id }
+                store.forget(stale.id)
+            }
             var new = EditProjectRecord(project: project, file: file, sourcePath: sourcePath)
             new.playhead = playhead
             put(new)
@@ -190,10 +195,10 @@ import VideoLingoCore
         put(EditProjectRecord(project: project, file: file, sourcePath: sourcePath, date: modified ?? project.updatedAt))
     }
 
-    /// 예전 버전에서 편집한 영상들을 찾아 목록에 올립니다. 앱을 켠 뒤 한 번만 살펴봅니다.
+    /// 예전 버전에서 편집한 영상들을 찾아 목록에 올립니다. 이미 살펴본 영상은 다시 보지 않습니다.
     func findOlderProjects(near media: [String]) async {
-        guard !searchedForOlder else { return }
-        searchedForOlder = true
+        let media = Set(media).subtracting(searchedMedia)
+        searchedMedia.formUnion(media)
         let known = Set(records.map { $0.fileURL.standardizedFileURL.path(percentEncoded: false) })
         let found = await Task.detached(priority: .utility) { () -> [(VideoEditProject, URL, String?)] in
             var result: [(VideoEditProject, URL, String?)] = []
@@ -204,7 +209,7 @@ import VideoLingoCore
                       let project = try? EditProjectStore.read(file), !project.clips.isEmpty else { return }
                 result.append((project, file, source ?? project.clips.first?.sourcePath))
             }
-            for path in Set(media) {
+            for path in media {
                 look(MediaSidecarStore.directoryURL(for: URL(filePath: path)).appending(path: EditProjectStore.projectFilename), path)
             }
             let managed = (try? FileManager.default.contentsOfDirectory(at: MediaSidecarStore.managedResultsRootURL(), includingPropertiesForKeys: nil)) ?? []
