@@ -117,7 +117,14 @@ public enum EditAgentIntent {
                 // "맛있네요 할 때 딩동, 바다 얘기 나올 때 우쉬 소리"처럼 절마다 가리킨 곳에 넣습니다.
                 let spot = place(part, project: project)
                 func parse(_ text: String) -> [EditAgentAction]? { EditAgentLocalParser.parse(text, duration: project.totalDuration, playhead: spot ?? playhead, placed: spot != nil)?.actions }
-                let sound = has(pc, "딩동|우쉬|셔터|글리치|비프|라이저|붐") && !has(pc, "넣|추가")
+                let sound = has(pc, "딩동|우쉬|셔터|글리치|비프|라이저|붐") && !has(pc, "넣어|추가")
+                // "55초에 화면 1초 멈춰줘"는 곳과 길이가 다 정해진 말입니다.
+                if let spot, let m = pc.firstMatch(of: /(?:화면|영상)?(?:을|를|은)?([0-9]+(?:\.[0-9]+)?)초(?:만|간|동안|정도)?(?:화면|영상)?(?:을|를|은)?(?:멈춰|멈추|정지)(?:줘|주세요|해줘|줄래|하|시켜줘)?$/),
+                   let length = Double(m.1), (0.5...10).contains(length) {
+                    add([.init(kind: .insertFreezeFrame(duration: length, time: spot))])
+                    own = true
+                    continue
+                }
                 // 이름이 딱 맞는 스티커 하나를 말로 가리킨 곳에 붙이라는 절은 모델 없이 정해집니다.
                 if let spot, let m = pc.firstMatch(of: /(하트|박수|불꽃|폭죽)(?:스티커)?(?:하나)?(?:를|을|만)?(?:붙이|달|넣|붙여줘|달아줘|넣어줘)?$/),
                    let one = StickerLibrary.catalog.first(where: { $0.title == m.1 }) {
@@ -125,7 +132,7 @@ public enum EditAgentIntent {
                     own = true
                     continue
                 }
-                guard let more = (sound ? parse(part + " 효과음 넣어줘") : nil) ?? parse(part), !more.isEmpty else { return nil }
+                guard let more = (sound ? parse(part.replacingOccurrences(of: #"\s*넣$"#, with: "", options: .regularExpression) + " 효과음 넣어줘") : nil) ?? parse(part), !more.isEmpty else { return nil }
                 add(spot.flatMap { placing(more, at: $0) } ?? more)
                 if spot != nil { own = true }
             } else { return nil }
@@ -202,7 +209,7 @@ public enum EditAgentIntent {
 
     /// 뜻이 하나로 정해지는 실수만 고칩니다.
     public static func corrected(_ actions: [EditAgentAction], request: String, project: VideoEditProject) -> [EditAgentAction] {
-        let actions = placedByClause(actions, request: request, project: project)
+        let actions = placedByClause(titled(actions, request: request, project: project), request: request, project: project)
         let c = compact(unquoted(request))
         let cues = project.subtitleTracks.flatMap(\.cues)
         let resets = has(c, "초기화|원래|되돌|리셋|해제|기본|없애|꺼|끄")
@@ -221,7 +228,7 @@ public enum EditAgentIntent {
         }
         let holds = clauses(request).filter { has(compact($0), "멈|정지|프리즈|스톱") }
             .flatMap { compact($0).matches(of: /([0-9]+(?:\.[0-9]+)?)초(?:만|간|동안|정도)/).compactMap { Double($0.1) } }
-        return once.map { action in
+        return withoutRepeats(once.map { action in
             func with(_ kind: EditAgentAction.Kind) -> EditAgentAction { .init(id: action.id, kind: kind, isEnabled: action.isEnabled) }
             func fixedSubtitle(_ action: EditAgentAction) -> EditAgentAction {
                 guard case .editSubtitle(let time, let text) = action.kind else { return action }
@@ -263,6 +270,64 @@ public enum EditAgentIntent {
                 return .init(id: action.id, kind: .configureVoiceEnhancement(noiseReduction: n, voiceRestoration: v, dereverb: d, strength: s, reset: false), isEnabled: action.isEnabled)
             default: return action
             }
+        })
+    }
+
+    /// 같은 것을 같은 곳에 두 번 넣는 작업은 하나만 남깁니다.
+    static func withoutRepeats(_ actions: [EditAgentAction]) -> [EditAgentAction] {
+        func text(_ kind: EditAgentAction.Kind) -> (words: String, time: Double?)? {
+            switch kind {
+            case .addSubtitleAtPlayhead(let text): (compact(text), nil)
+            case .addSubtitleAt(let time, let text): (compact(text), time)
+            default: nil
+            }
+        }
+        var out: [EditAgentAction] = []
+        for action in actions {
+            switch action.kind {
+            case .addSubtitleAtPlayhead, .addSubtitleAt:
+                let new = text(action.kind)!
+                if let i = out.firstIndex(where: { old in
+                    guard let old = text(old.kind), old.words == new.words else { return false }
+                    guard let a = old.time, let b = new.time else { return true }
+                    return abs(a - b) < 1
+                }) {
+                    // 시각을 적은 쪽을 남깁니다.
+                    if text(out[i].kind)?.time == nil { out[i] = action }
+                    continue
+                }
+            case .addSticker, .insertSFX, .insertFreezeFrame, .graphic, .cutRange, .splitAt:
+                if out.contains(where: { $0.kind == action.kind }) { continue }
+            default: break
+            }
+            out.append(action)
+        }
+        return out
+    }
+
+    /// "제목 ‘먹방 시작’ 띄우고"를 자막으로 넣는 계획은 제목 그래픽으로 고칩니다. 자막으로 넣으면 그 자리의 자막과 겹칩니다.
+    private static func titled(_ actions: [EditAgentAction], request: String, project: VideoEditProject) -> [EditAgentAction] {
+        guard let m = request.firstMatch(of: /제목(?:으로|을|은|도)?\s*[‘'“"]([^’'”"]+)[’'”"]|[‘'“"]([^’'”"]+)[’'”"]\s*(?:이라는|라는|이라고|라고)?\s*제목/),
+              let said = m.1 ?? m.2 else { return actions }
+        let wanted = compact(String(said))
+        guard !has(compact(unquoted(request)), "제목(?:을|은)?(?:바꿔|바꾸|고쳐|고치|수정|변경|지워|삭제)|자막으로") else { return actions }
+        let about = clauses(request).filter { $0.contains("제목") }
+        let spot = about.count == 1 ? place(about[0], project: project) : nil
+        return actions.map { action in
+            var time: Double?
+            switch action.kind {
+            case .addSubtitleAtPlayhead(let text) where compact(text) == wanted: break
+            case .addSubtitleAt(let at, let text) where compact(text) == wanted: time = at
+            case .graphic(let command) where command.mode == .add && command.kind == .title && compact(command.text ?? "") == wanted && spot != nil:
+                var moved = command
+                moved.time = spot
+                return .init(id: action.id, kind: .graphic(moved), isEnabled: action.isEnabled)
+            default: return action
+            }
+            var title = GraphicCommand(.add, kind: .title)
+            title.text = String(said)
+            title.time = spot ?? time
+            return .init(id: action.id, kind: .graphic(title), isEnabled: action.isEnabled)
         }
     }
 
@@ -421,7 +486,10 @@ public enum EditAgentIntent {
                 else if !has(c, "초기화|원래|되돌|리셋|해제|기본|없애|꺼|끄") { add(action, "색 초기화는 요청에 없습니다. brightness·warmth 같은 값으로 조정하세요.") }
             case .insertFreezeFrame(_, let time), .insertSFX(_, _, let time):
                 let name = if case .insertSFX = action.kind { "효과음" } else { "정지 화면" }
-                let spots = places(request, lines: lines, total: total)
+                // "시장 얘기할 때 우쉬 넣고 55초에 멈춰줘"의 우쉬는 55초와 견주면 안 됩니다. 그 작업을 말한 절이 가리킨 곳을 먼저 봅니다.
+                let own = parts.count < 2 ? [] : parts.filter { part in EditAgentRelevance.tool(of: action).flatMap { EditAgentRelevance.evidence[$0] }.map { has(compact(part), $0) } ?? false }
+                    .flatMap { places($0, lines: lines, total: total) }
+                let spots = own.isEmpty ? places(request, lines: lines, total: total) : own
                 if let time {
                     if !spots.isEmpty, !spots.contains(where: { abs($0 - time) < 3 }) {
                         add(action, "\(name)을 \(sec(time))초에 넣는 계획인데 말씀하신 곳은 \(spots.prefix(3).map(sec).joined(separator: "·"))초입니다. time을 그 시각으로 쓰세요.")
@@ -607,6 +675,11 @@ public enum EditAgentIntent {
             let hello = lines.filter { $0.text.contains("안녕") }
             if hello.count == 1 { return [hello[0].start] }
         }
+        // "먹는 장면", "웃는 부분"은 대사에 "먹어 볼게요"처럼 활용되어 나옵니다.
+        if let verb = c.firstMatch(of: /(먹|걷|웃|울|뛰)는(?:장면|부분|데|곳|순간|대목)/) {
+            let hits = lines.filter { $0.text.contains(String(verb.1)) }
+            if hits.count == 1 { return [hits[0].start] }
+        }
         // "맛있네요 자막만 분홍색으로"도 그 대사를 가리킨 말입니다.
         return pointsElsewhere(request) || (EditSubtitleStyle.pointsAtOne(request) && has(c, EditSubtitleStyle.colorWords)) ? mentioned(request, lines: lines).map(\.start) : []
     }
@@ -620,13 +693,12 @@ public enum EditAgentIntent {
     /// "40초부터 빠르게 하고 인사할 때 하트"처럼 절마다 곳이 다르면, 효과음·스티커를 제 절이 가리킨 곳에 놓습니다.
     static func placedByClause(_ actions: [EditAgentAction], request: String, project: VideoEditProject) -> [EditAgentAction] {
         let parts = clauses(request)
-        guard parts.count > 1 else { return actions }
         var out = actions
         for tool in ["add_sticker", "insert_sfx"] {
             let mine = out.indices.filter { EditAgentRelevance.tool(of: out[$0]) == tool }
             let about = parts.filter { part in EditAgentRelevance.evidence[tool].map { has(compact(part), $0) } ?? false }
             // 어느 절의 것인지 하나로 정해질 때만 옮깁니다.
-            guard mine.count == 1, about.count == 1, let time = place(about[0], project: project) else { continue }
+            guard mine.count == 1, about.count == 1, !has(compact(about[0]), "뒤|다음|이후|직후|나서|끝나|전에|직전|부터|까지|사이"), let time = place(about[0], project: project) else { continue }
             var action = out[mine[0]]
             switch action.kind {
             case .addSticker(let id, _, let duration, let position): action = .init(id: action.id, kind: .addSticker(id: id, time: time, duration: duration, position: position), isEnabled: action.isEnabled)

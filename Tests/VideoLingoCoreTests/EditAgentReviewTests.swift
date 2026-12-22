@@ -80,6 +80,39 @@ private func talk() -> VideoEditProject {
     #expect(EditAgentIntent.direct("인사할 때 하트 붙이고 자막은 조금 작게", project: p, playhead: 0)?.contains { if case .addSticker(_, 1, _, _) = $0.kind { return true }; return false } == true)
 }
 
+@Test func leftoverMistakesAreCorrected() {
+    var p = talk()
+    p.subtitleTracks[0].cues[1].text = "먼저 시장에서 흑돼지를 먹어 볼게요"
+    func fixed(_ q: String, _ kinds: EditAgentAction.Kind...) -> [EditAgentAction.Kind] {
+        EditAgentIntent.enforced(.init(reply: "", actions: kinds.map { .init(kind: $0) }, source: .llmAgent("t")), request: q, project: p, playhead: 0).actions.map(\.kind)
+    }
+    // 절마다 다른 곳을 가리키면 그 절의 시각으로 봅니다.
+    let two = "시장 얘기할 때 우쉬 넣고 55초에 화면 1초 멈춰줘"
+    let whoosh = EditAgentAction.Kind.insertSFX(sfxID: "sfx-whoosh", title: "우쉬", time: 12), hold = EditAgentAction.Kind.insertFreezeFrame(duration: 1, time: 55)
+    #expect(fixed(two, whoosh, hold) == [whoosh, hold])
+    #expect(fixed(two, .insertSFX(sfxID: "sfx-whoosh", title: "우쉬", time: 55), .insertFreezeFrame(duration: 1, time: 12)) == [whoosh])
+    let direct = EditAgentIntent.direct(two, project: p, playhead: 0)?.map(\.kind) ?? []
+    #expect(direct.contains { if case .insertSFX("sfx-whoosh", _, 12) = $0 { return true }; return false } && direct.contains(hold))
+    // 제목은 자막이 아니라 제목으로, 먹는 장면에 넣습니다.
+    let title = "먹는 장면에 제목 ‘먹방 시작’ 띄우고 자막은 노랗게"
+    for plan in [EditAgentAction.Kind.addSubtitleAt(time: 2, text: "먹방 시작"), .addSubtitleAtPlayhead(text: "먹방 시작")] {
+        let made = fixed(title, plan)
+        #expect(made.count == 1)
+        guard case .graphic(let g)? = made.first else { Issue.record("제목이 아닙니다"); continue }
+        #expect(g.kind == .title && g.text == "먹방 시작" && g.time == 12)
+    }
+    #expect(fixed("15초에 자막으로 ‘제목 없음’ 넣어줘", .addSubtitleAt(time: 15, text: "제목 없음")) == [.addSubtitleAt(time: 15, text: "제목 없음")])
+    // 같은 자막을 두 번 넣지 않습니다. 다른 시각이면 그대로 둡니다.
+    let lunch = EditAgentAction.Kind.addSubtitleAt(time: 15, text: "점심시간")
+    #expect(fixed("15초에 ‘점심시간’이라고 자막 넣어줘", lunch, lunch) == [lunch])
+    #expect(fixed("15초에 ‘점심시간’이라고 자막 넣어줘", .editSubtitle(time: 20, text: "점심시간"), .addSubtitleAt(time: 20, text: "점심시간")).count == 1)
+    #expect(EditAgentIntent.withoutRepeats([lunch, .addSubtitleAt(time: 40, text: "점심시간")].map { .init(kind: $0) }).count == 2)
+    // 한 가지 요청도 가리킨 대사의 시작에 붙입니다.
+    func heart(_ t: Double) -> EditAgentAction.Kind { .addSticker(id: "heart", time: t, duration: 2, position: "topRight") }
+    #expect(fixed("맛있다고 하는 순간에 하트 스티커 붙여줘", heart(32)) == [heart(31)])
+    #expect(fixed("맛있다고 한 다음에 하트 스티커 붙여줘", heart(34)) == [heart(34)])
+}
+
 @Test func missedPartsAreFound() {
     func missed(_ q: String, _ kinds: EditAgentAction.Kind...) -> Int { EditAgentIntent.missed(kinds.map { .init(kind: $0) }, request: q).count }
     let small = EditAgentAction.Kind.styleSubtitles(.init(size: 0.75))

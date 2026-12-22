@@ -204,7 +204,8 @@ private func direct(_ q: String, playhead: Double = 0) -> [EditAgentAction.Kind]
     #expect(only("10초부터 20초까지 소리 줄여줘", .setVolume(.init(.all, .scale(0.5)))).isEmpty)
     #expect(only("음악 소리가 너무 커서 좀 줄여줘", .setVolume(.init(.music, .scale(1.5)))).isEmpty)
     #expect(only("10초에 딩동 넣고 20초에 우쉬 넣어줘", .insertSFX(sfxID: "sfx-ding", title: "딩동", time: 10), .insertSFX(sfxID: "sfx-whoosh", title: "우쉬", time: 20)).count == 2)
-    #expect(only("10초에 딩동 넣어줘", .insertSFX(sfxID: "sfx-ding", title: "딩동", time: 40)).isEmpty)
+    // 말한 시각이 하나뿐이면 틀린 시각을 빼지 않고 바로잡습니다.
+    #expect(only("10초에 딩동 넣어줘", .insertSFX(sfxID: "sfx-ding", title: "딩동", time: 40)) == [.insertSFX(sfxID: "sfx-ding", title: "딩동", time: 10)])
     let two = EditAgentLocalParser.parse("10초에 딩동 효과음 넣고 20초에 우쉬 효과음 넣어줘", duration: 60, playhead: 0)?.actions.map(\.kind)
     #expect(two == [.insertSFX(sfxID: "sfx-ding", title: "맑은 딩동 (Ding)", time: 10), .insertSFX(sfxID: "sfx-whoosh", title: "시네마 우쉬 (Whoosh)", time: 20)])
 }
