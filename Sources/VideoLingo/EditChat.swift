@@ -1103,6 +1103,7 @@ import VideoLingoCore
             highlight(text, editor: e, app: app, named: PersonIndex.mentioned(in: text, entries: known))
             return
         }
+        if let answer = EditAgentIntent.smallTalk(text) ?? EditAgentIntent.whereAnswer(text, project: e.project) { say(answer); return }
         if followUp(text, editor: e, app: app, target: target) { return }
         let asksPast = ChatRecall.refersToPast(text)
         if asksPast || (ChatRecall.isQuestion(text) && !memories.isEmpty && !ChatRecall.relevant(memories, to: text).isEmpty && PersonIndex.mentioned(in: text, entries: known).isEmpty) {

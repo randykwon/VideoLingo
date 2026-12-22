@@ -11,6 +11,8 @@ import VideoLingoCore
     var after: VideoEditProject
     var reply: String
     var steps: [String]
+    /// 못 한 일의 이유까지.
+    var details = ""
     /// 마지막 말을 하기 전.
     var before: VideoEditProject
     /// 제안이 있으면 승인까지 누른 뒤.
@@ -87,6 +89,7 @@ import VideoLingoCore
       let did = chat.pendingAgent.map { ["검토 대기"] + $0.actions.map(\.summary) } ?? messages.flatMap(\.steps).map { ($0.succeeded ? "" : "✗") + $0.summary }
       var result = Result(kinds: (chat.pendingAgent?.actions.map(\.kind) ?? []).filter { if case .seek = $0 { false } else { true } }, after: editor.project, reply: reply,
                           steps: messages.flatMap(\.steps).filter(\.succeeded).map(\.summary), before: before, done: editor.project)
+      result.details = messages.flatMap(\.steps).compactMap(\.detail).joined(separator: " / ")
       if chat.pendingAgent != nil {
         chat.apply(editor, app: app)
         _ = try await wait()

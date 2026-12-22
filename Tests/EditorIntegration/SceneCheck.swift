@@ -9,6 +9,10 @@ import VideoLingoCore
     NSApp.setActivationPolicy(.prohibited)
     let app = AppModel(autoloadLastVideo: false)
     let e = app.editor
+    // 규칙이 놓친 말이 진짜 모델 서버를 켜면 다른 앱이 쓰는 서버를 끄게 되므로, 아무도 없는 주소로 묶습니다.
+    e.aiEditPreference.mode = .customEndpoint
+    e.aiEditPreference.customEndpoint = "http://127.0.0.1:9/v1"
+    e.aiEditPreference.customModel = "none"
     defer { e.teardown() }
     let path = CommandLine.arguments[1]
     let clip = VideoClipSegment(sourcePath: path, sourceDuration: 12)

@@ -734,3 +734,11 @@
 "링크 복사" = "Copy Link";
 "브라우저에서 열기" = "Open in Browser";
 "설정 창을 닫아도 서버는 계속 실행되며 앱을 종료하면 중단됩니다. 링크를 아는 같은 네트워크의 사용자가 영상과 자막을 볼 수 있으므로 신뢰하는 네트워크에서만 사용하세요." = "The server keeps running after you close Settings and stops when you quit the app. Anyone on the same network with the link can view the videos and subtitles, so use it only on networks you trust.";
+"기본 위치로…" = "Move to Default Location…";
+"위치 변경…" = "Change Location…";
+"내려받기나 AI 편집이 끝난 뒤 바꿀 수 있습니다." = "You can change this after downloads and AI editing finish.";
+"모델 파일을 다른 폴더나 외장 드라이브로 옮깁니다." = "Move the model files to another folder or an external drive.";
+"%@ · %lld%% · 끝날 때까지 원본은 지우지 않습니다." = "%@ · %lld%% · The originals are kept until the move finishes.";
+"옮기기" = "Move";
+"모델 %@를 ‘%@’로 옮기고, 앞으로 내려받는 모델도 그곳에 저장합니다. 실행 중인 모델 서버는 멈춥니다. 외장 드라이브로 옮기면 그 드라이브가 연결되어 있어야 모델을 쓸 수 있습니다." = "Moves %@ of models to “%@” and saves future downloads there. Running model servers will stop. If you choose an external drive, it must be connected to use the models.";
+"모델 파일을 옮길까요?" = "Move the model files?";

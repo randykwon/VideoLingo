@@ -115,3 +115,17 @@ private func solve(_ text: String, clips: Bool = false) -> [EditAgentAction.Kind
     #expect(p.removeStickers(id: "heart", time: nil) == 1 && p.trackedAttachments.count == 1 && p.audioTracks.map(\.displayName) == ["내 음악"])
     #expect(p.removeStickers(id: nil, time: 5) == 0 && p.removeStickers(id: nil, time: nil) == 1)
 }
+
+@Test func morePlainPhrases() {
+    #expect(solve("바다로 가는 장면만 슬로모션으로") == [.setSpeedRange(start: 30, end: 32.5, rate: 0.5)])
+    #expect(solve("전체적으로 조금만 느리게 해줘") == [.setSpeedRange(start: 0, end: 60, rate: 0.8)])
+    #expect(solve("3초에서 2초 동안 멈춰줘") == [.insertFreezeFrame(duration: 2, time: 3)] && solve("2초 동안 멈춰줘") == nil)
+    #expect(solve("소리는 그대로 두고 화면만 1.5배 빠르게") == nil)
+    #expect(solve("브금 쫌 줄여바") == [.setVolume(.init(.music, .scale(0.6)))])
+    if case .graphic(let g)? = solve("오른쪽 위에 ‘LIVE’ 글자를 처음부터 끝까지 띄워줘")?.first { #expect(g.kind == .title && g.text == "LIVE" && g.time == 0 && g.duration == 60) } else { Issue.record("LIVE") }
+    if case .graphic(let g)? = solve("바다 나올 때 배경을 흐리게 해줘")?.first { #expect(g.kind == .blur && g.time == 30 && g.duration == 2.5) } else { Issue.record("흐림") }
+    let music = EditAgentAction(kind: .setVolume(.init(.music, .scale(0.5))))
+    #expect(EditAgentIntent.corrected([music], request: "음악은 건드리지 말고 원본 소리만 반으로 줄여줘", project: trip()).map(\.kind) == [.setVolume(.init(.original, .scale(0.5)))])
+    #expect(EditAgentIntent.smallTalk("고마워 ㅋㅋ") != nil && EditAgentIntent.smallTalk("ㅋㅋㅋ") != nil && EditAgentIntent.smallTalk("고마워 자막 지워줘") == nil && EditAgentIntent.smallTalk("최고의 장면 찾아줘") == nil)
+    #expect(EditAgentIntent.whereAnswer("바다 얘기는 몇 초에 나와?", project: trip())?.contains("30") == true && EditAgentIntent.whereAnswer("바다 나오는 데 잘라줘", project: trip()) == nil)
+}

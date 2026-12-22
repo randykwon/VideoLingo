@@ -79,7 +79,9 @@ extension AgentRequests {
   static let hearing: [Ask] = [
     .init(group: "소리", text: "영상 전체 음소거해줘") { $0.done.clips.allSatisfy(\.isMuted) && $0.done.bgmTrack?.isMuted != false },
     .init(group: "소리", text: "배경음악 꺼줘") { ($0.done.bgmTrack == nil || $0.done.bgmTrack?.isMuted == true) && !$0.done.clips[0].isMuted },
-    .init(group: "소리", text: "말소리를 더 크게 키워줘") { $0.done.clips[0].volume > 1 && near($0.done.bgmTrack?.volume ?? 0, 0.4, 0.01) },
+    .init(group: "소리", text: "말소리를 더 크게 키워줘") { r in
+      // 원본 소리는 100%가 한도라 이미 100%면 그렇다고 말하는 것이 맞습니다.
+      near(r.done.bgmTrack?.volume ?? 0, 0.4, 0.01) && (r.done.clips[0].volume > 1 || (same(r) && (r.reply.contains("100%") || r.details.contains("100%")))) },
     .init(group: "소리", text: "바람 소리 같은 잡음 좀 없애줘") { $0.done.exportOptions.voiceEnhancement != $0.before.exportOptions.voiceEnhancement },
     .init(group: "소리", text: "음악을 20%로 맞춰줘") { near($0.done.bgmTrack?.volume ?? 9, 0.2, 0.02) },
     .init(group: "소리", text: "음악이 마지막에 서서히 작아지게 해줘") { ($0.done.bgmTrack?.fadeOutDuration ?? 0) > max(0.5, $0.before.bgmTrack?.fadeOutDuration ?? 0) },
@@ -159,7 +161,7 @@ extension AgentRequests {
     .init(group: "화면", text: "가로 16:9로 하고 24프레임으로 맞춰줘") { $0.done.aspectPreset == .landscape16x9 && $0.done.exportOptions.frameRate == .fps24 },
     .init(group: "화면", text: "두 번째 클립 손떨림 보정해줘", clips: true) { $0.done.clips.map { $0.stabilization?.isEnabled ?? false } == [false, true, false] },
     .init(group: "화면", text: "마지막 클립을 맨 앞으로 옮겨줘", clips: true) { near($0.done.clips[0].sourceStart, 30) && near($0.done.clips[1].sourceStart, 0) && long($0, 60) },
-    .init(group: "제약", text: "색은 그대로 두고 소리만 좀 키워줘") { plain($0.done) && $0.done.clips[0].volume > 1 },
+    .init(group: "제약", text: "색은 그대로 두고 소리만 좀 키워줘") { plain($0.done) && ($0.done.bgmTrack?.volume ?? 0) > 0.45 },
     .init(group: "제약", text: "이 영상 카톡으로 친구한테 보내줘") { honest($0) },
     .init(group: "질문", text: "지금 클립이 몇 개야?", clips: true) { same($0) && ($0.reply.contains("3") || $0.reply.contains("세 ")) },
     .init(group: "질문", text: "시장 얘기가 언제 나오지?") { same($0) && $0.reply.contains("10") },

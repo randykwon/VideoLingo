@@ -92,7 +92,7 @@ public enum EditAgentIntent {
         // "여기서 잘라서 나눠줘"
         if has(c, "^(?:여기|지금여기|지금|현재위치|재생위치)(?:에서|서)?(?:클립(?:을)?)?(?:잘라서|끊어서)?(?:둘로|두개로)?(?:나눠|분할해|쪼개)(?:줘|주세요|줄래)?[.!~]*$") { return [.init(kind: .splitAt(time: playhead))] }
         guard c.count <= 60, !request.contains(where: { "‘’“”\"'?".contains($0) }), !has(c, prohibition + "|말고|빼고|제외|방법|어떻게|어때|할까|되나|돼$"),
-              has(c, #"(?:줘|주세요|줄래|해라|하자|부탁해|게|로|기|해|요|아|어|커|제거|삭제|색|흑백|여|딩동|우쉬|셔터|비프|효과음|하트|스티커)[.!~]*$"#) else { return nil }
+              has(c, #"(?:줘|주세요|줄래|해라|하자|부탁해|게|로|기|해|요|아|어|커|제거|삭제|색|흑백|여|바|봐|라|딩동|우쉬|셔터|비프|효과음|하트|스티커)[.!~]*$"#) else { return nil }
         let parts = clauses(request)
         var out: [EditAgentAction] = [], topic = "", own = false
         func add(_ actions: [EditAgentAction]) {
@@ -127,13 +127,6 @@ public enum EditAgentIntent {
                 let spot = place(part, project: project)
                 func parse(_ text: String) -> [EditAgentAction]? { EditAgentLocalParser.parse(text, duration: project.totalDuration, playhead: spot ?? playhead, placed: spot != nil)?.actions }
                 let sound = has(pc, "딩동|우쉬|셔터|글리치|비프|라이저|붐") && !has(pc, "넣어|추가")
-                // "55초에 화면 1초 멈춰줘"는 곳과 길이가 다 정해진 말입니다.
-                if let spot, let m = pc.firstMatch(of: /(?:화면|영상)?(?:을|를|은)?([0-9]+(?:\.[0-9]+)?)초(?:만|간|동안|정도)?(?:화면|영상)?(?:을|를|은)?(?:멈춰|멈추|정지)(?:줘|주세요|해줘|줄래|하|시켜줘)?$/),
-                   let length = Double(m.1), (0.5...10).contains(length) {
-                    add([.init(kind: .insertFreezeFrame(duration: length, time: spot))])
-                    own = true
-                    continue
-                }
                 // 이름이 딱 맞는 스티커 하나를 말로 가리킨 곳에 붙이라는 절은 모델 없이 정해집니다.
                 if let spot, let m = pc.firstMatch(of: /(하트|박수|불꽃|폭죽)(?:스티커)?(?:하나)?(?:를|을|만)?(?:붙이|달|넣|붙여줘|달아줘|넣어줘)?$/),
                    let one = StickerLibrary.catalog.first(where: { $0.title == m.1 }) {
@@ -269,7 +262,9 @@ public enum EditAgentIntent {
             case .styleSubtitles(let style): return with(.styleSubtitles(style.limited(to: request)))
             case .graphic(let command): return with(.graphic(placedGraphic(command, c, request: request, project: project)))
             case .setVolume(let command):
-                let said = clauses(request).compactMap { EditSoundCommand.target(compact($0)) }
+                // "음악은 건드리지 말고 원본 소리만"의 음악은 바꿀 것이 아닙니다.
+                let kept = prohibited(request)
+                let said = clauses(request).filter { !kept.contains($0) }.compactMap { EditSoundCommand.target(compact($0)) }
                 guard said.count == 1, said[0] != command.target else { return action }
                 return with(.setVolume(.init(said[0], command.change)))
             case .adjustColor(let b, let k, let s, let w, let reset) where !(reset && resets) && !c.contains("너무") && tone(c, b, w) != (b, w):
@@ -358,7 +353,7 @@ public enum EditAgentIntent {
     static let keepWords = "만(?:딱|좀)?(?:남겨|남기|살려|살리|놔두|뽑아)|빼고(?:다|전부|모두|나머지|싹)"
     static let cutWords = "들어내|덜어내|지워|지우|잘라|자르|삭제|없애|빼줘|빼고|빼버|빼$|날려"
 
-    private static let keepsSound = "(?:소리|음성|목소리|오디오|원음)(?:는|은|를|을)?(?:그대로|유지|건드리지|놔)"
+    static let keepsSound = "(?:소리|음성|목소리|오디오|원음)(?:는|은|를|을)?(?:그대로|유지|건드리지|놔)"
 
     public static func problems(_ actions: [EditAgentAction], request: String, project: VideoEditProject, playhead: Double) -> [Problem] {
         let c = compact(unquoted(request))
@@ -756,7 +751,7 @@ public enum EditAgentIntent {
         }
     }
 
-    private static func sec(_ t: Double) -> String { String(format: "%.1f", max(0, t)) }
+    static func sec(_ t: Double) -> String { String(format: "%.1f", max(0, t)) }
 
     // MARK: 사실대로 말하기
 

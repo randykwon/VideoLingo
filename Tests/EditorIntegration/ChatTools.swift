@@ -23,6 +23,10 @@ import VideoLingoCore
     app.mediaURL = media
     let editor = app.editor
     editor.syncFromAppModel(app)
+    // 규칙이 놓친 말이 진짜 모델 서버를 켜면 다른 앱이 쓰는 서버를 끄게 되므로, 아무도 없는 주소로 묶습니다.
+    editor.aiEditPreference.mode = .customEndpoint
+    editor.aiEditPreference.customEndpoint = "http://127.0.0.1:9/v1"
+    editor.aiEditPreference.customModel = "none"
     for _ in 0..<100 where (editor.project.clips.first?.sourceDuration ?? 0) < 7 { try await Task.sleep(for: .milliseconds(50)) }
     let chat = editor.editChat
     chat.speakReplies = false; chat.proactive = false; chat.autoApply = true

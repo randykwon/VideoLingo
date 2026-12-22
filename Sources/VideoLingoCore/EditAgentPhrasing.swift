@@ -70,6 +70,11 @@ extension EditAgentIntent {
             guard one != nil || time != nil || has(c, "^(?:모든|전체|넣은)?스티커") else { return nil }
             return [.init(kind: .removeStickers(id: one?.id, time: time))]
         }
+        // "55초에 화면 1초 멈춰줘"는 곳과 길이가 다 정해진 말입니다.
+        if let spot = place(text, project: project), let m = c.firstMatch(of: /(?:화면|영상)?(?:을|를|은)?([0-9]+(?:\.[0-9]+)?)초(?:만|간|동안|정도)?(?:화면|영상)?(?:을|를|은)?(?:멈춰|멈추|정지)(?:줘|주세요|해줘|줄래|하|시켜줘)?$/),
+           let length = Double(m.1), (0.5...10).contains(length) {
+            return [.init(kind: .insertFreezeFrame(duration: length, time: spot))]
+        }
         if let sound = EditSoundCommand.fade(c) { return [.init(kind: .setVolume(sound))] }
         if let made = oneSubtitle(text, c, project: project) { return made }
         let span = spokenSpan(text, project: project) ?? (aboutLayer(c) ? nil : saidRange(c, total: total))
@@ -77,7 +82,44 @@ extension EditAgentIntent {
             if has(c, keepWords) { return [.init(kind: .keepRange(start: span.lowerBound, end: span.upperBound))] }
             if has(c, cutWords) { return [.init(kind: .cutRange(start: span.lowerBound, end: span.upperBound))] }
         }
+        // "바다로 가는 장면만 슬로모션으로", "전체적으로 조금만 느리게"
+        if has(c, "느리|느려|천천|슬로|빠르|빨리|빨라|배속|[0-9두세네]배"), !has(c, "점점|서서히|곡선|램프|" + keepsSound + "|자막|효과음|음악|전환|줌|넣|추가|뒤|이후|전까지|" + cutWords), let rate = spokenRate(c) {
+            if let range = colorSpan(text, project: project, playhead: nil) { return [.init(kind: .setSpeedRange(start: range.lowerBound, end: range.upperBound, rate: rate))] }
+            if total > 0, has(c, "^(?:이)?(?:영상)?(?:전체|전부|영상)(?:적으로|를|을|로|다)?"), !EditAgentLocalParser.scoped(text) { return [.init(kind: .setSpeedRange(start: 0, end: total, rate: rate))] }
+        }
+        // "바다 나올 때 배경을 흐리게"
+        if has(c, "배경(?:을|만|은)?(?:좀|살짝|조금)*(?:흐리|흐릿|블러|날려)"), !has(c, "꺼|끄|없애|지워|제거"), let range = colorSpan(text, project: project, playhead: nil) {
+            var blur = GraphicCommand(.add, kind: .blur)
+            blur.time = range.lowerBound
+            blur.duration = range.upperBound - range.lowerBound
+            return [.init(kind: .graphic(blur))]
+        }
+        // "오른쪽 위에 ‘LIVE’ 글자를 계속 띄워줘": 자막이 아니라 화면에 얹는 글자입니다.
+        if let q = text.firstMatch(of: /[‘“"']([^’”"']+)[’”"']/), has(c, "‘’(?:이?라는|이?라고|란)?(?:글자|글씨|문구|텍스트|로고)?(?:를|을)?.*(?:띄워|넣어|써|달아|표시)"), !has(c, "자막|제목|스티커|말풍선"),
+           has(c, "글자|글씨|문구|텍스트|로고|띄워"), has(c, "왼쪽|오른쪽|좌측|우측|상단|하단|구석|모서리|처음부터끝까지|계속|내내") {
+            var label = GraphicCommand(.add, kind: .title)
+            label.text = String(q.1)
+            label.time = place(text, project: project) ?? 0
+            return [.init(kind: .graphic(placedGraphic(label, c, request: text, project: project)))]
+        }
         return nil
+    }
+
+    /// 고맙다거나 웃는 말뿐이면 편집하지 않고 받아 줍니다.
+    public static func smallTalk(_ text: String) -> String? {
+        let c = compact(text).replacingOccurrences(of: "[.!~?^ㅋㅎㅠㅜ♥❤️]+", with: "", options: .regularExpression)
+        if c.isEmpty, !compact(text).isEmpty, has(text, "[ㅋㅎ]") { return "😊 더 고칠 곳이 있으면 말씀해 주세요." }
+        guard has(c, "^(?:오|와|아|네|응|정말|진짜|너무|완전)*(?:고마워|고맙습니다|감사(?:해|합니다|해요)?|땡큐|수고(?:했어|하셨습니다)?|잘했어|최고(?:야|다)?|완벽(?:해|하다)?)(?:요)?$") else { return nil }
+        return "천만에요. 더 고칠 곳이 있으면 말씀해 주세요."
+    }
+
+    /// "바다 얘기는 몇 초에 나와?": 대사에 있으면 모델 없이 시각을 알려 줍니다.
+    public static func whereAnswer(_ text: String, project: VideoEditProject) -> String? {
+        let c = compact(unquoted(text))
+        guard c.count <= 40, has(c, "(?:언제|몇초|몇분|어디(?:에|서|쯤)?)[^,]*(?:나와|나오|있어|있지|있나|시작|말해|말하)[가-힣]*[?.!]*$"), !has(c, "자막|음악|효과음|클립|스티커|사람|인물|누가|누구|해줘|잘라|지워|넣어") else { return nil }
+        let hits = mentioned(text, lines: EditAgentGrounding.transcript(of: project))
+        guard !hits.isEmpty else { return nil }
+        return "대사에서 찾은 곳입니다.\n" + hits.prefix(6).map { "\(sec($0.start))~\(sec($0.end))초 ‘\($0.text.prefix(40))’" }.joined(separator: "\n") + (hits.count > 6 ? "\n외 \(hits.count - 6)곳" : "")
     }
 
     private static func clips(_ c: String, project: VideoEditProject) -> [EditAgentAction]? {
