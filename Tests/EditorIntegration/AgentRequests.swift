@@ -81,6 +81,9 @@ import VideoLingoCore
       let began = Date()
       chat.submit(editor, app: app)
       let late = try await !wait()
+      if ProcessInfo.processInfo.environment["TRACE_AGENT"] == "1" {
+        print("FLOW", chat.planningStages.joined(separator: " → "))
+      }
       let waited = Int(-began.timeIntervalSinceNow)
       let messages = Array(chat.messages.dropFirst(seen + 1))
       let reply = messages.map(\.text).joined(separator: " / ").replacingOccurrences(of: "\n", with: " / ")

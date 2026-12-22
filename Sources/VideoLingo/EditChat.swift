@@ -223,6 +223,7 @@ import VideoLingoCore
     }
 
     private var requestID = UUID()
+    private(set) var planningStages: [String] = []
     /// 보여 준 하이라이트 후보. 영상이 바뀌면 시각이 어긋나므로 그때의 프로젝트를 함께 둡니다.
     @ObservationIgnored private var offer: (project: VideoEditProject, list: [HighlightCandidate], shown: Range<Int>, vertical: Bool)?
     /// 검토를 기다리는 계획의 원래 요청.
@@ -1022,6 +1023,7 @@ import VideoLingoCore
     func submit(_ e: VideoEditorModel, app: AppModel) {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, voice.state == .idle, !busy, !e.isRunningAIEdit, !e.isExporting else { return }
+        planningStages = []
         let spoken = dictatedText == draft
         let photoCommand = text.filter { !$0.isWhitespace && !".!?".contains($0) }
         if ["음성대화목록", "음성대화목록보여줘", "음성대화기록", "전체대화목록","대화목록","채팅기록"].contains(photoCommand) {
@@ -1102,12 +1104,15 @@ import VideoLingoCore
             choose(choice, editor: e, app: app)
             return
         }
-        if let wish = HighlightRequest.parse(text) {
-            offerHighlights(text, wish, editor: e, app: app, named: PersonIndex.mentioned(in: text, entries: known))
-            return
-        }
-        if ChatHighlight.requested(text) {
-            highlight(text, editor: e, app: app, named: PersonIndex.mentioned(in: text, entries: known))
+        let wish = HighlightRequest.parse(text)
+        if wish != nil || ChatHighlight.requested(text) {
+            let named = PersonIndex.mentioned(in: text, entries: known)
+            askModel(text, editor: e, app: app, target: target, state: state,
+                     candidates: ["원본 장면과 대사를 분석해 요청에 맞는 구간 찾기", "하이라이트 후보 또는 편집 계획을 만들어 검토용으로 제안"]) { [weak self, weak e, weak app] in
+                guard let self, let e, let app else { return }
+                if let wish { self.offerHighlights(text, wish, editor: e, app: app, named: named) }
+                else { self.highlight(text, editor: e, app: app, named: named) }
+            }
             return
         }
         if let answer = EditAgentIntent.smallTalk(text) ?? EditAgentIntent.whereAnswer(text, project: e.project) { say(answer); return }
@@ -1309,7 +1314,8 @@ import VideoLingoCore
         return "- 인물 색인: \(e.recognizedPeople.count)명" + (known.isEmpty ? ", 이름을 아는 사람 없음" : ", 이름을 아는 사람: " + known.joined(separator: ", "))
     }
 
-    private func askModel(_ text: String, editor e: VideoEditorModel, app: AppModel, target: EditRequestTarget, state: Memory, recalls: Bool = false, answersOnly: Bool = false, featureHelp: Bool = false) {
+    private func askModel(_ text: String, editor e: VideoEditorModel, app: AppModel, target: EditRequestTarget, state: Memory, recalls: Bool = false, answersOnly: Bool = false, featureHelp: Bool = false,
+                          candidates: [String] = [], approved: (@MainActor () -> Void)? = nil) {
         let id = UUID()
         let learnedBlock = isPrivate ? nil : EditAgentExampleBank.promptBlock(EditAgentExampleBank.relevant(to: text, in: examples))
         let hits = recalls && !isPrivate && store.memory.searchesPast ? ChatRecall.search(store.chats, query: text, excluding: record.id) : []
@@ -1335,8 +1341,12 @@ import VideoLingoCore
                     answersOnly: answersOnly,
                     featureHelp: featureHelp,
                     extraBlocks: [Self.peopleBlock(e), learnedBlock, recalled].compactMap { $0 },
+                    candidateSteps: candidates,
                     onLookup: { [weak self] tools in
                         guard let self, self.requestID == id else { return }
+                        if let stage = tools.first { self.planningStages.append(stage) }
+                        if tools.first == "direction" { self.statusText = "1단계 · 위키와 요청을 바탕으로 다음 행동 판단 중…"; return }
+                        if tools.first == "details" { self.statusText = "2단계 · 세부 작업 \(tools.last ?? "")개 계획 및 검토 중…"; return }
                         if tools.first == "video_context" { self.statusText = "장면·대사·소리와 인물 구간 확인 중…"; return }
                         if tools.first == "planning" { self.statusText = "영상 근거를 바탕으로 편집 계획 작성 중…"; return }
                         if tools.first == "feature_wiki" {
@@ -1353,6 +1363,16 @@ import VideoLingoCore
                 if recalls { response.rawJSON = nil }
                 self.busy = false
                 self.statusText = ""
+                if let approved {
+                    guard self.record.id == conversation.id, e.project == target.project, !Task.isCancelled else {
+                        self.say("계획 중 편집 대상이 변경되어 실행하지 않았습니다."); return
+                    }
+                    guard response.source == .localFastParser else {
+                        self.say("실행 보류 · " + response.reply); return
+                    }
+                    approved()
+                    return
+                }
                 if featureHelp { self.say(response.reply); return }
                 self.handleAgentResponse(response, on: e, app: app, target: target, request: text, recalled: recalls && ChatRecall.isVague(text) ? recalled : nil)
                 self.tidyUp(editor: e, app: app)
@@ -1373,8 +1393,18 @@ import VideoLingoCore
         }
     }
 
-    private func handleAgentResponse(_ response: EditAgentResponse, on editor: VideoEditorModel, app: AppModel, target: EditRequestTarget, request: String, recalled: String? = nil) {
+    private func handleAgentResponse(_ response: EditAgentResponse, on editor: VideoEditorModel, app: AppModel, target: EditRequestTarget, request: String, recalled: String? = nil, reviewed: Bool = false) {
         guard editor.project == target.project else { say("계획 중 프로젝트가 바뀌었습니다. 다시 요청하세요."); return }
+        if !reviewed, response.source == .localFastParser, response.question == nil,
+           response.actions.contains(where: \.mutatesProject),
+           !EditAgentLocalParser.violatesScope(response.actions, request: request) {
+            askModel(request, editor: editor, app: app, target: target, state: memory(target.project.id),
+                     candidates: response.actions.map(\.summary)) { [weak self, weak editor, weak app] in
+                guard let self, let editor, let app else { return }
+                self.handleAgentResponse(response, on: editor, app: app, target: target, request: request, recalled: recalled, reviewed: true)
+            }
+            return
+        }
         var response = response
         if case .llmAgent = response.source,
            request.range(of: "인물|사람|얼굴|출연|등장|누구|누가|프로필|이름|정보|색인|배우|멤버", options: .regularExpression) == nil {
