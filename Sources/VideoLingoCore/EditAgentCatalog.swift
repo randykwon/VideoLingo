@@ -508,7 +508,7 @@ public enum EditEvidenceSource: String, CaseIterable, Sendable {
         if has("하이라이트|하일라이트|명장면|영상요약|영상내용|영상정보|편집감독|내용기반|영상분석|편집계획|줄거리|요약해") || ProductionTheme.detect(request) != nil {
             return Set(allCases)
         }
-        if has("ocr|화면(에|속|의|에있는|에나오는)?(글|문구|텍스트|자막)|내장자막|자체자막|번인|박힌자막|새겨진|간판|표지판|로고") { sources.insert(.screen) }
+        if EditAgentIntent.needsScreenTime(request) || has("화면에적힌|화면속글자|ocr|화면(에|속|의|에있는|에나오는)?(글|문구|텍스트|자막)|내장자막|자체자막|번인|박힌자막|새겨진|간판|표지판|로고") { sources.insert(.screen) }
         if has("인물|얼굴|사람|화자|주인공|출연|누구|누가") || names.contains(where: { $0.count >= 2 && q.contains($0.lowercased().filter { !$0.isWhitespace }) }) {
             sources.insert(.people)
         }

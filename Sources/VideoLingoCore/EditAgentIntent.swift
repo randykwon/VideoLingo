@@ -26,6 +26,7 @@ public enum EditAgentIntent {
     /// "~하고", 쉼표로 이어진 말을 나눕니다. "~말고"는 앞쪽이 하지 말라는 말이라는 표시를 남깁니다.
     static func clauses(_ text: String) -> [String] {
         unquoted(text)
+            .replacingOccurrences(of: #"(?<=[가-힣])[.!?]+\s*"#, with: "⟂", options: .regularExpression)
             .replacingOccurrences(of: #"(?:지\s*)?말고|지\s*않고"#, with: " 하지마⟂", options: .regularExpression)
             .replacingOccurrences(of: #"\s그리고\s|\s하고\s|(?<=[가-힣])(?<!어둡|밝|따뜻하|차갑|시원하|선명하|환하|진하)고\s+(?!할|하는|한\s|한다|말|했|부르|얘기)|(?<!까)지만\s+|,\s*"#, with: "⟂", options: .regularExpression)
             // "앞에 5초는 따뜻하게 뒤에 5초는 차갑게"
@@ -83,6 +84,7 @@ public enum EditAgentIntent {
     /// "마지막 자막 지워줘", "자막 크게 하고 배경음악은 반으로", "10~15초만 흑백으로"처럼 뜻이 하나인 말은 모델 없이 풉니다.
     /// 한 절이라도 풀지 못하면 nil이라 모델에게 넘어갑니다.
     public static func direct(_ request: String, project: VideoEditProject, playhead: Double) -> [EditAgentAction]? {
+        if let cuts = requestedCuts(request) { return cuts }
         if let pair = pairedActions(request, project: project) { return pair }
         // "크게 할 수 있어?", "올려줄 수 있어?"는 해 달라는 말입니다.
         let request = request.replacingOccurrences(of: #"줄\s*수\s*(?:있어|있나|있을까)요?\s*\??\s*$"#, with: "줘", options: .regularExpression)
@@ -207,6 +209,7 @@ public enum EditAgentIntent {
 
     /// 뜻이 하나로 정해지는 실수만 고칩니다.
     public static func corrected(_ actions: [EditAgentAction], request: String, project: VideoEditProject) -> [EditAgentAction] {
+        if let paired = freezeCaption(actions, request: request) { return paired }
         let actions = placedByClause(titled(actions, request: request, project: project), request: request, project: project)
         let c = compact(unquoted(request))
         let cues = project.subtitleTracks.flatMap(\.cues)
@@ -578,20 +581,25 @@ public enum EditAgentIntent {
 
     /// 자르기·남기기·배속만 적용했을 때의 길이. 따로 계산할 수 없는 작업이 섞였으면 nil.
     private static func plannedLength(_ actions: [EditAgentAction], project: VideoEditProject) -> Double? {
+        let ops = timelineOperations(actions)
+        if actions.contains(where: { switch $0.kind { case .randomCut, .removeSilences: true; default: false } }) { return nil }
+        let plan = AIEditPlan(summary: "", operations: ops)
+        guard !ops.isEmpty else { return project.totalDuration }
+        guard AIEditConform(plan, project: project).issue == nil else { return nil }
+        return AIEditPlanExecutor.apply(plan, to: project).project.totalDuration
+    }
+
+    static func timelineOperations(_ actions: [EditAgentAction]) -> [AIEditOperation] {
         var ops: [AIEditOperation] = []
         for action in actions where action.isEnabled {
             switch action.kind {
             case .cutRange(let a, let b): ops.append(.init(kind: .cutRange(start: a, end: b), reason: ""))
             case .keepRange(let a, let b): ops.append(.init(kind: .keepRanges([.init(start: a, end: b)]), reason: ""))
             case .setSpeedRange(let a, let b, let rate): ops.append(.init(kind: .setSpeed(start: a, end: b, rate: rate), reason: ""))
-            case .randomCut, .removeSilences: return nil
             default: break
             }
         }
-        let plan = AIEditPlan(summary: "", operations: ops)
-        guard !ops.isEmpty else { return project.totalDuration }
-        guard AIEditConform(plan, project: project).issue == nil else { return nil }
-        return AIEditPlanExecutor.apply(plan, to: project).project.totalDuration
+        return ops
     }
 
     /// 문제가 있는 작업을 빼거나 계획을 멈춥니다. 멈추면 actions가 비고 답에 이유가 들어갑니다.

@@ -381,3 +381,84 @@ extension VideoEditProject {
         return count
     }
 }
+
+extension EditAgentIntent {
+    public static func readOnlyQuestion(_ request: String) -> Bool {
+        let c = compact(unquoted(request))
+        return has(c, "알려|설명|무엇|뭐야|몇초|언제|어디|찾아") &&
+            has(c, "(?:편집|수정|변경|적용|실행)(?:은|을|하지|하지는|하진|은하지|을하지)*(?:마|말|금지|않)")
+    }
+
+    /// A shared delete verb can govern several original-timeline intervals.
+    public static func requestedCuts(_ request: String) -> [EditAgentAction]? {
+        let c = compact(request)
+        guard !has(c, prohibition + "|말고|제외|자막|오디오|음성|남겨|남기고|질문|어떻게|방법|가능|[?]"),
+              has(c, "(삭제|지워|지우|잘라|잘라내|제거)") else { return nil }
+        let pattern = /([0-9]+(?:\.[0-9]+)?)초(?:부터|에서|~|–|-)([0-9]+(?:\.[0-9]+)?)초(?:까지)?/
+        let matches = c.matches(of: pattern)
+        guard matches.count >= 2 else { return nil }
+        let rest = c.replacing(pattern, with: "")
+        guard rest.wholeMatch(of: /(?:와|과|그리고|이랑|랑|또|두|세|네|모두|각각|구간|부분|을|를|만|삭제|지워|지우|잘라내|잘라|제거|한뒤|하고|하고나서|해|고|줘|주세요|남은|순서대로|이어|붙여|연결|[,.!])+/) != nil else { return nil }
+        return matches.compactMap {
+            guard let a = Double($0.1), let b = Double($0.2) else { return nil }
+            return EditAgentAction(kind: .cutRange(start: a, end: b))
+        }
+    }
+
+    public enum Anchor {
+        case resolved(EditAgentAction, String)
+        case unclear(String)
+    }
+
+    /// A shot interval does not establish the time a sign was visible.
+    public static func needsScreenTime(_ request: String) -> Bool {
+        let c = compact(unquoted(request))
+        return !readOnlyQuestion(request) && !has(c, "어떻게|방법|가능|[?]|편집하지|분할하지|넣지|추가하지") &&
+              has(c, "화면|ocr|자체자막|내장자막|간판"), has(c, "보이는|적힌|표시되|나오는|뜨는|나올때|뜰때") &&
+              has(c, "분할|나눠|쪼개|자막.*(?:넣|추가|달아)")
+    }
+
+    public static func screenAnchor(_ request: String, project: VideoEditProject, people: [RecognizedPerson]) -> Anchor? {
+        guard needsScreenTime(request) else { return nil }
+        let c = compact(unquoted(request))
+        let question = "화면 글자와 요청 조건이 일치하는 시각을 하나로 정하지 못했습니다. ‘화면 글자 분석’을 실행하거나 시각을 지정해 주세요."
+        guard let index = project.footageIndex, index.covers(project) else { return .unclear(question) }
+        let entries = PersonIndex.entries(people: people, in: project)
+        let named = PersonIndex.mentioned(in: request, entries: entries)
+        if named.isEmpty && has(c, "등장|나오면서|인물|얼굴|사람") { return .unclear(question) }
+        let key = compact(request.components(separatedBy: "시각에").first ?? request)
+        var times = Set<Double>()
+        for row in index.timelineText(for: project) where row.sample.confidence >= 0.5 {
+            let label = compact(row.sample.text)
+            guard label.count >= 2, key.contains(label), row.time.isFinite,
+                  named.allSatisfy({ person in person.spans.contains { $0.start <= row.time && row.time < $0.end } }) else { continue }
+            times.insert(row.time)
+        }
+        guard times.count == 1, let time = times.first else { return .unclear(question) }
+        let reason = "OCR 관측 시각 \(time)초" + (named.isEmpty ? "" : " · 등장 확인 " + named.map(\.name).joined(separator: ", "))
+        if has(c, "분할|나눠|쪼개"), !has(c, "넣|추가|삭제|지워|배속|잘라내|제거") {
+            return .resolved(.init(kind: .splitAt(time: time)), reason)
+        }
+        if let m = request.firstMatch(of: /[‘“"']([^’”"']+)[’”"']\s*(?:라는\s*)?자막/), !has(c, "분할|삭제|지워|배속|제거") {
+            return .resolved(.init(kind: .addSubtitleAt(time: time, text: String(m.1))), reason)
+        }
+        return .unclear(question)
+    }
+
+    // Preserve the spoken cue when a new title is requested during a freeze.
+    static func freezeCaption(_ actions: [EditAgentAction], request: String) -> [EditAgentAction]? {
+        guard actions.count == 2, actions.allSatisfy(\.isEnabled),
+              let freeze = actions.first(where: { if case .insertFreezeFrame = $0.kind { true } else { false } }),
+              case .insertFreezeFrame(_, let time?) = freeze.kind,
+              let other = actions.first(where: { $0.id != freeze.id }),
+              !has(compact(unquoted(request)), "바꿔|고쳐|수정|변경|끝나|이후|다음에"),
+              let m = request.firstMatch(of: /[‘“"']([^’”"']+)[’”"']\s*자막(?:을)?\s*(?:넣|추가|달아)/) else { return nil }
+        switch other.kind {
+        case .editSubtitle(let t, _), .addSubtitleAt(let t, _):
+            guard abs(t - time) < 0.05 else { return nil }
+        case .addSubtitleAtPlayhead: break
+        default: return nil
+        }
+        return [freeze, .init(id: other.id, kind: .addSubtitleAt(time: time, text: String(m.1)))]
+    }
+}
