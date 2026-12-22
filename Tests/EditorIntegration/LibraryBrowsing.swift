@@ -4,12 +4,23 @@ import VideoLingoCore
 
 @testable import VAutoLang
 
+/// 사용자가 쓰는 앱의 포커스를 뺏지 않고도 클릭과 키를 받는 창입니다.
+private final class CheckApp: NSApplication {
+  override var isActive: Bool { true }
+}
+
+private final class CheckWindow: NSWindow {
+  override var isKeyWindow: Bool { true }
+  override var isMainWindow: Bool { true }
+  override var canBecomeKey: Bool { true }
+}
+
 /// 번역·감상 모드 파일 목록: 500개를 실제 화면에 띄워 정렬, 촘촘한 보기, 키보드·클릭·폴더 이동을 봅니다.
 /// 임시 홈에서만 돌며 진짜 라이브러리와 설정은 쓰지 않습니다.
 @main struct LibraryBrowsing {
   @MainActor static func main() {
     setvbuf(stdout, nil, _IONBF, 0)
-    let app = NSApplication.shared
+    let app = CheckApp.shared
     app.setActivationPolicy(.accessory)
     Task { do { try await run() } catch { print("FAIL", error); exit(1) } }
     app.run()
@@ -64,7 +75,7 @@ import VideoLingoCore
     let library = MediaLibrary.shared
     let model = AppModel(autoloadLastVideo: false)
     model.playerMode = .viewing
-    let window = NSWindow(contentRect: NSRect(x: 40, y: 40, width: 300, height: 760), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+    let window = CheckWindow(contentRect: NSRect(x: 40, y: 40, width: 300, height: 760), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
     window.appearance = NSAppearance(named: .aqua)
     var playing: String? { model.mediaURL?.deletingPathExtension().lastPathComponent }
     func show() {
@@ -94,14 +105,17 @@ import VideoLingoCore
       NSApp.postEvent(event, atStart: false)
       try await Task.sleep(for: .milliseconds(180))
     }
-    func click(row: Int) async throws {
+    func click(row: Int, count: Int = 1) async throws {
       guard let list = list() else { return }
       let rect = list.rect(ofRow: row)
       let point = list.convert(NSPoint(x: rect.minX + 80, y: rect.midY), to: nil)
-      for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-        NSApp.postEvent(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-          windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!, atStart: false)
+      func event(_ type: NSEvent.EventType) -> NSEvent {
+        NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+          windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: count, pressure: 1)!
       }
+      // 누르는 동안 목록이 떼는 이벤트를 기다리므로 먼저 큐에 넣어 둡니다.
+      NSApp.postEvent(event(.leftMouseUp), atStart: false)
+      window.sendEvent(event(.leftMouseDown))
       try await Task.sleep(for: .milliseconds(400))
       print("클릭", row, "선택", list.selectedRow, "응답자", window.firstResponder.map { "\(type(of: $0))" } ?? "-", "재생", playing ?? "-")
     }
@@ -121,6 +135,7 @@ import VideoLingoCore
     UserDefaults.standard.set(true, forKey: "playerLibraryCompact")
     try await Task.sleep(for: .milliseconds(600))
 
+    try await click(row: 1) // 새 창에 보내는 첫 합성 클릭은 AppKit이 흘려보냅니다.
     try await click(row: 1)
     try await wait("클릭하면 재생: 이름순 둘째는 영상 2") { playing == "영상 2" }
     try await press(125); try await press(125)
@@ -151,13 +166,47 @@ import VideoLingoCore
     try await wait("번역 모드에서도 \(total)줄") { list()?.numberOfRows == total }
     check(UserDefaults.standard.string(forKey: "playerLibrarySort") == "downloaded:descending", "정렬 선택 저장")
     snapshot("translation-downloaded")
-    model.playerFolderPath = root.appending(path: "짝수").path
+    model.playerFolderPath = root.appending(path: "짝수").standardizedFileURL.path
     try await wait("하위 폴더만 보기") { list()?.numberOfRows == total / 2 }
     snapshot("translation-subfolder")
     try await click(row: 0)
+    try await click(row: 0)
     try await wait("번역 모드·하위 폴더에서도 최근 다운로드가 첫 줄") { playing == "영상 300" }
-    model.playerFolderPath = LibraryFolderPath.parent(of: model.playerFolderPath, in: [root.path])
+    model.playerFolderPath = LibraryFolderPath.parent(of: model.playerFolderPath, in: [root.standardizedFileURL.path])
     try await wait("상위 폴더로 이동") { list()?.numberOfRows == total }
+
+    // 단축키: ⌘F 검색 → ↓ 목록 → Esc 나가기, ⌘↑ 상위 폴더, ⌘L 재생 중인 영상
+    func command(_ characters: String, _ code: UInt16) async throws {
+      let arrow = code == 126
+      let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: arrow ? [.command, .function, .numericPad] : .command,
+        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+        characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!
+      check(window.performKeyEquivalent(with: event), "⌘ 단축키 \(code) 받음")
+      try await Task.sleep(for: .milliseconds(500))
+    }
+    UserDefaults.standard.set("name:ascending", forKey: "playerLibrarySort")
+    try await Task.sleep(for: .milliseconds(700))
+    try await command("f", 3)
+    check(window.firstResponder is NSTextView, "⌘F: 검색란에 포커스")
+    (window.firstResponder as? NSTextView)?.insertText("영상 49", replacementRange: NSRange(location: NSNotFound, length: 0))
+    try await wait("검색 결과 11개") { list()?.numberOfRows == 11 }
+    try await press(125)
+    check(window.firstResponder is NSTableView && list()?.selectedRow == 0, "검색란에서 ↓: 목록 첫 줄")
+    try await press(36)
+    try await wait("Return: 영상 49 재생") { playing == "영상 49" }
+    try await press(125)
+    try await click(row: 1, count: 1); try await click(row: 1, count: 2)
+    try await wait("키보드로 고른 줄을 두 번 클릭: 영상 490 재생") { playing == "영상 490" }
+    try await press(53)
+    check(!(window.firstResponder is NSTableView), "Esc: 목록에서 나가기")
+    model.playLibraryVideo(file(301))
+    try await Task.sleep(for: .milliseconds(500))
+    try await command("l", 37)
+    try await wait("⌘L: 검색에 가려진 재생 영상으로 이동") { list().map { $0.numberOfRows == total && $0.rows(in: $0.visibleRect).contains($0.selectedRow) } ?? false }
+    model.playerFolderPath = root.appending(path: "홀수").standardizedFileURL.path
+    try await wait("하위 폴더") { list()?.numberOfRows == total / 2 }
+    try await command("\u{F700}", 126)
+    try await wait("⌘↑: 상위 폴더") { list()?.numberOfRows == total }
 
     // 정렬을 바꾸는 동안 메인 스레드가 멈추지 않는지
     var worst = Duration.zero

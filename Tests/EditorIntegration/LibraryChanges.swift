@@ -49,5 +49,14 @@ import VideoLingoCore
     let repaired = MediaLibrary(indexing: [root], cacheFile: file)
     try await wait(repaired, 7) { !repaired.isScanning && repaired.items.count == 1 }
     repaired.cancelScan()
+    // 예전 앱이 저장한 목록에는 날짜와 버전이 없습니다. 먼저 보여준 뒤 다시 읽어 채웁니다.
+    var saved = try PropertyListSerialization.propertyList(from: Data(contentsOf: file), format: nil) as! [String: Any]
+    saved["fields"] = nil
+    saved["items"] = (saved["items"] as! [[String: Any]]).map { $0.filter { $0.key != "addedAt" && $0.key != "createdAt" } }
+    try PropertyListSerialization.data(fromPropertyList: saved, format: .binary, options: 0).write(to: file)
+    let upgraded = MediaLibrary(indexing: [root], cacheFile: file)
+    try await wait(upgraded, 10) { upgraded.items.count == 1 && upgraded.items[0].createdAt == nil }
+    try await wait(upgraded, 11) { upgraded.items.first?.createdAt != nil }
+    upgraded.cancelScan()
   }
 }
