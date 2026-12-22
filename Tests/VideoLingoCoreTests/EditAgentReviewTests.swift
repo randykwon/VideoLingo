@@ -73,7 +73,7 @@ private func talk() -> VideoEditProject {
 
 @Test func eachClauseKeepsItsOwnPlace() {
     let p = talk()
-    let fixed = EditAgentIntent.corrected([.init(kind: .setSpeedRange(start: 40, end: 45, rate: 2)), .init(kind: .addSticker(id: "heart", time: 40, duration: 2, position: nil))], request: "40초부터 5초간 두 배로 빠르게 하고 인사할 때 하트", project: p)
+    let fixed = EditAgentIntent.corrected([.init(kind: .setSpeedRange(start: 40, end: 45, rate: 2)), .init(kind: .addSticker(id: "heart", time: 40, duration: 2, position: "center"))], request: "40초부터 5초간 두 배로 빠르게 하고 인사할 때 하트", project: p)
     #expect(fixed.contains { if case .addSticker(_, 1, _, _) = $0.kind { return true }; return false })
     let end = EditAgentIntent.direct("마지막 자막 지우고 끝에 딩동", project: p, playhead: 0)?.map(\.kind) ?? []
     #expect(end.count == 2 && end.contains { if case .insertSFX("sfx-ding", _, let t?) = $0 { return t > 119 }; return false })

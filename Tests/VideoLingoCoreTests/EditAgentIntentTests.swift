@@ -55,7 +55,8 @@ private func run(_ request: String, _ kinds: EditAgentAction.Kind..., playhead: 
     #expect(EditAgentIntent.place("여기에 우쉬 효과음 넣어줘", project: p) == nil && EditAgentIntent.place("흑백으로 해줘", project: p) == nil)
     #expect(EditAgentIntent.placing([.init(kind: .insertFreezeFrame(duration: 3))], at: 15)?.first?.summary.hasPrefix("15.0초에") == true)
     #expect(EditAgentIntent.placing([.init(kind: .splitAt(time: 3))], at: 15) == nil)
-    #expect(run("10초에 자막 ‘가’ 넣고 20초에 딩동 넣어줘", .insertSFX(sfxID: "sfx-ding", title: "딩동")).actions.isEmpty)
+    // 절마다 시각이 다르면 제 절의 시각에 넣습니다.
+    #expect(run("10초에 자막 ‘가’ 넣고 20초에 딩동 넣어줘", .insertSFX(sfxID: "sfx-ding", title: "딩동")).actions.map(\.kind) == [.insertSFX(sfxID: "sfx-ding", title: "딩동", time: 20)])
     #expect(run("여기서 3초 멈춰줘", .insertFreezeFrame(duration: 3)).actions.count == 1)
     let mixed = run("15초에 ‘점심시간’이라고 자막 넣고 딩동 소리도 같이 넣어줘", .editSubtitle(time: 15, text: "점심시간"), .insertSFX(sfxID: "sfx-ding", title: "딩동"))
     #expect(mixed.actions.map(\.kind) == [.addSubtitleAt(time: 15, text: "점심시간"), .insertSFX(sfxID: "sfx-ding", title: "딩동")])

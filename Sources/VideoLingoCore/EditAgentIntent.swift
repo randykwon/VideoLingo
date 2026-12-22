@@ -118,7 +118,7 @@ public enum EditAgentIntent {
                 let spot = place(part, project: project)
                 func parse(_ text: String) -> [EditAgentAction]? { EditAgentLocalParser.parse(text, duration: project.totalDuration, playhead: spot ?? playhead, placed: spot != nil)?.actions }
                 let sound = has(pc, "딩동|우쉬|셔터|글리치|비프|라이저|붐") && !has(pc, "넣|추가")
-                let sticker = has(pc, "(?:하트|박수|불꽃|폭죽|별)$")
+                let sticker = has(pc, "(?:하트|박수|불꽃|폭죽|별)(?:스티커)?(?:하나)?(?:를|만)?(?:붙이|달|넣)?$")
                 guard let more = (sound ? parse(part + " 효과음 넣어줘") : sticker ? parse(part + " 스티커 붙여줘") : nil) ?? parse(part), !more.isEmpty else { return nil }
                 add(spot.flatMap { placing(more, at: $0) } ?? more)
                 if spot != nil { own = true }
