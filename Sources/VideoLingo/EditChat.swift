@@ -1501,8 +1501,9 @@ import VideoLingoCore
             var fixedNote: String?
             if let goal, didMutateAny, !actions.contains(where: Self.isBackground) {
                 let first = editor.project
-                func inspect(_ list: [EditAgentAction], _ steps: [EditAgentExecutionStep]) -> EditAgentReport {
-                    .init(steps: steps, warnings: steps.contains(where: \.succeeded) ? EditAgentVerifier.check(before: before, after: editor.project, actions: list, steps: steps)
+                @MainActor func inspect(_ list: [EditAgentAction], _ steps: [EditAgentExecutionStep]) -> EditAgentReport {
+                    let result = editor.project
+                    return .init(steps: steps, warnings: steps.contains(where: { $0.succeeded }) ? EditAgentVerifier.check(before: before, after: result, actions: list, steps: steps)
                         // 많이 자른 것은 사용자가 확인한 일이므로 고칠 문제로 보지 않습니다.
                         .filter { !$0.contains("거의 다 잘렸") } : [])
                 }

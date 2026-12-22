@@ -104,13 +104,18 @@ public enum HighlightPicker {
         if has("구독|좋아요|알림 ?설정|다음 ?영상|여기까지|시청해") { return (-4, nil) }
         if has("^\\s*안녕(?:하세요|하십니까)") { return (-1.5, nil) }
         var score = 0.3, sign: String?
-        func add(_ points: Double, _ name: String) { score += points; if sign == nil { sign = "\(name) \(quote)" } }
+        // 감동이나 핵심을 찾을 때는 그와 상관없는 웃음·감탄이 앞서지 않게 합니다.
+        let own = [HighlightRequest.Mood.touching: "감정", .key: "핵심"][mood]
+        func add(_ points: Double, _ name: String) {
+            score += own == nil || own == name ? points : points * 0.35
+            if sign == nil { sign = "\(name) \(quote)" }
+        }
         if has("ㅋ{2,}|ㅎ{2,}|하하|깔깔|웃겨|웃기|웃음") { add(mood == .funny ? 5 : 3, "웃음") }
         if has("눈물|감사합|고마워|고맙|사랑해|미안|그리워|보고 ?싶|감동|울컥") { add(mood == .touching ? 5 : 1.5, "감정") }
         if has("중요|핵심|결론|비결|방법은|이유는|포인트|꼭 |반드시|정리하면") { add(mood == .key ? 5 : 1.5, "핵심") }
-        if has("대박|헐|우와|미쳤|최고|깜짝|어머|세상에|말도 안|진짜[?!]|소름|(?:^|\\s)와[ !~]|짱이") { add(mood == .key ? 1 : 3, "감탄") }
+        if has("대박|헐|우와|미쳤|최고|깜짝|어머|세상에|말도 안|진짜[?!]|소름|(?:^|\\s)와[ !~]|짱이") { add(3, "감탄") }
         if has("알고 ?보니|사실은|드디어|갑자기|결국|반전|그런데 ?말") { add(2, "전환점") }
-        if has("[!！]") { add(mood == .key ? 0.5 : 1.5, "감탄") }
+        if has("[!！]") { add(1.5, "감탄") }
         if has("[?？]\\s*$") { add(1, "질문") }
         return (score, sign)
     }
