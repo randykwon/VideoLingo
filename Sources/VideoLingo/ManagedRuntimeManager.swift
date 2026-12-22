@@ -23,6 +23,7 @@ struct ManagedRuntimeServerStatus: Sendable {
     var startedAt: Date?
     var cpu: Double = 0
     var memoryMB: Double = 0
+    var optimizedMemory = false
     var requests: Int = 0
     var lastLatencyMS: Int?
     var error: String?
@@ -408,7 +409,7 @@ final class ManagedRuntimeManager {
         keys[role] ?? ""
     }
 
-    private func launch(_ role: ManagedRuntimeRole) async throws {
+    private func launch(_ role: ManagedRuntimeRole, optimized: Bool = true) async throws {
         guard moving == nil else { throw VideoLingoError.modelUnavailable("모델 폴더를 옮기는 중입니다. 끝난 뒤 다시 시도해 주세요.") }
         if let missingFolder { throw VideoLingoError.modelUnavailable(missingFolder) }
         guard let model = selected(role), store.installed(model) else {
@@ -430,11 +431,12 @@ final class ManagedRuntimeManager {
         generations[role] = generation
         var status = ManagedRuntimeServerStatus()
         status.phase = .starting
+        status.optimizedMemory = role != .stt && optimized
         servers[role] = status
 
         let process = Process()
         process.executableURL = executable
-        process.arguments = Self.arguments(role: role, model: store.file(model), editingContext: editingContext)
+        process.arguments = Self.arguments(role: role, model: store.file(model), editingContext: editingContext, optimized: optimized)
         let key = UUID().uuidString + UUID().uuidString
         keys[role] = key
 
@@ -483,7 +485,8 @@ final class ManagedRuntimeManager {
 
         do {
             // 외장 드라이브에서 큰 모델을 읽으면 1분을 넘기도 합니다.
-            for _ in 0..<(usesStandardFolder ? 120 : 600) {
+            let attempts = usesStandardFolder ? (role == .stt ? 120 : 360) : 600
+            for _ in 0..<attempts {
                 try Task.checkCancellation()
                 guard generations[role] == generation, process.isRunning else {
                     throw VideoLingoError.modelUnavailable("\(role.title) 서버가 시작 중 종료되었습니다. 로그를 확인해주세요.")
@@ -498,6 +501,13 @@ final class ManagedRuntimeManager {
             }
             throw VideoLingoError.modelUnavailable("\(role.title) 모델 로딩 시간이 초과되었습니다. 로그를 확인하고 재시작해주세요.")
         } catch {
+            // Older runtimes and some GGUF architectures reject quantized KV buffers.
+            // Never retry a cancellation, timeout, or a process killed by the OS.
+            if status.optimizedMemory, generations[role] == generation, !Task.isCancelled,
+               !process.isRunning, process.terminationReason == .exit, process.terminationStatus != 0 {
+                logs[role, default: ""] += "\n메모리 절약 설정으로 시작 실패 · 기본 설정으로 한 번 재시도합니다.\n"
+                return try await launch(role, optimized: false)
+            }
             if generations[role] == generation {
                 await stop(role)
                 servers[role]?.phase = .failed
@@ -507,12 +517,16 @@ final class ManagedRuntimeManager {
         }
     }
 
-    nonisolated static func arguments(role: ManagedRuntimeRole, model: URL, editingContext: Int = 8192) -> [String] {
+    nonisolated static func arguments(role: ManagedRuntimeRole, model: URL, editingContext: Int = 8192,
+                                      optimized: Bool = true) -> [String] {
         let common = ["-m", model.path, "--host", "127.0.0.1", "--port", String(role.port)]
-        // 자막 청크 번역에는 4096 컨텍스트면 충분하며, 8192 대비 KV 캐시 메모리 점유를 절반으로 줄여 Jetsam OOM을 방지합니다.
-        return role == .stt
-            ? common + ["-l", "auto", "-t", "4"]
-            : common + ["-c", role == .editing ? String(editingContext) : "4096", "-ngl", "99", "-t", "4", "--parallel", "1", "--reasoning", "off"]
+        if role == .stt { return common + ["-l", "auto", "-t", "4"] }
+        let base = common + ["-c", role == .editing ? String(editingContext) : "4096",
+                             "-ngl", "99", "-t", "4", "--parallel", "1", "--reasoning", "off"]
+        guard optimized else { return base }
+        // Keep the advertised context intact. Bound prompt history separately from the live KV cache.
+        return base + ["-b", "512", "-ub", "128", "--cache-ram", "128",
+                       "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "--sleep-idle-seconds", "300"]
     }
 
     func stop(_ role: ManagedRuntimeRole) async {

@@ -764,6 +764,12 @@ struct ManagedRuntimeModelsSheet: View {
             }
             .font(.caption)
             .monospacedDigit()
+            if role != .stt, status.pid != nil {
+                Text(status.optimizedMemory
+                     ? "메모리 절약 · KV 캐시 Q8 · 프롬프트 캐시 최대 128 MiB · 5분 대기 후 모델 해제"
+                     : "호환 모드 · 기본 메모리 설정")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
             if let started = status.startedAt {
                 Text("시작 시각: \(started.formatted(date: .omitted, time: .standard))")
                     .font(.caption2).foregroundStyle(.secondary)
