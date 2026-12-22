@@ -363,7 +363,8 @@ public enum EditAgentIntent {
         let keep = targets(whole ? [request] : parts.filter { has(compact($0), keepWords) }, lines: lines, total: total)
         let cutParts = whole ? [] : parts.filter { has(compact($0), cutWords) && !has(compact($0), keepWords) && !aboutLayer(compact($0)) }
         let cut = targets(cutParts, lines: lines, total: total)
-        let banned = Set(prohibited(request).flatMap { clause in
+        // "처음 10초는 자르지 마"처럼 구간을 말한 금지는 그 구간만 막습니다(EditRequestPlan). 도구 전체를 막지 않습니다.
+        let banned = Set(prohibited(request).filter { saidRange(compact($0), total: total) == nil }.flatMap { clause in
             EditAgentRelevance.evidence.filter { has(compact(clause), $0.value) }.map(\.key)
         })
         let wantedText = compact(parts.filter { !has(compact($0), prohibition) }.joined(separator: " "))

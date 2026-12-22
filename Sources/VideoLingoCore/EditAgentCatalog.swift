@@ -87,6 +87,10 @@ public enum EditAgentCatalog {
               args: [.init("query", .text)], example: #"{"query":"인공지능"}"#),
         .init("find_shots", .read, "영상 색인의 샷 카드(화면 설명·화자·샷 크기)에서 장면을 찾습니다.",
               args: [.init("query", .text)], example: #"{"query":"클로즈업"}"#),
+        .init("find_moments", .read, "인물 등장·화면 글자(OCR)·대사·장면 종류 조건이 모두 맞는 타임라인 구간을 앱이 계산해 돌려줍니다. ‘철수가 나오면서 화면에 할인이 보이는 장면’처럼 조건이 둘 이상이면 시각을 짐작하지 말고 이걸 쓰세요.",
+              args: [.init("person", .text, required: false), .init("text", .text, required: false),
+                     .init("said", .text, required: false), .init("scene", .text, required: false)],
+              example: #"{"person":"철수","text":"할인"}"#),
         .init("list_clips", .read, "타임라인 클립 목록(번호·시각·원본 파일·배속·효과)을 받습니다.", example: "{}"),
         .init("review_edit", .read, "지금 편집을 점검해 다듬을 곳(늦은 첫머리, 말 없는 빈 구간, 군말, 같은 말 반복, 오래 그대로인 화면, 읽기 어려운 자막)과 시각을 받습니다. '알아서 다듬어줘'·'뭐 고칠까?' 같은 요청에 먼저 쓰세요.", example: "{}"),
         // 타임라인
@@ -436,7 +440,7 @@ public enum EditAgentGrounding {
     }
 
     /// 조회 도구 하나를 실행해 결과 글을 돌려줍니다.
-    public static func runRead(tool: String, args: [String: Any], project: VideoEditProject) -> String {
+    public static func runRead(tool: String, args: [String: Any], project: VideoEditProject, people: [PersonIndex.Entry] = []) -> String {
         let query = (args["query"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         switch tool {
         case "search_transcript":
@@ -444,6 +448,8 @@ public enum EditAgentGrounding {
             return "search_transcript(\"\(query)\"): " + (hits.isEmpty ? "일치하는 대사 없음" : "\n" + hits.map(format).joined(separator: "\n"))
         case "find_shots":
             return "find_shots(\"\(query)\"):\n" + findShots(project, query: query).joined(separator: "\n")
+        case "find_moments":
+            return EditMoments.lookup(args: args, project: project, people: people)
         case "list_clips":
             return "list_clips:\n" + clipList(project).joined(separator: "\n")
         case "review_edit":

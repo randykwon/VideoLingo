@@ -589,3 +589,487 @@ public enum EditAgentRelevance {
         return out
     }
 }
+
+// MARK: - 조건 교집합 (인물 · 화면 글자 · 대사 · 장면)
+
+/// 인물 등장·화면 글자(OCR)·대사·장면 근거를 타임라인 시각 구간으로 바꾸고, 여러 조건이 함께 맞는 때를 구합니다.
+/// 모델에게 시각을 짐작하게 하지 않고 앱이 근거로 계산합니다.
+public enum EditMoments {
+    public enum Condition: Sendable, Hashable {
+        case person(String)
+        case screenText(String)
+        case said(String)
+        /// ShotCard.shot 값(close · wide · medium · insert)
+        case shot(String)
+        /// ShotCard.quality 값(dark · shaky · blurry · black)
+        case quality(String)
+
+        public var title: String {
+            switch self {
+            case .person(let name): "\(name) 등장"
+            case .screenText(let text): "화면 글자 ‘\(text)’"
+            case .said(let text): "대사 ‘\(text)’"
+            case .shot(let kind): (ShotCard.shotTitles[kind] ?? kind) + " 장면"
+            case .quality(let kind): (ShotCard.qualityTitles[kind] ?? kind) + " 장면"
+            }
+        }
+
+        /// 이 조건을 따지려면 있어야 하는 자료.
+        public var needs: String {
+            switch self {
+            case .person: "인물 색인"
+            case .screenText: "화면 글자 분석"
+            case .said: "자막"
+            case .shot, .quality: "영상 전체 분석"
+            }
+        }
+    }
+
+    public struct Found: Sendable, Equatable {
+        public var ranges: [Range<Double>]
+        /// 근거 자료가 없어 따지지 못한 조건. 비어 있지 않으면 ranges는 나머지 조건만의 결과입니다.
+        public var unknown: [Condition]
+        public var seconds: Double { EditMoments.length(ranges) }
+        /// 모든 조건을 근거로 따졌는지.
+        public var isComplete: Bool { unknown.isEmpty }
+    }
+
+    static func key(_ s: String) -> String { s.lowercased().filter { $0.isLetter || $0.isNumber } }
+
+    /// 한 조건이 맞는 타임라인 구간. 근거 자료가 아예 없으면 nil입니다(맞는 곳이 없다는 []와 다릅니다).
+    public static func ranges(for condition: Condition, project: VideoEditProject, people: [PersonIndex.Entry]) -> [Range<Double>]? {
+        let total = project.totalDuration
+        func clamp(_ list: [Range<Double>]) -> [Range<Double>] {
+            union(list.compactMap { r in
+                let a = max(0, r.lowerBound), b = min(total, r.upperBound)
+                return a < b ? a..<b : nil
+            })
+        }
+        switch condition {
+        case .person(let name):
+            guard !people.isEmpty else { return nil }
+            let k = key(name)
+            return clamp(people.filter { key($0.name) == k }.flatMap { $0.spans.map { $0.start..<$0.end } })
+        case .said(let text):
+            let lines = EditAgentGrounding.transcript(of: project)
+            guard !lines.isEmpty else { return nil }
+            let k = key(text)
+            guard !k.isEmpty else { return [] }
+            return clamp(lines.filter { key($0.text).contains(k) }.map { $0.start..<max($0.end, $0.start + 0.2) })
+        case .screenText(let text):
+            guard let index = project.footageIndex, index.covers(project) else { return nil }
+            let rows = index.timelineText(for: project)
+            guard !rows.isEmpty else { return nil }
+            let k = key(text)
+            guard !k.isEmpty else { return [] }
+            let times = rows.filter { $0.sample.confidence >= 0.4 && key($0.sample.text).contains(k) }.map(\.time).sorted()
+            // 화면 글자는 띄엄띄엄 찍은 표본이므로 가까운 관측끼리 이어 한 구간으로 봅니다.
+            var spans: [Range<Double>] = []
+            for t in times {
+                if let last = spans.last, t - last.upperBound <= 1.5 {
+                    spans[spans.count - 1] = last.lowerBound..<(t + 1)
+                } else {
+                    spans.append(max(0, t - 1)..<(t + 1))
+                }
+            }
+            return clamp(spans)
+        case .shot(let kind), .quality(let kind):
+            guard let index = project.footageIndex, index.covers(project), !index.cards.isEmpty else { return nil }
+            let byShot: Bool = if case .shot = condition { true } else { false }
+            return clamp(index.timelineCards(for: project)
+                .filter { byShot ? $0.card.shot == kind : $0.card.quality == kind }
+                .map { $0.start..<$0.end })
+        }
+    }
+
+    /// 모든 조건이 함께 맞는 구간(교집합).
+    public static func find(_ conditions: [Condition], project: VideoEditProject, people: [PersonIndex.Entry]) -> Found {
+        var result: [Range<Double>]?
+        var unknown: [Condition] = []
+        for condition in conditions {
+            guard let r = ranges(for: condition, project: project, people: people) else {
+                unknown.append(condition)
+                continue
+            }
+            result = result.map { intersect($0, r) } ?? r
+        }
+        return Found(ranges: (result ?? []).filter { $0.upperBound - $0.lowerBound >= 0.3 }, unknown: unknown)
+    }
+
+    public static func intersect(_ a: [Range<Double>], _ b: [Range<Double>]) -> [Range<Double>] {
+        var out: [Range<Double>] = []
+        for x in a {
+            for y in b {
+                let s = max(x.lowerBound, y.lowerBound), e = min(x.upperBound, y.upperBound)
+                if s < e { out.append(s..<e) }
+            }
+        }
+        return union(out)
+    }
+
+    public static func union(_ list: [Range<Double>]) -> [Range<Double>] {
+        var merged: [Range<Double>] = []
+        for r in list.filter({ $0.upperBound > $0.lowerBound }).sorted(by: { $0.lowerBound < $1.lowerBound }) {
+            if let last = merged.last, r.lowerBound <= last.upperBound + 0.05 {
+                merged[merged.count - 1] = last.lowerBound..<max(last.upperBound, r.upperBound)
+            } else {
+                merged.append(r)
+            }
+        }
+        return merged
+    }
+
+    public static func complement(_ list: [Range<Double>], total: Double) -> [Range<Double>] {
+        var out: [Range<Double>] = []
+        var cursor = 0.0
+        for r in union(list) {
+            if r.lowerBound > cursor + 0.05 { out.append(cursor..<min(total, r.lowerBound)) }
+            cursor = max(cursor, r.upperBound)
+        }
+        if total > cursor + 0.05 { out.append(cursor..<total) }
+        return out
+    }
+
+    public static func length(_ list: [Range<Double>]) -> Double {
+        union(list).reduce(0) { $0 + $1.upperBound - $1.lowerBound }
+    }
+
+    static func shared(_ a: [Range<Double>], _ b: [Range<Double>]) -> Double { length(intersect(a, b)) }
+
+    public static func text(_ list: [Range<Double>], limit: Int = 8) -> String {
+        guard !list.isEmpty else { return "맞는 구간 없음" }
+        let shown = list.prefix(limit).map { String(format: "%.1f~%.1f초", $0.lowerBound, $0.upperBound) }.joined(separator: ", ")
+        return shown + (list.count > limit ? " 외 \(list.count - limit)곳" : "") + String(format: " (합계 %.1f초)", length(list))
+    }
+
+    /// 말 속의 장면 조건. strict이면 ‘클로즈업 장면’처럼 장면을 가리키는 말이 붙은 것만 봅니다(‘어둡게 해줘’는 색 보정).
+    public static func sceneConditions(_ text: String, strict: Bool = true) -> [Condition] {
+        let c = text.lowercased().filter { !$0.isWhitespace }
+        let tail = strict ? "[가-힣]{0,3}(?:장면|샷|부분|컷|구간|화면)" : ""
+        let shots: [(String, String)] = [("클로즈업|근접|얼굴이크게", "close"), ("넓은|와이드|전경|풀샷", "wide"),
+                                         ("미디엄|상반신", "medium"), ("인서트", "insert")]
+        let qualities: [(String, String)] = [("어두운|어둡게나온|깜깜한", "dark"), ("흔들린|흔들리는", "shaky"),
+                                             ("흐린|흐릿한|초점이?나간|뿌연", "blurry"), ("검은|까만|블랙", "black")]
+        var out: [Condition] = []
+        for (pattern, kind) in shots where c.range(of: "(?:\(pattern))\(tail)", options: .regularExpression) != nil { out.append(.shot(kind)) }
+        for (pattern, kind) in qualities where c.range(of: "(?:\(pattern))\(tail)", options: .regularExpression) != nil { out.append(.quality(kind)) }
+        return out
+    }
+
+    /// find_moments 조회 도구의 결과 글.
+    public static func lookup(args: [String: Any], project: VideoEditProject, people: [PersonIndex.Entry]) -> String {
+        func value(_ name: String) -> String? {
+            let v = (args[name] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return v.isEmpty ? nil : v
+        }
+        var conditions: [Condition] = []
+        if let names = value("person") {
+            conditions += names.split(whereSeparator: { ",·&".contains($0) }).map { .person($0.trimmingCharacters(in: .whitespaces)) }
+        }
+        if let text = value("text") { conditions.append(.screenText(text)) }
+        if let said = value("said") { conditions.append(.said(said)) }
+        if let scene = value("scene") { conditions += sceneConditions(scene, strict: false) }
+        guard !conditions.isEmpty else { return "find_moments: person·text·said·scene 중 하나는 있어야 합니다." }
+        let found = find(conditions, project: project, people: people)
+        var out = "find_moments(" + conditions.map(\.title).joined(separator: " ∩ ") + "): " + text(found.ranges)
+        if !found.unknown.isEmpty {
+            out += "\n확인하지 못한 조건: " + found.unknown.map { "\($0.title)(\($0.needs) 필요)" }.joined(separator: ", ")
+        }
+        return out
+    }
+}
+
+// MARK: - 요청 분해 · 금지 조건 · 가상 타임라인 검증
+
+/// 사용자 요청을 할 일·금지로 나누고, 각 절의 조건(인물·화면 글자·대사·장면·시각)을 근거로 구간까지 계산합니다.
+/// 모델에게 미리 보여 주고(빠뜨리지 않게), 계획과 미리 돌려 본 타임라인을 이것과 견줍니다.
+public struct EditRequestPlan: Sendable, Equatable {
+    public enum Role: String, Sendable { case task = "할 일", forbid = "금지" }
+
+    public struct Item: Sendable, Equatable {
+        public var text: String
+        public var role: Role
+        /// 이 절과 관련된 도구 이름들(확실하지 않으면 비어 있음).
+        public var tools: [String]
+        /// 숫자로 말한 구간(예: ‘처음 10초’).
+        public var range: Range<Double>?
+        public var conditions: [EditMoments.Condition]
+        public var found: EditMoments.Found?
+        /// ‘~만 남겨/모아’
+        public var onlyThese: Bool
+        /// ‘~ 지워/빼’
+        public var removes: Bool
+        /// 영상 자체(자르기·속도)를 건드리지 말라는 금지인지.
+        public var guardsFootage: Bool
+
+        /// 이 절이 가리키는 타임라인 구간. 조건을 다 따지지 못했으면 nil.
+        public var area: [Range<Double>]? {
+            if let found { return found.isComplete ? found.ranges : nil }
+            return range.map { [$0] }
+        }
+    }
+
+    public var items: [Item]
+    public var total: Double
+
+    public var tasks: [Item] { items.filter { $0.role == .task } }
+    public var forbids: [Item] { items.filter { $0.role == .forbid } }
+
+    /// 나눌 것이 없는 단순한 요청.
+    public var isTrivial: Bool { tasks.count < 2 && forbids.isEmpty && items.allSatisfy { $0.conditions.isEmpty } }
+
+    static let footageTools: Set<String> = ["cut_range", "split_at", "set_speed_range", "random_cut", "move_clip"]
+
+    public static func read(_ request: String, project: VideoEditProject, people: [PersonIndex.Entry]) -> EditRequestPlan {
+        let total = project.totalDuration
+        // 따옴표 안은 자막에 넣을 글이거나 찾을 글이므로 나누기 전에 감춰 두었다가 되돌립니다.
+        var quotes: [String] = []
+        let masked = request.replacing(/[‘“"]([^’”"]{1,60})[’”"]/) { match -> String in
+            quotes.append(String(match.1))
+            return "⟦\(quotes.count - 1)⟧"
+        }
+        func restore(_ s: String) -> String {
+            var out = s
+            for (i, q) in quotes.enumerated() { out = out.replacingOccurrences(of: "⟦\(i)⟧", with: "‘\(q)’") }
+            return out
+        }
+        var items: [Item] = []
+        // "철수가 나오고 화면에 ‘할인’이 보이는 장면만 남겨줘"의 앞 절처럼 동작 없이 조건만 있는 절은 다음 절의 조건입니다.
+        var carried: (text: String, conditions: [EditMoments.Condition])?
+        let all = EditAgentIntent.clauses(masked)
+        for (n, clause) in all.enumerated() {
+            let plain = EditAgentIntent.compact(clause.replacingOccurrences(of: #"⟦[0-9]+⟧"#, with: "‘’", options: .regularExpression))
+            let role: Role = EditAgentIntent.has(plain, EditAgentIntent.prohibition) ? .forbid : .task
+            var tools = Set(EditAgentRelevance.evidence.filter { EditAgentIntent.has(plain, $0.value) }.map(\.key))
+            if RandomTrackCut.read(restore(clause)) != nil { tools.insert("random_cut") }
+
+            var conditions = PersonIndex.mentioned(in: clause, entries: people).map { EditMoments.Condition.person($0.name) }
+            let pointsAtTime = EditAgentIntent.has(plain, "장면|때|부분|구간|곳|순간|대목|동안")
+            let writes = EditAgentIntent.has(plain, "넣|추가|달아|써줘|적어|띄워|바꿔|바꾸|고쳐|수정|으로|로바")
+            if pointsAtTime && !writes {
+                for match in clause.matches(of: /⟦([0-9]+)⟧/) {
+                    guard let i = Int(match.1), quotes.indices.contains(i) else { continue }
+                    let screen = EditAgentIntent.has(plain, "화면|글자|글씨|간판|텍스트|문구|보이|적힌|써있|쓰여|ocr|표지|자막에뜨")
+                    conditions.append(screen ? .screenText(quotes[i]) : .said(quotes[i]))
+                }
+            }
+            conditions += EditMoments.sceneConditions(plain)
+            let only = EditAgentIntent.has(plain, "만(?:남|살|모|뽑|골|보여|이어|추려|써|쓰|있)|만으로|모아|추려|골라")
+            let removes = !only && EditAgentIntent.has(plain, "잘라|자르|지워|지우|삭제|빼|없애|날려|제거|덜어")
+            if role == .task, tools.isEmpty, !conditions.isEmpty, !only, !removes, n < all.count - 1 {
+                carried = (restore(clause), (carried?.conditions ?? []) + conditions)
+                continue
+            }
+            var text = restore(clause)
+            if let before = carried {
+                conditions = before.conditions + conditions
+                text = before.text + " · " + text
+                carried = nil
+            }
+            var seen = Set<EditMoments.Condition>()
+            conditions = conditions.filter { seen.insert($0).inserted }
+
+            let guards = role == .forbid
+                && (tools.isEmpty || !tools.isDisjoint(with: footageTools) || EditAgentIntent.has(plain, "건드|손대|그대로|유지"))
+            items.append(Item(
+                text: text, role: role, tools: tools.sorted(),
+                range: EditAgentIntent.saidRange(plain, total: total),
+                conditions: conditions,
+                found: conditions.isEmpty ? nil : EditMoments.find(conditions, project: project, people: people),
+                onlyThese: only, removes: removes, guardsFootage: guards))
+        }
+        return EditRequestPlan(items: items, total: total)
+    }
+
+    // MARK: 모델에게 보여 줄 글
+
+    func advice(_ item: Item) -> String? {
+        guard let area = item.area, !area.isEmpty, item.role == .task else { return nil }
+        if item.onlyThese {
+            if area.count == 1 { return String(format: "keep_range %.1f~%.1f를 쓰세요", area[0].lowerBound, area[0].upperBound) }
+            return "그 밖의 구간(" + EditMoments.text(EditMoments.complement(area, total: total), limit: 6) + ")을 cut_range로 지우세요(keep_range를 여러 번 쓰지 마세요)"
+        }
+        if item.removes { return "cut_range로 " + EditMoments.text(area, limit: 6) + "를 지우세요" }
+        return nil
+    }
+
+    func evidence(_ item: Item) -> String {
+        guard let found = item.found else { return "" }
+        var s = " → 조건 " + item.conditions.map(\.title).joined(separator: " ∩ ") + " = " + EditMoments.text(found.ranges)
+        if !found.isComplete {
+            s += " · 확인 못 한 조건: " + found.unknown.map { "\($0.title)(\($0.needs) 필요)" }.joined(separator: ", ") + " — 추측하지 말고 ask_user로 물으세요"
+        } else if found.ranges.isEmpty {
+            s += " — 편집하지 말고 맞는 곳이 없다고 답하세요"
+        }
+        return s
+    }
+
+    public var block: String {
+        var lines = ["[요청 분해 — 할 일은 하나도 빠뜨리지 말고, 금지는 꼭 지키세요. 조건 구간은 앱이 근거로 계산한 타임라인 시각입니다]"]
+        for (i, item) in tasks.enumerated() {
+            lines.append("할 일 \(i + 1). \(item.text)" + evidence(item) + (advice(item).map { " · " + $0 } ?? ""))
+        }
+        for (i, item) in forbids.enumerated() {
+            var line = "금지 \(i + 1). \(item.text)" + evidence(item)
+            if let area = item.area, !area.isEmpty {
+                line += " · " + EditMoments.text(area, limit: 6) + (item.guardsFootage ? "는 자르거나 속도를 바꾸지 마세요" : "에는 이 작업을 하지 마세요")
+            } else if !item.tools.isEmpty, item.range == nil, item.found == nil {
+                line += " · 쓰지 말 도구: " + item.tools.joined(separator: ", ")
+            }
+            lines.append(line)
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// 고칠 때 붙이는 할 일 점검표.
+    public func checklist(_ actions: [EditAgentAction]) -> String {
+        let missing = Set(uncovered(actions).map(\.text))
+        var lines = ["[요청 점검표 — 됨은 그대로 두고 빠짐만 더하세요]"]
+        for (i, item) in tasks.enumerated() {
+            let mark = item.tools.isEmpty ? "?" : missing.contains(item.text) ? "빠짐" : "됨"
+            lines.append("\(i + 1). [\(mark)] \(item.text)")
+        }
+        lines += forbids.map { "금지: \($0.text)" }
+        return lines.joined(separator: "\n")
+    }
+
+    // MARK: 계획 검사
+
+    static func tool(of action: EditAgentAction) -> String? {
+        switch action.kind {
+        case .keepRange, .removeSilences: "cut_range"
+        case .randomCut: "random_cut"
+        default: EditAgentRelevance.tool(of: action)
+        }
+    }
+
+    /// 해 달라고 했는데 계획에 맞는 작업이 없는 할 일. 어디에 쓰인 작업인지 모르는 작업이 있으면 따지지 않습니다.
+    public func uncovered(_ actions: [EditAgentAction]) -> [Item] {
+        let on = actions.filter { $0.isEnabled && $0.mutatesProject }
+        let used = on.map(Self.tool(of:))
+        guard !on.isEmpty, used.allSatisfy({ $0 != nil }) else { return [] }
+        let have = Set(used.compactMap { $0 })
+        return tasks.filter { item in
+            guard !item.tools.isEmpty else { return false }
+            // 조건으로 남기거나 지우는 일은 자르는 도구로만 할 수 있습니다.
+            if item.found != nil, item.onlyThese || item.removes { return !have.contains("cut_range") }
+            return have.isDisjoint(with: item.tools)
+        }
+    }
+
+    /// 계획이 지우는 타임라인 구간(남기기는 그 밖을 지우는 것으로 봅니다).
+    static func removed(_ actions: [EditAgentAction], total: Double) -> [Range<Double>] {
+        var cuts: [Range<Double>] = [], keeps: [Range<Double>] = []
+        for action in actions where action.isEnabled {
+            switch action.kind {
+            case .cutRange(let a, let b) where b > a: cuts.append(a..<b)
+            case .keepRange(let a, let b) where b > a: keeps.append(a..<b)
+            default: break
+            }
+        }
+        return EditMoments.union(cuts + (keeps.isEmpty ? [] : EditMoments.complement(keeps, total: total)))
+    }
+
+    /// 한 작업이 건드리는 타임라인 구간.
+    static func touched(_ action: EditAgentAction, total: Double) -> [Range<Double>] {
+        switch action.kind {
+        case .cutRange(let a, let b), .setSpeedRange(let a, let b, _): b > a ? [a..<b] : []
+        case .keepRange(let a, let b): EditMoments.complement([a..<max(a, b)], total: total)
+        case .colorRange(let r): r.end > r.start ? [r.start..<r.end] : []
+        case .randomCut: total > 0 ? [0..<total] : []
+        default: []
+        }
+    }
+
+    /// 계획(작업 목록)을 요청과 견줘 고칠 점을 돌려줍니다.
+    public func problems(_ actions: [EditAgentAction], coverage: Bool = true) -> [String] {
+        var out: [String] = []
+        for item in coverage ? uncovered(actions) : [] {
+            out.append("요청한 ‘\(item.text)’을 하는 작업이 빠졌습니다." + (advice(item).map { " " + $0 + "." } ?? ""))
+        }
+        // 금지: 말한 구간 안에서 하지 말라고 한 일을 하는지.
+        for item in forbids {
+            guard let area = item.area, !area.isEmpty else { continue }
+            for action in actions where action.isEnabled {
+                let tool = Self.tool(of: action) ?? ""
+                let banned = item.guardsFootage ? (Self.footageTools.contains(tool) || item.tools.contains(tool)) : item.tools.contains(tool)
+                guard banned else { continue }
+                let hit = EditMoments.intersect(Self.touched(action, total: total), area)
+                guard EditMoments.length(hit) > 0.1 else { continue }
+                out.append("‘\(item.text)’라고 하셨는데 ‘\(action.summary)’가 금지 구간 \(EditMoments.text(hit, limit: 3))을 건드립니다. 그 구간을 피해서 다시 쓰세요.")
+            }
+        }
+        // 조건으로 남기기·지우기: 앱이 계산한 구간과 계획이 맞는지.
+        let skip = actions.contains { $0.isEnabled && { if case .randomCut = $0.kind { true } else if case .removeSilences = $0.kind { true } else { false } }($0) }
+        if !skip {
+            let gone = Self.removed(actions, total: total)
+            for item in tasks where item.found != nil && (item.onlyThese || item.removes) {
+                guard let area = item.area, !area.isEmpty, EditMoments.length(area) < total - 0.5 else { continue }
+                let need = EditMoments.length(area), slack = max(1, need * 0.1)
+                if item.onlyThese {
+                    let kept = EditMoments.complement(gone, total: total)
+                    let extra = EditMoments.length(kept) - EditMoments.shared(kept, area)
+                    let lost = need - EditMoments.shared(kept, area)
+                    if extra > slack || lost > slack {
+                        out.append(String(format: "‘%@’ 조건에 맞는 구간과 남는 영상이 다릅니다(조건 밖 %.1f초가 남고 조건 안 %.1f초가 지워짐).", item.text, max(0, extra), max(0, lost))
+                                   + (advice(item).map { " " + $0 + "." } ?? ""))
+                    }
+                } else {
+                    let extra = EditMoments.length(gone) - EditMoments.shared(gone, area)
+                    let left = need - EditMoments.shared(gone, area)
+                    if extra > slack || left > slack {
+                        out.append(String(format: "‘%@’ 조건에 맞는 구간과 지우는 곳이 다릅니다(조건 밖 %.1f초를 지우고 조건 안 %.1f초가 남음).", item.text, max(0, extra), max(0, left))
+                                   + (advice(item).map { " " + $0 + "." } ?? ""))
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    // MARK: 가상 타임라인 검증
+
+    /// 타임라인 구간이 쓰는 원본 구간(원본 경로별).
+    static func material(_ area: [Range<Double>], in project: VideoEditProject) -> [(path: String, span: Range<Double>)] {
+        var out: [(String, Range<Double>)] = []
+        for placement in EditTimelineEngine.clipPlacements(in: project.clips) where placement.clip.freezeFrame == nil {
+            let clip = placement.clip
+            let rate = clip.playbackRate > 0 ? clip.playbackRate : 1
+            for r in area {
+                let a = max(r.lowerBound, placement.timelineStart), b = min(r.upperBound, placement.timelineEnd)
+                guard b - a > 0.05 else { continue }
+                let s = clip.sourceStart + (a - placement.timelineStart) * rate
+                let e = clip.sourceStart + (b - placement.timelineStart) * rate
+                out.append((clip.sourcePath, clip.isReversed ? (clip.sourceEnd - (e - clip.sourceStart))..<(clip.sourceEnd - (s - clip.sourceStart)) : s..<e))
+            }
+        }
+        return out
+    }
+
+    /// 편집 뒤(또는 미리 돌려 본) 타임라인에 금지 구간의 영상이 그대로 남았는지 원본 기준으로 확인합니다.
+    public func preserved(before: VideoEditProject, after: VideoEditProject) -> [String] {
+        var out: [String] = []
+        for item in forbids where item.guardsFootage {
+            guard let area = item.area, !area.isEmpty else { continue }
+            let pieces = Self.material(area, in: before)
+            let need = pieces.reduce(0) { $0 + $1.span.upperBound - $1.span.lowerBound }
+            guard need > 0.2 else { continue }
+            var kept = 0.0
+            for piece in pieces {
+                let present = after.clips.filter { $0.sourcePath == piece.path && $0.freezeFrame == nil }.map { $0.sourceStart..<max($0.sourceStart, $0.sourceEnd) }
+                kept += EditMoments.shared([piece.span], present)
+            }
+            if kept < need * 0.9 - 0.1 {
+                out.append(String(format: "‘%@’라고 하셨는데 그 구간(%@)의 영상 %.1f초가 사라졌습니다.", item.text, EditMoments.text(area, limit: 3), need - kept))
+            }
+        }
+        return out
+    }
+
+    /// 계획을 실제 프로젝트를 건드리지 않고 미리 돌려 보고, 요청과 어긋나는 점을 모읍니다.
+    public func rehearse(_ actions: [EditAgentAction], project: VideoEditProject, request: String = "", trackID: UUID? = nil) -> [String] {
+        let preview = EditAgentVerifier.preview(actions, project: project, request: request, trackID: trackID)
+        guard preview.problems.isEmpty else { return preview.problems }
+        return problems(actions) + preserved(before: project, after: preview.project)
+    }
+}

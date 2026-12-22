@@ -1665,6 +1665,11 @@ import VideoLingoCore
             }
             if didMutateAny && okCount > 0 && !background {
                 var notes = warnings + EditAgentVerifier.check(before: before, after: editor.project, actions: ran, steps: steps).filter { !chosen || !$0.contains("거의 다 잘렸") }
+                // 하지 말라고 한 구간의 영상이 실제 결과에 그대로 남았는지 원본 기준으로 확인합니다.
+                if let goal {
+                    let plan = EditRequestPlan.read(goal.request, project: before, people: PersonIndex.entries(people: editor.recognizedPeople, in: before))
+                    notes += plan.preserved(before: before, after: editor.project)
+                }
                 if !votes.isEmpty {
                     let output = editor.project
                     let qc = await Task.detached(priority: .utility) { EditDirector.review(output) }.value

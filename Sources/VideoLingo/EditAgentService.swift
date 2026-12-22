@@ -294,6 +294,10 @@ enum EditAgentService {
             answer.actions = []
             return answer
         }
+        // 요청을 할 일·금지·조건으로 나누고 조건 구간을 근거로 계산해 미리 보여 줍니다(빠뜨림·금지 위반·시각 짐작 방지).
+        let people = PersonIndex.entries(people: editor.recognizedPeople, in: grounded)
+        let requestPlan = EditRequestPlan.read(request, project: grounded, people: people)
+        if !requestPlan.isTrivial { planningBlocks.append(requestPlan.block) }
         let maxRounds = revising ? 1 : 3
         // 요청에 어울리는 도구만 보여 줍니다. 다시 묻는 단계에서는 전부 보여 주므로 빠뜨린 도구가 있어도 되살아납니다.
         let only = recalled == nil && !revising ? EditAgentCatalog.relevantNames(for: userRequest, wiki: wiki) : nil
@@ -312,7 +316,7 @@ enum EditAgentService {
             try Task.checkCancellation()
             let reads = EditAgentPromptBuilder.parseReadCalls(raw)
             guard allowReads, !reads.isEmpty else { break }
-            let fresh = reads.prefix(4).map { EditAgentGrounding.runRead(tool: $0.tool, args: $0.args, project: grounded) }
+            let fresh = reads.prefix(4).map { EditAgentGrounding.runRead(tool: $0.tool, args: $0.args, project: grounded, people: people) }
                 .filter { !readResults.contains($0) }
             guard !fresh.isEmpty else { break }
             readResults.append(contentsOf: fresh)
@@ -329,9 +333,14 @@ enum EditAgentService {
             let answer = EditAgentPromptBuilder.parseLLMResponse(raw, engineLabel: "", duration: duration, playhead: target.time)
             let fixed = EditAgentIntent.corrected(answer?.actions ?? [], request: userRequest, project: target.project)
             let validation = EditAgentVerifier.preview(fixed, project: target.project, request: userRequest, trackID: target.track?.id)
+            let missed = EditAgentIntent.missed(fixed, request: userRequest)
+            // 가상 타임라인: 미리 돌려 본 결과에서 금지 구간의 영상이 남았는지까지 확인합니다.
+            let rehearsed = requestPlan.problems(fixed, coverage: missed.isEmpty)
+                + (validation.problems.isEmpty ? requestPlan.preserved(before: target.project, after: validation.project) : [])
             return validation.problems + EditAgentRepair.problems(in: raw, duration: duration, playhead: target.time, allowReads: false, request: evidence)
                 + EditAgentIntent.problems(fixed, request: userRequest, project: target.project, playhead: target.time).map(\.message)
-                + EditAgentIntent.missed(fixed, request: userRequest).map { "요청한 ‘\($0)’ 부분을 하는 작업이 빠졌습니다. 다른 작업은 그대로 두고 이 작업을 더하세요." }
+                + missed.map { "요청한 ‘\($0)’ 부분을 하는 작업이 빠졌습니다. 다른 작업은 그대로 두고 이 작업을 더하세요." }
+                + rehearsed.filter { note in !note.hasPrefix("요청한") || missed.isEmpty }
                 + (answer.map { $0.actions.isEmpty && $0.question == nil && !ChatRecall.isQuestion(userRequest) && EditAgentIntent.claimsWork($0.reply) } == true
                     ? ["한다고 답했지만 actions가 비어 있습니다. 맞는 도구를 넣고, 없으면 할 수 없다고 답하세요."] : [])
         }
@@ -341,7 +350,10 @@ enum EditAgentService {
             try Task.checkCancellation()
             onLookup?(["repair"])
             let system = EditAgentCatalog.systemPrompt(allowReads: false, wiki: wiki, compact: compact)
-            let fitted = try await fit(system: system, blocks: planningBlocks + [EditAgentRepair.repairBlock(problems: problems, previous: raw)])
+            // 실패 원인과 함께 할 일 점검표(됨·빠짐)를 보여 줘 빠진 것만 더하게 합니다.
+            let current = EditAgentPromptBuilder.parseLLMResponse(raw, engineLabel: "", duration: duration, playhead: target.time)?.actions ?? []
+            let fitted = try await fit(system: system, blocks: planningBlocks + [EditAgentRepair.repairBlock(problems: problems, previous: raw)]
+                + (requestPlan.isTrivial ? [] : [requestPlan.checklist(current)]))
             if let fixed = try? await client.complete(
                 instructions: system, prompt: fitted,
                 maximumTokens: min(1024, llm.maxOutputTokens),
