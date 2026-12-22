@@ -75,6 +75,14 @@ extension EditAgentIntent {
            let length = Double(m.1), (0.5...10).contains(length) {
             return [.init(kind: .insertFreezeFrame(duration: length, time: spot))]
         }
+        // "20초에 불꽃 스티커랑 붐 효과음 같이 넣어줘": 이름이 다 정해진 것만.
+        if let spot = place(text, project: project), has(c, "스티커.*(?:랑|하고|과|와|도)?.*(?:효과음|소리)|(?:효과음|소리).*스티커"), has(c, "넣|붙|추가|달아") {
+            let stickers = StickerLibrary.catalog.filter { c.contains(compact($0.title) + "스티커") }
+            let sounds = EditAgentFollowUp.effects.filter { has(c, "(?:\($0.words))(?:효과음|소리)") }
+            if stickers.count == 1, sounds.count == 1 {
+                return [.init(kind: .addSticker(id: stickers[0].id, time: spot, duration: 2, position: "topRight")), .init(kind: .insertSFX(sfxID: sounds[0].id, title: sounds[0].title, time: spot))]
+            }
+        }
         if let sound = EditSoundCommand.fade(c) { return [.init(kind: .setVolume(sound))] }
         if let made = oneSubtitle(text, c, project: project) { return made }
         let span = spokenSpan(text, project: project) ?? (aboutLayer(c) ? nil : saidRange(c, total: total))
@@ -232,6 +240,14 @@ public struct SubtitleRewrite: Sendable, Equatable {
 
     public static func prompt(_ lines: ArraySlice<SubtitleRewrite>, instruction: String) -> String {
         "[지시]\n\(instruction)\n\n[자막 \(lines.count)줄]\n" + lines.enumerated().map { "\($0.offset + 1). \($0.element.text.replacingOccurrences(of: "\n", with: " "))" }.joined(separator: "\n")
+    }
+
+    /// 지시대로 바뀌지 않은 것이 글만 봐도 드러나는지(반말인데 '-요', 영어인데 한글). 그 줄만 다시 묻습니다.
+    public static func ignores(_ instruction: String, _ text: String) -> Bool {
+        let c = EditAgentIntent.compact(instruction), end = EditAgentIntent.compact(text).replacingOccurrences(of: #"[\p{P}\p{S}ㅋㅎㅠ]+$"#, with: "", options: .regularExpression)
+        if EditAgentIntent.has(c, "반말로") { return end.hasSuffix("요") || end.hasSuffix("니다") || end.hasSuffix("니까") }
+        if EditAgentIntent.has(c, "영어|일본어|중국어|스페인어|프랑스어|독일어|베트남어"), !EditAgentIntent.has(c, "한국어로") { return EditAgentIntent.has(text, "[가-힣]") }
+        return false
     }
 
     /// 답에서 번호가 맞는 줄만 받습니다. 빠진 줄은 결과에 없습니다.

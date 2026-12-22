@@ -125,8 +125,10 @@ enum EditAgentService {
                                                            maximumTokens: min(2048, max(400, left.reduce(0) { $0 + $1.text.count } * 3)), schema: SubtitleRewrite.schema)
                     try Task.checkCancellation()
                     let got = SubtitleRewrite.read(answer, for: left)
-                    out += got
-                    let done = Set(got.map(\.id))
+                    // 지시를 따르지 않은 줄은 한 번 더 묻고, 그래도 같으면 원래 글을 둡니다.
+                    let good = got.filter { !SubtitleRewrite.ignores(instruction, $0.text) }
+                    out += good
+                    let done = Set(good.map(\.id))
                     left = left.filter { !done.contains($0.id) }[...]
                 }
             }

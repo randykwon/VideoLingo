@@ -93,7 +93,7 @@ extension AgentRequests {
     .init(group: "효과", text: "오른쪽 위에 ‘LIVE’ 글자를 처음부터 끝까지 띄워줘") { r in r.done.graphicLayers.contains { $0.text == "LIVE" && $0.x > 0.5 && $0.y < 0.5 && $0.start < 1 && $0.end > 58 } },
     .init(group: "효과", text: "50초에 우쉬 효과음 넣어줘") { r in r.done.audioTracks.count == 1 && near(r.done.audioTracks[0].timelineStart, 50) },
     .init(group: "효과", text: "맛있다는 장면에서 화면 2초 멈추고 ‘진짜 맛집’ 자막 넣어줘") { r in long(r, 62) && lines(r.done).contains { $0.text == "진짜 맛집" && (19...23).contains($0.startTime) } },
-    .init(group: "효과", text: "바다 나올 때 배경을 흐리게 해줘") { r in r.done.graphicLayers.contains { [.blur, .adjust].contains($0.kind) && $0.blur > 0 && near($0.start, 30, 1.5) } },
+    .init(group: "효과", text: "바다 나올 때 배경을 흐리게 해줘") { r in r.done.graphicLayers.contains { ($0.kind == .blur || $0.kind == .adjust && $0.blur > 0) && near($0.start, 30, 1.5) } },
   ]
   static let framing: [Ask] = [
     .init(group: "화면", text: "클립 사이에 디졸브 넣어줘", clips: true) { r in r.done.clips.dropFirst().allSatisfy { $0.transitionIn.type == .crossDissolve } },

@@ -10,7 +10,7 @@ public enum EditAgentFollowUp: Sendable, Equatable {
     /// 직전 편집은 두고 이것도.
     case also([EditAgentAction])
 
-    private static let effects: [(words: String, id: String, title: String)] = [
+    static let effects: [(words: String, id: String, title: String)] = [
         ("우쉬|후쉬", "sfx-whoosh", "시네마 우쉬 (Whoosh)"), ("뿅|버블", "sfx-pop", "팝 버블 (Pop)"), ("딩동|벨소리", "sfx-ding", "맑은 딩동 (Ding)"), ("붐", "sfx-boom", "임팩트 붐 (Cinema Boom)"),
         ("셔터|찰칵", "sfx-shutter", "카메라 셔터 (Shutter)"), ("글리치", "sfx-glitch", "디지털 글리치 (Glitch)"), ("비프|삐소리", "sfx-beep", "카운트다운 비프 (Beep)"), ("라이저", "sfx-riser", "서스펜스 라이저 (Riser)"),
     ]
