@@ -1511,12 +1511,19 @@ import VideoLingoCore
                     let result = editor.project
                     return .init(steps: steps, warnings: steps.contains(where: { $0.succeeded }) ? EditAgentVerifier.check(before: before, after: result, actions: list, steps: steps)
                         // 많이 자른 것은 사용자가 확인한 일이므로 고칠 문제로 보지 않습니다.
-                        .filter { !$0.contains("거의 다 잘렸") } : [])
+                        .filter { !$0.contains("거의 다 잘렸") }
+                        // 자막이나 제목을 넣어 달라고 했으면 그 자리의 자막과 겹치는 것은 다시 세워도 그대로입니다.
+                        .filter { !($0.contains("겹치는 자막") && list.contains { EditAgentRelevance.tool(of: $0) == "add_subtitle" }) } : [])
                 }
                 let report = inspect(actions, steps)
                 if report.needsAnotherTry {
                     self.statusText = "결과를 확인하고 고치는 중…"
-                    let next = await self.revise(actions, report: report, outcome: EditAgentIntent.outcome(before: before, after: first, succeeded: report.done.count), goal: goal, editor: editor, app: app, target: anchor)
+                    let outcome = EditAgentIntent.outcome(before: before, after: first, succeeded: report.done.count)
+                    let work = Task { await self.revise(actions, report: report, outcome: outcome, goal: goal, editor: editor, app: app, target: anchor) }
+                    // 이미 적용된 결과가 있으므로 오래 붙잡지 않습니다. 30초가 넘으면 처음 결과로 마칩니다.
+                    let limit = Task { try await Task.sleep(for: .seconds(30)); work.cancel() }
+                    let next = await withTaskCancellationHandler(operation: { await work.value }, onCancel: { work.cancel() })
+                    limit.cancel()
                     guard self.requestID == id, !Task.isCancelled else {
                         if editor.project == first, first != before { self.say("다시 고치기는 중지했고, 처음 결과는 그대로 적용되어 있습니다. ⌘Z로 되돌릴 수 있습니다.") }
                         return

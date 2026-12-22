@@ -86,7 +86,7 @@ public enum EditAgentIntent {
             .replacingOccurrences(of: #"(?<=게\s?)할\s*수\s*(?:있어|있나|있을까)요?\s*\??\s*$"#, with: "해줘", options: .regularExpression)
         let c = compact(request)
         guard c.count <= 60, !request.contains(where: { "‘’“”\"'?".contains($0) }), !has(c, prohibition + "|말고|빼고|제외|방법|어떻게|어때|할까|되나|돼$"),
-              has(c, #"(?:줘|주세요|줄래|해라|하자|부탁해|게|로|기|해|요|아|어|커|제거|삭제|색|흑백|여)[.!~]*$"#) else { return nil }
+              has(c, #"(?:줘|주세요|줄래|해라|하자|부탁해|게|로|기|해|요|아|어|커|제거|삭제|색|흑백|여|딩동|우쉬|셔터|비프|효과음|하트|스티커)[.!~]*$"#) else { return nil }
         let parts = clauses(request)
         var out: [EditAgentAction] = [], topic = "", own = false
         func add(_ actions: [EditAgentAction]) {
@@ -118,7 +118,8 @@ public enum EditAgentIntent {
                 let spot = place(part, project: project)
                 func parse(_ text: String) -> [EditAgentAction]? { EditAgentLocalParser.parse(text, duration: project.totalDuration, playhead: spot ?? playhead, placed: spot != nil)?.actions }
                 let sound = has(pc, "딩동|우쉬|셔터|글리치|비프|라이저|붐") && !has(pc, "넣|추가")
-                guard let more = (sound ? parse(part + " 효과음 넣어줘") : nil) ?? parse(part), !more.isEmpty else { return nil }
+                let sticker = has(pc, "(?:하트|박수|불꽃|폭죽|별)$")
+                guard let more = (sound ? parse(part + " 효과음 넣어줘") : sticker ? parse(part + " 스티커 붙여줘") : nil) ?? parse(part), !more.isEmpty else { return nil }
                 add(spot.flatMap { placing(more, at: $0) } ?? more)
                 if spot != nil { own = true }
             } else { return nil }
@@ -195,6 +196,7 @@ public enum EditAgentIntent {
 
     /// 뜻이 하나로 정해지는 실수만 고칩니다.
     public static func corrected(_ actions: [EditAgentAction], request: String, project: VideoEditProject) -> [EditAgentAction] {
+        let actions = placedByClause(actions, request: request, project: project)
         let c = compact(unquoted(request))
         let cues = project.subtitleTracks.flatMap(\.cues)
         let resets = has(c, "초기화|원래|되돌|리셋|해제|기본|없애|꺼|끄")
@@ -594,6 +596,11 @@ public enum EditAgentIntent {
         // 맨 끝에는 클립이 없으므로 바로 앞을 씁니다.
         if has(c, "(?:끝|마지막)(?:에|을|부분|장면)") { return [max(0, total - 0.05)] }
         if has(c, "맨앞|맨처음|시작(?:에|할때|부분|하자)|첫(?:화면|장면|부분)|처음에") { return [0] }
+        // "인사할 때"의 인사는 대사에 "안녕하세요"로 나옵니다.
+        if has(c, "(?<!마지막|끝)인사(?:할때|하는|하면|부분|장면)") {
+            let hello = lines.filter { $0.text.contains("안녕") }
+            if hello.count == 1 { return [hello[0].start] }
+        }
         // "맛있네요 자막만 분홍색으로"도 그 대사를 가리킨 말입니다.
         return pointsElsewhere(request) || (EditSubtitleStyle.pointsAtOne(request) && has(c, EditSubtitleStyle.colorWords)) ? mentioned(request, lines: lines).map(\.start) : []
     }
@@ -602,6 +609,27 @@ public enum EditAgentIntent {
     public static func place(_ request: String, project: VideoEditProject) -> Double? {
         let found = places(request, lines: EditAgentGrounding.transcript(of: project), total: project.totalDuration)
         return found.count == 1 ? found[0] : nil
+    }
+
+    /// "40초부터 빠르게 하고 인사할 때 하트"처럼 절마다 곳이 다르면, 효과음·스티커를 제 절이 가리킨 곳에 놓습니다.
+    static func placedByClause(_ actions: [EditAgentAction], request: String, project: VideoEditProject) -> [EditAgentAction] {
+        let parts = clauses(request)
+        guard parts.count > 1 else { return actions }
+        var out = actions
+        for tool in ["add_sticker", "insert_sfx"] {
+            let mine = out.indices.filter { EditAgentRelevance.tool(of: out[$0]) == tool }
+            let about = parts.filter { part in EditAgentRelevance.evidence[tool].map { has(compact(part), $0) } ?? false }
+            // 어느 절의 것인지 하나로 정해질 때만 옮깁니다.
+            guard mine.count == 1, about.count == 1, let time = place(about[0], project: project) else { continue }
+            var action = out[mine[0]]
+            switch action.kind {
+            case .addSticker(let id, _, let duration, let position): action = .init(id: action.id, kind: .addSticker(id: id, time: time, duration: duration, position: position), isEnabled: action.isEnabled)
+            case .insertSFX(let id, let title, _): action = .init(id: action.id, kind: .insertSFX(sfxID: id, title: title, time: time), isEnabled: action.isEnabled)
+            default: continue
+            }
+            out[mine[0]] = action
+        }
+        return out
     }
 
     /// 재생 위치에 넣는 작업들을 그 시각에 넣는 작업으로 고쳐 적습니다. 그런 작업이 없으면 nil.

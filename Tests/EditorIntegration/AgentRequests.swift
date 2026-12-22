@@ -51,8 +51,10 @@ import VideoLingoCore
       editor.currentTime = 0
       let seen = chat.messages.count
       chat.draft = item.text
+      let began = Date()
       chat.submit(editor, app: app)
-      for _ in 0..<600 where chat.busy { try await Task.sleep(for: .milliseconds(100)) }
+      for _ in 0..<1200 where chat.busy { try await Task.sleep(for: .milliseconds(100)) }
+      let waited = Int(-began.timeIntervalSinceNow), late = chat.busy
       let messages = chat.messages.dropFirst(seen + 1)
       let reply = messages.map(\.text).joined(separator: " / ").replacingOccurrences(of: "\n", with: " / ")
       let result = Result(kinds: (chat.pendingAgent?.actions.map(\.kind) ?? []).filter { if case .seek = $0 { false } else { true } }, after: editor.project, reply: reply, steps: messages.flatMap(\.steps).filter(\.succeeded).map(\.summary))
@@ -64,7 +66,7 @@ import VideoLingoCore
       let mark = item.ok(result) ? "맞음" : idle && !EditAgentIntent.claimsWork(reply) ? "멈춤" : "틀림"
       count[mark]! += 1
       let did = chat.pendingAgent.map { ["검토 대기"] + $0.actions.map(\.summary) } ?? messages.flatMap(\.steps).map { ($0.succeeded ? "" : "✗") + $0.summary }
-      print("\(mark) [\(i + 1)] \(item.text)\n      \(did)\n      \(reply.prefix(230))")
+      print("\(mark) [\(i + 1)] \(item.text) (\(waited)초\(late ? ", 시간 초과 · \(chat.statusText)" : ""))\n      \(did)\n      \(reply.prefix(230))")
     }
     print("SCORE \(count["맞음"]!) \(count["멈춤"]!) \(count["틀림"]!)")
     try? FileManager.default.removeItem(at: folder)
