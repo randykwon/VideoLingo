@@ -1413,13 +1413,34 @@ import VideoLingoCore
         }
     }
 
+    private static func reviewSteps(_ actions: [EditAgentAction], project: VideoEditProject) -> [String] {
+        lazy var placements = EditTimelineEngine.clipPlacements(in: project.clips)
+        lazy var lines = EditAgentGrounding.transcript(of: project)
+        return actions.map { action in
+            switch action.kind {
+            case .cutRange(let start, let end), .keepRange(let start, let end), .setSpeedRange(let start, let end, _):
+                func matches(_ a: Double, _ b: Double) -> Bool { abs(start - a) < 0.01 && abs(end - b) < 0.01 }
+                var facts = [action.summary]
+                if matches(0, project.totalDuration) { facts.append("영상 전체") }
+                if let place = placements.first(where: { matches($0.timelineStart, $0.timelineEnd) }) {
+                    facts.append("\(place.clipIndex + 1)번째 클립 전체")
+                }
+                if let line = lines.first(where: { matches($0.start, $0.end) }) {
+                    facts.append("일치하는 대사 ‘\(line.text.prefix(50))’")
+                }
+                return facts.joined(separator: " · ")
+            default: return action.summary
+            }
+        }
+    }
+
     private func handleAgentResponse(_ response: EditAgentResponse, on editor: VideoEditorModel, app: AppModel, target: EditRequestTarget, request: String, recalled: String? = nil, reviewed: Bool = false) {
         guard editor.project == target.project else { say("계획 중 프로젝트가 바뀌었습니다. 다시 요청하세요."); return }
         if !reviewed, response.source == .localFastParser, response.question == nil,
            response.actions.contains(where: \.mutatesProject),
            !EditAgentLocalParser.violatesScope(response.actions, request: request) {
             askModel(request, editor: editor, app: app, target: target, state: memory(target.project.id),
-                     candidates: response.actions.map(\.summary)) { [weak self, weak editor, weak app] in
+                     candidates: Self.reviewSteps(response.actions, project: target.project)) { [weak self, weak editor, weak app] in
                 guard let self, let editor, let app else { return }
                 self.handleAgentResponse(response, on: editor, app: app, target: target, request: request, recalled: recalled, reviewed: true)
             }

@@ -52,8 +52,9 @@ struct PlayerMediaLibraryView: View {
     }
 
     @State private var filterTask: Task<Void,Never>?
-    /// 다음 목록 계산이 끝나면 선택한 줄로 스크롤합니다(true면 가운데).
-    @State private var pendingScroll: Bool? = true
+    private enum PendingScroll { case top, center, nearest }
+    /// 다음 목록 계산이 끝나면 맨 위나 선택한 줄로 스크롤합니다.
+    @State private var pendingScroll: PendingScroll? = .center
     private func recomputeVisibleItems() {
         filterTask?.cancel()
         let folder = model.playerFolderPath
@@ -101,10 +102,13 @@ struct PlayerMediaLibraryView: View {
             cachedVisibleItems = output.0
             cachedMatchingCount = output.1
             downloadDates = output.2
-            if let request = pendingScroll {
+            // 라이브러리를 아직 읽는 중이면 목록이 채워질 때까지 요청을 남겨 둡니다.
+            if let request = pendingScroll, let top = output.0.first {
                 pendingScroll = nil
-                if let id = highlighted ?? selected, output.0.contains(where: { $0.id == id }) {
-                    scrollRequest = ScrollRequest(id: id, centered: request)
+                if request == .top {
+                    scrollRequest = ScrollRequest(id: top.id, centered: false)
+                } else if let id = highlighted ?? selected, output.0.contains(where: { $0.id == id }) {
+                    scrollRequest = ScrollRequest(id: id, centered: request == .center)
                 }
             }
         }
@@ -204,7 +208,7 @@ struct PlayerMediaLibraryView: View {
             scrollRequest = ScrollRequest(id: id, centered: true)
             return
         }
-        pendingScroll = true
+        pendingScroll = .center
         searchText = ""
         let folder = LibraryFolderPath.normalized(model.playerFolderPath)
         if !folder.isEmpty, !id.hasPrefix(folder + "/") { model.playerFolderPath = "" }
@@ -215,7 +219,7 @@ struct PlayerMediaLibraryView: View {
     }
 
     private func openFolder(_ path: String) {
-        pendingScroll = true
+        pendingScroll = .center
         // 등록한 폴더는 선택 메뉴와 같은 경로 표기를 씁니다.
         let key = LibraryFolderPath.normalized(path)
         model.playerFolderPath = folderPaths.first { LibraryFolderPath.normalized($0) == key } ?? key
@@ -374,7 +378,7 @@ struct PlayerMediaLibraryView: View {
         .background { LibraryListKeys(handle: handleKey) }
         .onAppear { recomputeVisibleItems() }
         .onChange(of: sort) { _, _ in
-            pendingScroll = true
+            pendingScroll = .top
             recomputeVisibleItems()
         }
         .onChange(of: isCompact) { _, _ in
@@ -385,12 +389,12 @@ struct PlayerMediaLibraryView: View {
         .onChange(of: model.mediaURL) { _, _ in
             // 다른 곳에서 연 영상도 목록에서 따라가되, 이미 보이는 줄이면 스크롤 위치를 바꾸지 않습니다.
             highlighted = nil
-            pendingScroll = false
+            pendingScroll = .nearest
             recomputeVisibleItems()
         }
         .onChange(of: model.playerFolderPath) { _, _ in
             highlighted = nil
-            pendingScroll = true
+            pendingScroll = .center
             searchText = ""
             recomputeVisibleItems()
         }

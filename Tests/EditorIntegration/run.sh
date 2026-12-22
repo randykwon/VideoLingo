@@ -17,9 +17,10 @@ ffmpeg -v error -f lavfi -i color=black:s=320x180:r=12:d=3 \
 ffmpeg -v error -f lavfi -i testsrc2=duration=4:size=1920x1080:rate=60 \
     -f lavfi -i sine=frequency=440:duration=4 -c:v libx264 -preset ultrafast -crf 24 -c:a aac "$scratch/PreviewPlayback.mp4"
 ffmpeg -v error -i "$scratch/PreviewPlayback.mp4" -c copy "$scratch/MPVPlayback.mkv"
+ffmpeg -v error -f lavfi -i color=black:s=64x36:r=5:d=2 "$scratch/blank-clip.mp4"
 ffmpeg -v error -f lavfi -i color=black:s=320x180 -frames:v 1 "$scratch/blank.png"
 # CHECKS="ChatTools EditProjects" 처럼 일부만 골라 여러 개를 동시에 돌릴 수 있습니다.
-for check in ${CHECKS:-PhotoChat PreviewPlayback MPVPlayback LibraryChanges VideoLaneDrag EditHistoryRestart EditProjects SceneCheck RandomCut PersonIndexChat ChatHistory ChatTools AgentReview ModelFolder WorkerSelect AnalysisWorker}; do
+for check in ${CHECKS:-PhotoChat PreviewPlayback MPVPlayback LibraryChanges LibraryBrowsing VideoLaneDrag EditHistoryRestart EditProjects SceneCheck RandomCut PersonIndexChat ChatHistory ChatTools AgentReview ModelFolder WorkerSelect AnalysisWorker}; do
     fixture="$scratch/example.mp4"
     if [[ -f "$scratch/$check.mp4" ]]; then fixture="$scratch/$check.mp4"; fi
     if [[ "$check" == MPVPlayback ]]; then fixture="$scratch/MPVPlayback.mkv"; fi
@@ -30,6 +31,11 @@ for check in ${CHECKS:-PhotoChat PreviewPlayback MPVPlayback LibraryChanges Vide
         # 진짜 페어링 목록과 설정을 건드리지 않도록 임시 홈에서 돌립니다.
         mkdir -p "$scratch/home"
         CFFIXED_USER_HOME="$scratch/home" "$scratch/$check"
+        continue
+    fi
+    if [[ "$check" == LibraryBrowsing ]]; then
+        mkdir -p "$scratch/library-home"
+        CFFIXED_USER_HOME="$scratch/library-home" "$scratch/$check" "$scratch/blank-clip.mp4"
         continue
     fi
     if [[ "$check" == AnalysisWorker ]]; then

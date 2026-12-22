@@ -1,0 +1,175 @@
+import AppKit
+import SwiftUI
+import VideoLingoCore
+
+@testable import VAutoLang
+
+/// 번역·감상 모드 파일 목록: 500개를 실제 화면에 띄워 정렬, 촘촘한 보기, 키보드·클릭·폴더 이동을 봅니다.
+/// 임시 홈에서만 돌며 진짜 라이브러리와 설정은 쓰지 않습니다.
+@main struct LibraryBrowsing {
+  @MainActor static func main() {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    Task { do { try await run() } catch { print("FAIL", error); exit(1) } }
+    app.run()
+  }
+
+  @MainActor static func table(in view: NSView?) -> NSTableView? {
+    guard let view else { return nil }
+    if let table = view as? NSTableView { return table }
+    for child in view.subviews { if let found = table(in: child) { return found } }
+    return nil
+  }
+
+  @MainActor static func run() async throws {
+    let support = URL.applicationSupportDirectory.path
+    guard Bundle.main.bundleIdentifier == nil,
+          ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"].map(support.hasPrefix) == true else {
+      print("FAIL 임시 홈(CFFIXED_USER_HOME)이 필요합니다. run.sh로 실행하세요"); exit(1)
+    }
+    let fm = FileManager.default, domain = ProcessInfo.processInfo.processName
+    let root = URL(filePath: "/private/tmp/vr-browse-" + UUID().uuidString, directoryHint: .isDirectory)
+    func finish(_ code: Int32) -> Never {
+      try? fm.removeItem(at: root)
+      UserDefaults.standard.removePersistentDomain(forName: domain)
+      exit(code)
+    }
+    func check(_ ok: Bool, _ what: String) { print(ok ? "OK" : "FAIL", what); if !ok { finish(1) } }
+
+    // 이름순·크기순·날짜순이 모두 다르게 나오도록 만듭니다. 원본 fixture는 복사만 합니다.
+    let fixture = URL(filePath: CommandLine.arguments[1])
+    let total = 500
+    let base = Date(timeIntervalSince1970: 1_700_000_000)
+    func file(_ n: Int) -> URL { root.appending(path: n % 2 == 0 ? "짝수" : "홀수").appending(path: "영상 \(n).mp4") }
+    for name in ["짝수", "홀수"] { try fm.createDirectory(at: root.appending(path: name), withIntermediateDirectories: true) }
+    for n in 1...total {
+      try fm.copyItem(at: fixture, to: file(n))
+      let handle = try FileHandle(forWritingTo: file(n))
+      try handle.seekToEnd()
+      try handle.write(contentsOf: Data(count: (n * 7919 % 1009) * 16))
+      try handle.close()
+      try fm.setAttributes([.modificationDate: base + Double(n * 7907 % 1013) * 86_400], ofItemAtPath: file(n).path)
+    }
+    // 앱에서 받은 기록이 있는 파일: 300번이 가장 최근입니다.
+    let history = try required(YouTubeDownloadHistoryStore.defaultHistoryFileURL())
+    check(history.path.hasPrefix(support), "다운로드 기록도 임시 홈")
+    try YouTubeDownloadHistoryStore.save([
+      .init(sourceURL: "https://example.com", outputDirectory: root.path, outputFilePath: file(300).path, status: .completed,
+            createdAt: .now + 86_000, completedAt: .now + 86_400)
+    ], to: history)
+
+    UserDefaults.standard.removePersistentDomain(forName: domain)
+    UserDefaults.standard.set([root.path], forKey: "mediaLibraryFolderPaths")
+    let library = MediaLibrary.shared
+    let model = AppModel(autoloadLastVideo: false)
+    model.playerMode = .viewing
+    let window = NSWindow(contentRect: NSRect(x: 40, y: 40, width: 300, height: 760), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+    func show() {
+      window.contentView = NSHostingView(rootView: PlayerMediaLibraryView().padding(12).environment(model)
+        .environment(\.locale, Locale(identifier: "ko")))
+      window.orderFrontRegardless()
+      window.makeKey()
+    }
+    func wait(_ what: String, _ test: () -> Bool) async throws {
+      for _ in 0..<100 where !test() { try await Task.sleep(for: .milliseconds(100)) }
+      check(test(), what)
+    }
+    func list() -> NSTableView? { table(in: window.contentView) }
+    func visible() -> Int { list().map { $0.rows(in: $0.visibleRect).length } ?? 0 }
+    func snapshot(_ name: String) {
+      guard let folder = ProcessInfo.processInfo.environment["SNAPSHOT_DIR"], let view = window.contentView,
+            let image = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+      view.cacheDisplay(in: view.bounds, to: image)
+      try? image.representation(using: .png, properties: [:])?.write(to: URL(filePath: folder).appending(path: name + ".png"))
+    }
+    func press(_ code: UInt16) async throws {
+      let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+        windowNumber: window.windowNumber, context: nil, characters: " ", charactersIgnoringModifiers: " ", isARepeat: false, keyCode: code)!
+      NSApp.postEvent(event, atStart: false)
+      try await Task.sleep(for: .milliseconds(180))
+    }
+    func click(row: Int) async throws {
+      guard let list = list() else { return }
+      let rect = list.rect(ofRow: row)
+      let point = list.convert(NSPoint(x: rect.minX + 80, y: rect.midY), to: nil)
+      for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+        NSApp.postEvent(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+          windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!, atStart: false)
+      }
+      try await Task.sleep(for: .milliseconds(400))
+    }
+    var playing: String? { model.mediaURL?.deletingPathExtension().lastPathComponent }
+
+    show()
+    try await wait("영상 \(total)개 색인") { library.items.count == total && !library.isScanning }
+    try await wait("목록에 \(total)줄") { list()?.numberOfRows == total }
+    check(library.items.allSatisfy { $0.createdAt != nil && $0.addedAt != nil }, "추가된 날짜·생성일을 색인에서 읽음")
+    let compact = visible()
+    snapshot("viewing-compact")
+    UserDefaults.standard.set(false, forKey: "playerLibraryCompact")
+    try await Task.sleep(for: .milliseconds(600))
+    let detailed = visible()
+    snapshot("viewing-detailed")
+    print("보이는 줄: 촘촘", compact, "자세히", detailed)
+    check(Double(compact) >= Double(detailed) * 1.5, "촘촘한 목록이 1.5배 이상 보임")
+    UserDefaults.standard.set(true, forKey: "playerLibraryCompact")
+    try await Task.sleep(for: .milliseconds(600))
+
+    try await click(row: 1)
+    try await wait("클릭하면 재생: 이름순 둘째는 영상 2") { playing == "영상 2" }
+    try await press(125); try await press(125)
+    check(playing == "영상 2", "화살표는 재생을 바꾸지 않음")
+    try await press(36)
+    try await wait("↓↓ Return: 영상 4 재생") { playing == "영상 4" }
+    try await press(119); try await press(36)
+    try await wait("End Return: 영상 500 재생") { playing == "영상 500" }
+    try await wait("마지막 줄이 화면에 보임") { list().map { NSMaxRange($0.rows(in: $0.visibleRect)) == total } ?? false }
+
+    func first(_ sort: String, _ name: String) async throws {
+      UserDefaults.standard.set(sort, forKey: "playerLibrarySort")
+      try await Task.sleep(for: .milliseconds(700))
+      try await press(115); try await press(36)
+      try await wait("\(sort) 첫 파일은 \(name)") { playing == name }
+    }
+    let all = library.items
+    try await first("name:descending", "영상 500")
+    try await first("size:descending", all.max { $0.size < $1.size }!.title)
+    snapshot("viewing-size")
+    try await first("size:ascending", all.min { ($0.size, $0.title.count, $0.title) < ($1.size, $1.title.count, $1.title) }!.title)
+    try await first("modified:descending", all.max { $0.modifiedAt! < $1.modifiedAt! }!.title)
+    try await first("downloaded:descending", "영상 300")
+
+    // 화면을 새로 만들어도(다시 실행한 것과 같은 상태) 번역 모드에서 같은 정렬이 유지됩니다.
+    model.playerMode = .translation
+    show()
+    try await wait("번역 모드에서도 \(total)줄") { list()?.numberOfRows == total }
+    check(UserDefaults.standard.string(forKey: "playerLibrarySort") == "downloaded:descending", "정렬 선택 저장")
+    snapshot("translation-downloaded")
+    model.playerFolderPath = root.appending(path: "짝수").path
+    try await wait("하위 폴더만 보기") { list()?.numberOfRows == total / 2 }
+    snapshot("translation-subfolder")
+    try await click(row: 0)
+    try await wait("번역 모드·하위 폴더에서도 최근 다운로드가 첫 줄") { playing == "영상 300" }
+    model.playerFolderPath = LibraryFolderPath.parent(of: model.playerFolderPath, in: [root.path])
+    try await wait("상위 폴더로 이동") { list()?.numberOfRows == total }
+
+    // 정렬을 바꾸는 동안 메인 스레드가 멈추지 않는지
+    var worst = Duration.zero
+    for key in ["name:ascending", "size:descending", "modified:descending", "downloaded:ascending"] {
+      UserDefaults.standard.set(key, forKey: "playerLibrarySort")
+      for _ in 0..<40 {
+        let start = ContinuousClock.now
+        try await Task.sleep(for: .milliseconds(5))
+        worst = max(worst, ContinuousClock.now - start)
+      }
+    }
+    print("정렬 전환 중 메인 스레드 최대 지연", worst)
+    check(worst < .milliseconds(250), "정렬을 바꿔도 화면이 멈추지 않음")
+    finish(0)
+  }
+
+  static func required(_ url: URL?) throws -> URL {
+    guard let url else { throw CocoaError(.fileNoSuchFile) }
+    return url
+  }
+}
