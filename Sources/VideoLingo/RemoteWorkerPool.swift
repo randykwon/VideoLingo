@@ -87,7 +87,9 @@ final class RemoteWorkerPool {
 
     /// 선택한 서버의 연결 상태를 모아 작업이 어디서 처리될지 알려 줍니다.
     func selectionStatus(for selection: WorkerSelection) -> WorkerSelectionStatus {
-        WorkerSelectionStatus(selection: selection, workers: workers.map { worker in
+        // 사용 중지한 서버는 직접 골라 둔 경우에만 ‘쓸 수 없음’으로 알립니다.
+        let relevant = workers.filter { $0.isEnabled || selection.mode == .selected }
+        return WorkerSelectionStatus(selection: selection, workers: relevant.map { worker in
             let connection: WorkerSelectionStatus.Connection
             if !worker.isEnabled {
                 connection = .unavailable

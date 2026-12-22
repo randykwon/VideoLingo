@@ -435,6 +435,7 @@ struct BatchLiveMonitorView: View {
         let available = serverIsAvailable(server)
         let cooldown = server.workerID.map { pool.cooldownRemaining(for: $0) } ?? 0
         let recovering = server.workerID.map { pool.isRecovering($0) } ?? false
+        let selected = server.workerID.map { processor.workerSelection.allows($0) } ?? true
         let tint: Color = stt ? .blue : .purple
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
@@ -445,15 +446,18 @@ struct BatchLiveMonitorView: View {
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 Label(
-                    recovering
+                    !selected && active == 0
+                        ? String(localized: "선택 안 함")
+                        : recovering
                         ? String(localized: "상태 확인 중")
                         : (cooldown > 0
                             ? String(localized: "자동 격리 \(Int(ceil(cooldown / 60)))분")
                             : (available ? "\(active)개" : String(localized: "연결 안 됨"))),
-                    systemImage: available ? (active > 0 ? "bolt.fill" : "circle") : "exclamationmark.triangle"
+                    systemImage: !selected && active == 0 ? "minus.circle"
+                        : available ? (active > 0 ? "bolt.fill" : "circle") : "exclamationmark.triangle"
                 )
                 .font(.caption2.monospacedDigit())
-                .foregroundStyle(available ? (active > 0 ? tint : Color.secondary) : Color.orange)
+                .foregroundStyle(available || !selected ? (active > 0 ? tint : Color.secondary) : Color.orange)
             }
 
             if samples.count >= 2 {

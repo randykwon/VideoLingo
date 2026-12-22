@@ -2396,6 +2396,8 @@ struct BatchTranslationView: View {
                             Text(processor.automaticConcurrencySummary)
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
+                            BatchWorkerMenu()
+                            BatchWorkerStatusLabel()
                             Toggle("원격 서버 우선 사용", isOn: $processor.prefersRemoteWorkers)
                                 .disabled(processor.focusedTranslationMode)
                             Stepper(value: $processor.remoteRequestMultiplier, in: 1...4) {
@@ -2940,6 +2942,8 @@ private struct BatchStartConfirmationView: View {
                             Text(processor.automaticConcurrencySummary)
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
+                            BatchWorkerMenu()
+                            BatchWorkerStatusLabel()
                             Toggle("원격 서버 우선 사용", isOn: $processor.prefersRemoteWorkers)
                                 .disabled(processor.focusedTranslationMode)
                             Stepper(value: $processor.remoteRequestMultiplier, in: 1...4) {
@@ -3981,6 +3985,7 @@ struct BatchMonitorExpandedPreviewView: View {
 /// 대량 번역 설정에서 원격 STT·번역 서버(STTLMMServer)를 주소만으로 등록합니다.
 /// 등록된 서버는 앱 전체가 공유하므로 설정 화면에서 추가한 서버도 여기에 함께 보입니다.
 private struct BatchRemoteServerSection: View {
+    @Environment(BatchProcessor.self) private var processor
     @State private var pool = RemoteWorkerPool.shared
     @State private var address = ""
     @State private var name = ""
@@ -3997,13 +4002,19 @@ private struct BatchRemoteServerSection: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {
+                    BatchWorkerModePicker()
+                        .pickerStyle(.segmented)
+                    BatchWorkerStatusLabel()
                     ForEach(pool.workers) { (worker: RemoteWorkerConfiguration) in
                         HStack(spacing: 8) {
-                            Circle()
-                                .fill(worker.isEnabled ? Color.green : Color.secondary)
-                                .frame(width: 8, height: 8)
+                            Toggle("이 서버 사용", isOn: processor.usesWorker(worker.id))
+                                .toggleStyle(.checkbox)
+                                .labelsHidden()
+                                .accessibilityLabel(Text("\(worker.displayName) 사용"))
+                                .help("대량 번역에 이 서버를 쓸지 고릅니다")
+                                .disabled(!worker.isEnabled)
                             VStack(alignment: .leading, spacing: 1) {
-                                Text(worker.name).font(.callout)
+                                Text(worker.displayName).font(.callout)
                                 Text(worker.baseURL.absoluteString)
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
@@ -4016,6 +4027,15 @@ private struct BatchRemoteServerSection: View {
                                 Text("STT \(status.capabilities.sttSlots) · 번역 \(status.capabilities.translationSlots) · 사용 \(pool.activeLeaseCount(for: worker.id))")
                                     .font(.caption2.monospacedDigit())
                                     .foregroundStyle(.secondary)
+                            } else if worker.isEnabled, pool.states[worker.id] == .checking {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Label(
+                                    worker.isEnabled ? "연결 안 됨" : "사용 중지",
+                                    systemImage: worker.isEnabled ? "exclamationmark.triangle" : "pause.circle"
+                                )
+                                .font(.caption2)
+                                .foregroundStyle(worker.isEnabled ? Color.orange : Color.secondary)
                             }
                             Button(worker.isEnabled ? "사용 중지" : "사용") {
                                 pool.setEnabled(!worker.isEnabled, for: worker.id)
@@ -4061,8 +4081,10 @@ private struct BatchRemoteServerSection: View {
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)
                 }
-                if !pool.workers.isEmpty {
-                    Text("서버 \(pool.workers.count)대 합계 · STT \(pool.totalSTTSlots)자리 · 번역 \(pool.totalTranslationSlots)자리 — 가장 한가한 서버로 자동 분산됩니다.")
+                BatchDeployOnlyWorkerNote()
+                let usable = pool.availableWorkers(in: processor.workerSelection).count
+                if usable > 0 {
+                    Text("서버 \(usable)대 합계 · STT \(pool.sttSlots(in: processor.workerSelection))자리 · 번역 \(pool.translationSlots(in: processor.workerSelection))자리 — 가장 한가한 서버로 자동 분산됩니다.")
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(.secondary)
                 }
@@ -4098,6 +4120,121 @@ private struct BatchRemoteServerSection: View {
             } catch {
                 message = String(localized: "추가하지 못했습니다: \(error.localizedDescription)")
             }
+        }
+    }
+}
+
+extension BatchProcessor {
+    /// 목록의 체크 상자와 메뉴가 함께 쓰는 연결입니다.
+    func usesWorker(_ id: UUID) -> Binding<Bool> {
+        Binding(
+            get: { self.workerSelection.allows(id) },
+            set: { self.workerSelection.set(id, used: $0, registered: RemoteWorkerPool.shared.workers.map(\.id)) }
+        )
+    }
+}
+
+/// 대량 번역에 쓸 서버를 정하는 방식입니다.
+private struct BatchWorkerModePicker: View {
+    @Environment(BatchProcessor.self) private var processor
+
+    var body: some View {
+        Picker("사용할 서버", selection: Binding(
+            get: { processor.workerSelection.mode },
+            set: { processor.workerSelection.setMode($0, registered: RemoteWorkerPool.shared.workers.map(\.id)) }
+        )) {
+            Text("모든 서버").tag(WorkerSelection.Mode.all)
+            Text("선택한 서버만").tag(WorkerSelection.Mode.selected)
+            Text("이 Mac만").tag(WorkerSelection.Mode.localOnly)
+        }
+    }
+}
+
+/// 처리 설정 줄에서 서버를 바로 고르는 메뉴입니다. 실행 중에도 바꿀 수 있습니다.
+private struct BatchWorkerMenu: View {
+    @Environment(BatchProcessor.self) private var processor
+    @State private var pool = RemoteWorkerPool.shared
+
+    var body: some View {
+        Menu {
+            BatchWorkerModePicker()
+                .pickerStyle(.inline)
+            Section("서버") {
+                ForEach(pool.workers) { worker in
+                    Toggle(worker.displayName, isOn: processor.usesWorker(worker.id))
+                        .disabled(!worker.isEnabled)
+                }
+            }
+        } label: {
+            Label(title, systemImage: "network")
+        }
+        .fixedSize()
+        .disabled(pool.workers.isEmpty)
+        .help(pool.workers.isEmpty
+            ? "대량 번역 시작 창이나 설정에서 서버를 추가하면 고를 수 있습니다"
+            : "대량 번역에 쓸 서버를 고릅니다. 실행 중에 바꾸면 다음 요청부터 적용됩니다")
+    }
+
+    private var title: String {
+        switch processor.workerSelection.mode {
+        case .all: return String(localized: "모든 서버")
+        case .localOnly: return String(localized: "이 Mac만")
+        case .selected:
+            let count = pool.workers.count { processor.workerSelection.allows($0.id) }
+            return String(localized: "선택한 서버 \(count)대")
+        }
+    }
+}
+
+/// 고른 서버를 쓸 수 있는지, 아니면 이 Mac이 대신 처리하는지 한 줄로 알려 줍니다.
+private struct BatchWorkerStatusLabel: View {
+    @Environment(BatchProcessor.self) private var processor
+
+    var body: some View {
+        if let line {
+            Label(line.text, systemImage: line.warns ? "exclamationmark.triangle.fill" : "info.circle")
+                .font(.caption)
+                .foregroundStyle(line.warns ? Color.orange : Color.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var line: (text: String, warns: Bool)? {
+        switch processor.workerSelectionStatus {
+        case .noWorkers:
+            return nil
+        case .localOnly:
+            return (String(localized: "서버를 쓰지 않고 이 Mac에서 모두 처리합니다."), false)
+        case .nothingSelected:
+            return (String(localized: "선택한 서버가 없어 이 Mac에서 처리합니다."), true)
+        case .checking:
+            return (String(localized: "선택한 서버의 연결을 확인하는 중…"), false)
+        case let .ready(count, unavailable) where unavailable.isEmpty:
+            return (String(localized: "서버 \(count)대를 쓸 수 있습니다."), false)
+        case let .ready(count, unavailable):
+            return (String(localized: "쓸 수 없는 서버: \(unavailable.joined(separator: ", ")) · 나머지 \(count)대와 이 Mac이 처리합니다."), true)
+        case let .allUnavailable(names):
+            return (String(localized: "쓸 수 없는 서버: \(names.joined(separator: ", ")) · 이 Mac이 대신 처리합니다."), true)
+        }
+    }
+}
+
+/// 배포 센터에 연결된 기기는 설치·업데이트만 받으므로 고를 수 없는 이유를 알려 줍니다.
+private struct BatchDeployOnlyWorkerNote: View {
+    @State private var pool = RemoteWorkerPool.shared
+    @State private var deploy = WorkerDeployServer.shared
+
+    var body: some View {
+        let hosts = Set(pool.workers.compactMap { $0.baseURL.host() })
+        let names = deploy.pairedWorkers.filter { !hosts.contains($0.address) }.map(\.name)
+        if !names.isEmpty {
+            Label(
+                String(localized: "배포 센터의 \(names.joined(separator: ", "))은(는) 업데이트만 받는 상태라 아직 고를 수 없습니다. 그 기기에서 STTLMMServer를 실행하고 주소를 추가하세요."),
+                systemImage: "info.circle"
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
 }
@@ -4525,6 +4662,7 @@ extension View {
 /// 외부 STTLMMServer와 오가는 요청의 성능을 서버별로 보여 줍니다.
 /// 어느 서버가 느린지, 전송·대기에 얼마를 쓰는지, 실제로 분산되고 있는지 확인하는 용도입니다.
 struct RemoteServerMonitorView: View {
+    @Environment(BatchProcessor.self) private var processor
     @State private var metrics = RemoteServerMetrics.shared
     @State private var pool = RemoteWorkerPool.shared
 
@@ -4704,7 +4842,7 @@ struct RemoteServerMonitorView: View {
     }
 
     private func connectionColor(_ worker: RemoteWorkerConfiguration) -> Color {
-        guard worker.isEnabled else { return .secondary.opacity(0.4) }
+        guard worker.isEnabled, processor.workerSelection.allows(worker.id) else { return .secondary.opacity(0.4) }
         switch pool.states[worker.id] {
         case .available: return .green
         case .checking: return .orange
@@ -4714,6 +4852,7 @@ struct RemoteServerMonitorView: View {
 
     private func connectionText(_ worker: RemoteWorkerConfiguration) -> String {
         guard worker.isEnabled else { return String(localized: "사용 중지") }
+        guard processor.workerSelection.allows(worker.id) else { return String(localized: "선택 안 함") }
         switch pool.states[worker.id] {
         case let .available(status):
             return String(localized: "연결됨 · STT \(status.capabilities.sttSlots)·번역 \(status.capabilities.translationSlots)")
@@ -4741,7 +4880,7 @@ struct RemoteServerMonitorView: View {
 
     /// 2분 넘게 요청이 없으면 주황색으로 표시해 눈에 띄게 합니다.
     private func activityIsStale(_ worker: RemoteWorkerConfiguration) -> Bool {
-        guard worker.isEnabled, let entry = metrics.stats[worker.id], entry.totalInFlight == 0 else { return false }
+        guard worker.isEnabled, processor.workerSelection.allows(worker.id), let entry = metrics.stats[worker.id], entry.totalInFlight == 0 else { return false }
         guard let last = entry.lastFinishedAt else { return true }
         return Date.now.timeIntervalSince(last) > 120
     }

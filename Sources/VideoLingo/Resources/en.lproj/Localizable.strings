@@ -801,3 +801,27 @@
 "영상 편집·생성" = "Edit & Create Video";
 "프로젝트 열기…" = "Open Project…";
 "‘%@’로 처음부터 새 프로젝트를 만듭니다. 지금 프로젝트는 그대로 남습니다" = "Start a new project from “%@”. The current project is kept";
+
+/* 대량 번역 서버 선택 */
+"사용할 서버" = "Servers to Use";
+"모든 서버" = "All Servers";
+"선택한 서버만" = "Selected Only";
+"이 Mac만" = "This Mac Only";
+"서버" = "Servers";
+"선택한 서버 %lld대" = "Selected Servers: %lld";
+"이 서버 사용" = "Use this server";
+"%@ 사용" = "Use %@";
+"대량 번역에 이 서버를 쓸지 고릅니다" = "Choose whether batch translation uses this server";
+"대량 번역 시작 창이나 설정에서 서버를 추가하면 고를 수 있습니다" = "Add a server in the batch start window or in Settings to choose it here";
+"대량 번역에 쓸 서버를 고릅니다. 실행 중에 바꾸면 다음 요청부터 적용됩니다" = "Choose the servers for batch translation. Changes made while running apply from the next request";
+"서버를 쓰지 않고 이 Mac에서 모두 처리합니다." = "Everything runs on this Mac. No servers are used.";
+"선택한 서버가 없어 이 Mac에서 처리합니다." = "No server is selected, so this Mac does the work.";
+"선택한 서버의 연결을 확인하는 중…" = "Checking the selected servers…";
+"서버 %lld대를 쓸 수 있습니다." = "Servers available: %lld";
+"쓸 수 없는 서버: %@ · 나머지 %lld대와 이 Mac이 처리합니다." = "Unavailable: %@ · Handled by this Mac and the other servers (%lld).";
+"쓸 수 없는 서버: %@ · 이 Mac이 대신 처리합니다." = "Unavailable: %@ · This Mac does the work instead.";
+"배포 센터의 %@은(는) 업데이트만 받는 상태라 아직 고를 수 없습니다. 그 기기에서 STTLMMServer를 실행하고 주소를 추가하세요." = "%@ in the Deployment Center only receives updates, so it can’t be selected yet. Run STTLMMServer on that device and add its address.";
+"이 Mac에서 처리 (서버 사용 안 함)" = "Running on this Mac (servers off)";
+"선택한 서버 없음 · 이 Mac에서 처리" = "No server selected · Running on this Mac";
+"선택한 서버를 쓸 수 없음 · 이 Mac에서 처리" = "Selected servers unavailable · Running on this Mac";
+"선택 안 함" = "Not selected";

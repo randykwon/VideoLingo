@@ -1,0 +1,105 @@
+import AppKit
+import SwiftUI
+import VideoLingoCore
+
+@testable import VAutoLang
+
+/// 대량 번역 서버 선택: 가짜 서버를 띄워, 고르지 않은 서버에 요청이 가지 않고 서버가 꺼져도 멈추지 않는지 봅니다.
+/// 진짜 서버 목록과 설정은 쓰지 않습니다(이 실행 파일만의 설정 영역).
+@main struct WorkerSelect {
+  static let script = """
+  import http.server, json, sys
+  name, log = sys.argv[1], sys.argv[2]
+  class H(http.server.BaseHTTPRequestHandler):
+      def log_message(self, *a): pass
+      def reply(self, body):
+          data = json.dumps(body).encode()
+          self.send_response(200); self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
+      def do_GET(self):
+          if self.path == "/health": self.reply({"status": "ok", "version": "test", "accelerator": "metal"})
+          else: self.reply({"effective_performance": {"stt_concurrency": 1, "llm_concurrency": 2}})
+      def do_POST(self):
+          body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+          open(log, "a").write(name + "\\n")
+          self.reply({"translations": [{"text": name} for _ in body["text"]]})
+  s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+  print(s.server_address[1], flush=True)
+  s.serve_forever()
+  """
+
+  @MainActor static func main() async throws {
+    let domain = ProcessInfo.processInfo.processName
+    let log = URL.temporaryDirectory.appending(path: "workerselect-\(UUID().uuidString).log")
+    var servers: [Process] = []
+    func finish(_ code: Int32) -> Never {
+      servers.forEach { $0.terminate() }
+      try? FileManager.default.removeItem(at: log)
+      UserDefaults.standard.removePersistentDomain(forName: domain)
+      exit(code)
+    }
+    func check(_ ok: Bool, _ what: String) { print(ok ? "OK" : "FAIL", what); if !ok { finish(1) } }
+    guard Bundle.main.bundleIdentifier == nil else { print("FAIL 앱 번들 안에서 실행하지 마세요"); exit(1) }
+    UserDefaults.standard.removePersistentDomain(forName: domain)
+
+    func serve(_ name: String) throws -> String {
+      let process = Process(), pipe = Pipe()
+      process.executableURL = URL(filePath: "/usr/bin/python3")
+      process.arguments = ["-c", script, name, log.path]
+      process.standardOutput = pipe
+      try process.run()
+      servers.append(process)
+      let port = String(decoding: pipe.fileHandleForReading.availableData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+      return "http://127.0.0.1:\(port)"
+    }
+    let pool = RemoteWorkerPool.shared, batch = BatchProcessor.shared
+    check(pool.workers.isEmpty && batch.items.isEmpty, "빈 설정에서 시작")
+    check(batch.workerSelection == .all, "설정하지 않으면 모든 서버")
+    try await pool.connectAndAdd(name: "작업실", address: serve("A"), token: "", usesAuthentication: false)
+    try await pool.connectAndAdd(name: "거실", address: serve("B"), token: "", usesAuthentication: false)
+    let a = pool.workers[0].id, b = pool.workers[1].id
+    check(batch.workerSelectionStatus == .ready(count: 2, unavailable: []), "두 서버 연결됨")
+
+    batch.usesWorker(a).wrappedValue = false
+    check(batch.workerSelection == WorkerSelection(mode: .selected, workerIDs: [b]), "체크를 끄면 그 서버만 빠짐")
+    check(WorkerSelection.load(from: .standard, key: "batchWorkerSelection.v1") == batch.workerSelection, "선택이 저장됨")
+    check(pool.translationSlots(in: batch.workerSelection) == 2 && pool.totalTranslationSlots == 4, "고른 서버의 자리만 셈")
+    for _ in 0..<2 {
+      guard let worker = pool.acquire(for: .translation, selection: batch.workerSelection) else { check(false, "서버 배정"); return }
+      _ = try await RemoteWorkerClient(worker: worker).translateOnly(texts: ["hi"], sourceLanguage: "en", targetLanguage: "ko", options: ProcessingOptions())
+    }
+    check(pool.acquire(for: .translation, selection: batch.workerSelection) == nil, "고른 서버가 꽉 차도 다른 서버로 새지 않음")
+    check(try String(contentsOf: log, encoding: .utf8) == "B\nB\n", "번역 요청은 고른 서버에만 도착")
+
+    // 빈 자리를 기다리는 중에 ‘이 Mac만’으로 바꾸면 기다림을 끝냅니다.
+    let clock = ContinuousClock()
+    var started = clock.now
+    Task { try? await Task.sleep(for: .milliseconds(400)); batch.workerSelection.setMode(.localOnly, registered: [a, b]) }
+    check(await pool.acquireWaiting(for: .translation, selection: { batch.workerSelection }) == nil && clock.now - started < .seconds(3), "실행 중에 바꾼 선택을 바로 따름")
+    check(batch.workerSelectionStatus == .localOnly && batch.effectiveConcurrentJobs >= 1, "이 Mac만 써도 처리 자리는 남음")
+    pool.release(b, purpose: .translation); pool.release(b, purpose: .translation)
+
+    batch.workerSelection.setMode(.selected, registered: [a, b])
+    if let out = ProcessInfo.processInfo.environment["SHOTS"] { try await shoot("ready", to: out) }
+    servers[1].terminate(); servers[1].waitUntilExit()
+    await pool.refresh(b)
+    started = clock.now
+    check(batch.workerSelectionStatus == .allUnavailable(["거실"]), "꺼진 서버를 이름으로 알림")
+    check(await pool.acquireWaiting(for: .stt, selection: { batch.workerSelection }) == nil && clock.now - started < .seconds(1), "꺼진 서버를 기다리지 않고 이 Mac으로 넘어감")
+    if let out = ProcessInfo.processInfo.environment["SHOTS"] { try await shoot("down", to: out) }
+    batch.workerSelection.setMode(.all, registered: [a, b])
+    check(batch.workerSelectionStatus == .ready(count: 1, unavailable: ["거실"]), "전체로 바꾸면 남은 서버가 이어받음")
+    print("PASS")
+    finish(0)
+  }
+
+  @MainActor static func shoot(_ name: String, to folder: String) async throws {
+    let view = NSHostingView(rootView: BatchRemoteServerSection().environment(BatchProcessor.shared).padding(20).frame(width: 640))
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 460), styleMask: [.titled], backing: .buffered, defer: false)
+    window.contentView = view
+    window.layoutIfNeeded()
+    try await Task.sleep(for: .seconds(1))
+    guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+    view.cacheDisplay(in: view.bounds, to: rep)
+    try rep.representation(using: .png, properties: [:])?.write(to: URL(filePath: folder).appending(path: "\(name).png"))
+  }
+}
