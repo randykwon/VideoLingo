@@ -278,6 +278,7 @@ import Testing
     for theme in ProductionTheme.allCases {
         #expect(EditFeatureWiki.search(theme.rawValue).contains { $0.detail == theme.guide })
     }
+    #expect(EditFeatureWiki.search("뮤비 만들어줘").contains { $0.detail == ProductionTheme.music.guide })
     #expect(EditFeatureWiki.Inspection.match("OCR 분석") == .ocr)
     #expect(EditFeatureWiki.Inspection.match("영상 전체 분석해줘") == .full)
     #expect(EditFeatureWiki.Inspection.match("영상 정보 보기") == .overview)

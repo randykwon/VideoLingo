@@ -1403,9 +1403,9 @@ import VideoLingoCore
         }
     }
 
-    private static func reviewSteps(_ actions: [EditAgentAction], project: VideoEditProject) -> [String] {
+    private static func reviewSteps(_ actions: [EditAgentAction], project: VideoEditProject, request: String) -> [String] {
         lazy var placements = EditTimelineEngine.clipPlacements(in: project.clips)
-        lazy var lines = EditAgentGrounding.transcript(of: project)
+        lazy var lines = EditEvidenceSource.route(request).contains(.dialogue) ? EditAgentGrounding.transcript(of: project) : []
         return actions.map { action in
             switch action.kind {
             case .cutRange(let start, let end), .keepRange(let start, let end), .setSpeedRange(let start, let end, _):
@@ -1430,7 +1430,7 @@ import VideoLingoCore
            response.actions.contains(where: \.mutatesProject),
            !EditAgentLocalParser.violatesScope(response.actions, request: request) {
             askModel(request, editor: editor, app: app, target: target, state: memory(target.project.id),
-                     candidates: Self.reviewSteps(response.actions, project: target.project)) { [weak self, weak editor, weak app] in
+                     candidates: Self.reviewSteps(response.actions, project: target.project, request: request)) { [weak self, weak editor, weak app] in
                 guard let self, let editor, let app else { return }
                 self.handleAgentResponse(response, on: editor, app: app, target: target, request: request, recalled: recalled, reviewed: true)
             }

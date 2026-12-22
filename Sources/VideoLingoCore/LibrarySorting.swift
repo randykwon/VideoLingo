@@ -3,7 +3,7 @@ import Foundation
 /// 번역·감상 모드 파일 목록의 정렬 기준과 방향. `rawValue` 하나로 저장합니다(예: "downloaded:descending").
 public struct LibrarySort: RawRepresentable, Hashable, Sendable {
     public enum Key: String, CaseIterable, Identifiable, Sendable {
-        case downloaded, name, size, modified
+        case downloaded, name, size, duration, modified
         public var id: Self { self }
         /// 기준을 새로 고를 때의 방향. 이름은 가나다순, 나머지는 최신·큰 것부터입니다.
         public var startsAscending: Bool { self == .name }
@@ -32,17 +32,20 @@ public struct LibrarySort: RawRepresentable, Hashable, Sendable {
         public let size: Int64
         public let downloadedAt: Date?
         public let modifiedAt: Date?
+        public let duration: TimeInterval?
 
-        public init(path: String, name: String, size: Int64 = 0, downloadedAt: Date? = nil, modifiedAt: Date? = nil) {
+        public init(path: String, name: String, size: Int64 = 0, downloadedAt: Date? = nil, modifiedAt: Date? = nil,
+                    duration: TimeInterval? = nil) {
             self.path = path
             self.name = name
             self.size = size
             self.downloadedAt = downloadedAt
             self.modifiedAt = modifiedAt
+            self.duration = duration
         }
     }
 
-    /// 값을 모르는 파일(날짜 없음, 크기 0)은 방향과 관계없이 맨 뒤에 둡니다.
+    /// 값을 모르는 파일(날짜·길이 없음, 크기 0)은 방향과 관계없이 맨 뒤에 둡니다.
     /// 값이 같으면 방향과 관계없이 이름순, 이름도 같으면 경로순입니다.
     public func sorted<Item>(_ items: [Item], fields: (Item) -> Fields) -> [Item] {
         items.map { ($0, fields($0)) }
@@ -55,6 +58,7 @@ public struct LibrarySort: RawRepresentable, Hashable, Sendable {
         case .name: directed(lhs.name.localizedStandardCompare(rhs.name))
         case .size: compare(lhs.size > 0 ? lhs.size : nil, rhs.size > 0 ? rhs.size : nil)
         case .downloaded: compare(lhs.downloadedAt, rhs.downloadedAt)
+        case .duration: compare(lhs.duration, rhs.duration)
         case .modified: compare(lhs.modifiedAt, rhs.modifiedAt)
         }
         if primary != .orderedSame { return primary == .orderedAscending }

@@ -509,7 +509,7 @@ public enum EditEvidenceSource: String, CaseIterable, Sendable {
             return Set(allCases)
         }
         if has("ocr|화면(에|속|의|에있는|에나오는)?(글|문구|텍스트|자막)|내장자막|자체자막|번인|박힌자막|새겨진|간판|표지판|로고") { sources.insert(.screen) }
-        if has("인물|얼굴|사람|화자|주인공|출연|등장|누구|누가") || names.contains(where: { $0.count >= 2 && q.contains($0.lowercased().filter { !$0.isWhitespace }) }) {
+        if has("인물|얼굴|사람|화자|주인공|출연|누구|누가") || names.contains(where: { $0.count >= 2 && q.contains($0.lowercased().filter { !$0.isWhitespace }) }) {
             sources.insert(.people)
         }
         if has("대사|얘기|말하|말한|외치|이야기|발언|인터뷰|stt|대화|언급") ||
@@ -517,7 +517,7 @@ public enum EditEvidenceSource: String, CaseIterable, Sendable {
             sources.insert(.dialogue)
         }
         if has("장면|표정|구도|소리나는|박수|환호|웃음|무음|침묵|어두운|밝은부분|비트|샷|보이는|나오는|등장|클로즈업|화질|전환점") {
-            if sources.isEmpty { sources.insert(.dialogue) }
+            if sources.isEmpty && has("장면|나오는|등장") { sources.insert(.dialogue) }
             sources.insert(.scenes)
         }
         if lookup == "search_transcript" && !sources.contains(.screen) { sources.insert(.dialogue) }
@@ -673,7 +673,7 @@ public enum EditFeatureWiki {
         let item = $0.definition
         return Page(item.title, (item.commands + [item.terms]).joined(separator: "|"), item.commands[0], item.detail)
     } + ProductionTheme.allCases.map {
-        Page("\($0.rawValue) 제작", $0.rawValue, "\($0.rawValue)처럼 만들어줘", $0.guide)
+        Page("\($0.rawValue) 제작", $0.aliases.joined(separator: "|"), "\($0.rawValue)처럼 만들어줘", $0.guide)
     }
 
     private static func normalize(_ text: String) -> String {
@@ -709,7 +709,7 @@ public enum EditFeatureWiki {
 
     public static func answerPrompt(_ hits: [Page], featureHelp: Bool, compact: Bool = false) -> String {
         let rules = featureHelp
-            ? "편집 기능 위키와 현재 프로젝트를 근거로 사용법과 한국어 요청 예시를 알려 주세요. 등록되지 않은 기능은 지원 여부를 확인할 수 없다고 답하세요. 실제 편집을 수행했다고 말하지 마세요."
+            ? "편집 기능 위키를 근거로 사용법과 한국어 요청 예시를 알려 주세요. 등록되지 않은 기능은 지원 여부를 확인할 수 없다고 답하세요. 실제 편집을 수행했다고 말하지 마세요."
             : "기억과 대화, 프로젝트 상태를 근거로 답하세요. 위키는 사용법 참고 자료이며 과거에 실행한 기록이 아닙니다. 과거 기록이 없으면 모른다고 답하세요."
         let index = featureHelp && hits.isEmpty ? "\n기능 목록 · " + pages.map(\.title).joined(separator: ", ") : ""
         let docs = hits.isEmpty ? context([], allowReads: true) : "## 편집 기능 위키 검색 결과\n" +

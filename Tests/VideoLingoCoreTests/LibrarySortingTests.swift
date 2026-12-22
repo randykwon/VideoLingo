@@ -82,3 +82,35 @@ private func order(_ sort: LibrarySort, _ files: [LibrarySort.Fields]) -> [Strin
     #expect(LibraryFolderPath.parent(of: "/else/where", in: roots) == "")
     #expect(LibraryFolderPath.root(of: "/Volumes/A/dn2/x", in: roots) == "/Volumes/A/dn2/")
 }
+
+@Test func librarySortByDurationKeepsUnreadFilesLast() {
+    func clip(_ name: String, _ duration: TimeInterval?) -> LibrarySort.Fields { .init(path: "/" + name, name: name, duration: duration) }
+    let files = [clip("아직", nil), clip("짧음", 5), clip("긺", 5000)]
+    #expect(order(LibrarySort(.duration), files) == ["긺", "짧음", "아직"])
+    #expect(order(LibrarySort(.duration, ascending: true), files) == ["짧음", "긺", "아직"])
+}
+
+@Test func libraryMediaInfoReadsProbeOutputAndSkipsCoverArt() throws {
+    let json = """
+    {"streams":[{"codec_name":"mjpeg","codec_type":"video","width":600,"height":600,"disposition":{"attached_pic":1}},
+    {"codec_name":"aac","codec_type":"audio"},
+    {"codec_name":"h264","codec_type":"video","width":1280,"height":720,"disposition":{"attached_pic":0}}],
+    "format":{"duration":"3723.4"}}
+    """
+    let info = try #require(LibraryMediaInfo(ffprobeJSON: Data(json.utf8)))
+    #expect(info.durationText == "1:02:03")
+    #expect(info.resolutionText == "1280×720")
+    #expect(info.codecText == "H.264")
+    #expect(LibraryMediaInfo(ffprobeJSON: Data("{}".utf8)) == nil)
+    #expect(LibraryMediaInfo(ffprobeJSON: Data("깨짐".utf8)) == nil)
+}
+
+@Test func libraryMediaInfoFormatsShortAndUnknownValues() {
+    #expect(LibraryMediaInfo(duration: 245).durationText == "4:05")
+    #expect(LibraryMediaInfo(duration: 0.2).durationText == "0:01")
+    #expect(LibraryMediaInfo(duration: 3599.7).durationText == "1:00:00")
+    #expect(LibraryMediaInfo(duration: .nan).durationText == nil)
+    #expect(LibraryMediaInfo(duration: 0).durationText == nil)
+    #expect(LibraryMediaInfo.formatText(path: "/v/a b.mkv") == "MKV")
+    #expect(LibraryMediaInfo.formatText(path: "/v/none") == nil)
+}

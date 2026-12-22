@@ -31,15 +31,25 @@ public enum ProductionTheme: String, Sendable, CaseIterable {
         case .vlog: "Warm acoustic travel instrumental, sunny guitar, hand claps, relaxed groove, 98 BPM"
         }
     }
+    var aliases: [String] {
+        switch self {
+        case .music: ["뮤직비디오", "뮤비", "musicvideo"]
+        case .sitcom: ["시트콤", "시트컴", "sitcom"]
+        case .ad: ["cf", "씨에프", "시에프", "광고영상", "광고처럼", "광고를"]
+        case .documentary: ["다큐", "documentary"]
+        case .vlog: ["브이로그", "vlog"]
+        case .film: ["영화", "시네마틱", "cinematic"]
+        }
+    }
+
     public static func detect(_ text: String) -> Self? {
         let s = text.lowercased().filter { $0.isLetter || $0.isNumber }
         guard !s.hasPrefix("자막"), !s.contains("자막추가"), !s.contains("효과만"), !s.contains("색감만") else { return nil }
-        let themes: [(Self, [String])] = [
-            (.music, ["뮤직비디오", "뮤비", "musicvideo"]), (.sitcom, ["시트콤", "시트컴", "sitcom"]),
-            (.ad, ["cf", "씨에프", "시에프", "광고영상", "광고처럼", "광고를"]), (.documentary, ["다큐", "documentary"]),
-            (.vlog, ["브이로그", "vlog"]), (.film, ["영화", "시네마틱", "cinematic"]),
-        ]
-        for (theme, words) in themes where words.contains(where: s.contains) {
+        // Keep the existing tie-break order for prompts mentioning multiple styles.
+        let priority: [Self] = [.music, .sitcom, .ad, .documentary, .vlog, .film]
+        for theme in priority + allCases.filter({ !priority.contains($0) }) {
+            let words = theme.aliases
+            guard words.contains(where: s.contains) else { continue }
             if words.contains(s)
                 || ["만들", "제작", "처럼", "처림", "스타일", "편집", "느낌", "바꿔", "테마", "풍으로", "만드", "생성"].contains(
                     where: s.contains)

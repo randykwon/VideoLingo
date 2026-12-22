@@ -30,6 +30,9 @@ struct PlayerMediaLibraryView: View {
     @State private var cachedMatchingCount = 0
     @AppStorage("playerLibrarySort") private var sort = LibrarySort(.name)
     @AppStorage("playerLibraryCompact") private var isCompact = true
+    @State private var mediaInfo = LibraryMediaInfoStore.shared
+    /// 포맷·길이·크기·날짜를 모두 넣어도 이름을 읽을 수 있는 너비인지
+    @State private var isWide = false
     @State private var downloadDates: [String: Date] = [:]
     /// 키보드로 옮겨 다니는 줄. 재생은 클릭하거나 Return을 눌렀을 때만 합니다.
     @State private var highlighted: String?
@@ -63,6 +66,7 @@ struct PlayerMediaLibraryView: View {
         let items = library.items
         let selected = currentMediaID
         let sort = sort
+        let durations = sort.key == .duration ? mediaInfo.durations(for: items) : [:]
         filterTask = Task {
             let work = Task.detached(priority: .userInitiated) { () -> ([MediaLibraryItem], Int, [String: Date]) in
                 var positions: [String:Int] = [:]
@@ -93,7 +97,8 @@ struct PlayerMediaLibraryView: View {
                     }
                 }
                 let sorted = sort.sorted(rows) {
-                    .init(path: $0.id, name: $0.title, size: $0.size, downloadedAt: dates[$0.id], modifiedAt: $0.modifiedAt)
+                    .init(path: $0.id, name: $0.title, size: $0.size, downloadedAt: dates[$0.id], modifiedAt: $0.modifiedAt,
+                          duration: durations[$0.id])
                 }
                 return (sorted, count, dates)
             }
@@ -376,7 +381,14 @@ struct PlayerMediaLibraryView: View {
             }
         }
         .background { LibraryListKeys(handle: handleKey) }
-        .onAppear { recomputeVisibleItems() }
+        .onGeometryChange(for: Bool.self) { $0.size.width >= 380 } action: { isWide = $0 }
+        .onAppear {
+            mediaInfo.update(items: library.items)
+            recomputeVisibleItems()
+        }
+        .onChange(of: mediaInfo.version) { _, _ in
+            if sort.key == .duration { recomputeVisibleItems() }
+        }
         .onChange(of: sort) { _, _ in
             pendingScroll = .top
             recomputeVisibleItems()
@@ -384,7 +396,10 @@ struct PlayerMediaLibraryView: View {
         .onChange(of: isCompact) { _, _ in
             if let id = highlighted ?? currentMediaID { scrollRequest = ScrollRequest(id: id, centered: true) }
         }
-        .onChange(of: library.itemsVersion) { _, _ in recomputeVisibleItems() }
+        .onChange(of: library.itemsVersion) { _, _ in
+            mediaInfo.update(items: library.items)
+            recomputeVisibleItems()
+        }
         .onChange(of: searchText) { _, _ in recomputeVisibleItems() }
         .onChange(of: model.mediaURL) { _, _ in
             // 다른 곳에서 연 영상도 목록에서 따라가되, 이미 보이는 줄이면 스크롤 위치를 바꾸지 않습니다.
@@ -461,8 +476,13 @@ struct PlayerMediaLibraryView: View {
                         .foregroundStyle(.orange)
                         .lineLimit(1)
                 } else {
+                    Text(verbatim: basicInfo(item).joined(separator: " · "))
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                     HStack(spacing: 6) {
-                        Text(item.directoryName)
+                        Text(item.directoryName).lineLimit(1)
                         if item.resultSummary.hasTranscript { Text("STT \(item.resultSummary.transcriptSegmentCount)") }
                         if !item.resultSummary.translationLanguages.isEmpty {
                             Text(item.resultSummary.translationLanguages.map { $0.uppercased() }.joined(separator: ", "))
@@ -477,11 +497,11 @@ struct PlayerMediaLibraryView: View {
                 }
             }
             Spacer(minLength: 4)
-            Text(rowValue(item))
-                .font(.caption)
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-                .fixedSize()
+            if isCompact {
+                compactInfo(item)
+            } else if let date = sortDateText(item) {
+                Text(verbatim: date).font(.caption).monospacedDigit().foregroundStyle(.secondary).fixedSize()
+            }
             if isViewingMultiView {
                 if let slot = model.multiView.slotNumber(for: item.videoURL) {
                     HStack(spacing: 4) {
@@ -520,6 +540,7 @@ struct PlayerMediaLibraryView: View {
         }
         .tag(item.id)
         .help(rowHelp(item, job: bgJob))
+        .onAppear { mediaInfo.prioritize(item) }
     }
 
     @ViewBuilder
@@ -591,21 +612,48 @@ struct PlayerMediaLibraryView: View {
         }
     }
 
-    /// 정렬 기준에 맞는 값 하나만 보여줍니다. 이름순일 때는 크기입니다.
-    private func rowValue(_ item: MediaLibraryItem) -> String {
-        let date: Date? = switch sort.key {
-        case .downloaded: downloadDates[item.id]
-        case .modified: item.modifiedAt
-        case .name, .size: nil
-        }
-        if sort.key == .name || sort.key == .size {
-            return item.size > 0 ? ByteCountFormatter.string(fromByteCount: item.size, countStyle: .file) : "–"
+    private func sizeText(_ item: MediaLibraryItem) -> String {
+        item.size > 0 ? ByteCountFormatter.string(fromByteCount: item.size, countStyle: .file) : "–"
+    }
+
+    /// 날짜로 정렬했을 때만 그 날짜를 보여줍니다.
+    private func sortDateText(_ item: MediaLibraryItem) -> String? {
+        let date: Date?
+        switch sort.key {
+        case .downloaded: date = downloadDates[item.id]
+        case .modified: date = item.modifiedAt
+        case .name, .size, .duration: return nil
         }
         return date?.formatted(.dateTime.year(.twoDigits).month(.twoDigits).day(.twoDigits)) ?? "–"
     }
 
+    /// 촘촘한 목록의 오른쪽 열. 좁으면 포맷은 파일 이름의 확장자로 대신하고, 날짜로 정렬한 동안은 크기 자리에 날짜를 둡니다.
+    @ViewBuilder
+    private func compactInfo(_ item: MediaLibraryItem) -> some View {
+        let date = sortDateText(item)
+        HStack(spacing: 8) {
+            if isWide {
+                Text(verbatim: LibraryMediaInfo.formatText(path: item.id) ?? "–").frame(width: 32, alignment: .leading)
+            }
+            Text(verbatim: mediaInfo.info(for: item)?.durationText ?? "–").frame(width: 44, alignment: .trailing)
+            if isWide || date == nil { Text(verbatim: sizeText(item)).frame(width: 52, alignment: .trailing) }
+            if let date { Text(verbatim: date).frame(width: 56, alignment: .trailing) }
+        }
+        .font(.caption)
+        .monospacedDigit()
+        .lineLimit(1)
+        .foregroundStyle(.secondary)
+    }
+
+    private func basicInfo(_ item: MediaLibraryItem) -> [String] {
+        let info = mediaInfo.info(for: item)
+        return [LibraryMediaInfo.formatText(path: item.id), info?.durationText, sizeText(item), info?.resolutionText, info?.codecText]
+            .compactMap(\.self)
+    }
+
     private func rowHelp(_ item: MediaLibraryItem, job: BackgroundTranslationManager.BackgroundJob?) -> String {
-        var lines = [item.id]
+        var lines = [item.id, basicInfo(item).joined(separator: " · ")]
+        if let date = sortDateText(item) { lines.append(date) }
         if item.resultSummary.hasTranscript { lines.append("STT \(item.resultSummary.transcriptSegmentCount)") }
         if !item.resultSummary.translationLanguages.isEmpty {
             lines.append(item.resultSummary.translationLanguages.map { $0.uppercased() }.joined(separator: ", "))

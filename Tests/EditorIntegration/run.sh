@@ -35,7 +35,7 @@ for check in ${CHECKS:-PhotoChat PreviewPlayback MPVPlayback LibraryChanges Libr
     fi
     if [[ "$check" == LibraryBrowsing ]]; then
         mkdir -p "$scratch/library-home"
-        CFFIXED_USER_HOME="$scratch/library-home" "$scratch/$check" "$scratch/blank-clip.mp4"
+        CFFIXED_USER_HOME="$scratch/library-home" "$scratch/$check" "$scratch/blank-clip.mp4" "$scratch/PreviewPlayback.mp4"
         continue
     fi
     if [[ "$check" == AnalysisWorker ]]; then

@@ -17,9 +17,18 @@ class Planner(BaseHTTPRequestHandler):
         req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         name = req["response_format"]["json_schema"]["name"]
         system, user = (msg["content"] for msg in req["messages"])
-        assert "기능 위키" in system and "전체를 1.5배속" in user
+        assert "기능 위키" in system and self.server.question in user
+        if name == "edit_direction" or self.server.mode != "scene":
+            assert "흑돼지" not in user and "영상 근거" not in user
+        if self.server.mode == "help":
+            assert "현재 프로젝트 상태" not in user and "프로젝트 길이" not in user
         if name == "edit_direction":
             out = dict(goal="방향확인번호42", lookup="list_clips", query="", tasks=["구간 확인", "속도 변경"])
+        elif name == "chat_answer":
+            out = dict(reply="화면 비율을 세로 9:16으로 바꿔줘라고 요청하세요.")
+        elif name == "edit_task_review" and self.server.mode == "scene":
+            assert "흑돼지" in user and "영상 근거" in user and "방향확인번호42" in user
+            out = dict(decisions=["ok", "ok"], question="")
         elif name == "edit_task_review":
             assert all(s in user for s in ["방향확인번호42", "list_clips:", "속도 변경"])
             out = dict(decisions=self.server.votes, question="" if self.server.votes == ["ok"] else "전체 구간인가요?")
@@ -48,17 +57,22 @@ def test():
                         "AgentPhrases.swift", "-o", binary], cwd=Path(__file__).parent, check=True)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
-            for votes in [["ok"], ["ask"], [], ["ok", "ok"]]:
+            cases = [("speed", "전체를 1.5배속", v) for v in [["ok"], ["ask"], [], ["ok", "ok"]]]
+            cases += [("help", "세로로 바꾸려면", ["ok"]), ("scene", "시장 장면은 빼고", ["ok"])]
+            for server.mode, server.question, votes in cases:
                 server.calls, server.votes = [], votes
                 result = subprocess.run([binary, fixture, f"http://127.0.0.1:{server.server_port}/v1", "0", "1",
                                          "-editChat.speakReplies", "NO"], check=True, timeout=40, text=True,
-                                        env=dict(os.environ, SET="practice", ONLY="전체를 1.5배속", TRACE_AGENT="1"),
+                                        env=dict(os.environ, SET="practice,base", ONLY=server.question, TRACE_AGENT="1"),
                                         stdout=subprocess.PIPE)
-                assert server.calls == ["edit_direction", "edit_task_review"], server.calls
-                assert "feature_wiki → direction → list_clips → details" in result.stdout
+                second = "chat_answer" if server.mode == "help" else "edit_task_review"
+                assert server.calls == ["edit_direction", second], server.calls
+                expected_flow = {"speed": "list_clips → details", "help": "details",
+                                 "scene": "video_context → list_clips → details"}
+                assert "feature_wiki → direction → " + expected_flow[server.mode] in result.stdout, result.stdout
                 expected = "SCORE 1 0 0" if votes == ["ok"] else "SCORE 0 1 0"
                 assert expected in result.stdout, result.stdout
-                print("PASS", votes, expected)
+                print("PASS", server.mode, votes, expected)
         finally:
             server.shutdown()
 

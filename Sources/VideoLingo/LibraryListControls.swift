@@ -8,6 +8,7 @@ extension LibrarySort.Key {
         case .downloaded: "최근 다운로드"
         case .name: "이름"
         case .size: "크기"
+        case .duration: "길이"
         case .modified: "수정일"
         }
     }
@@ -16,6 +17,7 @@ extension LibrarySort.Key {
         switch self {
         case .downloaded, .modified: ascending ? "오래된 것부터" : "최신부터"
         case .name: ascending ? "이름 오름차순" : "이름 내림차순"
+        case .duration: ascending ? "짧은 것부터" : "긴 것부터"
         case .size: ascending ? "작은 것부터" : "큰 것부터"
         }
     }

@@ -55,7 +55,8 @@ private final class CheckWindow: NSWindow {
     func file(_ n: Int) -> URL { root.appending(path: n % 2 == 0 ? "짝수" : "홀수").appending(path: "영상 \(n).mp4") }
     for name in ["짝수", "홀수"] { try fm.createDirectory(at: root.appending(path: name), withIntermediateDirectories: true) }
     for n in 1...total {
-      try fm.copyItem(at: fixture, to: file(n))
+      // 499번만 4초짜리 1920×1080 영상이고 나머지는 2초입니다.
+      try fm.copyItem(at: n == 499 ? URL(filePath: CommandLine.arguments[2]) : fixture, to: file(n))
       let handle = try FileHandle(forWritingTo: file(n))
       try handle.seekToEnd()
       try handle.write(contentsOf: Data(count: (n * 7919 % 1009) * 16))
@@ -124,12 +125,25 @@ private final class CheckWindow: NSWindow {
     try await wait("영상 \(total)개 색인") { library.items.count == total && !library.isScanning }
     try await wait("목록에 \(total)줄") { list()?.numberOfRows == total }
     check(library.items.allSatisfy { $0.createdAt != nil && $0.addedAt != nil }, "추가된 날짜·생성일을 색인에서 읽음")
+    let media = LibraryMediaInfoStore.shared
+    let began = ContinuousClock.now
+    func shownItems() -> [MediaLibraryItem] { (1...20).compactMap { n in library.items.first { $0.title == "영상 \(n)" } } }
+    let shown = shownItems()
+    try await wait("보이는 줄의 길이를 먼저 읽음") { shown.allSatisfy { media.info(for: $0)?.durationText == "0:02" } }
+    let known = library.items.filter { media.info(for: $0) != nil }.count
+    print("보이는 줄 완료", ContinuousClock.now - began, "그때까지 읽은 파일", known)
+    check(known < total, "나머지를 기다리지 않고 보이는 줄부터 표시")
     let compact = visible()
     snapshot("viewing-compact")
     UserDefaults.standard.set(false, forKey: "playerLibraryCompact")
     try await Task.sleep(for: .milliseconds(600))
     let detailed = visible()
     snapshot("viewing-detailed")
+    window.setContentSize(NSSize(width: 460, height: 760))
+    UserDefaults.standard.set(true, forKey: "playerLibraryCompact")
+    try await Task.sleep(for: .milliseconds(600))
+    snapshot("viewing-wide")
+    window.setContentSize(NSSize(width: 300, height: 760))
     print("보이는 줄: 촘촘", compact, "자세히", detailed)
     check(Double(compact) >= Double(detailed) * 1.5, "촘촘한 목록이 1.5배 이상 보임")
     UserDefaults.standard.set(true, forKey: "playerLibraryCompact")
@@ -152,6 +166,22 @@ private final class CheckWindow: NSWindow {
       try await press(115); try await press(36)
       try await wait("\(sort) 첫 파일은 \(name)") { playing == name }
     }
+    for _ in 0..<600 where media.version < 2 { try await Task.sleep(for: .milliseconds(100)) }
+    check(library.items.allSatisfy { media.info(for: $0)?.duration != nil }, "영상 \(total)개의 길이를 모두 읽음")
+    print("전체 읽기", ContinuousClock.now - began)
+    try await first("duration:descending", "영상 499")
+    let long = library.items.first { $0.title == "영상 499" }!
+    check(media.info(for: long)?.resolutionText == "1920×1080" && media.info(for: long)?.codecText == "H.264", "해상도·코덱")
+    let cache = URL.applicationSupportDirectory.appending(path: "VideoLingo/Library/media-info-v1.plist")
+    try await wait("읽은 정보 저장") { fm.fileExists(atPath: cache.path) }
+    try await Task.sleep(for: .milliseconds(500))
+    // 다시 켰을 때: 저장된 정보만으로 바로 보여주고, 크기가 달라진 파일은 예전 값을 쓰지 않습니다.
+    let reopened = LibraryMediaInfoStore(cacheFile: cache)
+    reopened.update(items: library.items)
+    try await wait("다시 켜면 저장된 정보 사용") { reopened.version >= 1 }
+    check(library.items.allSatisfy { reopened.info(for: $0) != nil }, "\(total)개 모두 다시 읽지 않음")
+    let changed = MediaLibraryItem(videoURL: long.videoURL, rootURL: long.rootURL, size: long.size + 1, modifiedAt: long.modifiedAt, resultSummary: long.resultSummary)
+    check(reopened.info(for: changed) == nil, "바뀐 파일은 다시 읽음")
     let all = library.items
     try await first("name:descending", "영상 500")
     try await first("size:descending", all.max { $0.size < $1.size }!.title)

@@ -893,3 +893,6 @@
 "재생 중" = "Playing";
 "백그라운드 실패" = "Background job failed";
 "번역 결과 있음" = "Has translation results";
+"길이" = "Duration";
+"짧은 것부터" = "Shortest First";
+"긴 것부터" = "Longest First";
