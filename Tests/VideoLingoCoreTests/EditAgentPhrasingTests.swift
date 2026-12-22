@@ -116,6 +116,16 @@ private func solve(_ text: String, clips: Bool = false) -> [EditAgentAction.Kind
     #expect(p.removeStickers(id: nil, time: 5) == 0 && p.removeStickers(id: nil, time: nil) == 1)
 }
 
+@Test func unseenPhraseMistakesStayFixed() {
+    for text in ["맨 뒤 15초 없애줘", "맨 뒤에서 15초 잘라줘", "뒤에 15초 짤라"] { #expect(solve(text) == [.cutRange(start: 45, end: 60)], "\(text)") }
+    #expect(solve("인사하는 데는 빼고 시장 얘기부터 시작하게 해줘") == [.cutRange(start: 0, end: 10)] && solve("바다 얘기는 빼고 시장 얘기부터 시작하게 해줘") == nil)
+    #expect(solve("바람 부는 장면은 절반 속도로 보여줘") == [.setSpeedRange(start: 42, end: 44.5, rate: 0.5)])
+    #expect(solve("맛있다고 할 때 좋아요 스티커 붙여줘") == [.addSticker(id: "like", time: 20, duration: 2, position: "topRight")])
+    #expect(solve("노래 꺼") == [.setVolume(.init(.music, .mute(true)))])
+    if case .adjustColor(nil, let c?, let s?, nil, false)? = solve("대비를 좀 높이고 채도는 낮춰줘")?.first { #expect(c > 0 && s < 0) } else { Issue.record("대비·채도") }
+    #expect(solve("대비를 높이고 자막은 노란색으로 해줘").map { $0.contains { if case .adjustColor = $0 { true } else { false } } } != true)
+}
+
 @Test func morePlainPhrases() {
     #expect(solve("바다로 가는 장면만 슬로모션으로") == [.setSpeedRange(start: 30, end: 32.5, rate: 0.5)])
     #expect(solve("전체적으로 조금만 느리게 해줘") == [.setSpeedRange(start: 0, end: 60, rate: 0.8)])

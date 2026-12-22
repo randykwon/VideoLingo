@@ -76,8 +76,8 @@ extension EditAgentIntent {
             return [.init(kind: .insertFreezeFrame(duration: length, time: spot))]
         }
         // 이름이 딱 맞는 스티커 하나를 말로 가리킨 곳에 붙이라는 절은 모델 없이 정해집니다.
-        if let spot = place(text, project: project), let m = c.firstMatch(of: /(하트|박수|불꽃|폭죽)(?:스티커)?(?:하나)?(?:를|을|만)?(?:붙이|달|넣|붙여줘|달아줘|넣어줘)?$/),
-           let one = StickerLibrary.catalog.first(where: { $0.title == m.1 }) {
+        if let spot = place(text, project: project), let m = c.firstMatch(of: /(하트|박수|불꽃|폭죽|[가-힣!?ㅋ]+(?=스티커))(?:스티커)?(?:하나)?(?:를|을|만)?(?:붙이|달|넣|붙여줘|달아줘|넣어줘)?$/),
+           let one = StickerLibrary.catalog.first(where: { m.1.hasSuffix(compact($0.title)) }) {
             return [.init(kind: .addSticker(id: one.id, time: spot, duration: 2, position: "topRight"))]
         }
         // "20초에 불꽃 스티커랑 붐 효과음 같이 넣어줘": 이름이 다 정해진 것만.
@@ -96,7 +96,7 @@ extension EditAgentIntent {
             if has(c, cutWords) { return [.init(kind: .cutRange(start: span.lowerBound, end: span.upperBound))] }
         }
         // "바다로 가는 장면만 슬로모션으로", "전체적으로 조금만 느리게"
-        if has(c, "느리|느려|천천|슬로|빠르|빨리|빨라|배속|[0-9두세네]배"), !has(c, "점점|서서히|곡선|램프|" + keepsSound + "|자막|효과음|음악|전환|줌|넣|추가|뒤|이후|전까지|" + cutWords), let rate = spokenRate(c) {
+        if has(c, "느리|느려|천천|슬로|빠르|빨리|빨라|배속|[0-9두세네]배|절반(?:의)?속도|반속"), !has(c, "점점|서서히|곡선|램프|" + keepsSound + "|자막|효과음|음악|전환|줌|넣|추가|뒤|이후|전까지|" + cutWords), let rate = spokenRate(c) {
             if let range = colorSpan(text, project: project, playhead: nil) { return [.init(kind: .setSpeedRange(start: range.lowerBound, end: range.upperBound, rate: rate))] }
             if total > 0, has(c, "^(?:이)?(?:영상)?(?:전체|전부|영상)(?:적으로|를|을|로|다)?"), !EditAgentLocalParser.scoped(text) { return [.init(kind: .setSpeedRange(start: 0, end: total, rate: rate))] }
         }
@@ -133,6 +133,31 @@ extension EditAgentIntent {
         let hits = mentioned(text, lines: EditAgentGrounding.transcript(of: project))
         guard !hits.isEmpty else { return nil }
         return "대사에서 찾은 곳입니다.\n" + hits.prefix(6).map { "\(sec($0.start))~\(sec($0.end))초 ‘\($0.text.prefix(40))’" }.joined(separator: "\n") + (hits.count > 6 ? "\n외 \(hits.count - 6)곳" : "")
+    }
+
+    /// "대비를 좀 높이고 채도는 낮춰줘": 절마다 말한 색을 모두 영상 전체에 겁니다.
+    static func wholeTone(_ request: String) -> [EditAgentAction]? {
+        let parts = clauses(request)
+        guard parts.count > 1, !request.contains("?"), !EditAgentLocalParser.scoped(request), !has(compact(unquoted(request)), prohibition + "|말고|빼고|방법|어떻게|때|여기|부터|까지|[0-9]") else { return nil }
+        let tones = parts.compactMap { EditColorRange.tone($0) }
+        guard tones.count == parts.count, tones.allSatisfy({ ($0.saturation ?? 0) > -1 }) else { return nil }
+        func last(_ of: (EditColorRange) -> Double?) -> Double? { tones.compactMap(of).last }
+        return [.init(kind: .adjustColor(brightnessDelta: last { $0.brightness }, contrastDelta: last { $0.contrast }, saturationDelta: last { $0.saturation }, warmthDelta: last { $0.warmth }, reset: false))]
+    }
+
+    /// "인사하는 데는 빼고 시장 얘기부터 시작하게 해줘": 그 앞을 자릅니다.
+    static func startsLater(_ request: String, project: VideoEditProject) -> [EditAgentAction]? {
+        let parts = clauses(request)
+        guard (1...2).contains(parts.count), !request.contains("?"), let last = parts.last,
+              has(compact(last), "부터(?:바로)?시작(?:하게|되게|하도록|되도록|해)(?:해줘|해주세요|줘|만들어줘)?[.!~]*$"), !has(compact(last), "자막|음악|효과|노래") else { return nil }
+        let lines = EditAgentGrounding.transcript(of: project), hits = mentioned(last, lines: lines)
+        guard hits.count == 1, hits[0].start > 0.1 else { return nil }
+        // 앞 절에서 빼 달라고 한 것이 그 뒤에 있으면 다른 뜻입니다.
+        if parts.count == 2 {
+            let gone = places(parts[0].replacingOccurrences(of: "데는", with: "때"), lines: lines, total: project.totalDuration)
+            guard has(compact(parts[0]), cutWords), !has(compact(parts[0]), "자막|음악|효과|노래"), !gone.isEmpty, gone.allSatisfy({ $0 < hits[0].start }) else { return nil }
+        }
+        return [.init(kind: .cutRange(start: 0, end: hits[0].start))]
     }
 
     private static func clips(_ c: String, project: VideoEditProject) -> [EditAgentAction]? {
