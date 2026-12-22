@@ -20,6 +20,9 @@ struct RemoteWorkerConfiguration: Codable, Identifiable, Equatable {
         self.isEnabled = isEnabled
     }
 
+    /// 이름을 비워 둔 서버도 알아볼 수 있게 호스트로 대체합니다.
+    var displayName: String { name.isEmpty ? (baseURL.host() ?? baseURL.absoluteString) : name }
+
     private enum CodingKeys: String, CodingKey {
         case id, name, baseURL, authenticationToken, usesAuthentication, isEnabled
     }
@@ -77,8 +80,28 @@ final class RemoteWorkerPool {
         }
     }
 
-    /// 지금 연결이 확인된 서버가 하나라도 있는지. 추출 전에 원격 경로를 택할지 판단할 때 씁니다.
-    var hasUsableWorker: Bool { !availableWorkers.isEmpty }
+    /// 사용자가 이 작업에 쓰기로 한 서버 중 지금 쓸 수 있는 서버입니다.
+    func availableWorkers(in selection: WorkerSelection) -> [(RemoteWorkerConfiguration, RemoteWorkerStatus)] {
+        availableWorkers.filter { selection.allows($0.0.id) }
+    }
+
+    /// 선택한 서버의 연결 상태를 모아 작업이 어디서 처리될지 알려 줍니다.
+    func selectionStatus(for selection: WorkerSelection) -> WorkerSelectionStatus {
+        WorkerSelectionStatus(selection: selection, workers: workers.map { worker in
+            let connection: WorkerSelectionStatus.Connection
+            if !worker.isEnabled {
+                connection = .unavailable
+            } else {
+                switch states[worker.id] ?? .unchecked {
+                case .available: connection = recoveringWorkerIDs.contains(worker.id) ? .unavailable : .ready
+                // 복구 감시가 30초마다 다시 확인하는 동안 문구가 깜빡이지 않게 합니다.
+                case .checking, .unchecked: connection = recoveringWorkerIDs.contains(worker.id) ? .unavailable : .checking
+                case .unavailable: connection = .unavailable
+                }
+            }
+            return .init(id: worker.id, name: worker.displayName, connection: connection)
+        })
+    }
 
     /// 원격 STT 경로로 보내기로 예약한 건수입니다. 추출이 끝나기 전에도 세어야
     /// 원격 자리를 초과해 몰리지 않고, 남는 항목이 내장 서버로 흘러갑니다.
@@ -86,8 +109,8 @@ final class RemoteWorkerPool {
 
     /// 원격 경로 자리를 예약합니다. 실패하면 호출자는 내장 서버로 처리해야 합니다.
     /// 추출이 진행되는 동안 서버가 굶지 않도록 요청 배수만큼 대기열을 유지합니다.
-    func reserveRemoteSTT(queueMultiplier: Int = 1) -> Bool {
-        let slots = totalSTTSlots
+    func reserveRemoteSTT(queueMultiplier: Int = 1, selection: WorkerSelection = .all) -> Bool {
+        let slots = sttSlots(in: selection)
         guard slots > 0 else { return false }
         let reservationLimit = slots * min(4, max(1, queueMultiplier))
         guard sttReservations < reservationLimit else { return false }
@@ -101,8 +124,16 @@ final class RemoteWorkerPool {
 
     var remoteSTTReservationCount: Int { sttReservations }
 
-    var totalSTTSlots: Int { availableWorkers.reduce(0) { $0 + $1.1.capabilities.sttSlots } }
-    var totalTranslationSlots: Int { availableWorkers.reduce(0) { $0 + $1.1.capabilities.translationSlots } }
+    var totalSTTSlots: Int { sttSlots(in: .all) }
+    var totalTranslationSlots: Int { translationSlots(in: .all) }
+
+    func sttSlots(in selection: WorkerSelection) -> Int {
+        availableWorkers(in: selection).reduce(0) { $0 + $1.1.capabilities.sttSlots }
+    }
+
+    func translationSlots(in selection: WorkerSelection) -> Int {
+        availableWorkers(in: selection).reduce(0) { $0 + $1.1.capabilities.translationSlots }
+    }
 
     /// 임대 용도입니다. STT와 번역은 서버에서 쓰는 자원과 동시 처리 수가 다르므로 따로 셉니다.
     enum Purpose: Hashable {
@@ -118,27 +149,23 @@ final class RemoteWorkerPool {
 
     /// 여러 서버에 고르게 분산합니다. 용도별 빈 자리가 있는 서버 중 가장 한가한 곳을 고릅니다.
     /// 예전에는 STT·번역 중 작은 쪽으로 용량을 잡아 서버의 절반만 쓰기도 했습니다.
-    func acquire(for purpose: Purpose, excluding excluded: Set<UUID> = []) -> RemoteWorkerConfiguration? {
-        let candidates = availableWorkers.filter { worker, status in
-            guard !excluded.contains(worker.id) else { return false }
-            guard cooldownUntil[worker.id, default: .distantPast] <= .now else { return false }
-            let limit = max(1, purpose.slots(in: status.capabilities))
-            return activeLeases[Lease(worker: worker.id, purpose: purpose), default: 0] < limit
+    /// 사용자가 고르지 않은 서버는 빈 자리가 있어도 후보에 넣지 않습니다.
+    func acquire(
+        for purpose: Purpose,
+        excluding excluded: Set<UUID> = [],
+        selection: WorkerSelection = .all
+    ) -> RemoteWorkerConfiguration? {
+        let available = availableWorkers
+        let candidates = available.map { worker, status in
+            WorkerDispatch.Candidate(
+                id: worker.id,
+                slots: purpose.slots(in: status.capabilities),
+                leases: activeLeases[Lease(worker: worker.id, purpose: purpose), default: 0],
+                totalLeases: totalLeases(for: worker.id)
+            )
         }
-        // 단순 임대 건수로 비교하면 4슬롯 서버와 1슬롯 서버가 같은 비율로 선택되어
-        // 느린 서버에 대기열이 몰립니다. 용도별 사용률을 비교해 서버가 알린 처리 용량에
-        // 비례하도록 분산하고, 동률일 때만 전체 임대 수를 보조 기준으로 사용합니다.
-        guard let selected = candidates.min(by: { lhs, rhs in
-            let lhsSlots = max(1, purpose.slots(in: lhs.1.capabilities))
-            let rhsSlots = max(1, purpose.slots(in: rhs.1.capabilities))
-            let lhsLeases = activeLeases[Lease(worker: lhs.0.id, purpose: purpose), default: 0]
-            let rhsLeases = activeLeases[Lease(worker: rhs.0.id, purpose: purpose), default: 0]
-            let lhsUtilization = Double(lhsLeases) / Double(lhsSlots)
-            let rhsUtilization = Double(rhsLeases) / Double(rhsSlots)
-            if lhsUtilization != rhsUtilization { return lhsUtilization < rhsUtilization }
-            if lhsLeases != rhsLeases { return lhsLeases < rhsLeases }
-            return totalLeases(for: lhs.0.id) < totalLeases(for: rhs.0.id)
-        })?.0 else {
+        guard let id = WorkerDispatch.pick(from: candidates, selection: selection, excluding: excluded),
+              let selected = available.first(where: { $0.0.id == id })?.0 else {
             return nil
         }
         activeLeases[Lease(worker: selected.id, purpose: purpose), default: 0] += 1
@@ -150,13 +177,16 @@ final class RemoteWorkerPool {
     func acquireWaiting(
         for purpose: Purpose,
         excluding excluded: Set<UUID> = [],
-        timeout: Duration = .seconds(20)
+        timeout: Duration = .seconds(20),
+        selection: @MainActor () -> WorkerSelection = { .all }
     ) async -> RemoteWorkerConfiguration? {
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: timeout)
         while !Task.isCancelled {
-            if let worker = acquire(for: purpose, excluding: excluded) { return worker }
-            let hasEligibleWorker = availableWorkers.contains { worker, status in
+            // 기다리는 동안 선택을 바꾸면 바로 반영합니다.
+            let selection = selection()
+            if let worker = acquire(for: purpose, excluding: excluded, selection: selection) { return worker }
+            let hasEligibleWorker = availableWorkers(in: selection).contains { worker, status in
                 !excluded.contains(worker.id)
                     && cooldownUntil[worker.id, default: .distantPast] <= .now
                     && purpose.slots(in: status.capabilities) > 0

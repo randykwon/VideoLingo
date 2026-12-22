@@ -133,6 +133,14 @@ final class BatchProcessor {
     var prefersRemoteWorkers: Bool = UserDefaults.standard.object(forKey: "batchPrefersRemoteWorkers") as? Bool ?? true {
         didSet { UserDefaults.standard.set(prefersRemoteWorkers, forKey: "batchPrefersRemoteWorkers") }
     }
+    /// 대량 번역에 쓸 원격 서버입니다. 실행 중에 바꾸면 다음 요청부터 적용됩니다.
+    var workerSelection = WorkerSelection.load(from: .standard, key: "batchWorkerSelection.v1") {
+        didSet { workerSelection.save(to: .standard, key: "batchWorkerSelection.v1") }
+    }
+    /// 선택한 서버의 상태와, 작업이 실제로 처리될 곳입니다.
+    var workerSelectionStatus: WorkerSelectionStatus {
+        RemoteWorkerPool.shared.selectionStatus(for: workerSelection)
+    }
     /// 한 영상을 STT부터 번역까지 끝낸 뒤 다음 영상으로 넘어갑니다.
     /// 사용 가능한 원격 서버를 우선 사용해 '완료된 영상'을 빠르게 늘리는 모드입니다.
     var focusedTranslationMode: Bool = UserDefaults.standard.object(forKey: "batchFocusedTranslationMode") as? Bool ?? false {
@@ -204,14 +212,14 @@ final class BatchProcessor {
         let local = automaticallyAdjustConcurrentJobs
             ? min(4, max(2, recommendedConcurrentJobs + 1))
             : maximumConcurrentSTTJobs
-        let remote = RemoteWorkerPool.shared.totalSTTSlots
+        let remote = RemoteWorkerPool.shared.sttSlots(in: workerSelection)
         return local + remote * (prefersRemoteWorkers ? remoteRequestMultiplier : 1)
     }
 
     var effectiveConcurrentJobs: Int {
         if focusedTranslationMode { return 1 }
         let local = automaticallyAdjustConcurrentJobs ? recommendedConcurrentJobs : maximumConcurrentJobs
-        let remote = RemoteWorkerPool.shared.totalTranslationSlots
+        let remote = RemoteWorkerPool.shared.translationSlots(in: workerSelection)
         return local + remote * (prefersRemoteWorkers ? remoteRequestMultiplier : 1)
     }
 
@@ -231,10 +239,10 @@ final class BatchProcessor {
 
     var workloadRoutingSummary: String {
         if focusedTranslationMode {
-            let servers = RemoteWorkerPool.shared.availableWorkers.count
+            let servers = RemoteWorkerPool.shared.availableWorkers(in: workerSelection).count
             return String(localized: "집중 모드 · 영상 1개씩 완료 · 연결된 원격 서버 \(servers)대 우선")
         }
-        let remote = RemoteWorkerPool.shared.hasUsableWorker
+        let remote = !RemoteWorkerPool.shared.availableWorkers(in: workerSelection).isEmpty
             ? String(localized: "원격 요청 \(remoteRequestMultiplier)배 우선")
             : String(localized: "사용 가능한 원격 서버 없음")
         return String(localized: "\(remote) · 내장 서버 CPU \(localCPUUsageLimit)% 소프트 상한")
@@ -823,7 +831,7 @@ final class BatchProcessor {
             guard prefersRemoteWorkers else { continue }
 
             await RemoteWorkerPool.shared.refreshAll()
-            guard !RemoteWorkerPool.shared.availableWorkers.isEmpty else { continue }
+            guard !RemoteWorkerPool.shared.availableWorkers(in: workerSelection).isEmpty else { continue }
 
             let failedIDs = Set(items.lazy.filter { $0.status == .failed }.map(\.id))
             guard !failedIDs.isEmpty else { continue }
@@ -1318,7 +1326,11 @@ final class BatchProcessor {
         let localTotal = localProcessing + localQueue
         let estimatedBytes = Int64((duration * 32_000 / 8).rounded(.up))
         let pool = RemoteWorkerPool.shared
-        let candidates = pool.availableWorkers.filter { $0.1.capabilities.sttSlots > 0 }
+        let candidates = pool.availableWorkers(in: workerSelection).filter { $0.1.capabilities.sttSlots > 0 }
+        if candidates.isEmpty, let note = localFallbackNote {
+            return STTRoutingDecision(useRemote: false, audioDuration: duration, summary: note)
+        }
+        let selectedSlots = pool.sttSlots(in: workerSelection)
         guard (prefersRemoteWorkers || focusedTranslationMode), !candidates.isEmpty else {
             return STTRoutingDecision(
                 useRemote: false,
@@ -1342,8 +1354,8 @@ final class BatchProcessor {
                 slots: status.capabilities.sttSlots
             )
             // 아직 전송을 시작하지 않은 예약도 원격 대기 시간에 포함합니다.
-            let reservedAhead = max(0, pool.remoteSTTReservationCount - pool.totalSTTSlots)
-            let reservationWait = Double(reservedAhead) / Double(max(1, pool.totalSTTSlots)) * estimate.total
+            let reservedAhead = max(0, pool.remoteSTTReservationCount - selectedSlots)
+            let reservationWait = Double(reservedAhead) / Double(max(1, selectedSlots)) * estimate.total
             return (status.name, estimate.total + reservationWait, estimate.transferAndWait + reservationWait)
         }.min { $0.total < $1.total }
 
@@ -1502,7 +1514,7 @@ final class BatchProcessor {
                 }
                 let queueMultiplier = (prefersRemoteWorkers || focusedTranslationMode) ? remoteRequestMultiplier : 1
                 if decision.useRemote,
-                   RemoteWorkerPool.shared.reserveRemoteSTT(queueMultiplier: queueMultiplier) {
+                   RemoteWorkerPool.shared.reserveRemoteSTT(queueMultiplier: queueMultiplier, selection: workerSelection) {
                     defer { RemoteWorkerPool.shared.releaseRemoteSTTReservation() }
                     do {
                         try await transcribeRemotely(itemID: itemID, jobID: jobID, mediaURL: url)
@@ -1536,6 +1548,9 @@ final class BatchProcessor {
             }
             if let lastRemoteFailure, let index = items.firstIndex(where: { $0.id == itemID }) {
                 items[index].message = String(localized: "원격 \(stage) 실패 · 내장 서버로 전환: \(lastRemoteFailure)")
+            } else if phase == .translation, let note = localFallbackNote,
+                      let index = items.firstIndex(where: { $0.id == itemID }) {
+                items[index].message = note
             }
 
             try await acquireLocalExecutionSlot(for: phase, itemID: itemID)
@@ -1731,10 +1746,22 @@ final class BatchProcessor {
             return await RemoteWorkerPool.shared.acquireWaiting(
                 for: purpose,
                 excluding: excluded,
-                timeout: .seconds(20)
+                timeout: .seconds(20),
+                selection: { self.workerSelection }
             )
         }
-        return RemoteWorkerPool.shared.acquire(for: purpose, excluding: excluded)
+        return RemoteWorkerPool.shared.acquire(for: purpose, excluding: excluded, selection: workerSelection)
+    }
+
+    /// 사용자가 서버를 골랐는데 이 Mac이 대신 처리하게 된 이유입니다. 고르지 않았다면 nil입니다.
+    private var localFallbackNote: String? {
+        switch workerSelectionStatus {
+        case .localOnly: String(localized: "이 Mac에서 처리 (서버 사용 안 함)")
+        case .nothingSelected: String(localized: "선택한 서버 없음 · 이 Mac에서 처리")
+        case .allUnavailable where workerSelection.mode == .selected:
+            String(localized: "선택한 서버를 쓸 수 없음 · 이 Mac에서 처리")
+        default: nil
+        }
     }
 
     private func isRemoteTimeout(_ error: Error) -> Bool {
