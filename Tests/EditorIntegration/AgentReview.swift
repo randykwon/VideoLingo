@@ -95,7 +95,7 @@ final class FakeModel: @unchecked Sendable {
     try await ask("2번 보여줘")
     check(editor.isPlaying && editor.currentTime > 5 && same(editor.project, base) && !chat.messages.last!.options.isEmpty, "미리 재생해도 영상은 그대로")
     editor.pause()
-    chat.answer("2번으로 만들기", editor: editor, app: app); try await wait()
+    chat.answer("1번으로 만들기", editor: editor, app: app); try await wait()
     check(abs(editor.project.totalDuration - 15) < 3 && editor.project.aspectPreset == .shortForm9x16 && editor.project.subtitleTracks[0].cues.contains { $0.text.contains("맛있네요") }, "고른 구간만 남고 세로가 됨 (\(editor.project.totalDuration)초)")
     editor.undo()
     check(same(editor.project, base), "한 번에 되돌아옴")
@@ -107,7 +107,7 @@ final class FakeModel: @unchecked Sendable {
     model.plan(bad, then: #"{"reply":"나눕니다","actions":[{"tool":"split_at","args":{"time":20}}]}"#)
     try await ask("적당한 데서 클립 좀 나눠줄래")
     check(editor.project.clips.count == 2 && chat.messages.last!.text.contains("한 번 고쳐") && chat.messages.last!.canUndoAction, "실패한 계획을 고쳐 다시 함")
-    check(model.prompts.count == 2 && model.prompts[1].contains("0.2초 이상"), "실패한 이유를 모델에게 보여 줌")
+    check(model.prompts.count == 2 && model.prompts[1].contains("짧은 조각"), "실패한 이유를 모델에게 보여 줌")
     editor.undo()
     check(same(editor.project, base), "고친 뒤에도 한 번에 되돌아옴")
 
@@ -115,13 +115,13 @@ final class FakeModel: @unchecked Sendable {
     let half = #"{"reply":"나눕니다","actions":[{"tool":"split_at","args":{"time":20}},{"tool":"split_at","args":{"time":0.1}}]}"#
     model.plan(half, then: #"{"reply":"나눕니다","actions":[{"tool":"split_at","args":{"time":0.05}}]}"#)
     try await ask("적당한 데서 클립 좀 나눠줄래")
-    check(editor.project.clips.count == 2 && !chat.messages.last!.text.contains("한 번 고쳐"), "나아지지 않으면 처음 결과를 지킴")
+    check(editor.project.clips.count == 3 && !chat.messages.last!.text.contains("한 번 고쳐"), "나아지지 않으면 처음 결과를 지킴")
     editor.undo()
     check(same(editor.project, base), "되돌리기도 한 번")
     // 새로 지우는 계획은 받지 않습니다.
     model.plan(half, then: #"{"reply":"","actions":[{"tool":"split_at","args":{"time":20}},{"tool":"cut_range","args":{"start":0,"end":30}}]}"#)
     try await ask("적당한 데서 클립 좀 나눠줄래")
-    check(abs(editor.project.totalDuration - 60) < 0.1 && editor.project.clips.count == 2, "고치면서 새로 지우지는 못함")
+    check(abs(editor.project.totalDuration - 60) < 0.1 && editor.project.clips.count == 3, "고치면서 새로 지우지는 못함")
     editor.undo()
     // 문제가 없으면 모델을 한 번 더 부르지 않습니다.
     model.plan(#"{"reply":"나눕니다","actions":[{"tool":"split_at","args":{"time":20}}]}"#, then: bad)

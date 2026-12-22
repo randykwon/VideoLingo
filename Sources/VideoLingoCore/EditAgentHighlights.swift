@@ -92,7 +92,8 @@ public enum HighlightPicker {
         }
         var kept: [HighlightCandidate] = []
         for option in options.sorted(by: { $0.score == $1.score ? $0.start < $1.start : $0.score > $1.score }) where kept.count < limit {
-            if !kept.contains(where: { min($0.end, option.end) - max($0.start, option.start) > want * 0.34 }) { kept.append(option) }
+            // 같은 명대사를 앞뒤로만 옮긴 구간은 다른 후보가 아닙니다.
+            if !kept.contains(where: { old in min(old.end, option.end) - max(old.start, option.start) > want * 0.34 || (old.end > option.start && option.end > old.start && old.signs.contains(where: option.signs.contains)) }) { kept.append(option) }
         }
         return kept
     }
