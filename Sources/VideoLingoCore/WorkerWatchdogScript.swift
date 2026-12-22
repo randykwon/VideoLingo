@@ -1,0 +1,462 @@
+import Foundation
+
+/// 페어링한 Mac·Linux에서 도는 관리 프로그램(`watchdog.py`)입니다. Python 3 표준 라이브러리만 씁니다.
+/// 업데이트를 받고, Mac에서는 영상 분석 작업을 받아 배포된 앱을 창 없이 실행합니다.
+public enum WorkerWatchdogScript {
+    public static let source = #"""
+#!/usr/bin/env python3
+import hashlib, http.server, json, os, re, shutil, signal, subprocess, sys, threading, time, urllib.request, uuid, zipfile
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+PAIR_FILE = os.path.join(BASE_DIR, "pairing.json")
+RELEASES_DIR = os.path.join(BASE_DIR, "releases")
+CURRENT_LINK = os.path.join(BASE_DIR, "current")
+PREV_LINK = os.path.join(BASE_DIR, "previous")
+MEDIA_DIR = os.path.join(BASE_DIR, "analysis", "media")
+JOBS_DIR = os.path.join(BASE_DIR, "analysis", "jobs")
+APP_BINARY = os.path.join("VAutoLang.app", "Contents", "MacOS", "VAutoLang")
+PORT = int(os.environ.get("VAUTOLANG_WORKER_PORT", "8891"))
+BIND = os.environ.get("VAUTOLANG_WORKER_BIND", "0.0.0.0")
+ORPHAN_SECONDS = float(os.environ.get("VAUTOLANG_WORKER_ORPHAN_SECONDS", "120"))
+MEDIA_KEEP_SECONDS = 24 * 3600
+FREE_RESERVE = 3 * 1024 ** 3
+NAME_RE = re.compile(r"^[0-9a-f]{16,64}\.[a-z0-9]{1,8}$")
+STATE = {"version": "0.0.0", "build": 0, "updateState": "idle", "lastError": None, "activeJobs": 0}
+ANALYSIS = {"protocol": 1, "ready": False, "checking": True, "ffmpeg": False, "faceBackend": "", "error": None}
+LOCK = threading.Lock()
+RUN_SLOT = threading.Semaphore(1)
+JOBS = {}
+
+with open(PAIR_FILE, "r", encoding="utf-8") as f:
+    PAIR = json.load(f)
+
+MASTER = PAIR["masterBaseURL"].rstrip("/")
+WORKER_ID = PAIR["workerID"]
+TOKEN = PAIR["workerToken"]
+
+
+def report_heartbeat():
+    payload = json.dumps({
+        "workerID": WORKER_ID,
+        "installedVersion": STATE["version"],
+        "buildNumber": STATE["build"],
+        "activeJobs": STATE["activeJobs"],
+        "gpuSummary": os.uname().machine,
+        "ramGB": 0,
+        "updateState": STATE["updateState"],
+        "lastError": STATE["lastError"],
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        f"{MASTER}/v1/deploy/heartbeat",
+        data=payload,
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {TOKEN}"},
+        method="POST",
+    )
+    try:
+        urllib.request.urlopen(req, timeout=8).read()
+    except Exception:
+        pass
+
+
+# ---- 설치와 업데이트 ----
+
+def load_installed():
+    try:
+        with open(os.path.join(CURRENT_LINK, "worker_version.json"), "r", encoding="utf-8") as f:
+            meta = json.load(f)
+        STATE["version"] = meta["version"]
+        STATE["build"] = int(meta["buildNumber"])
+        return True
+    except Exception:
+        return False
+
+
+def probe(release_dir):
+    """배포된 앱이 이 Mac에서 실제로 실행되는지 확인합니다."""
+    binary = os.path.join(release_dir, APP_BINARY)
+    if sys.platform != "darwin":
+        return {"ready": False, "error": "macOS 전용 기능입니다"}
+    if not os.path.exists(binary):
+        return {"ready": False, "error": "분석 프로그램이 없는 배포본입니다"}
+    try:
+        out = subprocess.run([binary, "--analysis-worker", "probe"], stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, timeout=120)
+    except Exception as e:
+        return {"ready": False, "error": f"분석 프로그램 실행 실패: {e}"}
+    for line in out.stdout.decode("utf-8", "replace").splitlines():
+        if line.startswith("@@"):
+            info = json.loads(line[2:])
+            return {"ready": True, "ffmpeg": bool(info.get("ffmpeg")), "faceBackend": info.get("faceBackend", ""), "error": None}
+    tail = out.stderr.decode("utf-8", "replace").strip()[-200:]
+    return {"ready": False, "error": f"분석 프로그램 실행 실패({out.returncode}) {tail}"}
+
+
+def set_link(link, target):
+    tmp = link + ".new"
+    if os.path.lexists(tmp):
+        os.unlink(tmp)
+    os.symlink(target, tmp)
+    os.replace(tmp, link)
+
+
+def extract(archive, target):
+    # zipfile은 실행 권한과 심볼릭 링크를 되살리지 못해 앱이 실행되지 않습니다.
+    if sys.platform == "darwin":
+        subprocess.run(["/usr/bin/ditto", "-x", "-k", archive, target], check=True)
+    else:
+        with zipfile.ZipFile(archive, "r") as zf:
+            zf.extractall(target)
+
+
+def drain(seconds):
+    deadline = time.time() + seconds
+    while STATE["activeJobs"] and time.time() < deadline:
+        time.sleep(0.5)
+    for job in list(JOBS.values()):
+        cancel_job(job)
+
+
+def apply_update(manifest_url=None, drain_seconds=60, only_if_new=False):
+    with LOCK:
+        if STATE["updateState"] in ("downloading", "draining", "restarting"):
+            return
+        before = STATE["updateState"]
+        STATE["updateState"] = "downloading"
+        STATE["lastError"] = None
+    report_heartbeat()
+    target_dir = None
+    try:
+        url = manifest_url or PAIR["manifestURL"]
+        with urllib.request.urlopen(url, timeout=15) as r:
+            manifest = json.loads(r.read().decode("utf-8"))
+        platform_key = "macos-arm64" if sys.platform == "darwin" else "linux-x64"
+        art = manifest.get("artifacts", {}).get(platform_key)
+        if not art:
+            raise RuntimeError(f"패키지 없음: {platform_key}")
+        ver = manifest["releaseVersion"]
+        bld = int(manifest.get("buildNumber", 1))
+        if only_if_new and STATE["version"] == ver and STATE["build"] == bld:
+            STATE["updateState"] = "updated"
+            report_heartbeat()
+            return
+        final_dir = os.path.join(RELEASES_DIR, f"v{ver}-{bld}")
+        target_dir = os.path.join(RELEASES_DIR, f"new-{uuid.uuid4().hex}")
+        dl_url = art["url"] if art["url"].startswith("http") else f"{MASTER}{art['url']}"
+        tmp_zip = os.path.join(BASE_DIR, "download.zip")
+        urllib.request.urlretrieve(dl_url, tmp_zip)
+        try:
+            h = hashlib.sha256()
+            with open(tmp_zip, "rb") as f:
+                for chunk in iter(lambda: f.read(65536), b""):
+                    h.update(chunk)
+            if h.hexdigest().lower() != art["sha256"].lower():
+                raise RuntimeError("SHA-256 무결성 검증 실패")
+            os.makedirs(target_dir, exist_ok=True)
+            extract(tmp_zip, target_dir)
+        finally:
+            os.remove(tmp_zip)
+
+        # 바꾸기 전에 먼저 실행해 봅니다. 실패하면 지금 버전을 그대로 씁니다.
+        checked = probe(target_dir)
+        if os.path.exists(os.path.join(target_dir, APP_BINARY)) and not checked["ready"]:
+            raise RuntimeError(checked["error"])
+
+        STATE["updateState"] = "draining"
+        report_heartbeat()
+        drain(drain_seconds)
+        STATE["updateState"] = "restarting"
+        report_heartbeat()
+        old = os.path.realpath(CURRENT_LINK) if os.path.islink(CURRENT_LINK) else None
+        if os.path.exists(final_dir):
+            shutil.rmtree(final_dir)
+        os.rename(target_dir, final_dir)
+        if old and os.path.isdir(old) and old != os.path.realpath(final_dir):
+            set_link(PREV_LINK, old)
+        set_link(CURRENT_LINK, final_dir)
+        STATE["version"] = ver
+        STATE["build"] = bld
+        ANALYSIS.update(checked, checking=False)
+        keep = {os.path.realpath(p) for p in (CURRENT_LINK, PREV_LINK) if os.path.islink(p)}
+        for name in os.listdir(RELEASES_DIR):
+            path = os.path.join(RELEASES_DIR, name)
+            if os.path.realpath(path) not in keep:
+                shutil.rmtree(path, ignore_errors=True)
+        STATE["updateState"] = "updated"
+        report_heartbeat()
+        replace_self(os.path.join(final_dir, "watchdog.py"))
+    except Exception as e:
+        if target_dir:
+            shutil.rmtree(target_dir, ignore_errors=True)
+        if only_if_new and STATE["build"]:
+            # 마스터가 꺼져 있을 뿐이면 설치된 버전으로 계속 일합니다.
+            STATE["updateState"] = before
+        else:
+            STATE["lastError"] = str(e)
+            STATE["updateState"] = "failed"
+        report_heartbeat()
+
+
+def replace_self(candidate):
+    me = os.path.abspath(__file__)
+    if not os.path.exists(candidate):
+        return
+    with open(candidate, "rb") as f:
+        fresh = f.read()
+    with open(me, "rb") as f:
+        if f.read() == fresh:
+            return
+    compile(fresh, candidate, "exec")
+    with open(me + ".new", "wb") as f:
+        f.write(fresh)
+    os.chmod(me + ".new", 0o755)
+    os.replace(me + ".new", me)
+    os.execv(sys.executable, [sys.executable, me])
+
+
+# ---- 영상 분석 작업 ----
+
+def media_room(size):
+    """받은 영상은 하루 뒤 지우고, 자리가 모자라면 오래된 것부터 지웁니다."""
+    os.makedirs(MEDIA_DIR, exist_ok=True)
+    with LOCK:
+        busy = {j["media"] for j in JOBS.values() if j["state"] in ("queued", "running")}
+        files = []
+        for name in os.listdir(MEDIA_DIR):
+            path = os.path.join(MEDIA_DIR, name)
+            if name in busy or not os.path.isfile(path):
+                continue
+            files.append((os.path.getmtime(path), path))
+        files.sort()
+        for stamp, path in files:
+            idle = time.time() - stamp
+            short = shutil.disk_usage(MEDIA_DIR).free < size + FREE_RESERVE
+            # 받는 중인 조각은 최근 것이면 건드리지 않습니다.
+            if idle > MEDIA_KEEP_SECONDS or (short and (not path.endswith(".part") or idle > 600)):
+                os.remove(path)
+    return shutil.disk_usage(MEDIA_DIR).free >= size + FREE_RESERVE
+
+
+def refresh_active():
+    STATE["activeJobs"] = sum(1 for j in JOBS.values() if j["state"] in ("queued", "running"))
+
+
+def cancel_job(job):
+    job["cancelled"] = True
+    proc = job.get("proc")
+    if proc and proc.poll() is None:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+def run_job(job):
+    folder = os.path.join(JOBS_DIR, job["id"])
+    result = os.path.join(folder, "result.json")
+    try:
+        with RUN_SLOT:
+            if job["cancelled"]:
+                raise RuntimeError("취소됨")
+            job["state"] = "running"
+            # 작업 중에는 워커 Mac이 잠들지 않게 합니다.
+            args = ["/usr/bin/caffeinate", "-i", os.path.join(os.path.realpath(CURRENT_LINK), APP_BINARY),
+                    "--analysis-worker", "run", os.path.join(MEDIA_DIR, job["media"]), os.path.join(folder, "job.json"), result]
+            with open(os.path.join(folder, "stderr.log"), "wb") as err:
+                proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=err, start_new_session=True)
+                job["proc"] = proc
+                if job["cancelled"]:
+                    cancel_job(job)
+                failure = None
+                for raw in proc.stdout:
+                    line = raw.decode("utf-8", "replace")
+                    if line.startswith("@@"):
+                        info = json.loads(line[2:])
+                        failure = info.get("error", failure)
+                        job["progress"] = info.get("progress", job["progress"])
+                        job["message"] = info.get("message", job["message"])
+                code = proc.wait()
+            if job["cancelled"]:
+                raise RuntimeError("취소됨")
+            if code != 0 or not os.path.exists(result):
+                raise RuntimeError(failure or f"분석 프로그램이 중단되었습니다 ({code})")
+            job["state"] = "done"
+    except Exception as e:
+        job["error"] = str(e)
+        job["state"] = "failed"
+    refresh_active()
+
+
+def forget_job(job):
+    cancel_job(job)
+    JOBS.pop(job["id"], None)
+    refresh_active()
+    shutil.rmtree(os.path.join(JOBS_DIR, job["id"]), ignore_errors=True)
+
+
+def job_janitor():
+    """마스터가 사라진 작업은 멈추고 지웁니다."""
+    while True:
+        time.sleep(min(5, ORPHAN_SECONDS / 2))
+        for job in list(JOBS.values()):
+            if time.time() - job["seen"] > ORPHAN_SECONDS:
+                forget_job(job)
+
+
+class AdminHandler(http.server.BaseHTTPRequestHandler):
+    timeout = 120
+
+    def log_message(self, fmt, *args): pass
+
+    def reply(self, code, body):
+        data = json.dumps(body).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def authorized(self):
+        if self.headers.get("Authorization") == f"Bearer {TOKEN}":
+            return True
+        self.reply(401, {"error": "unauthorized"})
+        return False
+
+    def body(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        if length > 8 * 1024 * 1024:
+            raise ValueError("too large")
+        return json.loads(self.rfile.read(length).decode("utf-8") or "{}") if length else {}
+
+    def job(self):
+        parts = self.path.split("/")
+        job = JOBS.get(parts[4]) if len(parts) > 4 and self.path.startswith("/v1/analysis/jobs/") else None
+        if job:
+            job["seen"] = time.time()
+        return job, (parts[5] if len(parts) > 5 else "")
+
+    def do_GET(self):
+        if self.path == "/health":
+            self.reply(200, {"ok": True, **STATE, "analysis": ANALYSIS})
+            return
+        if not self.authorized():
+            return
+        job, part = self.job()
+        if not job:
+            self.reply(404, {"error": "not_found"})
+        elif part == "result":
+            if job["state"] != "done":
+                self.reply(409, {"error": "not_done"})
+                return
+            path = os.path.join(JOBS_DIR, job["id"], "result.json")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(os.path.getsize(path)))
+            self.end_headers()
+            with open(path, "rb") as f:
+                shutil.copyfileobj(f, self.wfile, 1 << 20)
+        else:
+            self.reply(200, {k: job[k] for k in ("id", "state", "progress", "message", "error")})
+
+    def do_DELETE(self):
+        if not self.authorized():
+            return
+        job, _ = self.job()
+        if job:
+            forget_job(job)
+        self.reply(200, {"ok": True})
+
+    def do_PUT(self):
+        if not self.authorized():
+            return
+        name = self.path.rsplit("/", 1)[-1]
+        length = int(self.headers.get("Content-Length", "0"))
+        if not self.path.startswith("/v1/analysis/media/") or not NAME_RE.match(name) or length <= 0:
+            self.reply(400, {"error": "bad_request"})
+            return
+        if not media_room(length):
+            self.reply(507, {"error": "no_space"})
+            return
+        part = os.path.join(MEDIA_DIR, f"{name}.{uuid.uuid4().hex}.part")
+        left = length
+        try:
+            with open(part, "wb") as f:
+                while left:
+                    chunk = self.rfile.read(min(1 << 20, left))
+                    if not chunk:
+                        raise ConnectionError("upload interrupted")
+                    f.write(chunk)
+                    left -= len(chunk)
+            os.replace(part, os.path.join(MEDIA_DIR, name))
+        except Exception:
+            if os.path.exists(part):
+                os.remove(part)
+            self.close_connection = True
+            return
+        self.reply(200, {"ok": True})
+
+    def do_POST(self):
+        if not self.authorized():
+            return
+        try:
+            body = self.body()
+        except Exception:
+            self.reply(400, {"error": "bad_request"})
+            return
+        if self.path == "/v1/admin/update":
+            threading.Thread(target=apply_update, args=(body.get("manifestURL"), int(body.get("drainTimeoutSeconds", 60))), daemon=True).start()
+            self.reply(202, {"accepted": True})
+        elif self.path == "/v1/analysis/check":
+            name = str(body.get("name", ""))
+            if not NAME_RE.match(name):
+                self.reply(400, {"error": "bad_request"})
+                return
+            path = os.path.join(MEDIA_DIR, name)
+            size = int(body.get("size", 0))
+            have = os.path.isfile(path) and os.path.getsize(path) == size
+            if have:
+                os.utime(path)
+            self.reply(200, {"have": have, "room": have or media_room(size)})
+        elif self.path == "/v1/analysis/jobs":
+            if not ANALYSIS["ready"] or STATE["updateState"] in ("draining", "restarting"):
+                self.reply(503, {"error": "not_ready"})
+                return
+            name = str(body.get("media", ""))
+            if not NAME_RE.match(name) or not os.path.isfile(os.path.join(MEDIA_DIR, name)):
+                self.reply(404, {"error": "no_media"})
+                return
+            job = {"id": uuid.uuid4().hex, "media": name, "state": "queued", "progress": 0.0, "message": "",
+                   "error": None, "seen": time.time(), "cancelled": False}
+            folder = os.path.join(JOBS_DIR, job["id"])
+            os.makedirs(folder)
+            with open(os.path.join(folder, "job.json"), "w", encoding="utf-8") as f:
+                json.dump(body.get("job", {}), f)
+            JOBS[job["id"]] = job
+            refresh_active()
+            threading.Thread(target=run_job, args=(job,), daemon=True).start()
+            self.reply(202, {"id": job["id"]})
+        else:
+            self.reply(404, {"error": "not_found"})
+
+
+def heartbeat_loop():
+    if load_installed():
+        ANALYSIS.update(probe(os.path.realpath(CURRENT_LINK)), checking=False)
+    apply_update(only_if_new=True)
+    ANALYSIS["checking"] = False
+    while True:
+        report_heartbeat()
+        time.sleep(15)
+
+
+if __name__ == "__main__":
+    os.makedirs(RELEASES_DIR, exist_ok=True)
+    shutil.rmtree(JOBS_DIR, ignore_errors=True)
+    os.makedirs(JOBS_DIR, exist_ok=True)
+    os.makedirs(MEDIA_DIR, exist_ok=True)
+    os.chmod(os.path.join(BASE_DIR, "analysis"), 0o700)
+    threading.Thread(target=heartbeat_loop, daemon=True).start()
+    threading.Thread(target=job_janitor, daemon=True).start()
+    server = http.server.ThreadingHTTPServer((BIND, PORT), AdminHandler)
+    server.serve_forever()
+"""#
+}
