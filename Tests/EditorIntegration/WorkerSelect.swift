@@ -39,6 +39,11 @@ import VideoLingoCore
     }
     func check(_ ok: Bool, _ what: String) { print(ok ? "OK" : "FAIL", what); if !ok { finish(1) } }
     guard Bundle.main.bundleIdentifier == nil else { print("FAIL 앱 번들 안에서 실행하지 마세요"); exit(1) }
+    // 배포 센터 객체가 진짜 페어링 폴더를 읽고 쓰지 않도록 임시 홈에서만 돕니다.
+    let support = URL.applicationSupportDirectory.path
+    guard ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"].map(support.hasPrefix) == true else {
+      print("FAIL 임시 홈(CFFIXED_USER_HOME)이 필요합니다. run.sh로 실행하세요"); exit(1)
+    }
     UserDefaults.standard.removePersistentDomain(forName: domain)
 
     func serve(_ name: String) throws -> String {
@@ -93,8 +98,10 @@ import VideoLingoCore
   }
 
   @MainActor static func shoot(_ name: String, to folder: String) async throws {
-    let view = NSHostingView(rootView: BatchRemoteServerSection().environment(BatchProcessor.shared).padding(20).frame(width: 640))
+    let view = NSHostingView(rootView: BatchRemoteServerSection().environment(BatchProcessor.shared).padding(20).frame(width: 640)
+      .background(Color.white).environment(\.colorScheme, .light))
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 460), styleMask: [.titled], backing: .buffered, defer: false)
+    window.appearance = NSAppearance(named: .aqua)
     window.contentView = view
     window.layoutIfNeeded()
     try await Task.sleep(for: .seconds(1))

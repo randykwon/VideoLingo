@@ -26,6 +26,12 @@ for check in ${CHECKS:-PhotoChat PreviewPlayback MPVPlayback LibraryChanges Vide
     swiftc -parse-as-library -swift-version 6 -target "$(uname -m)-apple-macos26.0" -I "$d" -F "$d" \
         -Xlinker -rpath -Xlinker "$d" -Xlinker -rpath -Xlinker "$app" \
         -framework VideoLingoCore "$app/VAutoLang.debug.dylib" "$check.swift" -o "$scratch/$check"
+    if [[ "$check" == WorkerSelect ]]; then
+        # 진짜 페어링 목록과 설정을 건드리지 않도록 임시 홈에서 돌립니다.
+        mkdir -p "$scratch/home"
+        CFFIXED_USER_HOME="$scratch/home" "$scratch/$check"
+        continue
+    fi
     if [[ "$check" == PhotoChat ]]; then
         "$scratch/$check" "$fixture" "$scratch/blank.png" -editChat.speakReplies NO
         continue
