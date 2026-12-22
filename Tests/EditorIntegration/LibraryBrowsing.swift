@@ -8,6 +8,7 @@ import VideoLingoCore
 /// 임시 홈에서만 돌며 진짜 라이브러리와 설정은 쓰지 않습니다.
 @main struct LibraryBrowsing {
   @MainActor static func main() {
+    setvbuf(stdout, nil, _IONBF, 0)
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
     Task { do { try await run() } catch { print("FAIL", error); exit(1) } }
@@ -64,9 +65,14 @@ import VideoLingoCore
     let model = AppModel(autoloadLastVideo: false)
     model.playerMode = .viewing
     let window = NSWindow(contentRect: NSRect(x: 40, y: 40, width: 300, height: 760), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+    window.appearance = NSAppearance(named: .aqua)
+    var playing: String? { model.mediaURL?.deletingPathExtension().lastPathComponent }
     func show() {
-      window.contentView = NSHostingView(rootView: PlayerMediaLibraryView().padding(12).environment(model)
+      let view = NSHostingView(rootView: PlayerMediaLibraryView().padding(12).environment(model)
         .environment(\.locale, Locale(identifier: "ko")))
+      view.sizingOptions = []
+      window.contentView = view
+      window.setContentSize(NSSize(width: 300, height: 760))
       window.orderFrontRegardless()
       window.makeKey()
     }
@@ -97,8 +103,8 @@ import VideoLingoCore
           windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!, atStart: false)
       }
       try await Task.sleep(for: .milliseconds(400))
+      print("클릭", row, "선택", list.selectedRow, "응답자", window.firstResponder.map { "\(type(of: $0))" } ?? "-", "재생", playing ?? "-")
     }
-    var playing: String? { model.mediaURL?.deletingPathExtension().lastPathComponent }
 
     show()
     try await wait("영상 \(total)개 색인") { library.items.count == total && !library.isScanning }
