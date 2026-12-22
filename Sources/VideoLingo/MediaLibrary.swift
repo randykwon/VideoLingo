@@ -16,6 +16,9 @@ struct MediaLibraryItem: Identifiable, Sendable, Codable, Equatable {
     let canonicalFilenameKey: String
     let size: Int64
     let modifiedAt: Date?
+    /// 폴더에 추가된 날짜. exFAT처럼 지원하지 않는 디스크에서는 nil입니다.
+    let addedAt: Date?
+    let createdAt: Date?
     let resultSummary: MediaSidecarSummary
 
     var hasResults: Bool { resultSummary.hasTranscript || resultSummary.translationFileCount > 0 }
@@ -25,6 +28,8 @@ struct MediaLibraryItem: Identifiable, Sendable, Codable, Equatable {
         rootURL: URL,
         size: Int64,
         modifiedAt: Date?,
+        addedAt: Date? = nil,
+        createdAt: Date? = nil,
         resultSummary: MediaSidecarSummary
     ) {
         let standardizedVideo = videoURL.standardizedFileURL
@@ -38,6 +43,8 @@ struct MediaLibraryItem: Identifiable, Sendable, Codable, Equatable {
         self.canonicalFilenameKey = MediaFilenameDeduplicator.canonicalFilenameKey(for: standardizedVideo)
         self.size = size
         self.modifiedAt = modifiedAt
+        self.addedAt = addedAt
+        self.createdAt = createdAt
         self.resultSummary = resultSummary
     }
 }
@@ -443,9 +450,13 @@ private struct LibraryCatalog: Codable, Sendable {
     var items: [MediaLibraryItem]
     var date = Date.now
     var identities: [String:String] = [:]
+    /// 항목에 읽어 두는 정보의 버전. 예전 앱이 저장한 목록에는 없으므로 보여준 뒤 다시 읽습니다.
+    var fields: Int?
+    private static let currentFields = 2
     private static let writeLock = Mutex(())
     private static let keys: Set<URLResourceKey> = [.isSymbolicLinkKey, .isRegularFileKey, .isDirectoryKey,
-        .isPackageKey, .isHiddenKey, .contentTypeKey, .fileSizeKey, .contentModificationDateKey]
+        .isPackageKey, .isHiddenKey, .contentTypeKey, .fileSizeKey, .contentModificationDateKey,
+        .addedToDirectoryDateKey, .creationDateKey]
 
     private static func path(_ url: URL) -> String { url.standardizedFileURL.path }
     private static func inside(_ path: String, _ root: String) -> Bool {
@@ -501,7 +512,7 @@ private struct LibraryCatalog: Codable, Sendable {
             try Task.checkCancellation()
             var missing = Set<String>()
             var identities: [String:String] = [:]
-            var needsScan = first && (!canRestore || invalid || stream == nil)
+            var needsScan = first && (!canRestore || invalid || stream == nil) || catalog.fields != currentFields
             for root in registered {
                 let key = path(root)
                 guard let values = try? root.resourceValues(forKeys: [.isDirectoryKey, .volumeUUIDStringKey, .volumeIsLocalKey]),
@@ -521,6 +532,7 @@ private struct LibraryCatalog: Codable, Sendable {
                 changed = updated != catalog.items
                 catalog.items = updated
                 catalog.identities = identities
+                if needsScan { catalog.fields = currentFields }
                 catalog.cursor = needsScan ? base : max(catalog.cursor, base)
             }
             if first || changed || needsScan {
@@ -588,6 +600,7 @@ private struct LibraryCatalog: Codable, Sendable {
                   let root = roots.last(where: { inside(path(url), path($0)) }) else { return }
             let item = MediaLibraryItem(videoURL: url, rootURL: root, size: Int64(values.fileSize ?? 0),
                 modifiedAt: values.contentModificationDate,
+                addedAt: values.addedToDirectoryDate, createdAt: values.creationDate,
                 resultSummary: MediaSidecarStore.resultSummary(for: url, cachedManagedDirectories: directories))
             result[item.id] = item
         }

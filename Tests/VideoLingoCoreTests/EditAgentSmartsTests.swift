@@ -289,3 +289,24 @@ private func threeTrackProject(long: Double = 400) -> VideoEditProject {
     let list = BRollPlanner.llmPrompt(cues: [], assets: [asset]).user
     #expect(list.contains("서울역") && !list.contains("REMOVED"))
 }
+
+@Test func twoStageCandidatesKeepCaptionAndSoundSeparate() {
+    let project = projectWithLines()
+    let pair = EditAgentIntent.direct("8초에 ‘시작’ 자막 넣고 우쉬 효과음도 같이 넣어줘", project: project, playhead: 0)
+    #expect(pair?.count == 2)
+    #expect(pair?.first?.kind == .addSubtitleAt(time: 8, text: "시작"))
+    if case .insertSFX(let id, _, let time) = pair?.last?.kind {
+        #expect(id == "sfx-whoosh" && time == 8)
+    } else { Issue.record("Expected a sound effect, not another caption") }
+    #expect(EditAgentIntent.pairedActions("8초에 ‘시작’ 자막 넣고 우쉬 소리는 넣지마", project: project) == nil)
+}
+
+@Test func twoStageCandidatesRequireDistinctSceneEvidence() {
+    var project = projectWithLines()
+    let question = "인공지능 장면은 삭제하고 질문 부분은 빠르게 해줘"
+    let pair = EditAgentIntent.pairedActions(question, project: project)
+    #expect(pair?.first?.kind == .cutRange(start: 10, end: 14))
+    #expect(pair?.last?.kind == .setSpeedRange(start: 20, end: 23, rate: 1.5))
+    project.subtitleTracks[0].cues.append(.init(startTime: 40, endTime: 45, text: "두 번째 질문"))
+    #expect(EditAgentIntent.pairedActions(question, project: project) == nil)
+}

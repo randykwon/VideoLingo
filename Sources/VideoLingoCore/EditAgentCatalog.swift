@@ -566,7 +566,7 @@ public enum EditFeatureWiki {
         "auto_zoom": ("자동 줌","줌인|줌아웃|자동확대|줌효과|autozoom","대사 강조 지점에 자동 줌 넣어줘"),
         "graphic": ("그래픽 편집","그래픽|텍스트|글자|말풍선|이름표|객체추적|자막색|자막스타일|도형|graphic","자막 색을 노란색으로 바꿔줘"),
         "add_sticker": ("스티커 추가","스티커|이모지|sticker","박수 스티커 넣어줘"),
-        "insert_sfx": ("효과음 삽입","효과음|사운드효과|우쉬|띵소리|셔터음|sfx|whoosh","여기에 우쉬 효과음 넣어줘"),
+        "insert_sfx": ("효과음 삽입","효과음|사운드효과|우쉬|딩동|띵소리|셔터음|sfx|whoosh","여기에 우쉬 효과음 넣어줘"),
         "apply_transitions": ("클립 전환","전환|디졸브|페이드|와이프|트랜지션|transition|dissolve","모든 클립 사이에 디졸브 넣어줘"),
         "apply_design_template": ("디자인 템플릿","템플릿|예능스타일|브이로그스타일|template","예능 템플릿 적용해줘"),
         "set_aspect_ratio": ("화면 비율","비율|세로영상|가로영상|정사각형|9:16|16:9|1:1|aspectratio","화면 비율을 9:16으로 바꿔줘"),

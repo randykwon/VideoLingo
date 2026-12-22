@@ -2,6 +2,26 @@ import Foundation
 
 /// 뜻이 하나로 정해지는 흔한 편집 말을 모델 없이 풉니다: 클립 번호, 순서 바꾸기, 자막 한 줄 고치기·시간 옮기기, 음악 서서히, "A부터 B 전까지".
 extension EditAgentIntent {
+    /// Only bind a shared time when both the quoted caption and the catalog sound are explicit.
+    static func pairedActions(_ text: String, project: VideoEditProject) -> [EditAgentAction]? {
+        if let m = text.wholeMatch(of: /([0-9]+(?:\.[0-9]+)?)초\s*에?\s*[‘“"']([^‘’“”"']+)[’”"']\s*(?:이?라고|라는)?\s*자막(?:을)?\s*(?:넣고|추가하고|이랑|과|,|하고)\s*([가-힣]+?)\s*(?:효과음|소리)(?:도|를|을)?\s*(?:함께|같이)?\s*(?:넣어|추가해)(?:줘|주세요)?[.!]?/),
+           let time = Double(m.1), time >= 0, time < project.totalDuration,
+           let sound = EditAgentFollowUp.effects.first(where: { has(String(m.3), "^(?:\($0.words))$") }) {
+            return [.init(kind: .addSubtitleAt(time: time, text: String(m.2))),
+                    .init(kind: .insertSFX(sfxID: sound.id, title: sound.title, time: time))]
+        }
+        // Bind each named section separately. Never infer a destructive range from ambiguous matches.
+        guard let m = text.wholeMatch(of: /([가-힣a-zA-Z]{2,})\s*(?:장면|부분|구간)(?:은|는|을|를)?\s*(?:빼고|삭제하고|지우고|잘라내고)\s*([가-힣a-zA-Z]{2,})\s*(?:장면|부분|구간)(?:은|는|을|를|만)?\s*((?:조금|살짝)?\s*(?:느리게|빠르게|슬로모션으로|[0-9.]+배속으로))\s*(?:보여줘|해줘|해주세요)?[.!]?/),
+              let rate = spokenRate(compact(String(m.3))) else { return nil }
+        let lines = EditAgentGrounding.transcript(of: project)
+        let a = lines.filter { $0.text.localizedCaseInsensitiveContains(String(m.1)) }
+        let b = lines.filter { $0.text.localizedCaseInsensitiveContains(String(m.2)) }
+        guard a.count == 1, b.count == 1, a[0].end <= b[0].start || b[0].end <= a[0].start else { return nil }
+        return [.init(kind: .cutRange(start: a[0].start, end: a[0].end)),
+                .init(kind: .setSpeedRange(start: b[0].start, end: b[0].end, rate: rate))]
+    }
+
+
     private static let nth = "첫|두|세|네|다섯|여섯|일곱|여덟|아홉|열"
 
     private static func index(_ word: Substring, count: Int) -> Int? {

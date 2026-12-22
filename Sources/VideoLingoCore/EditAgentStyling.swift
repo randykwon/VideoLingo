@@ -47,6 +47,7 @@ public struct EditSubtitleStyle: Sendable, Equatable {
         if let bold { parts.append(bold ? "굵게" : "얇게") }
         if let background { parts.append(background ? "배경 상자 켜기" : "배경 상자 끄기") }
         if let visible { parts.append(visible ? "보이기" : "숨기기") }
+        if let visible, parts.count == 1 { return visible ? "자막 표시" : "자막 숨기기 (삭제 없이 표시만 끄기)" }
         return "자막 전체 모양 변경 (\(parts.joined(separator: " · ")))"
     }
 

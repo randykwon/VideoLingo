@@ -83,6 +83,7 @@ public enum EditAgentIntent {
     /// "마지막 자막 지워줘", "자막 크게 하고 배경음악은 반으로", "10~15초만 흑백으로"처럼 뜻이 하나인 말은 모델 없이 풉니다.
     /// 한 절이라도 풀지 못하면 nil이라 모델에게 넘어갑니다.
     public static func direct(_ request: String, project: VideoEditProject, playhead: Double) -> [EditAgentAction]? {
+        if let pair = pairedActions(request, project: project) { return pair }
         // "크게 할 수 있어?", "올려줄 수 있어?"는 해 달라는 말입니다.
         let request = request.replacingOccurrences(of: #"줄\s*수\s*(?:있어|있나|있을까)요?\s*\??\s*$"#, with: "줘", options: .regularExpression)
             .replacingOccurrences(of: #"(?<=게\s?)할\s*수\s*(?:있어|있나|있을까)요?\s*\??\s*$"#, with: "해줘", options: .regularExpression)
