@@ -442,3 +442,97 @@ public enum EditDirector {
         return output
     }
 }
+
+extension EditAgentVerifier {
+    public struct Preview: Sendable {
+        public var project: VideoEditProject
+        public var problems: [String]
+        public var pairedFreeze = false
+    }
+
+    /// Pure timeline rehearsal. No editor mutation, undo entry, network or media writes.
+    public static func preview(_ actions: [EditAgentAction], project: VideoEditProject, request: String = "",
+                               trackID: UUID? = nil) -> Preview {
+        let active = actions.filter(\.isEnabled)
+        func stop(_ message: String) -> Preview { .init(project: project, problems: [message]) }
+        if EditAgentIntent.readOnlyQuestion(request), active.contains(where: \.mutatesProject) {
+            return stop("조회 요청에 편집 작업이 포함되었습니다.")
+        }
+        if let required = EditAgentIntent.requestedCuts(request) {
+            var remaining = active.map(\.kind)
+            for cut in required {
+                guard let i = remaining.firstIndex(of: cut.kind) else { return stop("누락된 작업 · " + cut.summary) }
+                remaining.remove(at: i)
+            }
+            if !remaining.isEmpty { return stop("요청한 삭제 구간 외의 작업이 있습니다.") }
+        }
+        var draft = project
+        for action in active {
+            switch action.kind {
+            case .cutRange(let a,let b), .keepRange(let a,let b), .setSpeedRange(let a,let b,_):
+                guard a >= 0, b > a, b <= project.totalDuration + 0.01 else { return stop("영상 길이를 벗어난 구간입니다.") }
+            case .splitAt(let t):
+                let result = EditTimelineEngine.splitClip(in: draft, at: t)
+                guard result.rightClipID != nil else { return stop("분할 시각이 클립 경계와 너무 가깝습니다.") }
+                draft = result.project
+            case .addSubtitleAt(let t, let text):
+                guard t >= 0, t < project.totalDuration, !text.isEmpty else { return stop("새 자막의 시각 또는 내용이 잘못되었습니다.") }
+            default: break
+            }
+        }
+        let ops = EditAgentIntent.timelineOperations(active)
+        if !ops.isEmpty {
+            let plan = AIEditPlan(summary: "미리 검증", operations: ops)
+            let conform = AIEditConform(plan, project: draft)
+            if let issue = conform.issue { return stop(issue) }
+            draft = AIEditPlanExecutor.apply(plan, to: draft, rippleSubtitles: true).project
+            guard !draft.clips.isEmpty, draft.totalDuration.isFinite, draft.totalDuration > 0 else {
+                return stop("편집 후 남는 영상이 없습니다.")
+            }
+            if let cuts = EditAgentIntent.requestedCuts(request) {
+                let removed = cuts.reduce(0.0) { sum, action in
+                    if case .cutRange(let a, let b) = action.kind { return sum + b - a }
+                    return sum
+                }
+                if abs(project.totalDuration - removed - draft.totalDuration) > 0.05 {
+                    return stop("삭제 구간이 겹치거나 예상 길이와 일치하지 않습니다.")
+                }
+            }
+        }
+        // A new title on a held frame must be inserted after rippling the original cues.
+        if active.count == 2,
+           let freeze = active.first(where: { if case .insertFreezeFrame = $0.kind { true } else { false } }),
+           case .insertFreezeFrame(let duration, let time?) = freeze.kind,
+           let title = active.first(where: { $0.id != freeze.id }),
+           case .addSubtitleAt(let start, let text) = title.kind, abs(start-time) < 0.01 {
+            guard (0.5...30).contains(duration), time >= 0, time < draft.totalDuration,
+                  let located = EditTimelineEngine.locate(timelineTime: time, placements: EditTimelineEngine.clipPlacements(in: draft.clips)) else {
+                return stop("정지 화면을 넣을 위치와 길이를 확인하세요.")
+            }
+            var index = located.placement.clipIndex
+            if abs(located.placement.timelineStart-time) > 0.001 {
+                let split = EditTimelineEngine.splitClip(in: draft, at: time)
+                guard split.rightClipID != nil else { return stop("정지 위치가 클립 경계와 너무 가깝습니다.") }
+                draft = split.project
+                index += 1
+            }
+            let clip = located.placement.clip, source = located.sourceTime
+            var still = VideoClipSegment(sourcePath: clip.sourcePath, displayName: "정지 화면", sourceDuration: clip.sourceDuration,
+                sourceStart: source, sourceEnd: min(clip.sourceDuration, source + 0.2), volume: 0, isMuted: true)
+            still.freezeFrame = FreezeFrameConfig(sourceTime: source, duration: duration)
+            draft.clips.insert(still, at: index)
+            draft.shiftOverlays(after: time, by: duration)
+            let track = draft.subtitleTracks.first { $0.id == trackID } ?? draft.subtitleTracks.first ?? EditableSubtitleTrack(name: "편집 도우미")
+            if !draft.subtitleTracks.contains(where: { $0.id == track.id }) { draft.subtitleTracks.append(track) }
+            let result = EditTimelineEngine.addCue(in: draft, trackID: track.id, startTime: time, duration: duration, text: text)
+            guard let id = result.cueID,
+                  let cue = result.project.subtitleTracks.flatMap(\.cues).first(where: { $0.id == id }),
+                  abs(cue.startTime-time) < 0.01, abs(cue.endTime-time-duration) < 0.01,
+                  abs(result.project.totalDuration-project.totalDuration-duration) < 0.05 else {
+                return stop("정지 화면과 새 자막이 일치하지 않습니다.")
+            }
+            return .init(project: result.project, problems: [], pairedFreeze: true)
+        }
+        return .init(project: draft, problems: [])
+    }
+}
