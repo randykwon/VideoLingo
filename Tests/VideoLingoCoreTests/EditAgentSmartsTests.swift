@@ -310,3 +310,114 @@ private func threeTrackProject(long: Double = 400) -> VideoEditProject {
     project.subtitleTracks[0].cues.append(.init(startTime: 40, endTime: 45, text: "두 번째 질문"))
     #expect(EditAgentIntent.pairedActions(question, project: project) == nil)
 }
+
+// MARK: - 요청 분해 · 조건 교집합 · 금지 구간 · 가상 타임라인
+
+/// 0~60초 한 클립. 화면 글자 ‘할인’이 12·13·14·40초에, 철수가 10~15초와 30~35초에 나옵니다.
+private func evidenceProject() -> (VideoEditProject, [PersonIndex.Entry]) {
+    var project = projectWithLines()
+    let path = "/tmp/a.mp4"
+    var card = ShotCard(id: 1, sourcePath: path, start: 0, end: 30, shot: "close", quality: "ok")
+    card.screenSamples = [12, 13, 14].map { ScreenTextSample(time: $0, text: "오늘만 할인", confidence: 0.9, bounds: .zero) }
+    var later = ShotCard(id: 2, sourcePath: path, start: 30, end: 60, shot: "wide", quality: "dark")
+    later.screenSamples = [ScreenTextSample(time: 40, text: "할인", confidence: 0.9, bounds: .zero)]
+    project.footageIndex = FootageIndex(cards: [card, later], visionLabel: "Apple Vision", sourceDurations: [path: 60])
+    let people = [PersonIndex.Entry(id: UUID(), name: "철수",
+                                    spans: [.init(track: 1, start: 10, end: 15), .init(track: 1, start: 30, end: 35)], seconds: 10)]
+    return (project, people)
+}
+
+@Test func requestPlanSplitsTasksAndForbidsAndFindsMissingWork() {
+    let project = projectWithLines()
+    let plan = EditRequestPlan.read("인공지능 부분은 잘라주고 전환 효과 넣어줘, 처음 5초는 자르지 마", project: project, people: [])
+    #expect(plan.tasks.count == 2)
+    #expect(plan.forbids.count == 1)
+    #expect(plan.forbids.first?.range == 0..<5)
+    #expect(plan.forbids.first?.guardsFootage == true)
+    #expect(plan.block.contains("금지 1.") && plan.block.contains("0.0~5.0초"))
+    let onlyCut = [EditAgentAction(kind: .cutRange(start: 10, end: 14))]
+    #expect(plan.uncovered(onlyCut).map(\.text) == ["전환 효과 넣어줘"])
+    #expect(plan.checklist(onlyCut).contains("[빠짐] 전환 효과 넣어줘"))
+    #expect(plan.problems(onlyCut + [EditAgentAction(kind: .applyTransitionToAllClips(type: .crossDissolve, duration: 0.5))]).isEmpty)
+}
+
+@Test func requestPlanKeepsForbiddenRangeOutOfCutsKeepsAndSpeed() {
+    let project = projectWithLines()
+    let plan = EditRequestPlan.read("처음 10초는 건드리지 말고 질문 부분은 잘라줘", project: project, people: [])
+    #expect(plan.problems([EditAgentAction(kind: .cutRange(start: 20, end: 23))]).isEmpty)
+    #expect(plan.problems([EditAgentAction(kind: .cutRange(start: 5, end: 23))]).contains { $0.contains("금지 구간") })
+    #expect(plan.problems([EditAgentAction(kind: .keepRange(start: 12, end: 60))]).contains { $0.contains("금지 구간") })
+    #expect(plan.problems([EditAgentAction(kind: .setSpeedRange(start: 0, end: 4, rate: 2))]).contains { $0.contains("금지 구간") })
+    // 미리 돌려 본 타임라인에서도 원본 0~10초가 사라진 것을 압니다.
+    #expect(plan.rehearse([EditAgentAction(kind: .cutRange(start: 2, end: 6))], project: project).contains { $0.contains("사라졌습니다") })
+    #expect(plan.rehearse([EditAgentAction(kind: .cutRange(start: 20, end: 23))], project: project).isEmpty)
+    // 구간을 말한 금지는 자르기 도구 전체를 막지 않습니다.
+    let intent = EditAgentIntent.problems([EditAgentAction(kind: .cutRange(start: 20, end: 23))], request: "처음 10초는 자르지 마", project: project, playhead: 0)
+    #expect(!intent.contains { $0.message.contains("하지 말라고") })
+}
+
+@Test func momentsIntersectPersonScreenTextAndScene() {
+    let (project, people) = evidenceProject()
+    let both = EditMoments.find([.person("철수"), .screenText("할인")], project: project, people: people)
+    #expect(both.isComplete)
+    #expect(both.ranges == [11..<15])
+    let dark = EditMoments.find([.quality("dark"), .person("철수")], project: project, people: people)
+    #expect(dark.ranges == [30..<35])
+    #expect(EditMoments.find([.said("질문")], project: project, people: []).ranges == [20..<23])
+    let looked = EditAgentGrounding.runRead(tool: "find_moments", args: ["person": "철수", "text": "할인"], project: project, people: people)
+    #expect(looked.contains("11.0~15.0초"))
+    #expect(EditMoments.complement([11..<15], total: 60) == [0..<11, 15..<60])
+}
+
+@Test func requestPlanUsesIntersectionForConditionedKeepAndJoinsConditionClauses() {
+    let (project, people) = evidenceProject()
+    let plan = EditRequestPlan.read("철수가 나오고 화면에 ‘할인’이 보이는 장면만 남겨줘", project: project, people: people)
+    #expect(plan.tasks.count == 1)
+    #expect(plan.tasks.first?.area == [11..<15])
+    #expect(plan.block.contains("keep_range 11.0~15.0"))
+    #expect(plan.problems([EditAgentAction(kind: .keepRange(start: 11, end: 15))]).isEmpty)
+    #expect(plan.problems([EditAgentAction(kind: .keepRange(start: 0, end: 30))]).contains { $0.contains("조건에 맞는 구간과 남는 영상이 다릅니다") })
+    // 여러 곳이면 남기기를 여러 번 쓰지 말고 그 밖을 지우게 합니다.
+    let many = EditRequestPlan.read("철수가 나오는 장면만 남겨줘", project: project, people: people)
+    #expect(many.block.contains("cut_range"))
+    let gaps = EditMoments.complement([10..<15, 30..<35], total: 60).map { EditAgentAction(kind: .cutRange(start: $0.lowerBound, end: $0.upperBound)) }
+    #expect(many.problems(gaps).isEmpty)
+    let removal = EditRequestPlan.read("어두운 장면은 지워줘", project: project, people: people)
+    #expect(removal.problems([EditAgentAction(kind: .cutRange(start: 30, end: 60))]).isEmpty)
+    #expect(!removal.problems([EditAgentAction(kind: .cutRange(start: 0, end: 30))]).isEmpty)
+}
+
+@Test func requestPlanAsksInsteadOfGuessingWhenEvidenceIsMissing() {
+    let project = projectWithLines()
+    let plan = EditRequestPlan.read("화면에 ‘할인’이 보이는 장면만 남겨줘", project: project, people: [])
+    #expect(plan.tasks.first?.found?.unknown == [.screenText("할인")])
+    #expect(plan.tasks.first?.area == nil)
+    #expect(plan.block.contains("화면 글자 분석 필요") && plan.block.contains("ask_user"))
+    // 따질 수 없으면 계획을 막지 않습니다(묻는 것은 모델 몫).
+    #expect(plan.problems([EditAgentAction(kind: .keepRange(start: 0, end: 20))]).isEmpty)
+}
+
+/// 실제로 잘못 처리됐던 질문들. 분해 결과가 바뀌면 여기서 먼저 알 수 있습니다.
+@Test func requestPlanRegressionCorpus() {
+    let project = projectWithLines()
+    let cases: [(String, tasks: Int, forbids: Int)] = [
+        ("v1, v2,v3에서 랜던하게 영상을 뽑아서 3분짜리 영상 만들어줘", 1, 0),
+        ("자막은 건드리지 말고 인공지능 부분 잘라줘", 1, 1),
+        ("인공지능 부분은 잘라주고 질문 부분은 빠르게 해줘", 2, 0),
+        ("3분짜리 영상 만들고 디졸브 전환 넣어줘", 2, 0),
+        ("음악은 끄지 말고 조금만 줄여줘", 1, 1),
+    ]
+    for (request, tasks, forbids) in cases {
+        let plan = EditRequestPlan.read(request, project: project, people: [])
+        #expect(plan.tasks.count == tasks, "\(request): \(plan.tasks.map(\.text))")
+        #expect(plan.forbids.count == forbids, "\(request): \(plan.forbids.map(\.text))")
+    }
+    #expect(EditRequestPlan.read(cases[0].0, project: project, people: []).tasks.first?.tools.contains("random_cut") == true)
+    #expect(EditRequestPlan.read(cases[0].0, project: project, people: []).isTrivial)
+    let subtitles = EditRequestPlan.read(cases[1].0, project: project, people: [])
+    #expect(subtitles.block.contains("쓰지 말 도구"))
+    // 자막을 건드리지 말라는 말이 있는데 자막을 지우는 계획은 기존 검사가 막습니다.
+    let wrong = EditAgentIntent.problems([EditAgentAction(kind: .removeSubtitles(start: nil, end: nil)), EditAgentAction(kind: .cutRange(start: 10, end: 14))],
+                                         request: cases[1].0, project: project, playhead: 0)
+    #expect(wrong.contains { $0.message.contains("하지 말라고") || $0.message.contains("자막") })
+}
