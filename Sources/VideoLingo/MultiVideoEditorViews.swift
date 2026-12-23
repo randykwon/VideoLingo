@@ -472,8 +472,14 @@ struct EditorOverlayPreviewLayer: View {
     var body: some View {
         let active = editor.activeOverlaysAtPlayhead
         // V2 이상 트랙 하나만 볼 때는 아래 V1을 가려 그 트랙만 보이게 합니다.
-        if case .videoOverlay = editor.soloVideoTrack, editor.soloVideoTrackName != nil {
-            Color.black.allowsHitTesting(false)
+        if case .videoOverlay = editor.soloVideoTrack, let name = editor.soloVideoTrackName {
+            Color.black
+                .overlay {
+                    if active.isEmpty {
+                        Text("이 위치에는 \(name) 영상이 없습니다").font(.callout).foregroundStyle(.white.opacity(0.7))
+                    }
+                }
+                .allowsHitTesting(false)
         }
         if !active.isEmpty {
             GeometryReader { geo in

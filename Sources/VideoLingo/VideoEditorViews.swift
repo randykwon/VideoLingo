@@ -1002,17 +1002,6 @@ struct VideoEditorWorkspaceView: View {
                         editor.selectedOverlayID = overlayID
                         inspectorTab = .clip
                     }
-                    .overlay(alignment: .topTrailing) {
-                        if let name = editor.soloVideoTrackName {
-                            Button("\(name)만 보는 중 · 모두 보기", systemImage: "rectangle.stack") {
-                                editor.soloVideoTrack = nil
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
-                            .padding(10)
-                            .help("트랙 하나만 보기를 끄고 모든 영상 트랙을 함께 봅니다")
-                        }
-                    }
                     EditorTransitionPreviewOverlay(editor: editor)
                     EditorPrivacyBlurPreviewOverlay(editor: editor)
                     EditorMotionTrackingPreviewOverlay(editor: editor)
@@ -1042,6 +1031,8 @@ struct VideoEditorWorkspaceView: View {
                         .padding(10)
                 }
                 .overlay(alignment: .topTrailing) {
+                    // 두 표시가 같은 자리에 겹치지 않도록 세로로 쌓습니다.
+                    VStack(alignment: .trailing, spacing: 8) {
                     if editor.isUsingMPVEngine {
                         Button {
                             editor.setMPVEngineEnabled(false)
@@ -1055,8 +1046,17 @@ struct VideoEditorWorkspaceView: View {
                         }
                         .buttonStyle(.plain)
                         .help("편집 프리뷰에 libmpv 원본 화질 · VideoToolbox 하드웨어 디코딩이 자동 적용되었습니다 (클릭하여 기본 프리뷰로 전환)")
-                        .padding(10)
                     }
+                    if !editor.showsTrackMonitor, let name = editor.soloVideoTrackName {
+                        Button("\(name)만 보는 중 · 모두 보기", systemImage: "rectangle.stack") {
+                            editor.soloVideoTrack = nil
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .help("트랙 하나만 보기를 끄고 모든 영상 트랙을 함께 봅니다")
+                    }
+                    }
+                    .padding(10)
                 }
                 .contextMenu {
                     Button {
@@ -3230,7 +3230,7 @@ private struct EditorTimelineView: View {
 
     /// 이 영상 트랙만 미리보기에 보이기(다시 누르면 모두 보기).
     private func soloButton(_ track: EditorFocusedTrack, name: String) -> some View {
-        let on = editor.soloVideoTrack == track
+        let on = editor.soloVideoTrack == track && editor.soloVideoTrackName != nil
         return Button(on ? "\(name)만 보기 끄기" : "\(name)만 보기", systemImage: on ? "s.square.fill" : "s.square") {
             editor.toggleSoloVideoTrack(track)
         }

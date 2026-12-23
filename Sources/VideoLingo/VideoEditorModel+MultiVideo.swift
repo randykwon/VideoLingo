@@ -99,7 +99,7 @@ extension VideoEditorModel {
         let all = MultiVideoEngine.activeOverlays(in: project.overlayClips, at: currentTime)
         switch soloVideoTrack {
         case .mainVideo: return []
-        // 지운 트랙을 솔로로 두었으면 모두 보여 줍니다.
+        // 지웠거나 볼 영상이 없는 트랙을 솔로로 두었으면 모두 보여 줍니다.
         case .videoOverlay(let lane) where soloVideoTrackName != nil: return all.filter { $0.lane == lane }
         default: return all
         }
@@ -108,6 +108,12 @@ extension VideoEditorModel {
     /// 트랙 하나만 보기를 켜고 끕니다(같은 트랙을 다시 누르면 모두 보기).
     func toggleSoloVideoTrack(_ track: EditorFocusedTrack) {
         soloVideoTrack = soloVideoTrack == track ? nil : track
+        if case .videoOverlay(let lane) = soloVideoTrack, soloVideoTrackName == nil {
+            soloVideoTrack = nil
+            let index = displayedVideoLanes.firstIndex { $0.id == lane }
+            statusMessage = "\(index.map { "V\($0 + 2)" } ?? "이 트랙")에 보이는 영상이 없어 모든 영상 트랙을 그대로 보여 줍니다."
+            return
+        }
         if let name = soloVideoTrackName {
             statusMessage = "미리보기에서 \(name)만 보는 중입니다. 내보내기에는 영향이 없습니다."
         } else {
@@ -116,11 +122,13 @@ extension VideoEditorModel {
     }
 
     /// 지금 혼자 보는 트랙 이름(V1, V2…). 없으면 nil.
+    /// 비었거나 모두 숨긴 트랙은 혼자 봐도 검은 화면뿐이라, 솔로가 아닌 것으로 봅니다.
     var soloVideoTrackName: String? {
         switch soloVideoTrack {
         case .mainVideo: return "V1"
         case .videoOverlay(let lane):
-            guard let index = displayedVideoLanes.firstIndex(where: { $0.id == lane }) else { return nil }
+            guard let index = displayedVideoLanes.firstIndex(where: { $0.id == lane }),
+                  displayedVideoLanes[index].items.contains(where: { $0.videoHidden != true }) else { return nil }
             return "V\(index + 2)"
         default: return nil
         }
