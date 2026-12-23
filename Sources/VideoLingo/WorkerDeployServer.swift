@@ -156,7 +156,7 @@ final class WorkerDeployServer {
                     switch state {
                     case .ready:
                         self.isRunning = true
-                        self.statusMessage = "배포 웹서비스 실행 중 (\(self.masterBaseURL)/deploy)"
+                        self.statusMessage = "배포 웹서비스를 시작했습니다."
                     case .failed(let err):
                         self.isRunning = false
                         self.lastError = "배포 서버 오류: \(err.localizedDescription)"

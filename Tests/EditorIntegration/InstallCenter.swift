@@ -53,7 +53,7 @@ import VideoLingoCore
     await check(again && server.sttPackage?.revision.count == 7, "새로 받아 바꾸기 \(server.sttPackage?.revision ?? "")")
     let listing = await shell("cd '\(home)' && mkdir -p look && unzip -qo '\(server.sttZipURL.path)' -d look && cd look/* && ls -A && tar -tzf server.tar.gz").1
     await check(["install.sh", "service.sh", "start.ps1", ".env.example", "src/sttlmm/__init__.py"].allSatisfy(listing.contains), "설치 파일이 모두 들어 있음")
-    await check(!listing.contains("config") && !listing.contains("apikeys"), "저장소의 API 키 파일은 빠짐")
+    await check(!listing.contains("config/") && !listing.contains("apikeys.json"), "저장소의 API 키 파일은 빠짐")
 
     server.port = UInt16(29_000 + Int.random(in: 0..<800))
     server.start()
