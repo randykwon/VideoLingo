@@ -288,6 +288,7 @@
 		F93D699530C00D3FC3FB1D0E /* EditorTransitionTimelineLane.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B61809EF91C6402D954532D /* EditorTransitionTimelineLane.swift */; };
 		FBB0C9EF824252085F020373 /* GraphicDesk.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD3BE7E8924D12CB1E328FA9 /* GraphicDesk.swift */; };
 		FBC956BD7DCCD8D70F7498B6 /* VideoRestorationBackends.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65EEAA8767BD178157A3F27A /* VideoRestorationBackends.swift */; };
+		FC08EDD6C97CCE47A78CCB0D /* PlayerAudioGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0009001C81B0F958274CB26F /* PlayerAudioGate.swift */; };
 		FD622FF84922BCF6A0AF6D4F /* KeyboardShortcuts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 56255223A93BEE599B1BE55B /* KeyboardShortcuts.swift */; };
 		FD76F04FE5F46E56BCE9CF22 /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A4C1EAFEF20CEC31F93495A2 /* AppModel.swift */; };
 		FDCEB973B878D93B77F04715 /* GraphicExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7AFE59F1FBCF3FE93167919A /* GraphicExport.swift */; };
@@ -365,6 +366,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		0009001C81B0F958274CB26F /* PlayerAudioGate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerAudioGate.swift; sourceTree = "<group>"; };
 		00E982581C456AC1B34C2068 /* MediaLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaLibrary.swift; sourceTree = "<group>"; };
 		0185723CAD109424B462A9A6 /* UnifiedModelManagerViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UnifiedModelManagerViews.swift; sourceTree = "<group>"; };
 		030837DF8066B9905C335525 /* MediaPipeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaPipeline.swift; sourceTree = "<group>"; };
@@ -800,6 +802,7 @@
 				14CAC46E7FC98F877E790A24 /* PersonScanVersionHistorySheetView.swift */,
 				10A239FAE090D47E06FCB0A8 /* PersonStorySidebarView.swift */,
 				319571259BB35D296CD4D710 /* PlanAudition.swift */,
+				0009001C81B0F958274CB26F /* PlayerAudioGate.swift */,
 				F38A20C2D434EB2A0563CC96 /* ProductionAssistant.swift */,
 				0BE9B261AB9CC3E509DDBBAA /* ProEditingInspectorSheetView.swift */,
 				A52842591609A08CFEB3A162 /* ProEditingRenderer.swift */,
@@ -1494,6 +1497,7 @@
 				DCE2106076AFB8B18674AA40 /* PersonScanVersionHistorySheetView.swift in Sources */,
 				D48E550D2D352A962C7033E6 /* PersonStorySidebarView.swift in Sources */,
 				C2377194C5DF3AA801D312D3 /* PlanAudition.swift in Sources */,
+				FC08EDD6C97CCE47A78CCB0D /* PlayerAudioGate.swift in Sources */,
 				DDDF01D213EB8B9F957149FB /* ProEditingInspectorSheetView.swift in Sources */,
 				D49B6FE2009F839EF30330DF /* ProEditingRenderer.swift in Sources */,
 				A906700E3103042EE20547F3 /* ProEnhancementStudioSheetView.swift in Sources */,

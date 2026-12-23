@@ -44,6 +44,7 @@ final class EditorMultiViewSlot: Identifiable {
     let resolutionBadge: String
     let isUsingProxy: Bool
     let player: AVPlayer
+    @ObservationIgnored let audioGate: PlayerAudioGate
 
     var currentTime: TimeInterval = 0
     var isPlaying: Bool = false
@@ -70,6 +71,8 @@ final class EditorMultiViewSlot: Identifiable {
         MediaReadCache.tuneForSlowSource(p.currentItem, sources: [asset.sourceURL])
         p.isMuted = true
         self.player = p
+        self.audioGate = PlayerAudioGate(player: p, isSilent: true)
+        audioGate.itemChanged()
         self.inPoint = asset.inPoint
         self.outPoint = asset.outPoint
     }
@@ -196,6 +199,7 @@ final class EditorMultiViewController {
             let active = (slot.id == slotID) && nextActive
             slot.isAudioActive = active
             slot.player.isMuted = !active
+            slot.audioGate.isSilent = !active
         }
     }
 

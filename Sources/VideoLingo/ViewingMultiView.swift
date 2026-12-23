@@ -14,6 +14,7 @@ final class MultiViewTileModel: Identifiable {
     private(set) var url: URL
     private(set) var title: String
     let player = AVPlayer()
+    @ObservationIgnored private lazy var audioGate = PlayerAudioGate(player: player, isSilent: isMuted || volume <= 0)
 
     var rect: MultiViewNormalizedRect
     var zIndex: Double
@@ -28,10 +29,14 @@ final class MultiViewTileModel: Identifiable {
             if clamped > 0 && isMuted {
                 isMuted = false
             }
+            audioGate.isSilent = isMuted || clamped <= 0
         }
     }
     var isMuted: Bool {
-        didSet { player.isMuted = isMuted }
+        didSet {
+            player.isMuted = isMuted
+            audioGate.isSilent = isMuted || volume <= 0
+        }
     }
     var playbackRate: Float = 1.0 {
         didSet {
@@ -130,6 +135,7 @@ final class MultiViewTileModel: Identifiable {
             item.preferredForwardBufferDuration = 12
         }
         player.replaceCurrentItem(with: item)
+        audioGate.itemChanged()
         player.volume = volume
         player.isMuted = isMuted
 
