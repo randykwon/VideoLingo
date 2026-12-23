@@ -161,10 +161,12 @@ final class BackgroundTranslationManager {
         guard var job = jobs[itemKey], job.status == .queued else { return }
         do {
             // 자체 whisper-server / llama-server가 선택된 경우 먼저 기동하고 최신 토큰을 반영합니다.
-            try await ManagedRuntimeManager.shared.prepare(&job.options) { message in
+            var options = job.options
+            try await ManagedRuntimeManager.shared.prepare(&options) { message in
                 job.message = message
                 jobs[itemKey] = job
             }
+            job.options = options
 
             // 서버 준비 중 사용자가 취소했는지 다시 확인합니다.
             guard jobs[itemKey]?.status != .cancelled else { return }
