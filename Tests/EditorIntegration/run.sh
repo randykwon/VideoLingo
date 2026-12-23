@@ -26,7 +26,7 @@ for check in ${CHECKS:-PhotoChat PreviewPlayback MPVPlayback LibraryChanges Libr
     if [[ "$check" == MPVPlayback ]]; then fixture="$scratch/MPVPlayback.mkv"; fi
     swiftc -parse-as-library -swift-version 6 -target "$(uname -m)-apple-macos26.0" -I "$d" -F "$d" \
         -Xlinker -rpath -Xlinker "$d" -Xlinker -rpath -Xlinker "$app" \
-        -framework VideoLingoCore "$app/VAutoLang.debug.dylib" "$check.swift" -o "$scratch/$check"
+        -framework VideoLingoCore "$app/VAutoLang.debug.dylib" "$check.swift" ReviewStub.swift -o "$scratch/$check"
     if [[ "$check" == WorkerSelect ]]; then
         # 진짜 페어링 목록과 설정을 건드리지 않도록 임시 홈에서 돌립니다.
         mkdir -p "$scratch/home"

@@ -23,9 +23,10 @@ import VideoLingoCore
     app.mediaURL = media
     let editor = app.editor
     editor.syncFromAppModel(app)
-    // 규칙이 놓친 말이 진짜 모델 서버를 켜면 다른 앱이 쓰는 서버를 끄게 되므로, 아무도 없는 주소로 묶습니다.
+    // 규칙이 놓친 말이 진짜 모델 서버를 켜면 다른 앱이 쓰는 서버를 끄게 되므로, 검토에만 답하는 흉내 서버로 묶습니다.
+    let stub = try await ReviewStub()
     editor.aiEditPreference.mode = .customEndpoint
-    editor.aiEditPreference.customEndpoint = "http://127.0.0.1:9/v1"
+    editor.aiEditPreference.customEndpoint = stub.endpoint
     editor.aiEditPreference.customModel = "none"
     for _ in 0..<100 where (editor.project.clips.first?.sourceDuration ?? 0) < 7 { try await Task.sleep(for: .milliseconds(50)) }
     let chat = editor.editChat
@@ -51,7 +52,20 @@ import VideoLingoCore
       return (Int(color.redComponent * 255), Int(color.greenComponent * 255), Int(color.blueComponent * 255))
     }
 
+    // 검토를 받지 못하거나 통과하지 못하면 아무것도 바꾸지 않습니다.
+    let untouched = editor.project
+    editor.aiEditPreference.customEndpoint = "http://127.0.0.1:9/v1"
     try await ask("2초부터 4초까지만 흑백으로 해줘")
+    check(editor.project == untouched && chat.messages.last?.text.contains("실패") == true, "모델에 연결하지 못하면 적용하지 않고 알림")
+    editor.aiEditPreference.customEndpoint = stub.endpoint
+    stub.approve(false)
+    try await ask("2초부터 4초까지만 흑백으로 해줘")
+    check(editor.project == untouched && chat.messages.last?.text.contains("이대로 할까요?") == true, "검토에서 되물으면 적용하지 않고 물음")
+    stub.approve(true)
+    _ = stub.takeCalls()
+
+    try await ask("2초부터 4초까지만 흑백으로 해줘")
+    check(stub.takeCalls() == ["edit_direction", "edit_task_review"], "두 단계 검토를 거쳐 적용")
     check(editor.project.colorLayers.count == 1, "구간별 색이 조정 레이어로 들어감")
     let built = try await VideoEditCompositionBuilder.build(project: editor.project, useProxies: true)
     let effects = VideoEditCompositionBuilder.makeVideoComposition(for: built, project: editor.project, burnInSubtitles: false, previewHeight: 720)

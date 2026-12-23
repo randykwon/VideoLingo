@@ -27,7 +27,10 @@ import VideoLingoCore
     func ask(_ text: String) async throws {
       chat.draft = text
       chat.submit(editor, app: app)
-      for _ in 0..<200 where chat.busy { try await Task.sleep(for: .milliseconds(20)) }
+      // "영상 정보"는 표본 화면과 글자를 실제로 분석하므로 바쁠 때는 몇 초 걸립니다.
+      let start = ContinuousClock.now
+      while chat.busy, ContinuousClock.now - start < .seconds(40) { try await Task.sleep(for: .milliseconds(20)) }
+      if ContinuousClock.now - start > .seconds(2) { print("기다림", text, ContinuousClock.now - start) }
     }
 
     try await ask("자막은 노란색으로 기억해 줘")

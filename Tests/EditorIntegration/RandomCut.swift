@@ -20,9 +20,10 @@ import VideoLingoCore
     app.mediaURL = media[0]
     let editor = app.editor
     editor.syncFromAppModel(app)
-    // 규칙이 놓친 말이 진짜 모델 서버를 켜면 다른 앱이 쓰는 서버를 끄게 되므로, 아무도 없는 주소로 묶습니다.
+    // 규칙이 놓친 말이 진짜 모델 서버를 켜면 다른 앱이 쓰는 서버를 끄게 되므로, 검토에만 답하는 흉내 서버로 묶습니다.
+    let stub = try await ReviewStub()
     editor.aiEditPreference.mode = .customEndpoint
-    editor.aiEditPreference.customEndpoint = "http://127.0.0.1:9/v1"
+    editor.aiEditPreference.customEndpoint = stub.endpoint
     editor.aiEditPreference.customModel = "none"
     for _ in 0..<100 where abs(editor.project.totalDuration - 12) > 0.2 { try await Task.sleep(for: .milliseconds(50)) }
     editor.mutateProject { p in
@@ -38,6 +39,7 @@ import VideoLingoCore
     chat.submit(editor, app: app)
     for _ in 0..<200 where chat.busy { try await Task.sleep(for: .milliseconds(50)) }
     let made = editor.project
+    check(7, stub.takeCalls() == ["edit_direction", "edit_task_review"])
     for m in chat.messages { print(m.user ? "사용자:" : "도우미:", m.text); for s in m.steps { print("  -", s.succeeded, s.summary, s.detail ?? "") } }
     check(1, abs(made.totalDuration - 30) < 0.2)
     check(2, Set(made.clips.map(\.sourcePath)) == Set(media.map(\.path)))

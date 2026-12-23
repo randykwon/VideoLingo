@@ -42,7 +42,19 @@ final class FakeModel: @unchecked Sendable {
     if head.contains("chat/completions") {
       let json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
       let prompt = (json?["messages"] as? [[String: Any]])?.last?["content"] as? String ?? ""
-      let text = lock.withLock { seen.append(prompt); return prompt.contains("실제로 실행해 본 결과") ? second : first }
+      let schema = (json?["response_format"] as? [String: Any])?["json_schema"] as? [String: Any]
+      let text: String
+      switch schema?["name"] as? String {
+      // 계획을 세우기 전의 방향 판단과 후보 검토에는 늘 통과로 답하고, 셈에는 넣지 않습니다.
+      case "edit_direction":
+        text = #"{"goal":"요청한 편집","lookup":"none","query":"","tasks":["요청한 편집"]}"#
+      case "edit_task_review":
+        let properties = (schema?["schema"] as? [String: Any])?["properties"] as? [String: Any]
+        let count = (properties?["decisions"] as? [String: Any])?["minItems"] as? Int ?? 0
+        text = #"{"decisions":["# + Array(repeating: #""ok""#, count: count).joined(separator: ",") + #"],"question":""}"#
+      default:
+        text = lock.withLock { seen.append(prompt); return prompt.contains("실제로 실행해 본 결과") ? second : first }
+      }
       status = "200 OK"
       out = try! JSONSerialization.data(withJSONObject: ["choices": [["index": 0, "finish_reason": "stop", "message": ["role": "assistant", "content": text]]]])
     }
