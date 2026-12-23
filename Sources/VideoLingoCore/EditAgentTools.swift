@@ -977,8 +977,10 @@ public enum EditAgentPromptBuilder {
                   e - s >= 0.2, (0.25...3.0).contains(r) else { return nil }
             return EditAgentAction(kind: .setSpeedRange(start: max(0, s), end: min(duration, e), rate: r))
         case "split_at":
-            let t = min(max(0.2, doubleVal("time") ?? playhead), max(0.2, duration - 0.2))
-            return EditAgentAction(kind: .splitAt(time: t))
+            let t = doubleVal("time") ?? playhead
+            // 맨 앞이나 맨 끝은 나눌 곳이 아닙니다. 안쪽으로 옮기면 0.2초 조각만 생기므로 그대로 넘겨 적용 전 검증에서 막습니다.
+            guard t > 0.05, t < duration - 0.05 else { return EditAgentAction(kind: .splitAt(time: t)) }
+            return EditAgentAction(kind: .splitAt(time: min(max(0.2, t), max(0.2, duration - 0.2))))
         case "add_subtitle":
             guard let text = strVal("text"), !text.isEmpty else { return nil }
             if let t = doubleVal("time") {

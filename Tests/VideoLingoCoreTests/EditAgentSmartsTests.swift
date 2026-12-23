@@ -421,3 +421,21 @@ private func evidenceProject() -> (VideoEditProject, [PersonIndex.Entry]) {
                                          request: cases[1].0, project: project, playhead: 0)
     #expect(wrong.contains { $0.message.contains("하지 말라고") || $0.message.contains("자막") })
 }
+
+/// 모델이 맨 앞이나 맨 끝에서 나누라고 하면 0.2초 조각을 만들지 않고 적용 전 검증에서 막습니다.
+@Test func splitAtTheVeryEdgeIsStoppedBeforeApplying() {
+    let project = projectWithLines()
+    func preview(_ args: String, playhead: Double = 20) -> EditAgentVerifier.Preview? {
+        let raw = #"{"reply":"","actions":[{"tool":"split_at","args":"# + args + "}]}"
+        return EditAgentPromptBuilder.parseLLMResponse(raw, engineLabel: "t", duration: 60, playhead: playhead)
+            .map { EditAgentVerifier.preview($0.actions, project: project) }
+    }
+    for edge in [#"{"time":0}"#, #"{"time":60}"#, #"{"time":75}"#] {
+        #expect(preview(edge)?.problems.isEmpty == false, "\(edge)")
+        #expect(preview(edge)?.project.clips.count == 1, "\(edge)")
+    }
+    // 시각을 말하지 않았는데 재생 위치가 맨 앞이면 나눌 곳이 없습니다.
+    #expect(preview("{}", playhead: 0)?.problems.isEmpty == false)
+    #expect(preview("{}")?.project.clips.count == 2)
+    #expect(preview(#"{"time":30}"#)?.problems.isEmpty == true)
+}
