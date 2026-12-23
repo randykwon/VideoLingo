@@ -74,7 +74,6 @@ struct EditorSidebarView: View {
     private var editor: VideoEditorModel { model.editor }
 
     var body: some View {
-        let _ = Self._printChanges()
         @Bindable var model = model
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 10) {
@@ -641,7 +640,6 @@ struct VideoEditorWorkspaceView: View {
     private var editor: VideoEditorModel { model.editor }
 
     var body: some View {
-        let _ = Self._printChanges()
         @Bindable var editor = editor
         VStack(spacing: 0) {
             HStack(spacing:4) {
@@ -3254,7 +3252,6 @@ private struct EditorTimelineView: View {
     @AppStorage("desk.audioHeight") private var bgmLaneHeight = 36.0
 
     var body: some View {
-        let _ = Self._printChanges()
         @Bindable var editor = editor
         let layers = Array(editor.displayedVideoLanes.enumerated().reversed())
         let audio = Array(editor.displayedAudioLanes.enumerated())

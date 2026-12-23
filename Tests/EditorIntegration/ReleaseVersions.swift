@@ -77,8 +77,9 @@ import VideoLingoCore
     server.deleteRelease("1.0.1-b5")
     check(server.releases.count == 3, "배포 중인 버전은 지워지지 않음")
 
-    let host = NSHostingView(rootView: DistributedWorkerCenterSheetView().environment(\.locale, Locale(identifier: "ko")))
+    let host = NSHostingView(rootView: DistributedWorkerCenterSheetView().background(Color.white).environment(\.locale, Locale(identifier: "ko")))
     let window = NSWindow(contentRect: .init(x: -4000, y: 0, width: 860, height: 900), styleMask: [.titled], backing: .buffered, defer: false)
+    window.appearance = NSAppearance(named: .aqua)
     window.contentView = host
     window.orderBack(nil)
     try await Task.sleep(for: .seconds(1))

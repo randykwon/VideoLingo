@@ -64,7 +64,7 @@ struct DistributedWorkerCenterSheetView: View {
         HStack(spacing: 10) {
             Label("분산 워커 · 배포 센터 (마스터)", systemImage: "server.rack")
                 .font(.title3.weight(.semibold))
-            Text(server.isRunning ? "배포 웹서비스 실행 중 (:\(server.port))" : "배포 웹서비스 중지됨")
+            Text(server.isRunning ? "배포 웹서비스 실행 중 (:\(String(server.port)))" : "배포 웹서비스 중지됨")
                 .font(.caption.weight(.medium))
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)
