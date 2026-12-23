@@ -21,6 +21,7 @@ struct ContentView: View {
     }
 
     var body: some View {
+        let _ = Self._printChanges()
         @Bindable var model = model
         Group {
         if model.isTheaterMode || model.isMiniViewer {
@@ -986,6 +987,7 @@ private struct PlayerPane: View {
     @State private var isHoveringVideo = false
 
     var body: some View {
+        let _ = Self._printChanges()
         VStack(spacing: 0) {
             if !model.isMiniViewer && model.mediaURL != nil && theme.volumeBarPosition == .top {
                 LivePlayerControlBar()
