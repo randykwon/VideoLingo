@@ -23,7 +23,7 @@ import VideoLingoCore
     func check(_ ok: Bool, _ what: String) { print(ok ? "OK" : "FAIL", what); if !ok { failed = true } }
     let folder = FileManager.default.temporaryDirectory.appending(path: "multi-fit-" + UUID().uuidString)
     try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    let urls = (1...4).map { folder.appending(path: "영상 \($0).mp4") }
+    let urls = (1...8).map { folder.appending(path: "영상 \($0).mp4") }
     for url in urls { try! FileManager.default.copyItem(at: URL(filePath: CommandLine.arguments[1]), to: url) }
 
     let model = AppModel(autoloadLastVideo: false)
@@ -51,7 +51,7 @@ import VideoLingoCore
 
     model.playerMode = .viewing
     model.setViewingMultiView(true)
-    model.multiView.addVideos(urls, autoPlay: false)
+    model.multiView.addVideos(Array(urls.prefix(4)), autoPlay: false)
     check(model.multiView.tiles.count == 4, "멀티 뷰에 영상 4개")
     // 1120: 1605 너비 창에서 사이드바를 485로 넓힌 실제 상황
     for available: CGFloat in [1600, 1120, 900, 600, 420] {
@@ -59,6 +59,9 @@ import VideoLingoCore
       check(needed <= available + 0.5, "멀티 뷰 · 영역 \(Int(available)) → 필요한 너비 \(Int(needed))")
       await snapshot("multi-\(Int(available))", width: available)
     }
+    model.multiView.addVideos(urls, autoPlay: false)
+    check(model.multiView.tiles.count == 8, "멀티 뷰에 영상 8개")
+    await snapshot("multi8-1120", width: 1120)
     model.multiView.clearAll()
     for available: CGFloat in [1120, 900] {
       let needed = width(VideoEditorWorkspaceView(), in: available)

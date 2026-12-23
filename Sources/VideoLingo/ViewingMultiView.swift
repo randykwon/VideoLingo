@@ -1900,82 +1900,95 @@ private struct MultiViewTileBottomControls: View {
                     .frame(minWidth: tile.duration >= 3600 ? 46 : 36, alignment: .leading)
             }
 
-            // 재생 제어 + 미세 이동 + 독립 정밀 음량 + 솔로 오디오
-            HStack(spacing: 8) {
-                HStack(spacing: 5) {
+            // 화면이 좁으면 ±5초와 음량 −/+ 버튼을 빼고 음량 막대를 줄여, 옆 화면 밑으로 잘리지 않게 합니다.
+            ViewThatFits(in: .horizontal) {
+                controlRow(isNarrow: false)
+                controlRow(isNarrow: true)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(Color.black.opacity(0.68))
+    }
+
+    /// 재생 제어 + 미세 이동 + 독립 정밀 음량 + 솔로 오디오
+    private func controlRow(isNarrow: Bool) -> some View {
+        HStack(spacing: isNarrow ? 4 : 8) {
+            HStack(spacing: 5) {
+                if !isNarrow {
                     Button { tile.seek(by: -5) } label: {
                         Image(systemName: "gobackward.5")
                     }
                     .accessibilityLabel("5초 뒤로")
                     .help("5초 뒤로")
-                    Button { tile.seek(by: -1) } label: {
-                        Text("-1s")
-                            .font(.system(size: 9, weight: .semibold).monospacedDigit())
-                    }
-                    .help("1초 뒤로")
-                    Button { tile.togglePlayback() } label: {
-                        Image(systemName: tile.isPlaying ? "pause.fill" : "play.fill")
-                    }
-                    .help(tile.isPlaying ? "일시 정지" : "재생")
-                    Button { tile.seek(by: 1) } label: {
-                        Text("+1s")
-                            .font(.system(size: 9, weight: .semibold).monospacedDigit())
-                    }
-                    .help("1초 앞으로")
+                }
+                Button { tile.seek(by: -1) } label: {
+                    Text("-1s")
+                        .font(.system(size: 9, weight: .semibold).monospacedDigit())
+                }
+                .help("1초 뒤로")
+                Button { tile.togglePlayback() } label: {
+                    Image(systemName: tile.isPlaying ? "pause.fill" : "play.fill")
+                }
+                .help(tile.isPlaying ? "일시 정지" : "재생")
+                Button { tile.seek(by: 1) } label: {
+                    Text("+1s")
+                        .font(.system(size: 9, weight: .semibold).monospacedDigit())
+                }
+                .help("1초 앞으로")
+                if !isNarrow {
                     Button { tile.seek(by: 5) } label: {
                         Image(systemName: "goforward.5")
                     }
                     .accessibilityLabel("5초 앞으로")
                     .help("5초 앞으로")
                 }
-                .font(.caption)
-                .buttonStyle(.plain)
-                .foregroundStyle(.white)
-
-                Spacer(minLength: 4)
-
-                // 재생 속도 + 솔로 오디오 + 1% 정밀 볼륨 컨트롤
-                HStack(spacing: 5) {
-                    PlaybackSpeedButton(
-                        rate: Binding(
-                            get: { Double(tile.playbackRate) },
-                            set: { tile.playbackRate = Float($0) }
-                        ),
-                        darkOverlayStyle: true,
-                        compact: true
-                    )
-
-                    Button {
-                        controller.soloAudio(for: tile.id)
-                    } label: {
-                        Image(systemName: "headphones")
-                            .font(.caption)
-                            .foregroundStyle(!tile.isMuted && controller.tiles.filter({ !$0.isMuted }).count == 1 ? Color.accentColor : Color.white.opacity(0.8))
-                    }
-                    .accessibilityLabel("이 영상만 소리 켜기")
-                    .buttonStyle(.plain)
-                    .help("이 영상만 소리 켜기 (나머지 음소거)")
-
-                    PrecisionVolumeControl(
-                        volume: Binding(
-                            get: { tile.isMuted ? 0 : Double(tile.volume) },
-                            set: { newValue in
-                                tile.volume = Float(newValue)
-                                tile.isMuted = newValue <= 0.001
-                            }
-                        ),
-                        darkOverlayStyle: true,
-                        compact: false,
-                        sliderWidth: 74
-                    )
-                }
-                // 우하단 리사이즈 핸들과 겹치지 않도록 오른쪽 여백 확보
-                .padding(.trailing, isMaximized ? 0 : 14)
             }
+            .font(.caption)
+            .buttonStyle(.plain)
+            .foregroundStyle(.white)
+            .fixedSize()
+
+            Spacer(minLength: 4)
+
+            // 재생 속도 + 솔로 오디오 + 1% 정밀 볼륨 컨트롤
+            HStack(spacing: 5) {
+                PlaybackSpeedButton(
+                    rate: Binding(
+                        get: { Double(tile.playbackRate) },
+                        set: { tile.playbackRate = Float($0) }
+                    ),
+                    darkOverlayStyle: true,
+                    compact: true
+                )
+
+                Button {
+                    controller.soloAudio(for: tile.id)
+                } label: {
+                    Image(systemName: "headphones")
+                        .font(.caption)
+                        .foregroundStyle(!tile.isMuted && controller.tiles.filter({ !$0.isMuted }).count == 1 ? Color.accentColor : Color.white.opacity(0.8))
+                }
+                .accessibilityLabel("이 영상만 소리 켜기")
+                .buttonStyle(.plain)
+                .help("이 영상만 소리 켜기 (나머지 음소거)")
+
+                PrecisionVolumeControl(
+                    volume: Binding(
+                        get: { tile.isMuted ? 0 : Double(tile.volume) },
+                        set: { newValue in
+                            tile.volume = Float(newValue)
+                            tile.isMuted = newValue <= 0.001
+                        }
+                    ),
+                    darkOverlayStyle: true,
+                    compact: isNarrow,
+                    sliderWidth: isNarrow ? 40 : 74
+                )
+            }
+            // 우하단 리사이즈 핸들과 겹치지 않도록 오른쪽 여백 확보
+            .padding(.trailing, isMaximized ? 0 : 14)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .background(Color.black.opacity(0.68))
     }
 }
 
