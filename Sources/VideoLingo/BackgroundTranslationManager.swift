@@ -161,20 +161,9 @@ final class BackgroundTranslationManager {
         guard var job = jobs[itemKey], job.status == .queued else { return }
         do {
             // 자체 whisper-server / llama-server가 선택된 경우 먼저 기동하고 최신 토큰을 반영합니다.
-            let runtime = ManagedRuntimeManager.shared
-            if job.options.effectiveSTTEngine == .managedWhisper {
-                job.message = "자체 whisper.cpp 서버 준비 중…"
+            try await ManagedRuntimeManager.shared.prepare(&job.options) { message in
+                job.message = message
                 jobs[itemKey] = job
-                try await runtime.ensureReady(.stt)
-                job.options.managedSTTURL = ManagedRuntimeRole.stt.baseURL.absoluteString
-                job.options.managedSTTAPIKey = runtime.authorization(for: .stt)
-            }
-            if job.options.effectiveTranslationEngine == .managedLlama {
-                job.message = "자체 llama.cpp 서버 준비 중…"
-                jobs[itemKey] = job
-                try await runtime.ensureReady(.translation)
-                job.options.managedTranslationURL = ManagedRuntimeRole.translation.baseURL.appendingPathComponent("v1/chat/completions").absoluteString
-                job.options.managedTranslationAPIKey = runtime.authorization(for: .translation)
             }
 
             // 서버 준비 중 사용자가 취소했는지 다시 확인합니다.

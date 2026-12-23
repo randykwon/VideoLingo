@@ -1814,21 +1814,32 @@ final class BatchProcessor {
             guard service() != nil else {
                 throw NSError(domain: "VideoLingo.BatchProcessor", code: 3, userInfo: [NSLocalizedDescriptionKey: String(localized: "내장 AI 서버와 원격 Worker 모두 사용할 수 없습니다.")])
             }
-            let request = StartJobRequest(
-                jobID: jobID,
-                mediaURL: url,
-                securityScopedBookmark: bookmark,
-                options: itemOptions,
-                databaseURL: paths.database,
-                workspaceURL: workspace,
-                alternateResultDirectoryURL: needsAlternateDirectory ? alternateResultDirectoryURL : nil,
-                alternateResultDirectoryBookmark: needsAlternateDirectory ? alternateResultDirectoryBookmark : nil
-            )
+            let requestedOptions = itemOptions
+            // 다시 보낼 때도 서버가 꺼졌으면 켜고 새 주소와 키를 넣습니다.
+            func makePayload() async throws -> Data {
+                var ready = requestedOptions
+                try await ManagedRuntimeManager.shared.prepare(&ready) { message in
+                    if let index = items.firstIndex(where: { $0.id == itemID }) { items[index].message = message }
+                }
+                try Task.checkCancellation()
+                return try WireCodec.encode(StartJobRequest(
+                    jobID: jobID,
+                    mediaURL: url,
+                    securityScopedBookmark: bookmark,
+                    options: ready,
+                    databaseURL: paths.database,
+                    workspaceURL: workspace,
+                    alternateResultDirectoryURL: needsAlternateDirectory ? alternateResultDirectoryURL : nil,
+                    alternateResultDirectoryBookmark: needsAlternateDirectory ? alternateResultDirectoryBookmark : nil
+                ))
+            }
+            let payload = try await makePayload()
             try JobStore(url: paths.database).createJob(id: jobID, mediaURL: url, options: itemOptions)
-            items[requestIndex].status = .queued
-            items[requestIndex].message = String(localized: "AI 서비스에 작업 전달 중")
+            // 서버를 켜는 동안 목록이 바뀌었을 수 있어 위치를 다시 찾습니다.
+            guard let queuedIndex = items.firstIndex(where: { $0.id == itemID }) else { return }
+            items[queuedIndex].status = .queued
+            items[queuedIndex].message = String(localized: "AI 서비스에 작업 전달 중")
 
-            let payload = try WireCodec.encode(request)
             var service = try await sendWithRecovery(payload: payload, itemID: itemID)
             var consecutiveMissingSnapshots = 0
             var recoveryAttempts = 0
@@ -1857,7 +1868,7 @@ final class BatchProcessor {
                         items[index].message = String(localized: "AI 서비스 연결 복구 중… ((recoveryAttempts)/(Self.maximumServiceRecoveryAttempts))")
                     }
                     try await Task.sleep(for: recoveryDelay(for: recoveryAttempts))
-                    service = try await sendWithRecovery(payload: payload, itemID: itemID)
+                    service = try await sendWithRecovery(payload: makePayload(), itemID: itemID)
                     consecutiveMissingSnapshots = 0
                     continue
                 }
@@ -1897,7 +1908,7 @@ final class BatchProcessor {
                         connection?.invalidate()
                         connection = nil
                         try await Task.sleep(for: recoveryDelay(for: recoveryAttempts))
-                        service = try await sendWithRecovery(payload: payload, itemID: itemID)
+                        service = try await sendWithRecovery(payload: makePayload(), itemID: itemID)
                         lastProgressUptime = ProcessInfo.processInfo.systemUptime
                         consecutiveMissingSnapshots = 0
                         continue

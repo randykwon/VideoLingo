@@ -405,6 +405,23 @@ final class ManagedRuntimeManager {
         try await task.value
     }
 
+    /// 자체 서버를 쓰는 작업이면 서버를 켜고, 지금의 주소와 키를 작업에 넣습니다. 앱을 다시 켜면 키가 바뀝니다.
+    func prepare(_ options: inout ProcessingOptions, onStart: (String) -> Void) async throws {
+        if options.effectiveSTTEngine == .managedWhisper {
+            if servers[.stt]?.phase != .ready { onStart(String(localized: "이 Mac의 받아쓰기 서버를 켜는 중…")) }
+            try await ensureReady(.stt)
+            options.managedSTTURL = ManagedRuntimeRole.stt.baseURL.absoluteString
+            options.managedSTTAPIKey = authorization(for: .stt)
+        }
+        // 받아쓰기만 하는 작업은 번역 언어가 비어 있어 번역 서버가 필요 없습니다.
+        if options.effectiveTranslationEngine == .managedLlama, !options.targetLanguages.isEmpty {
+            if servers[.translation]?.phase != .ready { onStart(String(localized: "이 Mac의 번역 서버를 켜는 중…")) }
+            try await ensureReady(.translation)
+            options.managedTranslationURL = ManagedRuntimeRole.translation.baseURL.appendingPathComponent("v1/chat/completions").absoluteString
+            options.managedTranslationAPIKey = authorization(for: .translation)
+        }
+    }
+
     func authorization(for role: ManagedRuntimeRole) -> String {
         keys[role] ?? ""
     }
