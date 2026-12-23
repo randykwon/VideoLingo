@@ -759,7 +759,7 @@ private struct ViewingSidebarView: View {
                     model.isMiniViewer.toggle()
                 }
                 Button("영화관 보기", systemImage: "rectangle.inset.filled") {
-                    model.isTheaterMode = true
+                    // 화면 구성은 전체 화면 전환이 끝난 뒤 WindowModeAccessor가 바꿉니다.
                     model.toggleFullScreen()
                 }
                 VStack(alignment: .leading, spacing: 6) {

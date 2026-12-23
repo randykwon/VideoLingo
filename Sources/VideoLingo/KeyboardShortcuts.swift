@@ -301,6 +301,21 @@ struct WindowModeAccessor: NSViewRepresentable {
         private weak var observedWindow: NSWindow?
         private var fullScreenObservers: [NSObjectProtocol] = []
         private var toolbarWasVisible = true
+        private var wantsTheater = false
+
+        /// 영화관 화면 전환은 사이드바와 목록을 통째로 없애거나 만듭니다. 전체 화면 전환이 창 크기를 바꾸는 도중에 하면
+        /// 없어지는 List(NSOutlineView)가 viewDidEndLiveResize에서 새 행을 만들려다 죽으므로, 크기 조절이 끝난 뒤에 바꿉니다.
+        private func setTheater(_ on: Bool, window: NSWindow?, model: AppModel) {
+            wantsTheater = on
+            Task { [weak self, weak window, weak model] in
+                while let window, window.inLiveResize || window.contentView?.inLiveResize == true {
+                    try? await Task.sleep(for: .milliseconds(30))
+                }
+                // 기다리는 사이 다시 나가거나 들어왔으면 마지막 상태를 따릅니다.
+                guard let self, let model, window != nil, model.isTheaterMode != self.wantsTheater else { return }
+                model.isTheaterMode = self.wantsTheater
+            }
+        }
 
         func stopObserving() {
             fullScreenObservers.forEach(NotificationCenter.default.removeObserver)
@@ -319,12 +334,21 @@ struct WindowModeAccessor: NSViewRepresentable {
                 forName: NSWindow.willEnterFullScreenNotification,
                 object: window,
                 queue: .main
+            ) { [weak self, weak window] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.toolbarWasVisible = window?.toolbar?.isVisible ?? true
+                    window?.toolbar?.isVisible = false
+                }
+            })
+            fullScreenObservers.append(center.addObserver(
+                forName: NSWindow.didEnterFullScreenNotification,
+                object: window,
+                queue: .main
             ) { [weak self, weak window, weak model] _ in
                 MainActor.assumeIsolated {
                     guard let self, let model else { return }
-                    self.toolbarWasVisible = window?.toolbar?.isVisible ?? true
-                    window?.toolbar?.isVisible = false
-                    model.isTheaterMode = true
+                    self.setTheater(true, window: window, model: model)
                 }
             })
             fullScreenObservers.append(center.addObserver(
@@ -334,7 +358,7 @@ struct WindowModeAccessor: NSViewRepresentable {
             ) { [weak self, weak window, weak model] _ in
                 MainActor.assumeIsolated {
                     guard let self, let model else { return }
-                    model.isTheaterMode = false
+                    self.setTheater(false, window: window, model: model)
                     window?.toolbar?.isVisible = self.toolbarWasVisible
                 }
             })
@@ -349,7 +373,7 @@ struct WindowModeAccessor: NSViewRepresentable {
 
             if window.styleMask.contains(.fullScreen) {
                 window.toolbar?.isVisible = false
-                model.isTheaterMode = true
+                setTheater(true, window: window, model: model)
             }
         }
 
