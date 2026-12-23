@@ -8,6 +8,7 @@ import VideoLingoCore
 struct DistributedWorkerCenterSheetView: View {
     @Bindable private var server = WorkerDeployServer.shared
     @State private var analysis = AnalysisWorkerCenter.shared
+    @State private var pool = RemoteWorkerPool.shared
     @State private var copiedLabel: String?
     @State private var newVersion = ""
     @State private var newNotes = ""
@@ -85,7 +86,7 @@ struct DistributedWorkerCenterSheetView: View {
     // MARK: - 1. 배포 웹서비스 & 1줄 설치 포털 카드
 
     private var deployPortalCard: some View {
-        GroupBox("1. 최초 설치용 배포 웹서비스 (다른 노트북 브라우저에서 접속)") {
+        GroupBox("1. 다른 컴퓨터에 설치") {
             HStack(alignment: .top, spacing: 16) {
                 VStack(alignment: .leading, spacing: 8) {
                     if server.availableLANAddresses.count > 1 {
@@ -113,48 +114,34 @@ struct DistributedWorkerCenterSheetView: View {
 
                     HStack(spacing: 8) {
                         Text(server.deployPortalURL)
-                            .font(.system(.caption, design: .monospaced))
+                            .font(.caption.monospaced())
                             .textSelection(.enabled)
                             .lineLimit(1)
                             .truncationMode(.middle)
                         Spacer()
-                        Button("주소 복사") {
-                            copyToClipboard(server.deployPortalURL, label: "포털 주소")
-                        }
-                        .controlSize(.small)
+                        Button("주소 복사") { copyInstall("설치 페이지 주소") { server.deployPortalURL } }
                         Button("브라우저 열기") {
-                            if let url = URL(string: server.deployPortalURL) {
-                                NSWorkspace.shared.open(url)
-                            }
+                            server.renewTokenIfNeeded()
+                            if let url = URL(string: server.deployPortalURL) { NSWorkspace.shared.open(url) }
                         }
-                        .controlSize(.small)
-                        .disabled(!server.isRunning)
+                        Button("새 주소 만들기", systemImage: "arrow.clockwise") { server.regenerateBootstrapToken() }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.borderless)
+                            .help("지금 주소를 못 쓰게 하고 새 주소를 만듭니다")
                     }
+                    .controlSize(.small)
+                    .disabled(!server.isRunning)
 
-                    HStack(spacing: 8) {
-                        Button("macOS / Linux 1줄 설치 복사", systemImage: "terminal") {
-                            copyToClipboard(server.unixOneLineInstallCommand, label: "macOS/Linux 명령")
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-
-                        Button("Windows PowerShell 1줄 설치 복사", systemImage: "pc") {
-                            copyToClipboard(server.windowsOneLineInstallCommand, label: "Windows 명령")
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-
-                        Spacer()
-
-                        Button("설치 토큰 재발급", systemImage: "arrow.clockwise") {
-                            server.regenerateBootstrapToken()
-                        }
-                        .controlSize(.small)
-                    }
-
-                    Text("1회용 부트스트랩 토큰은 15분간 유효합니다. 설치 스크립트 실행 시 페어링·자동 시작·Watchdog 업데이터가 한 번에 구성됩니다.")
-                        .font(.caption2)
+                    Text(server.isRunning
+                        ? "다른 컴퓨터에서 이 주소를 열면 설치 안내와 파일이 나옵니다. 주소와 명령은 15분 동안 쓸 수 있습니다."
+                        : "‘배포 웹서비스 시작’을 누르면 다른 컴퓨터에서 설치할 수 있습니다.")
+                        .font(.caption)
                         .foregroundStyle(.secondary)
+
+                    Divider()
+                    sttInstallRow
+                    Divider()
+                    analysisInstallRow
                 }
 
                 if let qr = makeQRCodeImage(for: server.deployPortalURL) {
@@ -167,6 +154,73 @@ struct DistributedWorkerCenterSheetView: View {
                 }
             }
             .padding(6)
+        }
+    }
+
+    /// 받아쓰기·번역을 맡을 컴퓨터 설치
+    private var sttInstallRow: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("대량번역 나누기").font(.callout.weight(.semibold))
+            Text("받아쓰기·번역을 맡깁니다. 설치가 끝나면 서버 목록에 자동으로 등록됩니다.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                Group {
+                    Button("Mac·Linux 명령 복사", systemImage: "terminal") { copyInstall("Mac·Linux 명령") { server.sttUnixCommand } }
+                    Button("Windows 명령 복사", systemImage: "pc") { copyInstall("Windows 명령") { server.sttWindowsCommand } }
+                }
+                .disabled(!server.isRunning || server.sttPackage == nil)
+                Button("설치 파일 저장…", systemImage: "square.and.arrow.down", action: saveSTTPackage)
+                    .disabled(server.sttPackage == nil)
+            }
+            .controlSize(.small)
+            HStack(spacing: 8) {
+                if server.isFetchingSTT {
+                    ProgressView().controlSize(.small)
+                    Text("서버 파일을 받는 중…")
+                } else if let package = server.sttPackage {
+                    Text("서버 파일 \(package.revision) · \(package.updatedAt.formatted(date: .abbreviated, time: .shortened))에 받음")
+                    Button("새로 받기") { Task { await server.fetchSTTServer() } }.buttonStyle(.link)
+                } else {
+                    Text("서버 파일이 없습니다")
+                    Button("서버 파일 받기") { Task { await server.fetchSTTServer() } }.buttonStyle(.link)
+                }
+                Text("· 등록된 서버 \(pool.workers.count)대")
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+    }
+
+    /// 장면·컷·얼굴 분석을 맡을 Mac 설치
+    private var analysisInstallRow: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("영상 분석 나누기").font(.callout.weight(.semibold))
+            Text(server.manifest?.app == nil
+                ? "먼저 아래에서 ‘새 버전 배포’를 눌러 앱을 배포하세요. Apple Silicon Mac에 설치합니다."
+                : "장면·컷·얼굴 분석을 맡깁니다. Apple Silicon Mac에 설치하면 아래 목록에 나타납니다.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Button("Mac 명령 복사", systemImage: "terminal") { copyInstall("영상 분석 명령") { server.unixOneLineInstallCommand } }
+                .controlSize(.small)
+                .disabled(!server.isRunning || server.manifest?.app == nil)
+        }
+    }
+
+    private func copyInstall(_ label: String, _ value: () -> String) {
+        server.renewTokenIfNeeded()
+        copyToClipboard(value(), label: label)
+    }
+
+    private func saveSTTPackage() {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = server.sttZipURL.lastPathComponent
+        guard panel.runModal() == .OK, let target = panel.url else { return }
+        do {
+            try Data(contentsOf: server.sttZipURL).write(to: target, options: .atomic)
+            NSWorkspace.shared.activateFileViewerSelecting([target])
+        } catch {
+            server.lastError = "설치 파일을 저장하지 못했습니다: \(error.localizedDescription)"
         }
     }
 
@@ -302,7 +356,7 @@ struct DistributedWorkerCenterSheetView: View {
         GroupBox {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Text("연결된 분산 워커 (\(server.pairedWorkers.count)대)")
+                    Text("3. 영상 분석 워커 (\(server.pairedWorkers.count)대)")
                         .font(.callout.weight(.semibold))
                     Spacer()
                     let outdatedCount = server.outdatedOnlineWorkers.count
@@ -321,9 +375,9 @@ struct DistributedWorkerCenterSheetView: View {
 
                 if server.pairedWorkers.isEmpty {
                     ContentUnavailableView(
-                        "아직 페어링된 워커 노트북이 없습니다",
+                        "아직 영상 분석 워커가 없습니다",
                         systemImage: "laptopcomputer.and.arrow.down",
-                        description: Text("상단에서 ‘배포 웹서비스 시작’을 켠 뒤, 보조 노트북에서 배포 URL을 열거나 1줄 설치 명령을 실행하면 자동으로 여기에 등록됩니다.")
+                        description: Text("배포 웹서비스를 켜고 다른 Mac에서 ‘영상 분석 나누기’ 명령을 실행하면 여기에 나타납니다.")
                     )
                     .frame(maxWidth: .infinity, minHeight: 160)
                 } else {

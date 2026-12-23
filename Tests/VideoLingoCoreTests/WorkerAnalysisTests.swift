@@ -83,3 +83,24 @@ import Testing
     let read = try JSONDecoder().decode(WorkerReleaseManifest.self, from: Data(old.utf8))
     #expect(read.app == nil && read.id == "1.0.0-b4")
 }
+
+@Test func sttInstallScriptsCarryTheirOwnKeyAndParse() throws {
+    let install = STTServerInstall(id: "abcd", apiKey: "k1", createdAt: .now)
+    #expect(install.accepts(key: "k1") && !install.accepts(key: "k2") && !install.accepts(key: ""))
+    #expect(!install.accepts(key: "k1", at: .now.addingTimeInterval(25 * 3600)))
+    let unix = STTServerInstallScript.unix(masterBaseURL: "http://10.0.0.1:8890/", token: "tok", install: install, sha256: "ff")
+    let windows = STTServerInstallScript.windows(masterBaseURL: "http://10.0.0.1:8890/", token: "tok", install: install, sha256: "ff")
+    for script in [unix, windows] {
+        #expect(script.contains("http://10.0.0.1:8890") && script.contains("/stt/package.tar.gz?token=tok"))
+        #expect(script.contains("abcd") && script.contains("k1") && !script.contains("\\#("))
+    }
+    let bash = Process(), input = Pipe()
+    bash.executableURL = URL(filePath: "/bin/bash")
+    bash.arguments = ["-n"]
+    bash.standardInput = input
+    try bash.run()
+    input.fileHandleForWriting.write(Data(unix.utf8))
+    try input.fileHandleForWriting.close()
+    bash.waitUntilExit()
+    #expect(bash.terminationStatus == 0)
+}

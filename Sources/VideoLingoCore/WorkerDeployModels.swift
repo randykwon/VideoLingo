@@ -412,6 +412,11 @@ public enum WorkerInstallerScriptBuilder {
         if [ "$OS_NAME" = "Darwin" ]; then
           PLATFORM="macos-arm64"
           BASE_DIR="$HOME/Library/Application Support/VAutoLangWorker"
+          if ! xcode-select -p >/dev/null 2>&1; then
+            echo "✗ 명령줄 도구(Python 3 포함)가 필요합니다. 설치 창이 열리면 설치를 마친 뒤 이 명령을 다시 실행하세요." >&2
+            xcode-select --install || true
+            exit 1
+          fi
         else
           PLATFORM="linux-x64"
           BASE_DIR="$HOME/.local/share/vautolang-worker"
@@ -501,5 +506,148 @@ public enum WorkerInstallerScriptBuilder {
         Write-Host "✅ 페어링 완료 (Worker ID: $($PairResp.workerID))"
         Write-Host "마스터의 [분산 워커 & 배포 센터]에서 이 Windows 노트북의 상태와 업데이트를 관리할 수 있습니다."
         """
+    }
+}
+
+// MARK: - 대량번역 서버(STTLMMServer) 한 줄 설치
+
+/// 설치 명령을 받아 간 컴퓨터 한 대입니다. 서버가 켜지면 이 키로 자신을 알려 자동 등록됩니다.
+public struct STTServerInstall: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var apiKey: String
+    public var createdAt: Date
+
+    public init(id: String = WorkerDeployCrypto.randomHexToken(byteCount: 8), apiKey: String = WorkerDeployCrypto.randomHexToken(byteCount: 24), createdAt: Date = .now) {
+        self.id = id
+        self.apiKey = apiKey
+        self.createdAt = createdAt
+    }
+
+    /// 느린 인터넷에서도 설치를 마칠 수 있게 하루 동안 받아 줍니다.
+    public func accepts(key: String, at now: Date = .now) -> Bool {
+        !key.isEmpty && now.timeIntervalSince(createdAt) < 24 * 3600 && WorkerDeployCrypto.constantTimeEquals(apiKey, key)
+    }
+}
+
+/// 서버를 다 설치한 컴퓨터가 보내는 알림입니다.
+public struct STTServerReady: Codable, Sendable, Equatable {
+    public var id: String
+    public var name: String
+    public var port: Int
+
+    public init(id: String, name: String, port: Int) {
+        self.id = id
+        self.name = name
+        self.port = port
+    }
+}
+
+public enum STTServerInstallScript {
+    /// Mac·Linux: 내려받기 → 설치 → 자동 시작 등록 → VAutoLang에 등록까지 합니다.
+    public static func unix(masterBaseURL: String, token: String, install: STTServerInstall, sha256: String) -> String {
+        let base = masterBaseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return #"""
+        #!/usr/bin/env bash
+        set -euo pipefail
+        # curl | bash 로 실행해도 중간에 끊기지 않도록 전체를 읽은 뒤 시작합니다.
+        main() {
+          MASTER_URL="\#(base)"
+          API_KEY="\#(install.apiKey)"
+          DIR="${VAUTOLANG_STT_DIR:-$HOME/.vautolang-stt-server}"
+          echo "==> [VAutoLang] 대량번역 서버를 설치합니다: $DIR"
+          mkdir -p "$DIR"; chmod 700 "$DIR"; cd "$DIR"
+
+          curl -fsSL "$MASTER_URL/stt/package.tar.gz?token=\#(token)" -o package.tar.gz
+          if command -v shasum >/dev/null; then SUM="$(shasum -a 256 package.tar.gz)"; else SUM="$(sha256sum package.tar.gz)"; fi
+          if [ "${SUM%% *}" != "\#(sha256)" ]; then echo "✗ 내려받은 파일이 손상되었습니다. 다시 실행하세요." >&2; exit 1; fi
+          [ ! -f service.sh ] || ./service.sh stop >/dev/null 2>&1 || true
+          tar -xzf package.tar.gz; rm -f package.tar.gz
+
+          # 8848을 VAutoLang 등 다른 프로그램이 쓰고 있으면 다음 번호를 씁니다.
+          PORT="${VAUTOLANG_STT_PORT:-8848}"
+          for _ in 1 2 3 4 5 6 7 8 9 10; do
+            if (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null; then PORT=$((PORT + 1)); else break; fi
+          done
+          [ -f .env ] || (umask 077; cp .env.example .env)
+          chmod 600 .env
+          sed -e "s|^STTLMM_API_KEY=.*|STTLMM_API_KEY=$API_KEY|" -e "s|^STTLMM_PORT=.*|STTLMM_PORT=$PORT|" .env > .env.new
+          chmod 600 .env.new; mv .env.new .env
+
+          ./install.sh
+          ./service.sh start
+
+          NAME="$( (scutil --get ComputerName 2>/dev/null || hostname) | tr -d '"\\' )"
+          if RESULT="$(curl -sS -m 40 -X POST "$MASTER_URL/v1/deploy/stt-ready" \
+              -H "Content-Type: application/json" -H "Authorization: Bearer $API_KEY" \
+              -d "{\"id\":\"\#(install.id)\",\"name\":\"$NAME\",\"port\":$PORT}")" && [ "$RESULT" = "ok" ]; then
+            echo "✅ 완료: VAutoLang의 대량번역 서버로 등록했습니다."
+          else
+            echo "⚠️ 서버는 켜졌지만 VAutoLang에 자동 등록하지 못했습니다. ${RESULT:-연결 실패}" >&2
+            echo "   이 컴퓨터의 방화벽에서 TCP $PORT 를 허용한 뒤, VAutoLang의 설정 > 서버에서 직접 추가하세요." >&2
+            echo "   주소: http://이-컴퓨터의-IP:$PORT  ·  API 키는 $DIR/.env 에 있습니다." >&2
+          fi
+          echo "끄려면: $DIR/service.sh stop"
+        }
+        main "$@" </dev/null
+        """#
+    }
+
+    /// Windows: 내려받기 → 설치 → 로그인할 때 자동 시작 → VAutoLang에 등록까지 합니다.
+    public static func windows(masterBaseURL: String, token: String, install: STTServerInstall, sha256: String) -> String {
+        let base = masterBaseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return #"""
+        & {
+        $ErrorActionPreference = 'Stop'
+        $MasterUrl = '\#(base)'
+        $ApiKey = '\#(install.apiKey)'
+        $Dir = Join-Path $env:LOCALAPPDATA 'VAutoLangSTTServer'
+        Write-Host "==> [VAutoLang] 대량번역 서버를 설치합니다: $Dir"
+        New-Item -ItemType Directory -Force -Path $Dir | Out-Null
+        $Archive = Join-Path $Dir 'package.tar.gz'
+        Invoke-WebRequest -UseBasicParsing -Uri "$MasterUrl/stt/package.tar.gz?token=\#(token)" -OutFile $Archive
+        if ((Get-FileHash -Algorithm SHA256 -LiteralPath $Archive).Hash -ne '\#(sha256)') { throw '내려받은 파일이 손상되었습니다. 다시 실행하세요.' }
+
+        # 다시 설치할 때는 돌고 있던 서버를 먼저 끕니다.
+        $Python = Join-Path $Dir '.venv\Scripts\python.exe'
+        Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq $Python -or $_.CommandLine -like "*$Dir\start.ps1*" } |
+            ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+        & tar.exe -xzf $Archive -C $Dir
+        if ($LASTEXITCODE -ne 0) { throw '압축을 풀지 못했습니다.' }
+        Remove-Item -LiteralPath $Archive
+
+        $Port = 8848
+        while ($Port -lt 8858 -and (Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue)) { $Port++ }
+        $EnvFile = Join-Path $Dir '.env'
+        if (-not (Test-Path -LiteralPath $EnvFile)) { Copy-Item (Join-Path $Dir '.env.example') $EnvFile }
+        (Get-Content -LiteralPath $EnvFile) -replace '^STTLMM_API_KEY=.*', "STTLMM_API_KEY=$ApiKey" -replace '^STTLMM_PORT=.*', "STTLMM_PORT=$Port" |
+            Set-Content -LiteralPath $EnvFile -Encoding ASCII
+
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Dir 'install.ps1')
+        if ($LASTEXITCODE -ne 0) { throw '설치하지 못했습니다. 위의 안내를 확인하세요.' }
+
+        $Run = "powershell.exe -NoProfile -WindowStyle Minimized -ExecutionPolicy Bypass -File `"$Dir\start.ps1`""
+        Set-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'VAutoLangSTTServer' -Value $Run
+        Start-Process powershell.exe -WindowStyle Minimized -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$Dir\start.ps1`""
+        Write-Host '==> 서버가 켜지기를 기다리는 중'
+        $Healthy = $false
+        foreach ($i in 1..90) {
+            try { Invoke-RestMethod -Uri "http://127.0.0.1:$Port/health" -TimeoutSec 3 | Out-Null; $Healthy = $true; break } catch { Start-Sleep -Seconds 1 }
+        }
+        if (-not $Healthy) { throw "서버가 켜지지 않았습니다. $Dir\start.ps1 을 직접 실행해 오류를 확인하세요." }
+
+        $Result = ''
+        try {
+            $Body = [Text.Encoding]::UTF8.GetBytes((@{ id = '\#(install.id)'; name = $env:COMPUTERNAME; port = $Port } | ConvertTo-Json))
+            $Result = Invoke-RestMethod -Method Post -Uri "$MasterUrl/v1/deploy/stt-ready" -ContentType 'application/json' -Headers @{ Authorization = "Bearer $ApiKey" } -Body $Body -TimeoutSec 40
+        } catch { $Result = $_.Exception.Message }
+        if ($Result -eq 'ok') {
+            Write-Host '완료: VAutoLang의 대량번역 서버로 등록했습니다.'
+        } else {
+            Write-Warning "서버는 켜졌지만 VAutoLang에 자동 등록하지 못했습니다. $Result"
+            Write-Host '관리자 PowerShell에서 아래 명령으로 방화벽을 연 뒤, 설치 명령을 다시 실행하세요.'
+            Write-Host "  New-NetFirewallRule -DisplayName 'VAutoLang STT' -Direction Inbound -Protocol TCP -LocalPort $Port -Action Allow -Profile Private"
+        }
+        }
+        """#
     }
 }

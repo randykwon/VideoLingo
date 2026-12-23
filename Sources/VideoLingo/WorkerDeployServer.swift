@@ -36,6 +36,14 @@ final class WorkerDeployServer {
             }
         }
     }
+    /// 다른 컴퓨터에 나눠 줄 대량번역 서버 파일입니다.
+    struct STTPackage: Codable, Equatable {
+        var revision: String
+        var updatedAt: Date
+        var sha256: String
+    }
+    private(set) var sttPackage: STTPackage?
+    private(set) var isFetchingSTT = false
     var isPackaging = false
     var isRollingUpdating = false
     var statusMessage = ""
@@ -44,6 +52,7 @@ final class WorkerDeployServer {
     @ObservationIgnored private var listener: NWListener?
     @ObservationIgnored private let queue = DispatchQueue(label: "com.vvv.VideoLingo.workerDeployServer", qos: .userInitiated)
     @ObservationIgnored private var signingKey: String
+    @ObservationIgnored private var sttInstalls: [STTServerInstall] = []
 
     private var rootDirectory: URL {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -79,8 +88,17 @@ final class WorkerDeployServer {
         "curl -fsSL \"\(masterBaseURL)/install.sh?token=\(bootstrapToken.token)\" | bash"
     }
 
-    var windowsOneLineInstallCommand: String {
-        "irm \"\(masterBaseURL)/install.ps1?token=\(bootstrapToken.token)\" | iex"
+    var sttUnixCommand: String {
+        "curl -fsSL \"\(masterBaseURL)/stt/install.sh?token=\(bootstrapToken.token)\" | bash"
+    }
+
+    var sttWindowsCommand: String {
+        "irm \"\(masterBaseURL)/stt/install.ps1?token=\(bootstrapToken.token)\" | iex"
+    }
+
+    /// 만료된 주소나 명령을 복사하지 않도록, 끝났거나 곧 끝날 토큰이면 새로 만듭니다.
+    func renewTokenIfNeeded() {
+        if bootstrapToken.expiresAt.timeIntervalSinceNow < 60 { bootstrapToken = WorkerBootstrapToken() }
     }
 
     var outdatedOnlineWorkers: [PairedWorkerNode] {
@@ -157,6 +175,7 @@ final class WorkerDeployServer {
             }
             newListener.start(queue: queue)
             listener = newListener
+            if sttPackage == nil { Task { await fetchSTTServer() } }
         } catch {
             lastError = "배포 웹서버를 시작하지 못했습니다: \(error.localizedDescription)"
         }
@@ -178,6 +197,87 @@ final class WorkerDeployServer {
         pairedWorkers.removeAll { $0.id == id }
         savePairedWorkers()
         statusMessage = "선택한 워커의 페어링을 해제했습니다."
+    }
+
+    // MARK: - 대량번역 서버 파일
+
+    private var sttDirectory: URL { rootDirectory.appending(path: "stt-server", directoryHint: .isDirectory) }
+    var sttZipURL: URL { sttDirectory.appending(path: "VAutoLang-STT-Server.zip") }
+
+    /// 서버 소스를 이 Mac의 GitHub 로그인으로 받아 설치 묶음을 만듭니다. 저장소가 비공개라 다른 컴퓨터는 직접 받을 수 없습니다.
+    @discardableResult
+    func fetchSTTServer(
+        from repository: String = "https://github.com/randykwon/STTLMMServer.git",
+        scripts: URL? = Bundle.main.resourceURL?.appending(path: "RemoteWorker")
+    ) async -> Bool {
+        guard !isFetchingSTT else { return false }
+        isFetchingSTT = true
+        defer { isFetchingSTT = false }
+        lastError = nil
+        statusMessage = "대량번역 서버 파일을 받는 중…"
+        let directory = sttDirectory
+        do {
+            sttPackage = try await Task.detached(priority: .userInitiated) {
+                try Self.makeSTTPackage(from: repository, scripts: scripts, in: directory)
+            }.value
+            statusMessage = "대량번역 서버 파일을 준비했습니다."
+            return true
+        } catch {
+            statusMessage = ""
+            lastError = "대량번역 서버 파일을 받지 못했습니다: \(error.localizedDescription)"
+            return false
+        }
+    }
+
+    nonisolated private static func makeSTTPackage(from repository: String, scripts: URL?, in directory: URL) throws -> STTPackage {
+        let fm = FileManager.default
+        guard let scripts, fm.fileExists(atPath: scripts.appending(path: "install.sh").path) else {
+            throw VideoLingoError.modelUnavailable("앱에 설치 스크립트가 없습니다")
+        }
+        try fm.createDirectory(at: directory.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let work = directory.deletingLastPathComponent().appending(path: ".stt-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? fm.removeItem(at: work) }
+        let clone = work.appending(path: "source"), output = work.appending(path: "output")
+        let folder = work.appending(path: "package/VAutoLang-STT-Server")
+        for made in [output, folder] { try fm.createDirectory(at: made, withIntermediateDirectories: true) }
+
+        try runTool("/usr/bin/git", ["-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=30", "clone", "--quiet", "--depth", "1", repository, clone.path],
+                    failure: "GitHub에서 받지 못했습니다. 인터넷 연결과 이 Mac의 GitHub 로그인을 확인하세요")
+        for item in try fm.contentsOfDirectory(at: scripts, includingPropertiesForKeys: nil) where item.lastPathComponent != ".DS_Store" {
+            try fm.copyItem(at: item, to: folder.appending(path: item.lastPathComponent))
+        }
+        // 저장소의 config에는 API 키 목록이 있어 실행에 필요한 소스만 넣습니다.
+        try runTool("/usr/bin/git", ["-C", clone.path, "archive", "--format=tar.gz", "-o", folder.appending(path: "server.tar.gz").path,
+                                     "HEAD", "pyproject.toml", "README.md", "src"], failure: "서버 파일을 묶지 못했습니다")
+        let head = try String(contentsOf: clone.appending(path: ".git/HEAD"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        let revision = head.hasPrefix("ref: ")
+            ? (try? String(contentsOf: clone.appending(path: ".git/" + head.dropFirst(5)), encoding: .utf8)) ?? "" : head
+
+        let archive = output.appending(path: "package.tar.gz")
+        try runTool("/usr/bin/tar", ["--no-xattrs", "--no-mac-metadata", "-czf", archive.path, "-C", folder.path, "."], failure: "설치 묶음을 만들지 못했습니다")
+        try runTool("/usr/bin/ditto", ["-c", "-k", "--norsrc", "--keepParent", folder.path, output.appending(path: "VAutoLang-STT-Server.zip").path],
+                    failure: "설치 묶음을 만들지 못했습니다")
+        let package = STTPackage(revision: String(revision.prefix(7)), updatedAt: .now,
+                                 sha256: WorkerDeployCrypto.sha256Hex(of: try Data(contentsOf: archive)))
+        try isoEncoder.encode(package).write(to: output.appending(path: "info.json"))
+        if fm.fileExists(atPath: directory.path) {
+            _ = try fm.replaceItemAt(directory, withItemAt: output)
+        } else {
+            try fm.moveItem(at: output, to: directory)
+        }
+        return package
+    }
+
+    private func beginSTTInstall() -> STTServerInstall {
+        let install = STTServerInstall()
+        sttInstalls.removeAll { Date.now.timeIntervalSince($0.createdAt) > 24 * 3600 }
+        sttInstalls = Array(sttInstalls.suffix(49)) + [install]
+        // 앱을 다시 켜도 진행 중이던 설치가 등록되도록 이 사용자만 읽을 수 있게 저장합니다.
+        let url = rootDirectory.appending(path: "stt_installs.json")
+        if let data = try? Self.isoEncoder.encode(sttInstalls), (try? data.write(to: url, options: .atomic)) != nil {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        }
+        return install
     }
 
     // MARK: - 버전별 배포
@@ -341,15 +441,18 @@ final class WorkerDeployServer {
         try runTool("/usr/bin/codesign", ["--force", "--deep", "--sign", "-", copy.path])
     }
 
-    nonisolated private static func runTool(_ path: String, _ arguments: [String]) throws {
+    nonisolated private static func runTool(_ path: String, _ arguments: [String], failure: String? = nil) throws {
         let process = Process()
         process.executableURL = URL(filePath: path)
         process.arguments = arguments
         process.standardError = FileHandle.nullDevice
+        process.standardInput = FileHandle.nullDevice
+        // 화면이 없는 곳에서 비밀번호를 물으며 멈추지 않게 합니다.
+        process.environment = ProcessInfo.processInfo.environment.merging(["GIT_TERMINAL_PROMPT": "0"]) { $1 }
         try process.run()
         process.waitUntilExit()
         guard process.terminationStatus == 0 else {
-            throw VideoLingoError.modelUnavailable("워커용 앱 준비 실패(\(URL(filePath: path).lastPathComponent))")
+            throw VideoLingoError.modelUnavailable(failure ?? "워커용 앱 준비 실패(\(URL(filePath: path).lastPathComponent))")
         }
     }
 
@@ -485,8 +588,10 @@ final class WorkerDeployServer {
         if method == "GET" && (path == "/" || path == "/deploy") {
             let page = WorkerDeployWebPage.html(
                 masterBaseURL: requestBaseURL,
-                bootstrapToken: bootstrapToken.token,
+                // 설치 명령은 이 Mac 화면의 주소나 QR로 연 사람에게만 보여 줍니다.
+                bootstrapToken: bootstrapToken.isValid(matching: query["token"] ?? "") ? bootstrapToken.token : nil,
                 expiresAt: bootstrapToken.expiresAt,
+                sttPackage: sttPackage,
                 manifest: manifest,
                 releases: releases
             )
@@ -513,6 +618,53 @@ final class WorkerDeployServer {
             }
             let script = WorkerInstallerScriptBuilder.buildWindowsInstallScript(masterBaseURL: requestBaseURL, bootstrapToken: tok)
             await sendHTTP(conn, status: "200 OK", contentType: "text/plain; charset=utf-8", body: Data(script.utf8))
+            return
+        }
+
+        if method == "GET" && path.hasPrefix("/stt/") {
+            let text = "text/plain; charset=utf-8"
+            guard bootstrapToken.isValid(matching: query["token"] ?? "") else {
+                await sendHTTP(conn, status: "403 Forbidden", contentType: text, body: Data("설치 주소가 만료되었습니다. 배포 센터에서 새 명령을 복사하세요.\n".utf8))
+                return
+            }
+            guard let sttPackage else {
+                await sendHTTP(conn, status: "503 Service Unavailable", contentType: text, body: Data("배포 센터에서 대량번역 서버 파일을 먼저 받아 주세요.\n".utf8))
+                return
+            }
+            let token = bootstrapToken.token
+            switch path {
+            case "/stt/install.sh":
+                let script = STTServerInstallScript.unix(masterBaseURL: requestBaseURL, token: token, install: beginSTTInstall(), sha256: sttPackage.sha256)
+                await sendHTTP(conn, status: "200 OK", contentType: text, body: Data(script.utf8))
+            case "/stt/install.ps1":
+                let script = STTServerInstallScript.windows(masterBaseURL: requestBaseURL, token: token, install: beginSTTInstall(), sha256: sttPackage.sha256)
+                await sendHTTP(conn, status: "200 OK", contentType: text, body: Data(script.utf8))
+            case "/stt/package.tar.gz", "/stt/VAutoLang-STT-Server.zip":
+                let file = try? Data(contentsOf: sttDirectory.appending(path: String(path.dropFirst("/stt/".count))))
+                await sendHTTP(conn, status: file == nil ? "404 Not Found" : "200 OK", contentType: "application/octet-stream", body: file ?? Data())
+            default:
+                await sendHTTP(conn, status: "404 Not Found", contentType: text, body: Data("Not Found".utf8))
+            }
+            return
+        }
+
+        if method == "POST" && path == "/v1/deploy/stt-ready" {
+            let text = "text/plain; charset=utf-8"
+            let auth = headers["authorization"] ?? ""
+            guard let ready = try? JSONDecoder().decode(STTServerReady.self, from: bodyData), (1...65_535).contains(ready.port),
+                  let install = sttInstalls.first(where: { $0.id == ready.id }),
+                  auth.hasPrefix("Bearer "), install.accepts(key: String(auth.dropFirst("Bearer ".count))) else {
+                await sendHTTP(conn, status: "401 Unauthorized", contentType: text, body: Data("설치 정보가 만료되었습니다. 새 설치 명령으로 다시 실행하세요.".utf8))
+                return
+            }
+            do {
+                try await RemoteWorkerPool.shared.registerInstalled(name: ready.name, address: "http://\(peerIP):\(ready.port)", token: install.apiKey)
+                statusMessage = "대량번역 서버 '\(ready.name)' (\(peerIP):\(ready.port))을(를) 등록했습니다."
+                await sendHTTP(conn, status: "200 OK", contentType: text, body: Data("ok".utf8))
+            } catch {
+                lastError = "대량번역 서버 '\(ready.name)' (\(peerIP):\(ready.port)) 연결 실패: \(error.localizedDescription)"
+                await sendHTTP(conn, status: "200 OK", contentType: text, body: Data("이 컴퓨터에 연결하지 못했습니다(\(error.localizedDescription))".utf8))
+            }
             return
         }
 
@@ -628,6 +780,12 @@ final class WorkerDeployServer {
            let loaded = try? Self.isoDecoder.decode(WorkerReleaseManifest.self, from: data) {
             manifest = loaded
             autoUpdatePolicy = loaded.autoUpdatePolicy
+        }
+        if let data = try? Data(contentsOf: sttDirectory.appending(path: "info.json")) {
+            sttPackage = try? Self.isoDecoder.decode(STTPackage.self, from: data)
+        }
+        if let data = try? Data(contentsOf: rootDirectory.appending(path: "stt_installs.json")) {
+            sttInstalls = (try? Self.isoDecoder.decode([STTServerInstall].self, from: data)) ?? []
         }
         let folders = (try? FileManager.default.contentsOfDirectory(at: releasesDirectory, includingPropertiesForKeys: nil)) ?? []
         releases = folders.compactMap { folder in

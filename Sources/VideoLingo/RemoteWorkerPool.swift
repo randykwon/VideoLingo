@@ -302,6 +302,23 @@ final class RemoteWorkerPool {
         }
     }
 
+    /// 배포 센터로 설치한 서버를 등록합니다. 이미 있는 주소면 새 키로 바꿔 선택 상태를 지킵니다.
+    func registerInstalled(name: String, address: String, token: String) async throws {
+        let candidate = try configuration(name: name, address: address, token: token, usesAuthentication: true)
+        guard let existing = workers.first(where: { $0.baseURL == candidate.baseURL }) else {
+            try await connectAndAdd(name: name, address: address, token: token)
+            return
+        }
+        var updated = existing
+        updated.authenticationToken = candidate.authenticationToken
+        updated.usesAuthentication = true
+        let status = try await checkConnection(to: updated)
+        guard let index = workers.firstIndex(where: { $0.id == existing.id }) else { return }
+        workers[index] = updated
+        states[updated.id] = .available(status)
+        persist()
+    }
+
     func remove(_ id: UUID) {
         recoveryTasks[id]?.cancel()
         recoveryTasks[id] = nil

@@ -11,20 +11,18 @@ VideoLingo의 원격 STT·LLM 처리는 [randykwon/STTLMMServer](https://github.
 
 대량 번역에서는 영상을 STT API로 한 번만 업로드한다. 반환된 타임스탬프 세그먼트를 최대 200개씩 묶어 각 대상 언어의 번역 API로 보낸다. 여러 STTLMMServer를 등록하면 서버가 보고한 STT/LLM 동시성에 따라 작업을 분산하며, 원격 요청이 실패하면 내장 서버로 전환한다.
 
-## 앱에서 설치 패키지 만들기
+## 배포 센터에서 설치하기
 
-1. VideoLingo에서 `설정 > 서버 > STTLMMServer 추가`를 연다.
-2. `설치 패키지 저장…`을 누른다.
-3. 앱이 생성한 API 키가 포함된 ZIP을 다른 PC로 복사한다.
-4. 압축을 풀고 포함된 `README.md`를 따른다.
-5. 서버 실행 후 `http://다른-PC-IP:8848`과 같은 API 키를 VideoLingo에 등록한다.
+1. `STT·번역 > 분산 워커 · 배포 센터…`(⌥⇧⌘W)를 열고 `배포 웹서비스 시작`을 누른다. 처음에는 서버 파일을 이 Mac의 GitHub 로그인으로 자동으로 받는다(저장소가 비공개라 다른 컴퓨터는 직접 받을 수 없다).
+2. 다른 컴퓨터에서 화면의 주소나 QR을 열어 안내를 따르거나, `대량번역 나누기`의 명령을 복사해 실행한다.
+3. 설치가 끝나면 서버가 자동 시작으로 등록되고 VAutoLang의 서버 목록에도 추가된다. 8848을 다른 프로그램이 쓰고 있으면 다음 빈 포트를 쓴다.
 
-패키지의 스크립트는 공식 GitHub 저장소를 clone/update한 뒤 다음 설치 옵션을 사용한다.
+인터넷 주소를 열 수 없으면 `설치 파일 저장…`으로 ZIP을 만들어 옮기고 안의 `README.md`를 따른다. 이때는 주소와 `.env`의 API 키를 `설정 > 서버`에 직접 등록한다.
 
 - Apple Silicon: `.[mlx,audio]`
 - Windows/Linux CPU 또는 NVIDIA: `.[cpu,llamacpp,audio]`
 
-MP4 처리를 위해 ffmpeg가 필요하다. Windows/Linux 방화벽에서는 같은 LAN에 TCP 8848을 허용한다.
+끄고 자동 시작을 해제하려면 설치한 컴퓨터에서 `~/.vautolang-stt-server/service.sh stop`을 실행한다. MP4 처리를 위해 ffmpeg가 필요하다.
 
 ## 직접 설치
 
