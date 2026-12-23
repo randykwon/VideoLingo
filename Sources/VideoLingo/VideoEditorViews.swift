@@ -3792,10 +3792,10 @@ private struct EditorTimelineView: View {
 
         return Canvas { context, size in
             context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(nsColor: .controlBackgroundColor).opacity(0.6)))
-            let tickCount = Int(ceil(totalDuration / stepSeconds))
-            let startTick = max(0, Int(floor(Double(visRange.lowerBound) / (stepSeconds * Double(pps)))) - 1)
+            let ticks = EditTimelineEngine.rulerTicks(
+                duration: totalDuration, step: stepSeconds, pixelsPerSecond: Double(pps), visibleFrom: Double(visRange.lowerBound))
             let tickColor = Color.secondary.opacity(0.42)
-            for i in startTick...tickCount {
+            for i in ticks {
                 let sec = Double(i) * stepSeconds
                 let x = CGFloat(sec) * pps
                 if x > min(size.width, visRange.upperBound + 80) { break }

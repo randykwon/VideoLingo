@@ -58,6 +58,14 @@ public enum EditTimelineEngine {
         return placements[start..<end]
     }
 
+    /// 눈금자에 그릴 눈금 번호. 스크롤 위치는 편집 길이보다 늦게 바뀌므로, 길이가 줄거나 축소된 직후에는
+    /// 보이는 첫 눈금이 마지막 눈금보다 뒤일 수 있습니다. 그때는 빈 범위를 돌려줍니다.
+    public static func rulerTicks(duration: TimeInterval, step: TimeInterval, pixelsPerSecond: Double, visibleFrom: Double) -> Range<Int> {
+        let last = (duration / step).rounded(.up), first = (visibleFrom / (step * pixelsPerSecond)).rounded(.down) - 1
+        guard last.isFinite, first.isFinite, last >= 0, last < 1e9, first <= last else { return 0..<0 }
+        return Int(max(0, first))..<(Int(last) + 1)
+    }
+
     public static func locate(timelineTime: TimeInterval, placements: [TimelineClipPlacement])
         -> (placement: TimelineClipPlacement, sourceTime: TimeInterval)? {
         guard !placements.isEmpty else { return nil }

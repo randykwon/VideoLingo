@@ -439,3 +439,18 @@ private func evidenceProject() -> (VideoEditProject, [PersonIndex.Entry]) {
     #expect(preview("{}")?.project.clips.count == 2)
     #expect(preview(#"{"time":30}"#)?.problems.isEmpty == true)
 }
+
+/// 타임라인을 뒤로 옮긴 채 편집 길이가 줄어도 눈금 범위가 뒤집혀 앱이 죽지 않습니다.
+@Test func rulerTicksNeverInvertWhenTheTimelineShrinks() {
+    func ticks(_ duration: Double, pps: Double = 100, from: Double) -> Range<Int> {
+        EditTimelineEngine.rulerTicks(duration: duration, step: 1, pixelsPerSecond: pps, visibleFrom: from)
+    }
+    #expect(ticks(12, from: -256) == 0..<13)
+    #expect(ticks(240, from: 13_312) == 132..<241)
+    #expect(ticks(12, from: 1300) == 12..<13)
+    #expect(ticks(12, from: 13_312).isEmpty)
+    #expect(ticks(0, from: 13_312).isEmpty)
+    #expect(ticks(0, from: 0) == 0..<1)
+    #expect(ticks(12, pps: 0, from: 500).isEmpty)
+    #expect(ticks(.nan, from: 0).isEmpty)
+}
