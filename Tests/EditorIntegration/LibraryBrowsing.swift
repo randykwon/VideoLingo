@@ -257,6 +257,12 @@ private final class CheckWindow: NSWindow {
     try await command("\u{F700}", 126)
     try await wait("⌘↑: 상위 폴더") { list()?.numberOfRows == total }
 
+    // 번역 ↔ 감상 모드를 바꾸면 목록이 새로 만들어집니다. 그때도 재생 중인 영상이 보여야 합니다.
+    show()
+    try await wait("목록을 새로 열어도 재생 중인 영상이 보임") {
+      list().map { $0.numberOfRows == total && $0.selectedRow > 50 && $0.rows(in: $0.visibleRect).contains($0.selectedRow) } ?? false
+    }
+
     // 정렬을 바꾸는 동안 메인 스레드가 멈추지 않는지
     var worst = Duration.zero
     for key in ["name:ascending", "size:descending", "modified:descending", "downloaded:ascending"] {
