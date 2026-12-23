@@ -40,7 +40,7 @@ for check in ${CHECKS:-PhotoChat PreviewPlayback MPVPlayback LibraryChanges Libr
     fi
     if [[ "$check" == MultiViewFit ]]; then
         mkdir -p "$scratch/multi-home"
-        CFFIXED_USER_HOME="$scratch/multi-home" "$scratch/$check" "$scratch/example.mp4"
+        CFFIXED_USER_HOME="$scratch/multi-home" "$scratch/$check" "$scratch/example.mp4" "$scratch/PreviewPlayback.mp4"
         continue
     fi
     if [[ "$check" == FullScreenList ]]; then
