@@ -351,9 +351,13 @@ struct PlayerMediaLibraryView: View {
                         // 키보드로 이미 선택한 줄은 한 번 클릭해도 선택이 바뀌지 않으므로 두 번 클릭으로 엽니다.
                         if let id = ids.first { open(id) }
                     }
-                    .onChange(of: scrollRequest) { _, request in
+                    // 목록이 처음 붙는 순간의 요청도 받도록 initial을 켜고, 줄이 만들어진 다음에 옮깁니다.
+                    .onChange(of: scrollRequest, initial: true) { _, request in
                         guard let request else { return }
-                        proxy.scrollTo(request.id, anchor: request.centered ? .center : nil)
+                        Task {
+                            proxy.scrollTo(request.id, anchor: request.centered ? .center : nil)
+                            if scrollRequest == request { scrollRequest = nil }
+                        }
                     }
                 }
                 .frame(minHeight: 100, maxHeight: .infinity)

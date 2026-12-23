@@ -1018,9 +1018,25 @@ struct ViewingMultiViewWorkspace: View {
         }
     }
 
+    /// 자리가 좁으면 아이콘만, 그보다 좁으면 가로로 밀어 봅니다.
+    /// 도구 막대가 줄어들지 못하면 영상 영역까지 함께 넓어져 사이드바 밑과 창 밖으로 잘립니다.
     private var multiViewToolbar: some View {
+        ViewThatFits(in: .horizontal) {
+            multiViewToolbarContent(isCompact: false)
+            multiViewToolbarContent(isCompact: true)
+                .labelStyle(.iconOnly)
+            ScrollView(.horizontal) {
+                multiViewToolbarContent(isCompact: true)
+                    .labelStyle(.iconOnly)
+            }
+            .scrollIndicators(.hidden)
+        }
+        .background(.bar)
+    }
+
+    private func multiViewToolbarContent(isCompact: Bool) -> some View {
         @Bindable var controller = controller
-        return HStack(spacing: 10) {
+        return HStack(spacing: isCompact ? 8 : 10) {
             HStack(spacing: 6) {
                 Label("멀티 뷰", systemImage: "rectangle.grid.2x2")
                     .font(.headline)
@@ -1244,7 +1260,7 @@ struct ViewingMultiViewWorkspace: View {
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "doc.on.doc")
-                    Text("중복 정리")
+                    if !isCompact { Text("중복 정리") }
                     if duplicateFileCount > 0 {
                         Text("\(duplicateFileCount)")
                             .font(.caption2.weight(.bold).monospacedDigit())
@@ -1257,6 +1273,7 @@ struct ViewingMultiViewWorkspace: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
+            .accessibilityLabel("중복 정리")
             .disabled(controller.tiles.isEmpty && library.items.isEmpty)
             .help("멀티뷰 및 라이브러리의 중복 영상(같은 이름 · 동일 내용)을 비교하고 휴지통 이동 또는 디스크에서 영구 삭제")
 
@@ -1302,9 +1319,9 @@ struct ViewingMultiViewWorkspace: View {
             .controlSize(.small)
             .help("단일 영상 감상 화면으로 돌아가기 (⌘⇧G)")
         }
+        .lineLimit(1)
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(.bar)
     }
 
     private var emptyCanvasView: some View {
