@@ -504,6 +504,7 @@ final class ViewingMultiViewController {
     @discardableResult
     func addVideos(_ urls: [URL], autoPlay: Bool = true) -> Int {
         var addedCount = 0
+        statusBanner = nil
         for rawURL in urls {
             let std = rawURL.standardizedFileURL
             if let existing = tiles.first(where: { $0.url == std }) {
@@ -541,7 +542,6 @@ final class ViewingMultiViewController {
         }
 
         if addedCount > 0 {
-            statusBanner = nil
             if autoArrangeOnCountChange {
                 applyPreset(activePreset, resetAutoArrange: false)
             }
