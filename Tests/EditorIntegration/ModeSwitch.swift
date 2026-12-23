@@ -38,7 +38,8 @@ private final class CheckWindow: NSWindow {
       model.playerMode = .translation
       let window = CheckWindow(contentRect: NSRect(x: 40, y: 40, width: 1500, height: 950), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
       window.isReleasedWhenClosed = false
-      window.contentViewController = NSHostingController(rootView: ContentView().environment(model).environment(ThemeManager.shared))
+      window.contentViewController = NSHostingController(rootView: ContentView().environment(model).environment(ThemeManager.shared).frame(minWidth: 1050, minHeight: 680))
+      window.setContentSize(NSSize(width: 1500, height: 950))
       window.orderBack(nil)
       model.openDownloadedVideo(URL(filePath: path))
       model.playerMode = .translation
