@@ -486,18 +486,39 @@ final class AppModel {
     ) ?? .translation {
         didSet {
             UserDefaults.standard.set(playerMode.rawValue, forKey: "playerWorkspaceMode")
-            if playerMode != .viewing && isViewingMultiView {
+            guard playerMode != oldValue else {
+                if playerMode == .editing { syncEditor() }
+                return
+            }
+            if oldValue == .viewing && isViewingMultiView {
+                tilesToResume = Set(multiView.tiles.filter(\.isPlaying).map(\.id))
                 multiView.pauseAll()
             }
             if playerMode == .editing {
-                player.pause()
-                mpvEngine?.pause()
-                isPlaying = false
+                resumesAfterEditing = isPlaying || player.timeControlStatus != .paused
+                pausePlayback()
                 syncEditor()
+                editor.didEnterScreen()
             } else if oldValue == .editing {
-                editor.pause()
+                editor.didLeaveScreen()
+            }
+            // 다른 모드로 가면서 멈춘 영상은 돌아왔을 때 이어서 재생합니다.
+            if playerMode == .viewing && isViewingMultiView {
+                for tile in multiView.tiles where tilesToResume.contains(tile.id) { tile.play() }
+                tilesToResume = []
+            } else if playerMode != .editing, resumesAfterEditing {
+                resumesAfterEditing = false
+                if isUsingMPVEngine { mpvEngine?.play() } else { player.play() }
+                isPlaying = true
             }
         }
+    }
+    @ObservationIgnored private var resumesAfterEditing = false
+    @ObservationIgnored private var tilesToResume: Set<UUID> = []
+
+    /// 어느 창, 어느 모드에서든 영상이 재생 중인지. 뒤에서 하는 디스크 복사가 재생에 길을 내줍니다.
+    static var isAnyVideoPlaying: Bool {
+        liveModels.compactMap(\.model).contains { $0.isPlaying || $0.editor.isPlaying || $0.multiView.anyPlaying }
     }
     /// 영상 감상 모드에서 1~16개 동시 재생 멀티 뷰를 활성화할지 여부입니다.
     var isViewingMultiView = false
@@ -2798,6 +2819,7 @@ final class AppModel {
         demosaicManualRegions.removeAll()
 
         mediaURL = standardizedURL
+        resumesAfterEditing = false
         if timeObserver == nil { setupPlayerObserver() }
 
         // 이전 재생 위치가 있으면 그 시점부터 이어봅니다.

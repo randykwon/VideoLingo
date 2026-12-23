@@ -235,6 +235,8 @@ final class MPVPlayerEngine: @unchecked Sendable {
     #if DEBUG
     private var drawnFrames = 0
     var renderedFrameCount: Int { stateLock.withLock { drawnFrames } }
+    private var dispatchedLoads = 0
+    var loadCount: Int { stateLock.withLock { dispatchedLoads } }
     #endif
 
     init?(displayDriven: Bool = false) {
@@ -669,6 +671,9 @@ final class MPVPlayerEngine: @unchecked Sendable {
         let snapshot: (URL, TimeInterval, Bool)? = stateLock.withLock {
             guard !isShuttingDown, let url = pendingURL else { return nil }
             hasDispatchedLoad = true
+            #if DEBUG
+            dispatchedLoads += 1
+            #endif
             return (url, pendingStartTime, pendingAutoPlay)
         }
         guard let (url, startTime, autoPlay) = snapshot else { return }

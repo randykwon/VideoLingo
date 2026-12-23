@@ -50,7 +50,7 @@ struct EditorKeyboardMonitorModifier: ViewModifier {
 
     @MainActor
     private func handleKeyEvent(keyCode: UInt16, flags: NSEvent.ModifierFlags, chars: String) -> Bool {
-        guard let window = NSApp.keyWindow, window.attachedSheet == nil else { return false }
+        guard !editor.isOffScreen, let window = NSApp.keyWindow, window.attachedSheet == nil else { return false }
         // 텍스트 입력 필드나 텍스트 뷰에 포커스가 있을 때는 타이핑을 가로채지 않습니다.
         if let responder = window.firstResponder {
             if responder is NSTextView || responder is NSTextField {

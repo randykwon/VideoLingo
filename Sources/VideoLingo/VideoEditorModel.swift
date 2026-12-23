@@ -1335,6 +1335,23 @@ final class VideoEditorModel {
         cacheEpoch += 1
     }
 
+    /// 편집 화면은 다른 모드로 가도 숨긴 채 남습니다. 다시 들어올 때마다 늘어나, 들어올 때 할 일을 화면에 알립니다.
+    private(set) var screenEntries = 0
+    /// 숨은 편집 화면이 다른 모드의 키 입력을 가로채지 않게 합니다.
+    @ObservationIgnored private(set) var isOffScreen = false
+
+    func didEnterScreen() {
+        isOffScreen = false
+        screenEntries += 1
+    }
+
+    func didLeaveScreen() {
+        isOffScreen = true
+        pause()
+        skimmer.stop()
+        multiViewController.stopPollingAndPauseAll()
+    }
+
     /// 다른 프로젝트로 바꿀 때 이 편집기를 완전히 멈춥니다. 저장은 부르는 쪽에서 먼저 끝냅니다.
     func retire() {
         for job in EditorJob.allCases where job.state(self).running { job.cancel(self) }

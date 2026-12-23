@@ -133,8 +133,9 @@ struct EditorSidebarView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onAppear {
             model.syncEditor()
-            if editor.deskMedia.autoProxy {editor.ensurePrimaryClipInMediaBin();editor.deskMedia.requestProxy(editor)}
+            requestAutoProxy()
         }
+        .onChange(of: editor.screenEntries) { requestAutoProxy() }
         .onChange(of: perspectiveRaw) {
             if !visibleSidebarTabs.contains(sidebarTab) { sidebarTab = .subtitles }
         }
@@ -149,6 +150,10 @@ struct EditorSidebarView: View {
             EditorClipSTTSheetView().backgroundWhenStarted(editor.isGeneratingClipSTT)
                 .environment(model)
         }
+    }
+
+    private func requestAutoProxy() {
+        if editor.deskMedia.autoProxy {editor.ensurePrimaryClipInMediaBin();editor.deskMedia.requestProxy(editor)}
     }
 
     private var subtitlesSidebarContent: some View {

@@ -435,23 +435,26 @@ struct EditorMultiViewWorkspace: View {
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             EditorFileDropHelper.handle(providers) { editor.importURLsToMediaBin([$0]) }
         }
-        .onAppear {
-            editor.ensurePrimaryClipInMediaBin()
-            if editor.project.mediaBin.filter({ !$0.isImage }).count <= 1 {
-                let viewingURLs = importableViewingMultiViewURLs
-                if !viewingURLs.isEmpty {
-                    editor.importURLsToMediaBin(viewingURLs)
-                }
-            }
-            editor.syncMultiViewSlots()
-            controller.startPolling()
-        }
+        .onAppear { startMultiView() }
+        .onChange(of: editor.screenEntries) { startMultiView() }
         .onChange(of: editor.project.mediaBin.count) { _, _ in
             editor.syncMultiViewSlots()
         }
         .onDisappear {
             controller.stopPollingAndPauseAll()
         }
+    }
+
+    private func startMultiView() {
+        editor.ensurePrimaryClipInMediaBin()
+        if editor.project.mediaBin.filter({ !$0.isImage }).count <= 1 {
+            let viewingURLs = importableViewingMultiViewURLs
+            if !viewingURLs.isEmpty {
+                editor.importURLsToMediaBin(viewingURLs)
+            }
+        }
+        editor.syncMultiViewSlots()
+        controller.startPolling()
     }
 
     private var multiGridPane: some View {

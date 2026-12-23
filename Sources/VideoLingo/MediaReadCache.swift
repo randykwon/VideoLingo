@@ -369,7 +369,7 @@ final class MediaReadCache {
         let ssdStatus = ssd.status(), usbStatus = usb.status()
         hotPaths = MediaTieredCachePolicy.hotSet(list, ssd: ssdStatus, hotLimit: hotLimit)
         let projectKeys = Set(list.map(\.key))
-        let idle = !(editor?.isPlaying ?? false)
+        let idle = !AppModel.isAnyVideoPlaying
         let ssdTier = ssd, usbTier = usb
         return MediaTieredCachePolicy.nextMove(
             candidates: list, ssd: ssdStatus, usb: usbStatus, hotLimit: hotLimit, idle: idle,
@@ -558,7 +558,7 @@ final class MediaReadCache {
             let elapsed = max(0.001, Date().timeIntervalSince(started))
             self.current?.copied = copied
             self.current?.mbps = Double(copied) / 1_048_576 / elapsed
-            return throttle && (self.editor?.isPlaying ?? false) ? .throttle : .go
+            return throttle && AppModel.isAnyVideoPlaying ? .throttle : .go
         }
         current = nil
         guard ok, !Task.isCancelled,
@@ -636,6 +636,8 @@ final class MediaReadCache {
     /// SSD 사본은 이미 빠르므로 건너뜁니다.
     private func warmTick() {
         guard memoryEnabled, mode != .off, !warming, let editor else { return }
+        // 감상·번역 모드에서 영상을 보는 중에는 편집할 때 쓸 구간을 읽느라 디스크를 붙잡지 않습니다.
+        guard editor.isPlaying || !AppModel.isAnyVideoPlaying else { return }
         let budget = Int64(memoryBudgetMB * 1_048_576)
         let sizes = probes.mapValues(\.size)
         let segments = MediaMemoryWarmPolicy.segments(in: editor.project) { path in

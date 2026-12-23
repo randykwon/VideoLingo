@@ -42,9 +42,12 @@ struct ContentView: View {
             }
         } else {
         NavigationSplitView(columnVisibility: $columnVisibility) {
-            Group {
-            if model.playerMode == .editing {
+            ZStack {
+            ModePanes(selection: model.playerMode == .editing ? PlayerWorkspaceMode.editing : nil, kept: [.editing]) { _ in
                 EditorSidebarView().id(ObjectIdentifier(model.editor))
+            }
+            if model.playerMode == .editing {
+                EmptyView()
             } else if model.playerMode == .viewing {
                 ViewingSidebarView()
             } else if simpleSidebar {
@@ -400,13 +403,16 @@ struct ContentView: View {
                 }
             }
         } detail: {
-            if model.playerMode == .editing {
-                VideoEditorWorkspaceView().id(ObjectIdentifier(model.editor))
-            } else if model.playerMode == .viewing && model.isViewingMultiView {
-                ViewingMultiViewWorkspace()
-            } else {
+            ModePanes(
+                selection: DetailPane(model),
+                kept: model.isViewingMultiView ? [.player, .multiView, .editor] : [.player, .editor]
+            ) { pane in
+                switch pane {
+                case .editor: VideoEditorWorkspaceView().id(ObjectIdentifier(model.editor))
+                case .multiView: ViewingMultiViewWorkspace()
                 // 플레이어·자막·화면글자 번역은 별도 뷰로 분리해, 실시간 갱신이 툴바를 다시 계산하지 않도록 합니다.
-                PlayerPane()
+                case .player: PlayerPane()
+                }
             }
         }
         }
@@ -946,6 +952,18 @@ private struct VideoAppearancePanel: View {
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                     .frame(width: 40, alignment: .trailing)
             }
+        }
+    }
+}
+
+private enum DetailPane: Hashable {
+    case player, multiView, editor
+
+    @MainActor init(_ model: AppModel) {
+        self = switch model.playerMode {
+        case .editing: .editor
+        case .viewing where model.isViewingMultiView: .multiView
+        default: .player
         }
     }
 }

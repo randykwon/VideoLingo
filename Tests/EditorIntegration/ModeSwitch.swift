@@ -18,6 +18,14 @@ private final class CheckWindow: NSWindow {
     app.run()
   }
 
+  @MainActor static func snapshot(_ window: NSWindow, _ name: String) throws {
+    guard let folder = ProcessInfo.processInfo.environment["SNAPSHOT_DIR"], let view = window.contentView,
+      let image = view.bitmapImageRepForCachingDisplay(in: view.bounds)
+    else { return }
+    view.cacheDisplay(in: view.bounds, to: image)
+    try image.representation(using: .png, properties: [:])?.write(to: URL(filePath: folder).appending(path: "mode-\(name).png"))
+  }
+
   @MainActor static func run() async throws {
     guard ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"].map(URL.applicationSupportDirectory.path.hasPrefix) == true else {
       print("FAIL 임시 홈(CFFIXED_USER_HOME)이 필요합니다. run.sh로 실행하세요"); exit(1)
@@ -48,7 +56,7 @@ private final class CheckWindow: NSWindow {
         let frames = model.mpvEngine?.renderedFrameCount ?? 0, time = model.player.currentTime().seconds
         model.playerMode = mode
         var last = start, stall = Duration.zero, first: Duration?
-        while start.duration(to: clock.now) < .milliseconds(2500) {
+        while start.duration(to: clock.now) < .milliseconds(1300) {
           try await Task.sleep(for: .milliseconds(4))
           let now = clock.now
           stall = max(stall, last.duration(to: now)); last = now
@@ -61,9 +69,44 @@ private final class CheckWindow: NSWindow {
       }
       for round in 1...2 {
         for mode in [PlayerWorkspaceMode.viewing, .translation, .editing, .viewing, .editing, .translation] {
-          _ = try await go(mode, "\(round) \(mode.title)")
+          let before = model.mpvEngine?.loadCount ?? 0
+          let result = try await go(mode, "\(round) \(mode.title)")
+          try snapshot(window, "\(name)-\(round)-\(mode.rawValue)")
+          if mode == .editing {
+            check(!model.isPlaying, "\(name) \(round) 편집: 뒤의 영상은 멈춤")
+          } else {
+            check(result.first < 700, "\(name) \(round) \(mode.title): 영상이 이어서 나옴")
+          }
+          // 처음 들어갈 때는 화면을 만들어야 하므로 두 번째부터 봅니다.
+          if round > 1 { check(result.stall < 300, "\(name) \(round) \(mode.title): 화면이 얼지 않음 (\(Int(result.stall))ms)") }
+          check((model.mpvEngine?.loadCount ?? 0) == before, "\(name) \(round) \(mode.title): 파일을 다시 열지 않음")
         }
       }
+      // 숨은 편집 화면이 Space를 먹으면 감상 중에 편집 미리보기가 켜집니다.
+      model.playerMode = .viewing
+      try await Task.sleep(for: .milliseconds(300))
+      if let space = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                                      context: nil, characters: " ", charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49) {
+        _ = window.performKeyEquivalent(with: space)
+        try await Task.sleep(for: .milliseconds(200))
+        check(!model.editor.isPlaying, "\(name): 숨은 편집 화면은 단축키를 받지 않음")
+        model.playerMode = .editing
+        try await Task.sleep(for: .milliseconds(600))
+        _ = window.performKeyEquivalent(with: space)
+        try await Task.sleep(for: .milliseconds(400))
+        check(model.editor.isPlaying, "\(name): 보이는 편집 화면은 Space로 재생")
+        model.playerMode = .viewing
+        try await Task.sleep(for: .milliseconds(300))
+        check(!model.editor.isPlaying && model.isPlaying, "\(name): 돌아오면 편집은 멈추고 영상은 재생")
+      }
+      // 멈춰 둔 영상은 다녀와도 멈춰 있어야 합니다.
+      model.pausePlayback()
+      try await Task.sleep(for: .milliseconds(400))
+      model.playerMode = .editing
+      try await Task.sleep(for: .milliseconds(300))
+      model.playerMode = .translation
+      try await Task.sleep(for: .milliseconds(400))
+      check(!model.isPlaying, "\(name): 멈춰 둔 영상은 멈춘 채로 있음")
       model.pausePlayback(); model.editor.teardown()
       window.orderOut(nil)
     }

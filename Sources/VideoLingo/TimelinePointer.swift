@@ -111,7 +111,7 @@ struct TimelinePointer: NSViewRepresentable {
             revision += 1
         }
         private func handle(_ e: NSEvent) -> Bool {
-            guard let editor, let window, e.window === window, window.attachedSheet == nil,
+            guard let editor, let window, e.window === window, window.attachedSheet == nil, !isHiddenOrHasHiddenAncestor,
                 let scroll = enclosingScrollView, scroll.hasHorizontalScroller || scroll.documentView != nil
             else { return false }
             let clip = scroll.contentView
