@@ -98,8 +98,10 @@ import VideoLingoCore
       await check(code == 0 && log.contains("✅ 완료"), "복사한 명령 하나로 설치·실행·등록 (\(clock.duration(to: .now)))")
       await check(pool.workers.count == 1, "서버 목록에 자동 등록")
       let worker = pool.workers[0]
-      let denied = await shell("curl -s -o /dev/null -w '%{http_code}' \(worker.baseURL)/v1/system").1
-      await check(denied == "401", "API 키 없이는 서버를 쓸 수 없음 (\(denied))")
+      let denied = await shell("curl -s -o /dev/null -w '%{http_code} ' -X POST -d '{}' \(worker.baseURL)/v1/translate; curl -s -o /dev/null -w '%{http_code}' -X POST \(worker.baseURL)/v1/audio/transcriptions").1
+      await check(denied == "401 401", "API 키 없이는 번역·받아쓰기를 쓸 수 없음 (\(denied))")
+      let allowed = await shell("curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Authorization: Bearer \(worker.authenticationToken)' -H 'Content-Type: application/json' -d '{}' \(worker.baseURL)/v1/translate").1
+      await check(allowed == "422" || allowed == "400", "등록된 키로는 통과함 (\(allowed))")
       await pool.refresh(worker.id)
       if case .available(let status) = pool.states[worker.id] {
         await check(true, "연결됨: STT \(status.capabilities.sttSlots) · 번역 \(status.capabilities.translationSlots)")

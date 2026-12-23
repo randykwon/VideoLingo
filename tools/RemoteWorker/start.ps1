@@ -14,6 +14,7 @@ Get-Content -LiteralPath .env | ForEach-Object {
 }
 if (-not $env:STTLMM_API_KEY) { throw 'STTLMM_API_KEY가 필요합니다.' }
 $env:STTLMM_SERVER__API_KEYS = '["' + $env:STTLMM_API_KEY + '"]'
+$env:STTLMM_SERVER__REQUIRE_AUTH = 'true'
 $env:PYTHONUTF8 = '1'
 $port = if ($env:STTLMM_PORT) { $env:STTLMM_PORT } else { '8848' }
 $level = if ($env:STTLMM_PROFILE) { $env:STTLMM_PROFILE } else { 'balanced' }

@@ -11,7 +11,7 @@ set -a
 source ./.env
 set +a
 : "${STTLMM_API_KEY:?STTLMM_API_KEY가 필요합니다.}"
-export STTLMM_SERVER__API_KEYS="[\"${STTLMM_API_KEY}\"]"
+export STTLMM_SERVER__API_KEYS="[\"${STTLMM_API_KEY}\"]" STTLMM_SERVER__REQUIRE_AUTH=true
 if [[ -t 1 ]]; then
   echo "VAutoLang에 등록할 주소: http://이-컴퓨터의-IP:${STTLMM_PORT:-8848}"
   echo "API 키: $STTLMM_API_KEY"
