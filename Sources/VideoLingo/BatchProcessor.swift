@@ -4056,6 +4056,8 @@ struct BatchRemoteServerSection: View {
                     }
                 }
 
+                BatchConnectedComputers()
+
                 HStack(spacing: 8) {
                     TextField("서버 주소", text: $address, prompt: Text("예: 192.168.0.20 또는 http://mac-server:8848"))
                         .textFieldStyle(.roundedBorder)
@@ -4088,7 +4090,6 @@ struct BatchRemoteServerSection: View {
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)
                 }
-                BatchConnectedComputers()
                 let usable = pool.availableWorkers(in: processor.workerSelection).count
                 if usable > 0 {
                     Text("서버 \(usable)대 합계 · STT \(pool.sttSlots(in: processor.workerSelection))자리 · 번역 \(pool.translationSlots(in: processor.workerSelection))자리 — 가장 한가한 서버로 자동 분산됩니다.")

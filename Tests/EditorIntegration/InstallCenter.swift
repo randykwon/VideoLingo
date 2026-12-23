@@ -92,6 +92,11 @@ import VideoLingoCore
     await check(closed != "ok" && pool.workers.isEmpty, "연결되지 않는 서버는 등록하지 않음")
 
     if real {
+      // 큰 모델 대신 작은 모델을 임시 폴더에 받습니다.
+      try FileManager.default.createDirectory(at: box, withIntermediateDirectories: true)
+      try (String(contentsOf: scripts.appending(path: ".env.example"), encoding: .utf8)
+        + "\nSTTLMM_MODELS__DEFAULT_STT_MODEL=whisper-tiny-mlx\nSTTLMM_MODELS__DEFAULT_LLM_MODEL=qwen3-1.7b-mlx-4bit\nSTTLMM_MODEL_DIR=\(home)/models\n")
+        .write(to: box.appending(path: ".env"), atomically: true, encoding: .utf8)
       let clock = ContinuousClock.now
       let (code, log) = await shell(server.sttUnixCommand)
       print(log.split(separator: "\n").suffix(14).joined(separator: "\n"))

@@ -7,7 +7,7 @@
 
 - Python 3.10~3.13, ffmpeg (Homebrew가 있는 Mac에서는 자동으로 설치합니다)
 - Linux: `python3-venv build-essential cmake` / Windows: C++ 빌드 도구
-- 처음 받아쓰기·번역할 때 모델을 내려받으므로 여유 공간 10GB 이상을 권장합니다.
+- 설치할 때 받아쓰기·번역 모델을 내려받으므로 여유 공간 15GB 이상을 권장합니다.
 
 ## Mac · Linux
 

@@ -34,7 +34,7 @@ enum WorkerDeployWebPage {
             <div class="os mac">
               <ol>
                 <li><b>터미널</b>을 엽니다.</li>
-                <li>아래 명령을 붙여넣고 Return을 누릅니다. 처음에는 몇 분 걸립니다.</li>
+                <li>아래 명령을 붙여넣고 Return을 누릅니다. 모델(몇 GB)까지 내려받아 시간이 걸립니다.</li>
               </ol>
               \(command("curl -fsSL \"\(base)/stt/install.sh?token=\(token)\" | bash"))
               <p class="muted">Homebrew가 있는 Mac은 ffmpeg와 Python을 자동으로 준비합니다. Linux는 먼저 <code>sudo apt install python3 python3-venv ffmpeg build-essential cmake</code>를 실행하세요.</p>
@@ -43,7 +43,7 @@ enum WorkerDeployWebPage {
               <ol>
                 <li>처음이면 <b>PowerShell</b>에서 준비물을 설치하고 창을 새로 엽니다.
                   \(command("winget install Python.Python.3.12 Gyan.FFmpeg"))</li>
-                <li>아래 명령을 붙여넣고 Enter를 누릅니다. 처음에는 몇 분 걸립니다.
+                <li>아래 명령을 붙여넣고 Enter를 누릅니다. 모델(몇 GB)까지 내려받아 시간이 걸립니다.
                   \(command("irm \"\(base)/stt/install.ps1?token=\(token)\" | iex"))</li>
                 <li>방화벽 안내가 나오면 그대로 실행한 뒤, 설치 명령을 한 번 더 실행합니다.</li>
               </ol>
