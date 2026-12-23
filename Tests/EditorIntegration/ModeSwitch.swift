@@ -90,6 +90,7 @@ private final class CheckWindow: NSWindow {
                                       context: nil, characters: " ", charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49) {
         _ = window.performKeyEquivalent(with: space)
         try await Task.sleep(for: .milliseconds(200))
+        if model.editor.isPlaying { print("leak", window.firstResponder as Any) }
         check(!model.editor.isPlaying, "\(name): 숨은 편집 화면은 단축키를 받지 않음")
         model.playerMode = .editing
         try await Task.sleep(for: .milliseconds(600))

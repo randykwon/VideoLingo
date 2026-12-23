@@ -18,7 +18,7 @@ struct ModePanes<ID: Hashable, Content: View>: NSViewRepresentable {
         view.show(selection, keeping: kept, root: selection.map {
             let e = context.environment
             if ProcessInfo.processInfo.environment["PANE_ENV"] == "all" { return AnyView(content($0).environment(\.self, e)) }
-            return AnyView(content($0).environment(e[AppModel.self]).environment(e[ThemeManager.self]).environment(\.openWindow, e.openWindow).environment(\.locale, e.locale))
+            return AnyView(content($0).environment(e[AppModel.self]).environment(e[ThemeManager.self]).environment(\.locale, e.locale))
         })
     }
 
