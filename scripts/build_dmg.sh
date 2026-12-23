@@ -27,6 +27,11 @@ ditto "$APP_PATH" "$STAGING_DIR/VAutoLang.app"
 # 내장 Metal 런타임(whisper-server / llama-server)이 준비되어 있으면 앱 번들에 포함해
 # 다른 Apple Silicon Mac에서도 추가 빌드 없이 바로 사용할 수 있게 합니다.
 RUNTIME_SRC="${HOME}/Library/Application Support/VideoLingo/ManagedRuntime"
+if [[ ! -x "$RUNTIME_SRC/whisper-server" || ! -x "$RUNTIME_SRC/llama-server" ]]; then
+  if [[ -x "/Applications/VAutoLang.app/Contents/Resources/ManagedRuntime/whisper-server" && -x "/Applications/VAutoLang.app/Contents/Resources/ManagedRuntime/llama-server" ]]; then
+    RUNTIME_SRC="/Applications/VAutoLang.app/Contents/Resources/ManagedRuntime"
+  fi
+fi
 if [[ -x "$RUNTIME_SRC/whisper-server" && -x "$RUNTIME_SRC/llama-server" ]]; then
   RUNTIME_DST="$STAGING_DIR/VAutoLang.app/Contents/Resources/ManagedRuntime"
   mkdir -p "$RUNTIME_DST"
