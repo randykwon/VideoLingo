@@ -36,7 +36,7 @@ struct EditorSidebarView: View {
     @State private var isClipListDropTargeted = false
     @State private var showClipIntroSheet = false
     @State private var showClipSTTSheet = false
-    @AppStorage(EditorPerspective.storageKey) private var perspectiveRaw = EditorPerspective.defaultValue.rawValue
+    @SettingStorage(EditorPerspective.storageKey) private var perspectiveRaw = EditorPerspective.defaultValue.rawValue
 
     private var perspective: EditorPerspective { EditorPerspective(storedValue: perspectiveRaw) }
     private var visibleSidebarTabs: [SidebarTab] { SidebarTab.allCases.filter { perspective.shows($0.minimumPerspective) } }
@@ -587,7 +587,7 @@ struct VideoEditorWorkspaceView: View {
     @State private var appleTranslationConfig: TranslationSession.Configuration?
     @State private var isEmptyDropTargeted = false
     @State private var isPreviewDropTargeted = false
-    @AppStorage(EditorPerspective.storageKey) private var perspectiveRaw = EditorPerspective.defaultValue.rawValue
+    @SettingStorage(EditorPerspective.storageKey) private var perspectiveRaw = EditorPerspective.defaultValue.rawValue
 
     private var perspective: EditorPerspective { EditorPerspective(storedValue: perspectiveRaw) }
 
@@ -891,7 +891,7 @@ struct VideoEditorWorkspaceView: View {
                     editor.undo()
                 }
                 .labelStyle(.iconOnly)
-                .keyboardShortcut("z", modifiers: .command)
+                .editorShortcut(editor, "z", modifiers: .command)
                 .disabled(!editor.canUndo)
                 .help("실행 취소 (⌘Z)")
 
@@ -899,7 +899,7 @@ struct VideoEditorWorkspaceView: View {
                     editor.redo()
                 }
                 .labelStyle(.iconOnly)
-                .keyboardShortcut("z", modifiers: [.command, .shift])
+                .editorShortcut(editor, "z", modifiers: [.command, .shift])
                 .disabled(!editor.canRedo)
                 .help("다시 실행 (⇧⌘Z)")
 
@@ -907,7 +907,7 @@ struct VideoEditorWorkspaceView: View {
                     editor.isShowingEditHistory = true
                 }
                 .labelStyle(.iconOnly)
-                .keyboardShortcut("z", modifiers: [.command, .option])
+                .editorShortcut(editor, "z", modifiers: [.command, .option])
                 .disabled(editor.projectFile == nil)
                 .help("편집 기록 보기 · 이전 시점으로 복원 (⌥⌘Z)")
             }
@@ -1480,7 +1480,7 @@ private struct EditorTransportBar: View {
                     editor.stepFrame(forward: false)
                 }
                 .labelStyle(.iconOnly)
-                .keyboardShortcut(",", modifiers: [])
+                .editorShortcut(editor, ",", modifiers: [])
                 .help("1프레임 뒤로 (,)")
 
                 Button("5초 뒤로", systemImage: "gobackward.5") {
@@ -1493,7 +1493,7 @@ private struct EditorTransportBar: View {
                 }
                 .labelStyle(.iconOnly)
                 .buttonStyle(.borderedProminent)
-                .keyboardShortcut(.space, modifiers: [])
+                .editorShortcut(editor, .space, modifiers: [])
 
                 Button("5초 앞으로", systemImage: "goforward.5") {
                     editor.seek(to: editor.currentTime + 5)
@@ -1504,7 +1504,7 @@ private struct EditorTransportBar: View {
                     editor.stepFrame(forward: true)
                 }
                 .labelStyle(.iconOnly)
-                .keyboardShortcut(".", modifiers: [])
+                .editorShortcut(editor, ".", modifiers: [])
                 .help("1프레임 앞으로 (.)")
             }
             .buttonStyle(.bordered)
@@ -3127,7 +3127,7 @@ struct TimelineClipTools: View {
             Button("분할", systemImage: "scissors") {
                 editor.splitAtPlayhead()
             }
-            .keyboardShortcut("b", modifiers: .command)
+            .editorShortcut(editor, "b", modifiers: .command)
             .disabled(editor.project.clips.isEmpty)
             .help("현재 재생 위치에서 클립 분할 (⌘B)")
 
@@ -3181,14 +3181,14 @@ struct TimelineClipTools: View {
             Button("앞 자르기", systemImage: "arrow.right.to.line") {
                 editor.trimStartToPlayhead()
             }
-            .keyboardShortcut("[", modifiers: .command)
+            .editorShortcut(editor, "[", modifiers: .command)
             .disabled(editor.project.clips.isEmpty)
             .help("현재 위치 이전 구간을 트림해 제거 (⌘[)")
 
             Button("뒤 자르기", systemImage: "arrow.left.to.line") {
                 editor.trimEndToPlayhead()
             }
-            .keyboardShortcut("]", modifiers: .command)
+            .editorShortcut(editor, "]", modifiers: .command)
             .disabled(editor.project.clips.isEmpty)
             .help("현재 위치 이후 구간을 트림해 제거 (⌘])")
 
@@ -3196,14 +3196,14 @@ struct TimelineClipTools: View {
                 editor.addCueAtPlayhead()
                 onSelectCue()
             }
-            .keyboardShortcut("t", modifiers: [.command, .shift])
+            .editorShortcut(editor, "t", modifiers: [.command, .shift])
             .help("현재 재생 위치에 자막 추가 (⌘⇧T)")
 
             Button("선택 삭제", systemImage: "trash") {
                 editor.deleteSelectedItem()
             }
             .labelStyle(.iconOnly)
-            .keyboardShortcut(.delete, modifiers: .command)
+            .editorShortcut(editor, .delete, modifiers: .command)
             .disabled(
                 editor.selectedCueID == nil &&
                 editor.selectedOverlayID == nil &&
@@ -3226,7 +3226,7 @@ private struct EditorTimelineView: View {
 
     @State private var showChannels = false
     @State private var showAudioMixer = false
-    @AppStorage(TimelinePlayheadFollower.storageKey) private var followPlayhead = true
+    @SettingStorage(TimelinePlayheadFollower.storageKey) private var followPlayhead = true
     @State private var visiblePixels: ClosedRange<CGFloat> = 0...2048
     @State private var isBGMDropTargeted = false
     @State private var targetedAudioLaneID: UUID?
@@ -3246,10 +3246,10 @@ private struct EditorTimelineView: View {
         .help(on ? "\(name)만 보기 끄기 — 모든 영상 트랙 보기" : "미리보기에서 \(name)만 보기(솔로) · 내보내기에는 영향 없음")
     }
     private let rulerHeight: CGFloat = 24
-    @AppStorage("desk.v1Height") private var rowHeight = 56.0
+    @SettingStorage("desk.v1Height") private var rowHeight = 56.0
     private var videoLaneHeight: CGFloat { rowHeight }
     private let subtitleLaneHeight: CGFloat = 34
-    @AppStorage("desk.audioHeight") private var bgmLaneHeight = 36.0
+    @SettingStorage("desk.audioHeight") private var bgmLaneHeight = 36.0
 
     var body: some View {
         @Bindable var editor = editor
@@ -3389,7 +3389,7 @@ private struct EditorTimelineView: View {
                     }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.borderless)
-                    .keyboardShortcut("-", modifiers: .command)
+                    .editorShortcut(editor, "-", modifiers: .command)
                     .help("타임라인 축소 (⌘-)")
 
                     Slider(value: $editor.pixelsPerSecond, in: minPPS...max(minPPS + 0.1, min(140, maxSafePPS)))
@@ -3401,7 +3401,7 @@ private struct EditorTimelineView: View {
                     }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.borderless)
-                    .keyboardShortcut("=", modifiers: .command)
+                    .editorShortcut(editor, "=", modifiers: .command)
                     .help("타임라인 확대 (⌘+)")
                 }
             }

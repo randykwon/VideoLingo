@@ -378,3 +378,19 @@ struct EditorShortcutsCheatSheetView: View {
         .frame(width: 340)
     }
 }
+
+/// 편집 화면이 보일 때만 쓰는 단축키입니다. SwiftUI 단축키는 숨은 화면의 것도 창 전체에서 눌리므로, 숨으면 뺍니다.
+private struct EditorShortcut: ViewModifier {
+    let editor: VideoEditorModel
+    let shortcut: KeyboardShortcut
+
+    func body(content: Content) -> some View {
+        content.keyboardShortcut(editor.isOffScreen ? nil : shortcut)
+    }
+}
+
+extension View {
+    func editorShortcut(_ editor: VideoEditorModel, _ key: KeyEquivalent, modifiers: EventModifiers = .command) -> some View {
+        modifier(EditorShortcut(editor: editor, shortcut: KeyboardShortcut(key, modifiers: modifiers)))
+    }
+}

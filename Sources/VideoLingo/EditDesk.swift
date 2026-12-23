@@ -18,9 +18,9 @@ enum EditWorkspace: String, CaseIterable {
 struct DeskMenu: View {
     @Bindable var editor: VideoEditorModel
     @Binding var tab: VideoEditorWorkspaceView.InspectorTab
-    @AppStorage("desk.saved") private var saved = ""
+    @SettingStorage("desk.saved") private var saved = ""
     @State private var settings = false
-    @AppStorage(EditorPerspective.storageKey) private var perspectiveRaw = EditorPerspective.defaultValue.rawValue
+    @SettingStorage(EditorPerspective.storageKey) private var perspectiveRaw = EditorPerspective.defaultValue.rawValue
     private var perspective: EditorPerspective { EditorPerspective(storedValue: perspectiveRaw) }
     private func choose(_ mode: EditWorkspace) {
         editor.timelineOnly = false
@@ -52,9 +52,9 @@ struct DeskMenu: View {
                     }
                 }
                 Divider()
-                Toggle("속성 패널", isOn: $editor.showInspector).keyboardShortcut("i", modifiers: [.command, .option])
+                Toggle("속성 패널", isOn: $editor.showInspector).editorShortcut(editor, "i", modifiers: [.command, .option])
                 if perspective.shows(.standard) {
-                Toggle("타임라인 집중", isOn: $editor.timelineOnly).keyboardShortcut("t", modifiers: [.command, .option])
+                Toggle("타임라인 집중", isOn: $editor.timelineOnly).editorShortcut(editor, "t", modifiers: [.command, .option])
                 Button("별도 모니터 창 열기") { editor.deskMedia.monitor(editor) }
                 Button("현재 구성 저장") {
                     saved = [
@@ -77,7 +77,7 @@ struct DeskMenu: View {
             }.fixedSize().help("작업 공간과 패널")
             Button("편집 도우미",systemImage:"bubble.left.and.text.bubble.right.fill"){
                 choose(editor.desk == .chat && editor.showInspector ? .basic:.chat)
-            }.labelStyle(.iconOnly).help("말로 편집하기 · 편집 도우미 열기/닫기").keyboardShortcut("j",modifiers:[.command,.option])
+            }.labelStyle(.iconOnly).help("말로 편집하기 · 편집 도우미 열기/닫기").editorShortcut(editor, "j",modifiers:[.command,.option])
             if editor.timelineOnly {
                 Button("화면 복원", systemImage: "rectangle.split.2x1") { editor.timelineOnly = false }.labelStyle(
                     .iconOnly)
@@ -206,7 +206,7 @@ struct InspectorSplit<Preview: View, Panel: View>: View {
     let visible: Bool
     @ViewBuilder var preview: () -> Preview
     @ViewBuilder var panel: () -> Panel
-    @AppStorage("desk.inspectorWidth") private var width = 356.0
+    @SettingStorage("desk.inspectorWidth") private var width = 356.0
     @GestureState private var change = 0.0
     var body: some View {
         GeometryReader { geo in

@@ -4,14 +4,14 @@ import VideoLingoCore
 /// AI 탭: 자동 줌인·줌아웃과 움직이는 스티커.
 struct CreatorToolsSection: View {
     @Bindable var editor: VideoEditorModel
-    @AppStorage("creator.zoomStyle") private var zoomStyle = AutoZoomPlanner.Style.punch.rawValue
-    @AppStorage("creator.zoomPerMinute") private var perMinute = 8.0
-    @AppStorage("creator.zoomOut") private var zoomOut = true
+    @SettingStorage("creator.zoomStyle") private var zoomStyle = AutoZoomPlanner.Style.punch.rawValue
+    @SettingStorage("creator.zoomPerMinute") private var perMinute = 8.0
+    @SettingStorage("creator.zoomOut") private var zoomOut = true
     @State private var replaceExisting = false
     @State private var animation: StickerLibrary.Animation? = nil
-    @AppStorage("creator.stickerSeconds") private var stickerSeconds = 2.0
-    @AppStorage("creator.stickerSound") private var withSound = true
-    @AppStorage("creator.stickerPlace") private var place = "topRight"
+    @SettingStorage("creator.stickerSeconds") private var stickerSeconds = 2.0
+    @SettingStorage("creator.stickerSound") private var withSound = true
+    @SettingStorage("creator.stickerPlace") private var place = "topRight"
 
     private static let places: [(id: String, title: String, x: Double, y: Double)] = [
         ("topRight", "오른쪽 위", 0.78, 0.28), ("topLeft", "왼쪽 위", 0.22, 0.28),

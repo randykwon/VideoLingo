@@ -200,9 +200,9 @@ struct EffectShelf: View {
     let editor: VideoEditorModel
     @State private var query = ""
     @State private var favoritesOnly = false
-    @AppStorage("desk.fxFavorites") private var stars = ""
-    @AppStorage("desk.motion") private var motion = Data()
-    @AppStorage("desk.recentFX") private var recent = ""
+    @SettingStorage("desk.fxFavorites") private var stars = ""
+    @SettingStorage("desk.motion") private var motion = Data()
+    @SettingStorage("desk.recentFX") private var recent = ""
     var body: some View {
         VStack {
             HStack {

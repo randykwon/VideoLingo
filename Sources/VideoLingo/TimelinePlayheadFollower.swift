@@ -7,7 +7,7 @@ struct TimelinePlayheadFollower: View {
     static let storageKey = "timeline.followPlayhead"
     let editor: VideoEditorModel
     let pps: CGFloat
-    @AppStorage(Self.storageKey) private var enabled = true
+    @SettingStorage(Self.storageKey) private var enabled = true
 
     var body: some View {
         TimelineScrollDriver(editor: editor, pps: pps, follow: enabled)

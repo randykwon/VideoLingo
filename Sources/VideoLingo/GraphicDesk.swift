@@ -132,7 +132,7 @@ struct GraphicLane: View {
 
 struct GraphicDesk: View {
     @Bindable var editor: VideoEditorModel
-    @AppStorage("graphic.saved.v1") private var data = Data()
+    @SettingStorage("graphic.saved.v1") private var data = Data()
     @State private var category = "자막"
     @State private var busy = false
     @State private var proposals: [GraphicLayer] = []

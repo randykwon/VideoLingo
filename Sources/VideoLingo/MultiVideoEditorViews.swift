@@ -1070,10 +1070,10 @@ struct MulticamMonitorView: View {
                 // 키보드 1~4 라이브 스위칭 단축키
                 .background(
                     Group {
-                        Button("") { editor.switchMulticamAngle(to: 0) }.keyboardShortcut("1", modifiers: [])
-                        Button("") { editor.switchMulticamAngle(to: 1) }.keyboardShortcut("2", modifiers: [])
-                        Button("") { editor.switchMulticamAngle(to: 2) }.keyboardShortcut("3", modifiers: [])
-                        Button("") { editor.switchMulticamAngle(to: 3) }.keyboardShortcut("4", modifiers: [])
+                        Button("") { editor.switchMulticamAngle(to: 0) }.editorShortcut(editor, "1", modifiers: [])
+                        Button("") { editor.switchMulticamAngle(to: 1) }.editorShortcut(editor, "2", modifiers: [])
+                        Button("") { editor.switchMulticamAngle(to: 2) }.editorShortcut(editor, "3", modifiers: [])
+                        Button("") { editor.switchMulticamAngle(to: 3) }.editorShortcut(editor, "4", modifiers: [])
                     }
                     .opacity(0)
                     .allowsHitTesting(false)

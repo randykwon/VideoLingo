@@ -13,9 +13,9 @@ struct ClipBankPanel: View {
     @State private var bank = ClipBankManager.shared
     @State private var selection = Set<UUID>()
     @State private var query = ""
-    @AppStorage("clipBank.sort") private var sortRaw = ClipBankSort.manual.rawValue
-    @AppStorage("clipBank.minRating") private var minRating = 0
-    @AppStorage("clipBank.collection") private var collectionRaw = "\u{1}all"
+    @SettingStorage("clipBank.sort") private var sortRaw = ClipBankSort.manual.rawValue
+    @SettingStorage("clipBank.minRating") private var minRating = 0
+    @SettingStorage("clipBank.collection") private var collectionRaw = "\u{1}all"
     @State private var labelFilter: ClipBankLabel?
     @State private var isDropTargeted = false
     @State private var newCollectionName = ""

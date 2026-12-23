@@ -97,7 +97,7 @@ struct JobInfo {
 private struct BackgroundSheet: ViewModifier {
     let active: @MainActor () -> Bool
     @Environment(\.dismiss) private var dismiss
-    @AppStorage("editor.backgroundSheets") private var background = true
+    @SettingStorage("editor.backgroundSheets") private var background = true
     func body(content: Content) -> some View {
         content.onChange(of: active()) { was, running in
             if !was && running && background { dismiss() }
@@ -112,7 +112,7 @@ extension View {
 
 struct EditorJobsButton: View {
     let editor: VideoEditorModel
-    @AppStorage("editor.backgroundSheets") private var background = true
+    @SettingStorage("editor.backgroundSheets") private var background = true
     @State private var presented = false
     @State private var history: [EditorJob] = []
     @State private var summaries: [EditorJob: JobInfo] = [:]

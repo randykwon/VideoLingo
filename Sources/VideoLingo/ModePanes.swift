@@ -16,9 +16,7 @@ struct ModePanes<ID: Hashable, Content: View>: NSViewRepresentable {
 
     func updateNSView(_ view: ModePanesView<ID>, context: Context) {
         view.show(selection, keeping: kept, root: selection.map {
-            let e = context.environment
-            if ProcessInfo.processInfo.environment["PANE_ENV"] == "all" { return AnyView(content($0).environment(\.self, e)) }
-            return AnyView(content($0).environment(e[AppModel.self]).environment(e[ThemeManager.self]).environment(\.locale, e.locale))
+            AnyView(content($0).environment(\.self, context.environment))
         })
     }
 
@@ -39,7 +37,6 @@ final class ModePanesView<ID: Hashable>: NSView {
         for (key, pane) in panes where key != id && (pane.isHidden == false || !kept.contains(key)) {
             pane.resignFocus()
             pane.isHidden = true
-            if ProcessInfo.processInfo.environment["PANE_DETACH"] == "1" { pane.removeFromSuperview() }
             if !kept.contains(key) {
                 pane.removeFromSuperview()
                 panes[key] = nil
@@ -52,7 +49,6 @@ final class ModePanesView<ID: Hashable>: NSView {
             pane.host.rootView = root
             pane.frame = bounds
             pane.isHidden = false
-            if pane.superview == nil { addSubview(pane) }
         } else {
             let pane = ModePaneView(root: root)
             pane.frame = bounds

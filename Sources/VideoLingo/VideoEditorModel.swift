@@ -1338,7 +1338,7 @@ final class VideoEditorModel {
     /// 편집 화면은 다른 모드로 가도 숨긴 채 남습니다. 다시 들어올 때마다 늘어나, 들어올 때 할 일을 화면에 알립니다.
     private(set) var screenEntries = 0
     /// 숨은 편집 화면이 다른 모드의 키 입력을 가로채지 않게 합니다.
-    @ObservationIgnored private(set) var isOffScreen = false
+    private(set) var isOffScreen = false
 
     func didEnterScreen() {
         isOffScreen = false

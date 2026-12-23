@@ -14,7 +14,7 @@ struct EditorAssetBankSidebarView: View {
     @State private var favoritesOnly = false
     @State private var searchText = ""
     @State private var isDropTargeted = false
-    @AppStorage("assetBank.showClipBank") private var showClipBank = false
+    @SettingStorage("assetBank.showClipBank") private var showClipBank = false
     @State private var clipBank = ClipBankManager.shared
 
     private var editor: VideoEditorModel { model.editor }

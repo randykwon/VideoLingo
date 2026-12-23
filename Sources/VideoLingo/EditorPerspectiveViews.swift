@@ -6,7 +6,7 @@ import VideoLingoCore
 /// 현재 퍼스펙티브가 `minimum`보다 낮으면 내용을 숨깁니다.
 private struct EditorPerspectiveGate: ViewModifier {
     let minimum: EditorPerspective
-    @AppStorage(EditorPerspective.storageKey) private var raw = EditorPerspective.defaultValue.rawValue
+    @SettingStorage(EditorPerspective.storageKey) private var raw = EditorPerspective.defaultValue.rawValue
 
     func body(content: Content) -> some View {
         if EditorPerspective(storedValue: raw).shows(minimum) {
@@ -24,7 +24,7 @@ extension View {
 
 /// 편집 툴바 맨 앞의 퍼스펙티브 전환 버튼.
 struct EditorPerspectivePicker: View {
-    @AppStorage(EditorPerspective.storageKey) private var raw = EditorPerspective.defaultValue.rawValue
+    @SettingStorage(EditorPerspective.storageKey) private var raw = EditorPerspective.defaultValue.rawValue
 
     var body: some View {
         Picker("편집 퍼스펙티브", selection: Binding(
@@ -45,7 +45,7 @@ struct EditorPerspectivePicker: View {
 
 /// 심플·중간에서 숨겨진 도구가 있다는 것을 조용히 알려 주고, 한 단계 올릴 수 있게 합니다.
 struct EditorPerspectiveMoreToolsHint: View {
-    @AppStorage(EditorPerspective.storageKey) private var raw = EditorPerspective.defaultValue.rawValue
+    @SettingStorage(EditorPerspective.storageKey) private var raw = EditorPerspective.defaultValue.rawValue
 
     var body: some View {
         let current = EditorPerspective(storedValue: raw)
@@ -64,7 +64,7 @@ struct EditorPerspectiveMoreToolsHint: View {
 
 /// 메뉴 막대 "보기 > 편집 퍼스펙티브".
 struct EditorPerspectiveMenu: View {
-    @AppStorage(EditorPerspective.storageKey) private var raw = EditorPerspective.defaultValue.rawValue
+    @SettingStorage(EditorPerspective.storageKey) private var raw = EditorPerspective.defaultValue.rawValue
 
     var body: some View {
         let current = EditorPerspective(storedValue: raw)
