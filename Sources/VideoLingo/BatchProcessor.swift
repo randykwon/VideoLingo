@@ -55,6 +55,14 @@ final class BatchProcessor {
     private static let remoteFailureRetryInterval = Duration.seconds(10 * 60)
     private static let rememberedVideoPathsKey = "batchRememberedVideoPaths"
     private static let autoResumePathsKey = "batchAutoResumePaths"
+    private static let recentImportFoldersKey = "batchRecentImportFolders"
+
+    struct QuickImportFolder: Identifiable {
+        let id: String
+        let title: String
+        let systemImage: String
+        let url: URL
+    }
 
     struct DuplicateFilenameGroup: Identifiable {
         let id: String
@@ -135,6 +143,33 @@ final class BatchProcessor {
     var isCheckingExistingResults = false
     var folderScanMessage = ""
     var resultCheckMessage = ""
+    private(set) var recentImportFolders: [URL] = []
+    private(set) var lastImportedItemIDs: Set<UUID> = []
+
+    var canUndoLastImport: Bool {
+        !isRunning && !lastImportedItemIDs.isEmpty && items.contains { lastImportedItemIDs.contains($0.id) }
+    }
+
+    var quickImportFolders: [QuickImportFolder] {
+        let fm = FileManager.default
+        var candidates: [(String, String, URL?)] = [
+            (String(localized: "동영상 (Movies)"), "film", fm.urls(for: .moviesDirectory, in: .userDomainMask).first),
+            (String(localized: "다운로드 (Downloads)"), "arrow.down.circle", fm.urls(for: .downloadsDirectory, in: .userDomainMask).first),
+            (String(localized: "데스크탑 (Desktop)"), "menubar.dock.rectangle", fm.urls(for: .desktopDirectory, in: .userDomainMask).first),
+            (String(localized: "VAutoLang YouTube"), "play.rectangle.on.rectangle", YouTubeDownloadManager.shared.outputDirectory)
+        ]
+        var seen = Set<String>()
+        var result: [QuickImportFolder] = []
+        for (title, symbol, rawURL) in candidates {
+            guard let url = rawURL?.standardizedFileURL else { continue }
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue else { continue }
+            let key = url.path(percentEncoded: false)
+            guard seen.insert(key).inserted else { continue }
+            result.append(QuickImportFolder(id: key, title: title, systemImage: symbol, url: url))
+        }
+        return result
+    }
     var automaticallyResumeOnLaunch: Bool = UserDefaults.standard.object(forKey: "batchAutomaticallyResumeOnLaunch") as? Bool ?? false {
         didSet {
             UserDefaults.standard.set(automaticallyResumeOnLaunch, forKey: "batchAutomaticallyResumeOnLaunch")
@@ -327,6 +362,13 @@ final class BatchProcessor {
         }
 
         let rememberedPaths = UserDefaults.standard.stringArray(forKey: Self.rememberedVideoPathsKey) ?? []
+        let savedRecentFolders = UserDefaults.standard.stringArray(forKey: Self.recentImportFoldersKey) ?? []
+        recentImportFolders = savedRecentFolders
+            .map { URL(filePath: $0, directoryHint: .isDirectory).standardizedFileURL }
+            .filter { url in
+                var isDir: ObjCBool = false
+                return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue
+            }
         if automaticallyResumeOnLaunch {
             pendingLaunchResumePaths = Set(UserDefaults.standard.stringArray(forKey: Self.autoResumePathsKey) ?? [])
         } else {
@@ -521,6 +563,21 @@ final class BatchProcessor {
 
     // MARK: 큐 편집
 
+    /// 파일과 폴더를 한 번의 대화상자에서 동시에 선택해 가져옵니다.
+    func addFilesOrFolders() {
+        let panel = NSOpenPanel()
+        panel.title = String(localized: "대량 번역할 영상 파일 또는 폴더를 선택하세요")
+        panel.prompt = String(localized: "목록에 추가")
+        panel.allowedContentTypes = [.mpeg4Movie, .movie, .audiovisualContent]
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        PanelLocationMemory.restore(into: panel, purpose: .batchFiles)
+        guard panel.runModal() == .OK else { return }
+        PanelLocationMemory.remember(first: panel.urls, purpose: .batchFiles)
+        importURLs(panel.urls, sourceLabel: String(localized: "선택 항목"))
+    }
+
     func addFiles() {
         let panel = NSOpenPanel()
         panel.title = String(localized: "일괄 처리할 MP4 영상을 선택하세요")
@@ -529,7 +586,7 @@ final class BatchProcessor {
         PanelLocationMemory.restore(into: panel, purpose: .batchFiles)
         guard panel.runModal() == .OK else { return }
         PanelLocationMemory.remember(first: panel.urls, purpose: .batchFiles)
-        add(panel.urls)
+        importURLs(panel.urls, sourceLabel: String(localized: "선택 파일"))
     }
 
     func addFolders() {
@@ -542,32 +599,187 @@ final class BatchProcessor {
         PanelLocationMemory.restore(into: panel, purpose: .batchFolders)
         guard panel.runModal() == .OK else { return }
         PanelLocationMemory.remember(first: panel.urls, purpose: .batchFolders)
+        recordRecentFolders(panel.urls)
         scanFolders(panel.urls)
     }
 
+    func importFromFolder(_ folder: URL) {
+        let standardized = folder.standardizedFileURL
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: standardized.path, isDirectory: &isDir), isDir.boolValue else {
+            folderScanMessage = String(localized: "폴더를 찾을 수 없습니다: \(standardized.lastPathComponent)")
+            return
+        }
+        recordRecentFolders([standardized])
+        scanFolders([standardized])
+    }
+
+    /// Finder에서 복사한 파일·폴더(⌘C)나 경로 텍스트를 클립보드에서 바로 가져옵니다.
     @discardableResult
-    func addDroppedURLs(_ urls: [URL]) -> Bool {
+    func importFromClipboard() -> Bool {
+        let pasteboard = NSPasteboard.general
+        var urls: [URL] = []
+
+        if let objects = pasteboard.readObjects(
+            forClasses: [NSURL.self],
+            options: [.urlReadingFileURLsOnly: true]
+        ) as? [URL] {
+            urls.append(contentsOf: objects)
+        }
+
+        if urls.isEmpty, let text = pasteboard.string(forType: .string) {
+            let lines = text
+                .components(separatedBy: .newlines)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            for line in lines {
+                let unquoted = line.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+                if let url = URL(string: unquoted), url.isFileURL {
+                    if FileManager.default.fileExists(atPath: url.path) {
+                        urls.append(url)
+                    }
+                } else {
+                    let expanded = (unquoted as NSString).expandingTildeInPath
+                    if FileManager.default.fileExists(atPath: expanded) {
+                        urls.append(URL(filePath: expanded))
+                    }
+                }
+            }
+        }
+
+        guard !urls.isEmpty else {
+            folderScanMessage = String(localized: "클립보드에 가져올 영상 파일이나 폴더가 없습니다. Finder에서 항목을 ⌘C로 복사한 뒤 시도하세요.")
+            return false
+        }
+        return importURLs(urls, sourceLabel: String(localized: "클립보드"))
+    }
+
+    /// 공용 영상 라이브러리에서 미처리 또는 최근 영상을 원클릭으로 가져옵니다.
+    @discardableResult
+    func importFromMediaLibrary(onlyUntranslated: Bool, recentDays: Int? = nil) -> Int {
+        let libraryItems = MediaLibrary.shared.items
+        guard !libraryItems.isEmpty else {
+            folderScanMessage = String(localized: "영상 라이브러리에 등록된 영상이 없습니다.")
+            return 0
+        }
+        let cutoff = recentDays.map { Date.now.addingTimeInterval(-Double($0) * 86_400) }
+        let matched = libraryItems.filter { item in
+            let matchesTranslation = !onlyUntranslated || !item.hasResults
+            let matchesDate = cutoff.map { cut in item.modifiedAt.map { $0 >= cut } ?? false } ?? true
+            return matchesTranslation && matchesDate
+        }
+        guard !matched.isEmpty else {
+            folderScanMessage = onlyUntranslated
+                ? String(localized: "라이브러리에 미처리 영상이 없습니다.")
+                : String(localized: "조건에 맞는 라이브러리 영상이 없습니다.")
+            return 0
+        }
+        let added = add(matched.map(\.videoURL))
+        let skipped = matched.count - added
+        let label = onlyUntranslated
+            ? String(localized: "라이브러리 미처리 영상")
+            : (recentDays.map { String(localized: "라이브러리 최근 \($0)일 영상") } ?? String(localized: "라이브러리 영상"))
+        folderScanMessage = skipped > 0
+            ? String(localized: "\(label) \(matched.count)개 중 새로 \(added)개 추가 (이미 목록에 있는 \(skipped)개 건너뜀)")
+            : String(localized: "\(label) \(added)개를 목록에 추가했습니다.")
+        return added
+    }
+
+    /// YouTube/웹 다운로드에서 완료된 영상 파일을 원클릭으로 가져옵니다.
+    @discardableResult
+    func importFromYouTubeDownloads() -> Int {
+        let manager = YouTubeDownloadManager.shared
+        let urls: [URL] = manager.items.compactMap { item in
+            guard item.status == .completed,
+                  manager.fileExists(for: item),
+                  let path = item.outputFilePath, !path.isEmpty else { return nil }
+            let url = URL(filePath: path).standardizedFileURL
+            return isSupportedVideo(url) ? url : nil
+        }
+        guard !urls.isEmpty else {
+            folderScanMessage = String(localized: "가져올 수 있는 완료된 웹 다운로드 영상이 없습니다.")
+            return 0
+        }
+        let added = add(urls)
+        let skipped = urls.count - added
+        folderScanMessage = skipped > 0
+            ? String(localized: "웹 다운로드 영상 \(urls.count)개 중 새로 \(added)개 추가 (이미 목록에 있는 \(skipped)개 건너뜀)")
+            : String(localized: "웹 다운로드 영상 \(added)개를 목록에 추가했습니다.")
+        return added
+    }
+
+    /// 방금 직전에 추가한 영상만 목록에서 되돌립니다.
+    func undoLastImport() {
+        guard canUndoLastImport else { return }
+        let ids = lastImportedItemIDs
+        lastImportedItemIDs.removeAll()
+        let existingCount = items.filter { ids.contains($0.id) }.count
+        guard existingCount > 0 else { return }
+        remove(ids: ids)
+        folderScanMessage = String(localized: "방금 추가한 영상 \(existingCount)개를 목록에서 되돌렸습니다.")
+    }
+
+    func clearRecentImportFolders() {
+        recentImportFolders.removeAll()
+        UserDefaults.standard.removeObject(forKey: Self.recentImportFoldersKey)
+    }
+
+    private func recordRecentFolders(_ urls: [URL]) {
+        var updated = recentImportFolders
+        for raw in urls {
+            let url = raw.standardizedFileURL
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue else { continue }
+            updated.removeAll { $0.standardizedFileURL == url }
+            updated.insert(url, at: 0)
+        }
+        if updated.count > 8 { updated = Array(updated.prefix(8)) }
+        recentImportFolders = updated
+        UserDefaults.standard.set(updated.map { $0.path(percentEncoded: false) }, forKey: Self.recentImportFoldersKey)
+    }
+
+    @discardableResult
+    private func importURLs(_ urls: [URL], sourceLabel: String) -> Bool {
         let folders = urls.filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
         let files = urls.filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) != true }
         let addedFiles = add(files)
-        if !folders.isEmpty { scanFolders(folders) }
+        if !folders.isEmpty {
+            recordRecentFolders(folders)
+            scanFolders(folders)
+        } else if !files.isEmpty {
+            let skipped = files.count - addedFiles
+            if addedFiles > 0 {
+                folderScanMessage = skipped > 0
+                    ? String(localized: "\(sourceLabel)에서 새로 \(addedFiles)개 추가 (중복·미지원 \(skipped)개 건너뜀)")
+                    : String(localized: "\(sourceLabel)에서 영상 \(addedFiles)개를 추가했습니다.")
+            } else {
+                folderScanMessage = String(localized: "\(sourceLabel)에 새로 추가할 영상이 없습니다 (이미 목록에 있거나 미지원 형식).")
+            }
+        }
         return addedFiles > 0 || !folders.isEmpty
     }
 
     @discardableResult
+    func addDroppedURLs(_ urls: [URL]) -> Bool {
+        importURLs(urls, sourceLabel: String(localized: "드래그 앤 드롭"))
+    }
+
+    @discardableResult
     func add(_ urls: [URL]) -> Int {
-        var addedCount = 0
+        var addedIDs: Set<UUID> = []
         for rawURL in urls {
             let url = rawURL.standardizedFileURL
             guard isSupportedVideo(url), !items.contains(where: { $0.url.standardizedFileURL == url }) else { continue }
-            items.append(Item(url: url))
-            addedCount += 1
+            let item = Item(url: url)
+            items.append(item)
+            addedIDs.insert(item.id)
         }
-        if addedCount > 0 {
+        if !addedIDs.isEmpty {
+            lastImportedItemIDs = addedIDs
             rememberCurrentVideoList()
             refreshExistingResults()
         }
-        return addedCount
+        return addedIDs.count
     }
 
     /// 폴더 검색과 파일 추가로 만든 목록을 다음 앱 실행에서도 복원합니다.
@@ -2316,11 +2528,7 @@ struct BatchTranslationView: View {
                     listFilter = .all
                 }
             } else if processor.items.isEmpty {
-                ContentUnavailableView {
-                    Label("대량 번역할 영상을 추가하세요", systemImage: "rectangle.stack.badge.plus")
-                } description: {
-                    Text("위의 추가 버튼을 사용하거나 Finder에서 영상과 폴더를 이 창으로 끌어 놓으세요.")
-                }
+                batchEmptyImportView
             } else {
                 VStack(spacing: 0) {
                     VStack(spacing: 8) {
@@ -2539,6 +2747,12 @@ struct BatchTranslationView: View {
                         if processor.isScanningFolders {
                             Button("검색 취소", role: .cancel) { processor.cancelFolderScan() }
                                 .controlSize(.small)
+                        } else if processor.canUndoLastImport {
+                            Button("방금 추가 취소", systemImage: "arrow.uturn.backward") {
+                                processor.undoLastImport()
+                            }
+                            .controlSize(.small)
+                            .help("직전에 가져온 영상만 대량 번역 목록에서 제거합니다")
                         }
                     }
                 }
@@ -2758,11 +2972,10 @@ struct BatchTranslationView: View {
                 .help(processor.duplicateFilenameGroups.isEmpty
                     ? "동일한 파일명의 영상이 없습니다"
                     : "\(processor.duplicateFilenameGroups.count)개 중복 그룹에서 \(processor.duplicateFilenameRemovalCount)개를 정리")
-                    Button("폴더 추가…", systemImage: "folder.badge.plus") { processor.addFolders() }
+                    Button("파일·폴더 추가…", systemImage: "plus") { processor.addFilesOrFolders() }
                         .disabled(processor.isScanningFolders)
-                        .help("폴더와 하위 폴더에서 영상 검색")
-                    Button("영상 추가…", systemImage: "plus") { processor.addFiles() }
-                        .help("여러 영상 추가")
+                        .keyboardShortcut("o", modifiers: .command)
+                        .help("영상 파일이나 폴더를 한 번에 선택해 추가 (⌘O)")
                 } else if workspaceTab == .monitoring {
                     Button("모니터링 별도 창", systemImage: "macwindow.on.rectangle") {
                         openWindow(id: "batch-monitor")
@@ -2782,25 +2995,186 @@ struct BatchTranslationView: View {
         }
     }
 
+    private var libraryUntranslatedCount: Int {
+        MediaLibrary.shared.items.filter { !$0.hasResults }.count
+    }
+
+    private var libraryRecent30DaysCount: Int {
+        let cutoff = Date.now.addingTimeInterval(-30 * 86_400)
+        return MediaLibrary.shared.items.filter { $0.modifiedAt.map { $0 >= cutoff } ?? false }.count
+    }
+
+    private var completedYouTubeVideoCount: Int {
+        let manager = YouTubeDownloadManager.shared
+        return manager.items.filter { item in
+            guard item.status == .completed, manager.fileExists(for: item),
+                  let path = item.outputFilePath, !path.isEmpty else { return false }
+            let ext = URL(filePath: path).pathExtension.lowercased()
+            return ["mp4", "mov", "m4v", "mkv", "webm", "avi", "ts", "mts"].contains(ext)
+        }.count
+    }
+
+    private var batchEmptyImportView: some View {
+        ContentUnavailableView {
+            Label("대량 번역할 영상을 추가하세요", systemImage: "rectangle.stack.badge.plus")
+        } description: {
+            Text("파일과 폴더를 한 번에 선택하거나, Finder에서 끌어 놓기·복사 후 붙여넣기(⌘V)로 바로 추가할 수 있습니다.")
+        } actions: {
+            VStack(spacing: 12) {
+                HStack(spacing: 8) {
+                    Button("파일·폴더 선택…", systemImage: "plus") {
+                        processor.addFilesOrFolders()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .disabled(processor.isScanningFolders)
+
+                    Button("클립보드 붙여넣기", systemImage: "doc.on.clipboard") {
+                        processor.importFromClipboard()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                    .disabled(processor.isScanningFolders)
+                    .help("Finder에서 ⌘C로 복사한 영상 파일이나 폴더를 바로 추가 (⌘V)")
+                }
+
+                HStack(spacing: 8) {
+                    if libraryUntranslatedCount > 0 {
+                        Button("라이브러리 미처리 \(libraryUntranslatedCount)개 바로 추가", systemImage: "sparkles.rectangle.stack") {
+                            processor.importFromMediaLibrary(onlyUntranslated: true)
+                            listFilter = .active
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.regular)
+                    }
+
+                    if completedYouTubeVideoCount > 0 {
+                        Button("웹 다운로드 \(completedYouTubeVideoCount)개 가져오기", systemImage: "arrow.down.circle") {
+                            processor.importFromYouTubeDownloads()
+                            listFilter = .active
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.regular)
+                    }
+
+                    Button("라이브러리에서 골라오기", systemImage: "rectangle.stack") {
+                        workspaceTab = .library
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.regular)
+                }
+
+                if !processor.recentImportFolders.isEmpty {
+                    VStack(spacing: 6) {
+                        Text("최근 가져온 폴더")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        HStack(spacing: 6) {
+                            ForEach(processor.recentImportFolders.prefix(4), id: \.path) { folder in
+                                Button {
+                                    processor.importFromFolder(folder)
+                                } label: {
+                                    Label(folder.lastPathComponent, systemImage: "folder")
+                                        .lineLimit(1)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .disabled(processor.isScanningFolders)
+                                .help(folder.path(percentEncoded: false))
+                            }
+                        }
+                    }
+                    .padding(.top, 4)
+                }
+            }
+        }
+    }
+
     private var batchFileToolbar: some View {
         HStack(spacing: 8) {
+            Button("파일·폴더 추가…", systemImage: "plus") {
+                processor.addFilesOrFolders()
+            }
+            .buttonStyle(.bordered)
+            .disabled(processor.isScanningFolders)
+            .help("영상 파일과 폴더를 한 번에 선택해 작업 목록에 추가 (⌘O)")
+
             Menu {
-                Button("영상 파일 선택…", systemImage: "film.stack") { processor.addFiles() }
-                Button("폴더를 검색해서 추가…", systemImage: "folder.badge.plus") { processor.addFolders() }
+                Button("클립보드에서 붙여넣기 (Finder ⌘C)", systemImage: "doc.on.clipboard") {
+                    processor.importFromClipboard()
+                }
+                .keyboardShortcut("v", modifiers: .command)
+                .disabled(processor.isScanningFolders)
+
                 Divider()
-                Button("영상 라이브러리에서 가져오기", systemImage: "rectangle.stack") {
+
+                Button("라이브러리 미처리 영상 바로 추가 (\(libraryUntranslatedCount)개)", systemImage: "sparkles.rectangle.stack") {
+                    processor.importFromMediaLibrary(onlyUntranslated: true)
+                    listFilter = .active
+                }
+                .disabled(libraryUntranslatedCount == 0)
+
+                Button("라이브러리 최근 30일 영상 추가 (\(libraryRecent30DaysCount)개)", systemImage: "clock") {
+                    processor.importFromMediaLibrary(onlyUntranslated: false, recentDays: 30)
+                }
+                .disabled(libraryRecent30DaysCount == 0)
+
+                Button("영상 라이브러리에서 골라오기…", systemImage: "rectangle.stack") {
                     workspaceTab = .library
                 }
+
+                Divider()
+
+                Button("웹 다운로드 완료 영상 추가 (\(completedYouTubeVideoCount)개)", systemImage: "arrow.down.circle") {
+                    processor.importFromYouTubeDownloads()
+                    listFilter = .active
+                }
+                .disabled(completedYouTubeVideoCount == 0)
+
+                Divider()
+
+                Menu("최근 가져온 폴더", systemImage: "clock.arrow.circlepath") {
+                    if processor.recentImportFolders.isEmpty {
+                        Text("최근 가져온 폴더 없음")
+                    } else {
+                        ForEach(processor.recentImportFolders, id: \.path) { folder in
+                            Button(folder.lastPathComponent, systemImage: "folder") {
+                                processor.importFromFolder(folder)
+                            }
+                            .help(folder.path(percentEncoded: false))
+                        }
+                        Divider()
+                        Button("최근 폴더 기록 지우기", role: .destructive) {
+                            processor.clearRecentImportFolders()
+                        }
+                    }
+                }
+                .disabled(processor.isScanningFolders)
+
+                if !processor.quickImportFolders.isEmpty {
+                    Menu("자주 쓰는 폴더", systemImage: "folder.badge.gearshape") {
+                        ForEach(processor.quickImportFolders) { folder in
+                            Button(folder.title, systemImage: folder.systemImage) {
+                                processor.importFromFolder(folder.url)
+                            }
+                        }
+                    }
+                    .disabled(processor.isScanningFolders)
+                }
+
+                Divider()
+
+                Button("영상 파일만 선택…", systemImage: "film.stack") { processor.addFiles() }
+                Button("폴더만 검색해서 추가…", systemImage: "folder.badge.plus") { processor.addFolders() }
+                    .disabled(processor.isScanningFolders)
             } label: {
-                Label("영상 추가", systemImage: "plus")
+                Label("빠른 가져오기", systemImage: "square.and.arrow.down.on.square")
             }
-            .menuStyle(.borderlessButton)
+            .menuStyle(.borderedButton)
             .fixedSize()
+            .help("클립보드 붙여넣기(⌘V), 라이브러리 미처리, 웹 다운로드, 최근 폴더에서 원클릭 가져오기")
 
-            Button("폴더 검색 추가", systemImage: "folder.badge.plus") { processor.addFolders() }
-                .help("선택한 폴더와 하위 폴더의 영상을 찾아 작업 목록에 추가")
-
-            Button("라이브러리에서 가져오기", systemImage: "rectangle.stack") {
+            Button("라이브러리", systemImage: "rectangle.stack") {
                 workspaceTab = .library
             }
             .help("등록한 영상 폴더를 탐색하고 골라서 추가")
