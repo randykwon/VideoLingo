@@ -124,15 +124,18 @@ final class TranslationServerSetup {
         states[node.id] = .working(String(localized: "v\(release.releaseVersion)(으)로 업데이트하는 중"))
         deploy.pushUpdate(to: node.id)
         let deadline = Date.now.addingTimeInterval(900)
-        var settled = 0
+        // 명령이 닿기 전에는 지난번 실패가 아직 보일 수 있습니다.
+        let grace = Date.now.addingTimeInterval(20)
+        var settled = 0, began = false
         while Date.now < deadline {
             try await Task.sleep(for: pollInterval)
-            if let paired = deploy.pairedWorkers.first(where: { $0.id == node.id }), paired.updateState == .failed {
+            if began || Date.now > grace, let paired = deploy.pairedWorkers.first(where: { $0.id == node.id }), paired.updateState == .failed {
                 throw Failure(paired.lastError ?? String(localized: "업데이트하지 못했습니다."))
             }
             guard let latest = try? await health(of: node) else { continue }
+            if ["downloading", "draining", "restarting"].contains(latest.updateState) { began = true }
             if latest.translation != nil, latest.build == release.buildNumber, latest.updateState == "updated" { return }
-            if latest.updateState == "failed" { throw Failure(latest.lastError ?? String(localized: "업데이트하지 못했습니다.")) }
+            if began || Date.now > grace, latest.updateState == "failed" { throw Failure(latest.lastError ?? String(localized: "업데이트하지 못했습니다.")) }
             // 새 버전이 되고도 기능이 없으면 배포한 앱이 예전 것입니다.
             if latest.build == release.buildNumber, latest.updateState == "updated" { settled += 1 }
             if settled >= 5 { throw needsRelease }
