@@ -6,7 +6,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 import VideoLingoCore
 
-/// 멀티 뷰의 개별 영상 슬롯(1~8개 중 하나)을 독립 제어하는 모델입니다.
+/// 멀티 뷰의 개별 영상 슬롯(1~16개 중 하나)을 독립 제어하는 모델입니다.
 @MainActor
 @Observable
 final class MultiViewTileModel: Identifiable {
@@ -457,7 +457,7 @@ final class MultiViewTileModel: Identifiable {
     }
 }
 
-/// 영상 감상 모드의 1~8개 동시 재생 멀티 뷰 상태를 관리하는 컨트롤러입니다.
+/// 영상 감상 모드의 1~16개 동시 재생 멀티 뷰 상태를 관리하는 컨트롤러입니다.
 @MainActor
 @Observable
 final class ViewingMultiViewController {
@@ -500,7 +500,7 @@ final class ViewingMultiViewController {
         return tiles.firstIndex(where: { $0.url == std }).map { $0 + 1 }
     }
 
-    /// 1개 이상의 영상을 멀티 뷰 슬롯(최대 8개)에 추가합니다.
+    /// 1개 이상의 영상을 멀티 뷰 슬롯(최대 16개)에 추가합니다.
     @discardableResult
     func addVideos(_ urls: [URL], autoPlay: Bool = true) -> Int {
         var addedCount = 0
@@ -923,8 +923,8 @@ struct ViewingMultiViewWorkspace: View {
                         }
                     } else {
                         ForEach(Array(controller.tiles.enumerated()), id: \.element.id) { index, tile in
-                            let pixelWidth = max(140, CGFloat(tile.rect.width) * canvasSize.width)
-                            let pixelHeight = max(110, CGFloat(tile.rect.height) * canvasSize.height)
+                            let pixelWidth = max(96, CGFloat(tile.rect.width) * canvasSize.width)
+                            let pixelHeight = max(64, CGFloat(tile.rect.height) * canvasSize.height)
                             let centerX = CGFloat(tile.rect.x) * canvasSize.width + pixelWidth / 2
                             let centerY = CGFloat(tile.rect.y) * canvasSize.height + pixelHeight / 2
 
@@ -932,7 +932,8 @@ struct ViewingMultiViewWorkspace: View {
                                 tile: tile,
                                 slotNumber: index + 1,
                                 canvasSize: canvasSize,
-                                isMaximized: false
+                                isMaximized: false,
+                                isSmall: pixelWidth < 220 || pixelHeight < 130
                             )
                             .frame(width: pixelWidth, height: pixelHeight)
                             .position(x: centerX, y: centerY)
@@ -945,7 +946,7 @@ struct ViewingMultiViewWorkspace: View {
                             .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 3, dash: [8, 6]))
                             .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
                             .overlay {
-                                Label("여기에 영상을 놓아 멀티 뷰에 추가 (최대 8개)", systemImage: "plus.rectangle.on.rectangle")
+                                Label("여기에 영상을 놓아 멀티 뷰에 추가 (최대 \(ViewingMultiViewController.maxTiles)개)", systemImage: "plus.rectangle.on.rectangle")
                                     .font(.headline)
                                     .padding(.horizontal, 16)
                                     .padding(.vertical, 10)
@@ -1054,7 +1055,7 @@ struct ViewingMultiViewWorkspace: View {
             .buttonStyle(.borderedProminent)
             .controlSize(.small)
             .disabled(!controller.canAddMore)
-            .help(controller.canAddMore ? "Finder에서 영상을 선택해 멀티 뷰에 추가 (최대 8개)" : "최대 8개 슬롯이 모두 사용 중입니다")
+            .help(controller.canAddMore ? "Finder에서 영상을 선택해 멀티 뷰에 추가 (최대 \(ViewingMultiViewController.maxTiles)개)" : "최대 \(ViewingMultiViewController.maxTiles)개 슬롯이 모두 사용 중입니다")
 
             Divider().frame(height: 18)
 
@@ -1218,7 +1219,7 @@ struct ViewingMultiViewWorkspace: View {
             .tint(controller.dualFocusTileIDs == nil && controller.activePreset == .autoGrid ? Color.accentColor : nil)
             .controlSize(.small)
             .disabled(controller.tiles.isEmpty)
-            .help("1~8개 자동 격자 정렬")
+            .help("1~\(ViewingMultiViewController.maxTiles)개 자동 격자 정렬")
 
             Button("2개 크게", systemImage: "rectangle.split.2x1") {
                 withAnimation(.snappy) { controller.applyPreset(.dualSpotlight) }
@@ -1326,9 +1327,9 @@ struct ViewingMultiViewWorkspace: View {
 
     private var emptyCanvasView: some View {
         ContentUnavailableView {
-            Label("멀티 뷰 (1~8개 동시 재생)", systemImage: "rectangle.grid.2x2")
+            Label("멀티 뷰 (1~\(ViewingMultiViewController.maxTiles)개 동시 재생)", systemImage: "rectangle.grid.2x2")
         } description: {
-            Text("왼쪽 영상 목록을 클릭하거나 Finder에서 영상을 끌어다 놓으면 최대 8개 영상을 동시에 재생하고 화면 크기·배치·음량을 각각 조절할 수 있습니다.")
+            Text("왼쪽 영상 목록을 클릭하거나 Finder에서 영상을 끌어다 놓으면 최대 \(ViewingMultiViewController.maxTiles)개 영상을 동시에 재생하고 화면 크기·배치·음량을 각각 조절할 수 있습니다.")
         } actions: {
             Button("영상 파일 선택…") {
                 controller.openVideosWithPanel()
@@ -1368,6 +1369,8 @@ private struct MultiViewTileCard: View {
     let slotNumber: Int
     let canvasSize: CGSize
     let isMaximized: Bool
+    /// 위아래 막대가 영상을 거의 다 가리는 크기입니다. 막대는 마우스를 올렸을 때만 보입니다.
+    var isSmall = false
 
     @State private var isHovering = false
     @State private var moveStartRect: MultiViewNormalizedRect?
@@ -1378,7 +1381,7 @@ private struct MultiViewTileCard: View {
     private var controller: ViewingMultiViewController { model.multiView }
     private var isSelected: Bool { controller.selectedTileID == tile.id }
     private var showChrome: Bool {
-        if model.isMiniViewer {
+        if model.isMiniViewer || isSmall {
             return isHovering || moveStartRect != nil || resizeStartRect != nil
         }
         return controller.alwaysShowTileControls || isHovering || moveStartRect != nil || resizeStartRect != nil

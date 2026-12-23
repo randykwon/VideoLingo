@@ -605,11 +605,11 @@ private struct ViewingSidebarView: View {
                     set: { model.setViewingMultiView($0) }
                 )) {
                     Label("단일 보기", systemImage: "rectangle").tag(false)
-                    Label("멀티 뷰 (\(model.multiView.tiles.count)/8)", systemImage: "rectangle.grid.2x2").tag(true)
+                    Label("멀티 뷰 (\(model.multiView.tiles.count)/\(ViewingMultiViewController.maxTiles))", systemImage: "rectangle.grid.2x2").tag(true)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .help("최대 8개 영상을 동시에 재생하고 화면 크기·배치·음량을 각각 조절합니다 (⌘⇧G)")
+                .help("최대 \(ViewingMultiViewController.maxTiles)개 영상을 동시에 재생하고 화면 크기·배치·음량을 각각 조절합니다 (⌘⇧G)")
 
                 HStack(spacing: 8) {
                     if model.isViewingMultiView {
@@ -617,7 +617,7 @@ private struct ViewingSidebarView: View {
                             model.multiView.openVideosWithPanel()
                         }
                         .disabled(!model.multiView.canAddMore)
-                        .help(model.multiView.canAddMore ? "멀티 뷰에 영상 추가 (최대 8개)" : "최대 8개 영상이 열려 있습니다")
+                        .help(model.multiView.canAddMore ? "멀티 뷰에 영상 추가 (최대 \(ViewingMultiViewController.maxTiles)개)" : "최대 \(ViewingMultiViewController.maxTiles)개 영상이 열려 있습니다")
                     } else {
                         Button("영상 열기…", systemImage: "film") { model.openVideo() }
                     }

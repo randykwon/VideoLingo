@@ -298,7 +298,7 @@ final class LocalCodecStreamProxy: @unchecked Sendable {
         return boundPort
     }
 
-    /// 동시 FFmpeg 세그먼트 인코딩 수를 제한해 멀티뷰(최대 8개)에서도 VideoToolbox/디스크 경합으로 멈추지 않게 합니다.
+    /// 동시 FFmpeg 세그먼트 인코딩 수를 제한해 멀티뷰(최대 16개)에서도 VideoToolbox/디스크 경합으로 멈추지 않게 합니다.
     private actor RenderConcurrencyGate {
         private let limit: Int
         private var active = 0

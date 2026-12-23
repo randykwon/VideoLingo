@@ -309,7 +309,7 @@ private struct VideoLingoCommands: Commands {
                 model.setViewingMultiView(!model.isViewingMultiView)
             } label: {
                 Label(
-                    model?.isViewingMultiView == true ? "멀티 뷰 종료 (단일 보기)" : "멀티 뷰 (1~8개 동시 재생)",
+                    model?.isViewingMultiView == true ? "멀티 뷰 종료 (단일 보기)" : "멀티 뷰 (1~\(ViewingMultiViewController.maxTiles)개 동시 재생)",
                     systemImage: "rectangle.grid.2x2"
                 )
             }

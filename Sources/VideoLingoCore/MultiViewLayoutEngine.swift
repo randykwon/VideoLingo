@@ -1,8 +1,8 @@
 import Foundation
 
-/// 영상 감상 모드 멀티 뷰에서 1~8개 타일을 배치하는 프리셋입니다.
+/// 영상 감상 모드 멀티 뷰에서 1~16개 타일을 배치하는 프리셋입니다.
 public enum MultiViewLayoutPreset: String, Codable, Sendable, CaseIterable, Identifiable {
-    case autoGrid       // 1→1×1, 2→2×1, 3~4→2×2, 5~6→3×2, 7~8→4×2
+    case autoGrid       // 1→1×1, 2→2×1, 3~4→2×2, 5~6→3×2, 7~8→4×2, 9→3×3, 10~12→4×3, 13~16→4×4
     case dualSpotlight  // 2개 큰 화면 나란히(상단 72% 또는 2개일 때 100%) + 나머지 하단 보조 스트립
     case spotlight      // 1개 큰 메인 화면 + 나머지 보조 화면
     case twoColumns     // 2열 균등 배치
@@ -67,11 +67,14 @@ public struct MultiViewNormalizedRect: Codable, Sendable, Equatable {
 
     /// 이동 델타(정규화 좌표)를 적용하고 캔버스 경계 안으로 보정합니다.
     public func moved(dx: Double, dy: Double) -> MultiViewNormalizedRect {
-        MultiViewNormalizedRect(x: x + dx, y: y + dy, width: width, height: height).clamped()
+        // 많이 열면 타일이 0.16보다 작을 수 있으므로 옮기기만 해도 커지지 않게 합니다.
+        MultiViewNormalizedRect(x: x + dx, y: y + dy, width: width, height: height)
+            .clamped(minWidth: min(0.16, width), minHeight: min(0.16, height))
     }
 
     /// 크기 조절 델타(정규화 좌표)를 적용하고 캔버스 경계 안으로 보정합니다.
     public func resized(dw: Double, dh: Double, minWidth: Double = 0.16, minHeight: Double = 0.16) -> MultiViewNormalizedRect {
+        let minWidth = min(minWidth, width), minHeight = min(minHeight, height)
         let maxW = max(minWidth, 1.0 - x)
         let maxH = max(minHeight, 1.0 - y)
         let nextW = min(maxW, max(minWidth, width + dw))
@@ -80,9 +83,9 @@ public struct MultiViewNormalizedRect: Codable, Sendable, Equatable {
     }
 }
 
-/// 1~8개 멀티 뷰 타일의 정규화 배치 좌표를 계산하는 순수 레이아웃 엔진입니다.
+/// 1~16개 멀티 뷰 타일의 정규화 배치 좌표를 계산하는 순수 레이아웃 엔진입니다.
 public enum MultiViewLayoutEngine {
-    public static let maximumTileCount = 8
+    public static let maximumTileCount = 16
 
     public static func rects(
         for count: Int,
@@ -113,7 +116,8 @@ public enum MultiViewLayoutEngine {
             return gridRects(count: clampedCount, columns: min(4, clampedCount), gap: gap)
 
         case .verticalStack:
-            return gridRects(count: clampedCount, columns: 1, gap: gap)
+            // 한 줄에 8개까지만 쌓고, 더 많으면 옆 칸으로 나눕니다.
+            return gridRects(count: clampedCount, columns: (clampedCount + 7) / 8, gap: gap)
 
         case .spotlight:
             return spotlightRects(count: clampedCount, gap: gap)
@@ -128,7 +132,7 @@ public enum MultiViewLayoutEngine {
         case ...1: 1
         case 2: 2
         case 3...4: 2
-        case 5...6: 3
+        case 5...6, 9: 3
         default: 4
         }
     }
@@ -164,28 +168,32 @@ public enum MultiViewLayoutEngine {
                 MultiViewNormalizedRect(x: gap * 2 + topW, y: gap, width: topW, height: fullH)
             ]
         }
-        // 3~8개: 상단 72%에 2개 큰 화면 나란히 + 하단 28%에 나머지 1~6개 보조 스트립
-        let topH = 0.72 - gap * 1.5
+        // 3~10개: 상단 72%에 2개 큰 화면 나란히 + 하단 28%에 나머지 1~8개 보조 스트립
+        // 11~16개: 상단 64% + 하단 36%에 나머지 9~14개를 두 줄로
+        let topH = (count > 10 ? 0.64 : 0.72) - gap * 1.5
         let bottomY = gap * 2 + topH
         let bottomH = 1.0 - bottomY - gap
-        let bottomCount = count - 2
-        let bottomW = (1.0 - gap * Double(bottomCount + 1)) / Double(bottomCount)
-
         var rects = [
             MultiViewNormalizedRect(x: gap, y: gap, width: topW, height: topH),
             MultiViewNormalizedRect(x: gap * 2 + topW, y: gap, width: topW, height: topH)
         ]
-        for i in 0..<bottomCount {
-            let x = gap + Double(i) * (bottomW + gap)
-            rects.append(
-                MultiViewNormalizedRect(x: x, y: bottomY, width: bottomW, height: bottomH)
-                    .clamped(minWidth: 0.08, minHeight: 0.08)
-            )
-        }
+        rects += stripRects(count: count - 2, y: bottomY, height: bottomH, rows: count > 10 ? 2 : 1, gap: gap)
         return rects
     }
 
-    /// 1번 타일을 큰 메인 화면으로 배치하고, 나머지 1~7개를 우측(또는 우측+하단)에 배치합니다.
+    /// 화면 아래쪽 띠에 보조 타일을 한 줄 또는 두 줄로 채웁니다. 개수가 홀수면 아랫줄이 하나 더 많습니다.
+    private static func stripRects(count: Int, y: Double, height: Double, rows: Int, gap: Double) -> [MultiViewNormalizedRect] {
+        let cellH = (height - gap * Double(rows - 1)) / Double(rows)
+        return (0..<rows).flatMap { row in
+            let inRow = count * (row + 1) / rows - count * row / rows
+            let cellW = (1.0 - gap * Double(inRow + 1)) / Double(inRow)
+            return (0..<inRow).map { col in
+                MultiViewNormalizedRect(x: gap + Double(col) * (cellW + gap), y: y + Double(row) * (cellH + gap), width: cellW, height: cellH)
+            }
+        }
+    }
+
+    /// 1번 타일을 큰 메인 화면으로 배치하고, 나머지 1~15개를 우측(또는 우측+하단)에 배치합니다.
     private static func spotlightRects(count: Int, gap: Double) -> [MultiViewNormalizedRect] {
         if count == 2 {
             let mainW = 0.68 - gap * 1.5
@@ -208,8 +216,23 @@ public enum MultiViewLayoutEngine {
                 rects.append(MultiViewNormalizedRect(x: gap * 2 + mainW, y: y, width: sideW, height: sideH))
             }
             return rects
+        } else if count > 11 {
+            // 12~16개: 좌상단 메인(60%×60%) + 우측 2열×3줄 + 하단 두 줄
+            let main = 0.6 - gap * 1.5
+            let sideW = (1.0 - main - gap * 4) / 2
+            let sideH = (main - gap * 2) / 3
+            var rects = [MultiViewNormalizedRect(x: gap, y: gap, width: main, height: main)]
+            for i in 0..<6 {
+                rects.append(MultiViewNormalizedRect(
+                    x: gap * 2 + main + Double(i % 2) * (sideW + gap),
+                    y: gap + Double(i / 2) * (sideH + gap),
+                    width: sideW, height: sideH
+                ))
+            }
+            let bottomY = gap * 2 + main
+            return rects + stripRects(count: count - 7, y: bottomY, height: 1.0 - bottomY - gap, rows: 2, gap: gap)
         } else {
-            // 6~8개: 좌상단 메인(66%×68%) + 우측 3개 + 하단 2~4개
+            // 6~11개: 좌상단 메인(66%×68%) + 우측 3개 + 하단 2~7개
             let mainW = 0.66 - gap * 1.5
             let mainH = 0.66 - gap * 1.5
             let sideW = 1.0 - mainW - gap * 3

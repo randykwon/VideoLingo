@@ -499,7 +499,7 @@ final class AppModel {
             }
         }
     }
-    /// 영상 감상 모드에서 1~8개 동시 재생 멀티 뷰를 활성화할지 여부입니다.
+    /// 영상 감상 모드에서 1~16개 동시 재생 멀티 뷰를 활성화할지 여부입니다.
     var isViewingMultiView = false
     let multiView = ViewingMultiViewController()
     /// 편집 모드(.editing)의 비파괴 타임라인·자막·내보내기 모델입니다.

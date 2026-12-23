@@ -1233,8 +1233,8 @@ import Testing
     #expect(SentenceAlignmentGrouper.activeIndex(in: items, at: 15.0) == nil)
 }
 
-@Test func multiViewLayoutEngineComputesValidBoundsFor1To8TilesAndClampsDragResize() {
-    for count in 1...8 {
+@Test func multiViewLayoutEngineComputesValidBoundsFor1To16TilesAndClampsDragResize() {
+    for count in 1...16 {
         for preset in MultiViewLayoutPreset.allCases {
             let rects = MultiViewLayoutEngine.rects(for: count, preset: preset)
             #expect(rects.count == count)
@@ -1244,11 +1244,27 @@ import Testing
                 #expect(rect.x + rect.width <= 1.0001)
                 #expect(rect.y + rect.height <= 1.0001)
             }
+            guard preset != .cascade else { continue }
+            for (i, a) in rects.enumerated() {
+                for b in rects.dropFirst(i + 1) {
+                    let overlaps = a.x + 0.0001 < b.x + b.width && b.x + 0.0001 < a.x + a.width
+                        && a.y + 0.0001 < b.y + b.height && b.y + 0.0001 < a.y + a.height
+                    #expect(!overlaps, "\(preset) \(count)개에서 화면이 겹침")
+                }
+            }
         }
     }
 
-    // 8개 상한 초과 시 8개로 클램프
-    #expect(MultiViewLayoutEngine.rects(for: 12, preset: .autoGrid).count == 8)
+    // 16개 상한 초과 시 16개로 클램프
+    #expect(MultiViewLayoutEngine.rects(for: 20, preset: .autoGrid).count == 16)
+    #expect(Set(MultiViewLayoutEngine.rects(for: 16, preset: .autoGrid).map { ($0.width * 1000).rounded() }).count == 1)
+
+    // 많이 열어 작아진 타일은 옮겨도 크기가 그대로여야 함
+    let small = MultiViewLayoutEngine.rects(for: 16, preset: .dualSpotlight)[15]
+    let movedSmall = small.moved(dx: -0.3, dy: -0.3)
+    #expect(movedSmall.width == small.width && movedSmall.height == small.height)
+    let grownSmall = small.resized(dw: 1, dh: 1)
+    #expect(grownSmall.x + grownSmall.width <= 1.0001 && grownSmall.y + grownSmall.height <= 1.0001)
 
     // 메인 강조 모드에서 1번 타일이 보조 타일보다 넓어야 함
     let spotlight6 = MultiViewLayoutEngine.rects(for: 6, preset: .spotlight)

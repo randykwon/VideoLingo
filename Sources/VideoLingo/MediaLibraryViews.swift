@@ -533,7 +533,7 @@ struct PlayerMediaLibraryView: View {
                     }
                     .buttonStyle(.borderless)
                     .disabled(!model.multiView.canAddMore)
-                    .help(model.multiView.canAddMore ? "멀티 뷰에 추가" : "최대 8개 영상이 열려 있습니다")
+                    .help(model.multiView.canAddMore ? "멀티 뷰에 추가" : "최대 \(ViewingMultiViewController.maxTiles)개 영상이 열려 있습니다")
                 }
             } else if isTranslationMode {
                 rowBackgroundAction(for: item, job: bgJob)
@@ -553,7 +553,7 @@ struct PlayerMediaLibraryView: View {
                 model.multiView.removeTile(existingTile.id)
             }
         } else {
-            Button("멀티 뷰에 추가 (1~8)", systemImage: "rectangle.grid.2x2") {
+            Button("멀티 뷰에 추가 (1~\(ViewingMultiViewController.maxTiles))", systemImage: "rectangle.grid.2x2") {
                 model.setViewingMultiView(true)
                 model.multiView.addVideos([item.videoURL], autoPlay: true)
             }

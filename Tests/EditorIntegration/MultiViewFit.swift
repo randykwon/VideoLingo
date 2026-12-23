@@ -23,7 +23,7 @@ import VideoLingoCore
     func check(_ ok: Bool, _ what: String) { print(ok ? "OK" : "FAIL", what); if !ok { failed = true } }
     let folder = FileManager.default.temporaryDirectory.appending(path: "multi-fit-" + UUID().uuidString)
     try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    let urls = (1...8).map { folder.appending(path: "영상 \($0).mp4") }
+    let urls = (1...17).map { folder.appending(path: "영상 \($0).mp4") }
     for url in urls { try! FileManager.default.copyItem(at: URL(filePath: CommandLine.arguments[1]), to: url) }
 
     let model = AppModel(autoloadLastVideo: false)
@@ -60,8 +60,22 @@ import VideoLingoCore
       await snapshot("multi-\(Int(available))", width: available)
     }
     model.multiView.addVideos(urls, autoPlay: false)
-    check(model.multiView.tiles.count == 8, "멀티 뷰에 영상 8개")
-    await snapshot("multi8-1120", width: 1120)
+    check(model.multiView.tiles.count == 16, "멀티 뷰에 영상 16개까지만")
+    check(!model.multiView.canAddMore && model.multiView.statusBanner?.contains("16") == true, "17번째는 안내와 함께 막힘")
+    for preset in [MultiViewLayoutPreset.autoGrid, .dualSpotlight, .spotlight, .verticalStack] {
+      model.multiView.applyPreset(preset)
+      await snapshot("multi16-\(preset.rawValue)", width: 1600)
+    }
+    model.multiView.applyPreset(.autoGrid)
+    await snapshot("multi16-small", width: 900)
+    // 16개를 한꺼번에 틀어 모두 실제로 진행하는지 봅니다.
+    model.multiView.setPlaybackRateAll(1)
+    model.multiView.restartAllFromBeginning()
+    try? await Task.sleep(for: .seconds(3))
+    let before = model.multiView.tiles.map { $0.player.currentTime().seconds }
+    try? await Task.sleep(for: .seconds(3))
+    let moved = zip(model.multiView.tiles, before).map { $0.player.currentTime().seconds - $1 }
+    check(moved.allSatisfy { $0 > 2.5 }, "16개 동시 재생 3초 동안 진행: \(moved.map { ($0 * 10).rounded() / 10 })")
     model.multiView.clearAll()
     for available: CGFloat in [1120, 900] {
       let needed = width(VideoEditorWorkspaceView(), in: available)
