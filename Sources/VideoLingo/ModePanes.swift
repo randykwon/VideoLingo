@@ -4,7 +4,7 @@ import SwiftUI
 /// 번역·감상·편집 화면을 오갈 때마다 새로 만들지 않도록, 한 번 만든 화면을 숨겨 두었다가 다시 보여 줍니다.
 ///
 /// 편집 화면을 다시 만드는 데만 0.5초 넘게 걸려 전환할 때마다 앱이 얼고, 영상 화면(mpv)은 파일을 처음부터 다시 열었습니다.
-/// 숨은 화면은 배치·단축키·마우스·파일 놓기를 받지 않습니다.
+/// 숨은 화면은 배치·마우스·파일 놓기를 받지 않습니다. SwiftUI 단축키는 숨어도 눌리므로 편집 화면은 `editorShortcut`을 씁니다.
 struct ModePanes<ID: Hashable, Content: View>: NSViewRepresentable {
     /// 지금 보일 화면. nil이면 모두 숨깁니다.
     let selection: ID?
@@ -84,10 +84,6 @@ final class ModePaneView: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override var isFlipped: Bool { true }
-
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        isHidden ? false : super.performKeyEquivalent(with: event)
-    }
 
     /// 숨기는 화면의 입력칸이 계속 글자를 받지 않게 합니다.
     func resignFocus() {
