@@ -26,6 +26,7 @@ import VideoLingoCore
     window.orderBack(nil)
     try await Task.sleep(for: .milliseconds(300))
     e.setPreviewLayoutMode(.single)
+    e.showsTrackMonitor = false
 
     /// V1 자리에 흰색을 두고 위 레이어를 겹쳤을 때 V1이 보이는지.
     func showsV1() -> Bool {
@@ -46,12 +47,12 @@ import VideoLingoCore
 
     var layer = VideoOverlayClip(
       sourcePath: path, displayName: "V2", sourceDuration: 12, sourceStart: 0, sourceEnd: 4,
-      timelineStart: 0, layout: .fullCutaway, cornerRadius: 0, isMuted: true)
-    layer.lane = lane
+      timelineStart: 5, layout: .fullCutaway, cornerRadius: 0, isMuted: true)
+    layer.laneID = lane
     e.project.overlayClips = [layer]
     try await Task.sleep(for: .milliseconds(200))
     e.toggleSoloVideoTrack(.videoOverlay(lane))
-    check(e.soloVideoTrackName == "V2" && !showsV1(), "영상이 있는 V2는 단독 보기가 됨")
+    check(e.soloVideoTrackName == "V2" && !showsV1(), "영상이 있는 V2는 단독 보기가 됨: 이름 \(e.soloVideoTrackName ?? "없음") · V1 보임 \(showsV1())")
     e.setMPVEngineEnabled(true)
     try await Task.sleep(for: .milliseconds(1200))
     print("참고 mpv", e.isUsingMPVEngine)
