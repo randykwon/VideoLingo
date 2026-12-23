@@ -22,7 +22,10 @@ final class WorkerDeployServer {
     private(set) var availableLANAddresses: [NetworkInterfaceAddress] = []
     var lanAddress: String = "127.0.0.1"
     private(set) var bootstrapToken = WorkerBootstrapToken()
+    /// 지금 배포 중인(워커가 받을) 버전입니다.
     private(set) var manifest: WorkerReleaseManifest?
+    /// 보관 중인 모든 배포본, 최근 것부터.
+    private(set) var releases: [WorkerReleaseManifest] = []
     private(set) var pairedWorkers: [PairedWorkerNode] = []
     var autoUpdatePolicy: WorkerAutoUpdatePolicy = .masterPush {
         didSet {
@@ -177,104 +180,153 @@ final class WorkerDeployServer {
         statusMessage = "선택한 워커의 페어링을 해제했습니다."
     }
 
-    // MARK: - 원클릭 워커 릴리즈 패키징 (마스터에서 최신 배포본 생성)
+    // MARK: - 버전별 배포
 
-    func buildReleasePackagesFromCurrentApp() {
-        guard !isPackaging else { return }
+    /// 지금 실행 중인 앱의 빌드 시각입니다.
+    let runningAppBuiltAt = WorkerDeployServer.builtAt(Bundle.main.bundleURL)
+
+    var suggestedVersion: String {
+        let app = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0.0"
+        return WorkerReleaseVersion.next(app: app, published: releases.map(\.releaseVersion))
+    }
+
+    /// 실행 중인 앱과 같은 빌드로 만든 배포본입니다.
+    var releaseOfRunningApp: WorkerReleaseManifest? {
+        guard let built = runningAppBuiltAt else { return nil }
+        return releases.first { release in
+            release.app != nil && release.appBuiltAt.map { abs($0.timeIntervalSince(built)) < 1 } == true
+        }
+    }
+
+    /// 앱을 새 버전으로 묶어 배포 목록에 올리고, 워커가 받을 버전으로 정합니다.
+    @discardableResult
+    func publishRelease(version: String, notes: String, app: URL = Bundle.main.bundleURL) async -> Bool {
+        guard !isPackaging else { return false }
+        let version = version.trimmingCharacters(in: .whitespaces)
+        if let problem = WorkerReleaseVersion.problem(version, published: releases.map(\.releaseVersion)) {
+            lastError = problem
+            return false
+        }
         isPackaging = true
+        defer { isPackaging = false }
         lastError = nil
-        statusMessage = "현재 마스터 앱에서 분산 워커 배포 패키지를 생성 중…"
+        statusMessage = "v\(version) 배포본을 만드는 중…"
+        let build = (releases.map(\.buildNumber).max() ?? 0) + 1
+        let notes = notes.trimmingCharacters(in: .whitespacesAndNewlines)
+        let directory = releasesDirectory, key = signingKey, policy = autoUpdatePolicy
+        do {
+            let release = try await Task.detached(priority: .userInitiated) {
+                try Self.makeRelease(version: version, build: build, notes: notes, policy: policy, app: app, key: key, in: directory)
+            }.value
+            releases.insert(release, at: 0)
+            manifest = release
+            saveManifest(release)
+            statusMessage = "v\(version) (Build \(build)) 배포를 시작했습니다."
+            return true
+        } catch {
+            statusMessage = ""
+            lastError = "배포본 생성 실패: \(error.localizedDescription)"
+            return false
+        }
+    }
 
-        let nextBuild = (manifest?.buildNumber ?? 0) + 1
-        let appVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0.0"
-        let releasesDir = releasesDirectory
-        let key = signingKey
-        let policy = autoUpdatePolicy
-        let appBundle = Bundle.main.bundleURL
+    /// 예전 버전이나 새 버전 중 워커가 받을 버전을 고릅니다. 실제 설치는 업데이트 단추를 누를 때 합니다.
+    func activateRelease(_ id: String) {
+        guard var release = releases.first(where: { $0.id == id }), release.id != manifest?.id else { return }
+        release.autoUpdatePolicy = autoUpdatePolicy
+        manifest = release
+        saveManifest(release)
+        lastError = nil
+        statusMessage = "이제 워커는 v\(release.releaseVersion) (Build \(release.buildNumber))을(를) 받습니다."
+    }
 
-        Task.detached(priority: .userInitiated) {
-            do {
-                let versionDir = releasesDir.appending(path: "\(appVersion)-b\(nextBuild)", directoryHint: .isDirectory)
-                try FileManager.default.createDirectory(at: versionDir, withIntermediateDirectories: true)
+    func deleteRelease(_ id: String) {
+        guard let release = releases.first(where: { $0.id == id }), release.id != manifest?.id else { return }
+        do {
+            try FileManager.default.removeItem(at: releasesDirectory.appending(path: release.id))
+            releases.removeAll { $0.id == id }
+            lastError = nil
+            statusMessage = "v\(release.releaseVersion) 배포본을 지웠습니다."
+        } catch {
+            lastError = "배포본을 지우지 못했습니다: \(error.localizedDescription)"
+        }
+    }
 
-                // 배포 소스: 번들 내 RemoteWorker 리소스 우선, 없으면 기본 워커 메타데이터 패키징
-                let stagingDir = FileManager.default.temporaryDirectory
-                    .appending(path: "vl-worker-pkg-\(UUID().uuidString)", directoryHint: .isDirectory)
-                try FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
-                defer { try? FileManager.default.removeItem(at: stagingDir) }
+    nonisolated private static func builtAt(_ app: URL) -> Date? {
+        guard let binary = Bundle(url: app)?.executableURL else { return nil }
+        // Debug 빌드는 실제 코드가 옆의 debug.dylib에 있습니다.
+        let code = binary.appendingPathExtension("debug.dylib")
+        let url = FileManager.default.fileExists(atPath: code.path) ? code : binary
+        return (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+    }
 
-                if let resURL = Bundle.main.resourceURL?.appending(path: "RemoteWorker"),
-                   FileManager.default.fileExists(atPath: resURL.path) {
-                    let items = (try? FileManager.default.contentsOfDirectory(at: resURL, includingPropertiesForKeys: nil)) ?? []
-                    for item in items {
-                        let dst = stagingDir.appending(path: item.lastPathComponent)
-                        try? FileManager.default.copyItem(at: item, to: dst)
-                    }
-                }
-                let versionMeta = """
-                {"version":"\(appVersion)","buildNumber":\(nextBuild),"builtAt":"\(ISO8601DateFormatter().string(from: .now))"}
-                """
-                try versionMeta.write(to: stagingDir.appending(path: "worker_version.json"), atomically: true, encoding: .utf8)
+    /// 임시 폴더에서 다 만든 뒤 한 번에 옮겨, 중간에 실패해도 반쪽짜리 버전이 남지 않습니다.
+    nonisolated private static func makeRelease(
+        version: String, build: Int, notes: String, policy: WorkerAutoUpdatePolicy, app: URL, key: String, in directory: URL
+    ) throws -> WorkerReleaseManifest {
+        guard app.pathExtension == "app", let built = builtAt(app) else {
+            throw VideoLingoError.modelUnavailable("배포할 앱을 찾지 못했습니다")
+        }
+        let fm = FileManager.default
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        let work = directory.appending(path: ".making-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? fm.removeItem(at: work) }
+        let output = work.appending(path: "output"), common = work.appending(path: "common")
+        let mac = work.appending(path: "mac"), full = work.appending(path: "full")
+        for folder in [output, common, full] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
 
-                // Mac에는 영상 분석용으로 이 앱을 함께 보냅니다. 받아쓰기·번역 모델 서비스는 쓰지 않아 뺍니다.
-                let macStaging = stagingDir.appendingPathExtension("mac")
-                defer { try? FileManager.default.removeItem(at: macStaging) }
-                try FileManager.default.copyItem(at: stagingDir, to: macStaging)
-                try WorkerWatchdogScript.source.write(to: macStaging.appending(path: "watchdog.py"), atomically: true, encoding: .utf8)
-                try Self.addAnalysisApp(from: appBundle, to: macStaging)
-
-                var artifacts: [String: WorkerArtifactDescriptor] = [:]
-                for platform in [WorkerDeployPlatform.macosArm64, .windowsX64] {
-                    let archiveURL = versionDir.appending(path: platform.archiveFilename)
-                    try? FileManager.default.removeItem(at: archiveURL)
-                    let proc = Process()
-                    if platform == .macosArm64 {
-                        // 실행 권한과 심볼릭 링크를 지키려면 ditto로 묶어야 합니다.
-                        proc.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
-                        proc.arguments = ["-c", "-k", "--norsrc", macStaging.path, archiveURL.path]
-                    } else {
-                        proc.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
-                        proc.currentDirectoryURL = stagingDir
-                        proc.arguments = ["-r", "-q", archiveURL.path, "."]
-                    }
-                    try proc.run()
-                    proc.waitUntilExit()
-                    guard proc.terminationStatus == 0 else {
-                        throw VideoLingoError.modelUnavailable("워커 ZIP 패키징 실패(\(platform.rawValue))")
-                    }
-                    let data = try Data(contentsOf: archiveURL)
-                    let hash = WorkerDeployCrypto.sha256Hex(of: data)
-                    let sig = WorkerDeployCrypto.signArtifact(version: appVersion, platform: platform, sha256: hash, signingKey: key)
-                    artifacts[platform.rawValue] = WorkerArtifactDescriptor(
-                        url: "/releases/\(appVersion)-b\(nextBuild)/\(platform.archiveFilename)",
-                        sha256: hash,
-                        sizeBytes: Int64(data.count),
-                        signature: sig
-                    )
-                }
-
-                let newManifest = WorkerReleaseManifest(
-                    releaseVersion: appVersion,
-                    buildNumber: nextBuild,
-                    publishedAt: .now,
-                    autoUpdatePolicy: policy,
-                    releaseNotes: "마스터 노트북에서 생성된 워커 릴리즈 v\(appVersion) (Build \(nextBuild))",
-                    artifacts: artifacts
-                )
-
-                await MainActor.run {
-                    self.manifest = newManifest
-                    self.saveManifest(newManifest)
-                    self.isPackaging = false
-                    self.statusMessage = "✅ 워커 배포 패키지 v\(appVersion) (Build \(nextBuild)) 생성 및 서명 완료"
-                }
-            } catch {
-                await MainActor.run {
-                    self.isPackaging = false
-                    self.lastError = "패키지 생성 실패: \(error.localizedDescription)"
-                }
+        if let bundled = Bundle(url: app)?.resourceURL?.appending(path: "RemoteWorker"), fm.fileExists(atPath: bundled.path) {
+            for item in try fm.contentsOfDirectory(at: bundled, includingPropertiesForKeys: nil) {
+                try fm.copyItem(at: item, to: common.appending(path: item.lastPathComponent))
             }
         }
+        let meta = #"{"version":"\#(version)","buildNumber":\#(build),"builtAt":"\#(ISO8601DateFormatter().string(from: .now))"}"#
+        try meta.write(to: common.appending(path: "worker_version.json"), atomically: true, encoding: .utf8)
+
+        // 다른 Mac에 설치하는 전체 앱입니다. 배포 버전을 적고 바깥 서명만 고칩니다.
+        let copy = full.appending(path: "VAutoLang.app")
+        try runTool("/usr/bin/ditto", ["--norsrc", "--noextattr", app.path, copy.path])
+        let plist = copy.appending(path: "Contents/Info.plist").path
+        try runTool("/usr/libexec/PlistBuddy", ["-c", "Set :CFBundleShortVersionString \(version)", "-c", "Set :CFBundleVersion \(build)", plist])
+        try runTool("/usr/bin/codesign", ["--force", "--sign", "-", "--timestamp=none", "--preserve-metadata=identifier,entitlements,flags", copy.path])
+        try runTool("/usr/bin/codesign", ["--verify", "--deep", "--strict", copy.path])
+
+        // Mac 워커에는 영상 분석용으로 앱을 함께 보냅니다. 받아쓰기·번역 모델 서비스는 쓰지 않아 뺍니다.
+        try fm.copyItem(at: common, to: mac)
+        try WorkerWatchdogScript.source.write(to: mac.appending(path: "watchdog.py"), atomically: true, encoding: .utf8)
+        try addAnalysisApp(from: copy, to: mac)
+
+        let id = "\(version)-b\(build)"
+        func artifact(_ name: String, _ platform: WorkerDeployPlatform) throws -> WorkerArtifactDescriptor {
+            let data = try Data(contentsOf: output.appending(path: name), options: .mappedIfSafe)
+            let hash = WorkerDeployCrypto.sha256Hex(of: data)
+            return WorkerArtifactDescriptor(
+                url: "/releases/\(id)/\(name)", sha256: hash, sizeBytes: Int64(data.count),
+                signature: WorkerDeployCrypto.signArtifact(version: version, platform: platform, sha256: hash, signingKey: key))
+        }
+        // 실행 권한과 심볼릭 링크를 지키려면 ditto로 묶어야 합니다.
+        func pack(_ folder: URL, _ name: String) throws {
+            try runTool("/usr/bin/ditto", ["-c", "-k", "--norsrc", folder.path, output.appending(path: name).path])
+        }
+        let appName = "VAutoLang-\(version).zip"
+        try pack(full, appName)
+        try pack(mac, WorkerDeployPlatform.macosArm64.archiveFilename)
+        try pack(common, WorkerDeployPlatform.windowsX64.archiveFilename)
+        var artifacts: [String: WorkerArtifactDescriptor] = [:]
+        for platform in [WorkerDeployPlatform.macosArm64, .windowsX64] {
+            artifacts[platform.rawValue] = try artifact(platform.archiveFilename, platform)
+        }
+        let release = WorkerReleaseManifest(
+            releaseVersion: version, buildNumber: build, autoUpdatePolicy: policy, releaseNotes: notes,
+            artifacts: artifacts, app: try artifact(appName, .macosArm64), appBuiltAt: built)
+        try isoEncoder.encode(release).write(to: output.appending(path: "manifest.json"))
+        let final = directory.appending(path: id)
+        // 목록에 없는 같은 이름의 폴더는 예전 방식이 남긴 것이라 덮어쓰지 않고 알립니다.
+        guard !fm.fileExists(atPath: final.path) else {
+            throw VideoLingoError.modelUnavailable("같은 이름의 배포 폴더가 이미 있습니다(\(id))")
+        }
+        try fm.moveItem(at: output, to: final)
+        return release
     }
 
     /// 앱을 복사해 분석에 필요 없는 부분을 빼고 다시 서명합니다. 내용이 바뀐 앱은 서명을 고쳐야 다른 Mac에서 실행됩니다.
@@ -305,7 +357,7 @@ final class WorkerDeployServer {
 
     func pushUpdate(to workerID: UUID) {
         guard let manifest else {
-            lastError = "먼저 ‘최신 워커 패키지 생성’으로 배포 패키지를 만들어 주세요."
+            lastError = "먼저 배포 센터에서 앱을 새 버전으로 배포해 주세요."
             return
         }
         guard let idx = pairedWorkers.firstIndex(where: { $0.id == workerID }) else { return }
@@ -435,7 +487,8 @@ final class WorkerDeployServer {
                 masterBaseURL: requestBaseURL,
                 bootstrapToken: bootstrapToken.token,
                 expiresAt: bootstrapToken.expiresAt,
-                manifest: manifest
+                manifest: manifest,
+                releases: releases
             )
             await sendHTTP(conn, status: "200 OK", contentType: "text/html; charset=utf-8", body: Data(page.utf8))
             return
@@ -474,12 +527,12 @@ final class WorkerDeployServer {
 
         if method == "GET" && path.hasPrefix("/releases/") {
             let rel = String(path.dropFirst("/releases/".count))
-            guard !rel.contains(".."), !rel.hasPrefix("/") else {
+            guard !rel.contains(".."), !rel.hasPrefix("/"), !rel.hasPrefix(".") else {
                 await sendHTTP(conn, status: "400 Bad Request", contentType: "text/plain", body: Data("invalid path".utf8))
                 return
             }
             let fileURL = releasesDirectory.appending(path: rel)
-            guard let fileData = try? Data(contentsOf: fileURL) else {
+            guard let fileData = try? Data(contentsOf: fileURL, options: .mappedIfSafe) else {
                 await sendHTTP(conn, status: "404 Not Found", contentType: "text/plain", body: Data("artifact not found".utf8))
                 return
             }
@@ -557,7 +610,7 @@ final class WorkerDeployServer {
 
     // MARK: - Persistence & Networking Helpers
 
-    private static var isoEncoder: JSONEncoder {
+    nonisolated private static var isoEncoder: JSONEncoder {
         let e = JSONEncoder()
         e.dateEncodingStrategy = .iso8601
         e.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -576,6 +629,16 @@ final class WorkerDeployServer {
             manifest = loaded
             autoUpdatePolicy = loaded.autoUpdatePolicy
         }
+        let folders = (try? FileManager.default.contentsOfDirectory(at: releasesDirectory, includingPropertiesForKeys: nil)) ?? []
+        releases = folders.compactMap { folder in
+            guard let data = try? Data(contentsOf: folder.appending(path: "manifest.json")),
+                  let release = try? Self.isoDecoder.decode(WorkerReleaseManifest.self, from: data),
+                  release.id == folder.lastPathComponent else { return nil }
+            return release
+        }
+        // 예전 방식으로 만든 배포본은 폴더에 정보가 없어, 지금 배포 중인 것만 목록에 올립니다.
+        if let manifest, !releases.contains(where: { $0.id == manifest.id }) { releases.append(manifest) }
+        releases.sort { $0.buildNumber > $1.buildNumber }
         if let data = try? Data(contentsOf: pairedWorkersFileURL),
            let loaded = try? Self.isoDecoder.decode([PairedWorkerNode].self, from: data) {
             pairedWorkers = loaded

@@ -62,3 +62,24 @@ import Testing
         #expect(!WorkerWatchdogScript.source.contains("PYEOF"))
     }
 }
+
+@Test func releaseVersionsAreSuggestedAndChecked() {
+    #expect(WorkerReleaseVersion.next(app: "1.0.0", published: []) == "1.0.0")
+    #expect(WorkerReleaseVersion.next(app: "1.0.0", published: ["1.0.0"]) == "1.0.1")
+    #expect(WorkerReleaseVersion.next(app: "1.0.0", published: ["1.0.9", "1.0.10"]) == "1.0.11")
+    #expect(WorkerReleaseVersion.next(app: "1.2.0", published: ["1.0.10"]) == "1.2.0")
+    #expect(WorkerReleaseVersion.problem("1.1", published: ["1.0.0"]) == nil)
+    for bad in ["1.0.0", "1.0", "", "1", "1..2", "../1.2", "1.2.3.4", "1.a", "v1.2"] {
+        #expect(WorkerReleaseVersion.problem(bad, published: ["1.0.0"]) != nil, "\(bad)")
+    }
+}
+
+@Test func goingBackToAnOlderReleaseCountsAsAnUpdate() throws {
+    let older = WorkerReleaseManifest(releaseVersion: "1.0.0", buildNumber: 4)
+    let worker = PairedWorkerNode(name: "Mac", platform: .macosArm64, address: "10.0.0.2", workerToken: "t", installedVersion: "1.0.0", installedBuild: 5)
+    #expect(worker.needsUpdate(comparedTo: older))
+    // 앱 항목이 없는 예전 배포 정보도 읽습니다.
+    let old = #"{"releaseVersion":"1.0.0","buildNumber":4,"publishedAt":0,"autoUpdatePolicy":"masterPush","releaseNotes":"","artifacts":{}}"#
+    let read = try JSONDecoder().decode(WorkerReleaseManifest.self, from: Data(old.utf8))
+    #expect(read.app == nil && read.id == "1.0.0-b4")
+}

@@ -55,13 +55,52 @@ public struct WorkerArtifactDescriptor: Codable, Sendable, Equatable, Hashable {
     }
 }
 
-public struct WorkerReleaseManifest: Codable, Sendable, Equatable {
+/// 배포 버전 번호 규칙입니다.
+public enum WorkerReleaseVersion {
+    /// "1.2" 또는 "1.2.3"만 받습니다. 폴더 이름과 주소에도 그대로 쓰입니다.
+    public static func parse(_ text: String) -> [Int]? {
+        let parts = text.split(separator: ".", omittingEmptySubsequences: false)
+        guard (2...3).contains(parts.count),
+              parts.allSatisfy({ (1...6).contains($0.count) && $0.utf8.allSatisfy { (48...57).contains($0) } }) else { return nil }
+        let numbers = parts.compactMap { Int($0) }
+        return numbers + Array(repeating: 0, count: 3 - numbers.count)
+    }
+
+    public static func isOlder(_ a: String, than b: String) -> Bool {
+        (parse(a) ?? [0, 0, 0]).lexicographicallyPrecedes(parse(b) ?? [0, 0, 0])
+    }
+
+    /// 앱 버전이 배포한 것보다 새로우면 그 버전을, 아니면 마지막 배포 버전의 끝자리를 하나 올려 제안합니다.
+    public static func next(app: String, published: [String]) -> String {
+        guard let last = published.compactMap(parse).max(by: { $0.lexicographicallyPrecedes($1) }) else {
+            return parse(app) == nil ? "1.0.0" : app
+        }
+        if let current = parse(app), last.lexicographicallyPrecedes(current) { return app }
+        return "\(last[0]).\(last[1]).\(last[2] + 1)"
+    }
+
+    /// 배포할 수 없는 번호면 이유를 돌려줍니다.
+    public static func problem(_ version: String, published: [String]) -> String? {
+        guard let parsed = parse(version) else { return "버전은 1.2.0처럼 숫자와 점으로 적어 주세요." }
+        if published.contains(where: { parse($0) == parsed }) { return "v\(version)은(는) 이미 배포했습니다. 다른 번호를 적어 주세요." }
+        return nil
+    }
+}
+
+public struct WorkerReleaseManifest: Codable, Sendable, Equatable, Identifiable {
     public var releaseVersion: String
     public var buildNumber: Int
     public var publishedAt: Date
     public var autoUpdatePolicy: WorkerAutoUpdatePolicy
     public var releaseNotes: String
     public var artifacts: [String: WorkerArtifactDescriptor]
+    /// 다른 Mac에 설치하는 전체 앱입니다. 예전에 만든 배포본에는 없습니다.
+    public var app: WorkerArtifactDescriptor?
+    /// 배포한 앱이 빌드된 시각입니다. 지금 실행 중인 앱을 이미 배포했는지 가려냅니다.
+    public var appBuiltAt: Date?
+
+    /// 배포본 폴더 이름이자 구분값입니다.
+    public var id: String { "\(releaseVersion)-b\(buildNumber)" }
 
     public init(
         releaseVersion: String,
@@ -69,7 +108,9 @@ public struct WorkerReleaseManifest: Codable, Sendable, Equatable {
         publishedAt: Date = .now,
         autoUpdatePolicy: WorkerAutoUpdatePolicy = .masterPush,
         releaseNotes: String = "",
-        artifacts: [String: WorkerArtifactDescriptor] = [:]
+        artifacts: [String: WorkerArtifactDescriptor] = [:],
+        app: WorkerArtifactDescriptor? = nil,
+        appBuiltAt: Date? = nil
     ) {
         self.releaseVersion = releaseVersion
         self.buildNumber = buildNumber
@@ -77,6 +118,12 @@ public struct WorkerReleaseManifest: Codable, Sendable, Equatable {
         self.autoUpdatePolicy = autoUpdatePolicy
         self.releaseNotes = releaseNotes
         self.artifacts = artifacts
+        self.app = app
+        self.appBuiltAt = appBuiltAt
+    }
+
+    public var totalBytes: Int64 {
+        artifacts.values.reduce(app?.sizeBytes ?? 0) { $0 + $1.sizeBytes }
     }
 
     public func artifact(for platform: WorkerDeployPlatform) -> WorkerArtifactDescriptor? {
@@ -265,7 +312,7 @@ public struct PairedWorkerNode: Codable, Sendable, Equatable, Identifiable {
 
     public func needsUpdate(comparedTo manifest: WorkerReleaseManifest?) -> Bool {
         guard let manifest else { return false }
-        return installedVersion != manifest.releaseVersion || installedBuild < manifest.buildNumber
+        return installedVersion != manifest.releaseVersion || installedBuild != manifest.buildNumber
     }
 }
 

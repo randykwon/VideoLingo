@@ -20,7 +20,7 @@ ffmpeg -v error -i "$scratch/PreviewPlayback.mp4" -c copy "$scratch/MPVPlayback.
 ffmpeg -v error -f lavfi -i color=black:s=64x36:r=5:d=2 "$scratch/blank-clip.mp4"
 ffmpeg -v error -f lavfi -i color=black:s=320x180 -frames:v 1 "$scratch/blank.png"
 # CHECKS="ChatTools EditProjects" 처럼 일부만 골라 여러 개를 동시에 돌릴 수 있습니다.
-for check in ${CHECKS:-PhotoChat PreviewPlayback MPVPlayback LibraryChanges LibraryBrowsing MultiViewFit FullScreenList SoloPreview RulerScroll ModeSwitch VideoLaneDrag EditHistoryRestart EditProjects SceneCheck RandomCut PersonIndexChat ChatHistory ChatTools AgentReview ModelFolder WorkerSelect AnalysisWorker}; do
+for check in ${CHECKS:-PhotoChat PreviewPlayback MPVPlayback LibraryChanges LibraryBrowsing MultiViewFit FullScreenList SoloPreview RulerScroll ModeSwitch VideoLaneDrag EditHistoryRestart EditProjects SceneCheck RandomCut PersonIndexChat ChatHistory ChatTools AgentReview ModelFolder WorkerSelect AnalysisWorker ReleaseVersions}; do
     fixture="$scratch/example.mp4"
     if [[ -f "$scratch/$check.mp4" ]]; then fixture="$scratch/$check.mp4"; fi
     if [[ "$check" == MPVPlayback ]]; then fixture="$scratch/MPVPlayback.mkv"; fi
@@ -59,6 +59,11 @@ for check in ${CHECKS:-PhotoChat PreviewPlayback MPVPlayback LibraryChanges Libr
     if [[ "$check" == AnalysisWorker ]]; then
         mkdir -p "$scratch/analysis-home"
         CFFIXED_USER_HOME="$scratch/analysis-home" WORKER_APP="$d/VAutoLang.app" "$scratch/$check" "$scratch/SceneCheck.mp4"
+        continue
+    fi
+    if [[ "$check" == ReleaseVersions ]]; then
+        mkdir -p "$scratch/release-home"
+        CFFIXED_USER_HOME="$scratch/release-home" WORKER_APP="$d/VAutoLang.app" "$scratch/$check"
         continue
     fi
     if [[ "$check" == PhotoChat ]]; then

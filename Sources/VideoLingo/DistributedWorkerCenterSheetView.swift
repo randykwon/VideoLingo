@@ -9,6 +9,9 @@ struct DistributedWorkerCenterSheetView: View {
     @Bindable private var server = WorkerDeployServer.shared
     @State private var analysis = AnalysisWorkerCenter.shared
     @State private var copiedLabel: String?
+    @State private var newVersion = ""
+    @State private var newNotes = ""
+    @State private var releaseToDelete: WorkerReleaseManifest?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -167,20 +170,19 @@ struct DistributedWorkerCenterSheetView: View {
         }
     }
 
-    // MARK: - 2. 중앙 릴리즈 패키지 & 업데이트 정책 카드
+    // MARK: - 2. 버전별 배포 카드
 
     private var releasePackagingCard: some View {
-        GroupBox("2. 마스터 중앙 릴리즈 패키지 & OTA 정책") {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 10) {
+        GroupBox("2. 앱 버전별 배포") {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 8) {
                     if let m = server.manifest {
-                        Label("현재 배포본: v\(m.releaseVersion) (Build \(m.buildNumber))", systemImage: "shippingbox.fill")
+                        Label("배포 중: v\(m.releaseVersion) (Build \(m.buildNumber))", systemImage: "shippingbox.fill")
                             .font(.callout.weight(.semibold))
-                            .foregroundStyle(.green)
                     } else {
-                        Label("배포 패키지 미생성", systemImage: "shippingbox")
+                        Label("아직 배포한 버전이 없습니다", systemImage: "shippingbox")
                             .font(.callout.weight(.medium))
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(.secondary)
                     }
                     Spacer()
                     Picker("업데이트 정책", selection: $server.autoUpdatePolicy) {
@@ -189,35 +191,108 @@ struct DistributedWorkerCenterSheetView: View {
                         }
                     }
                     .controlSize(.small)
-                    .frame(width: 220)
+                    .frame(width: 260)
+                }
 
-                    Button {
-                        server.buildReleasePackagesFromCurrentApp()
-                    } label: {
+                HStack(spacing: 8) {
+                    TextField("버전", text: $newVersion, prompt: Text(server.suggestedVersion))
+                        .frame(width: 80)
+                    TextField("변경 내용", text: $newNotes, prompt: Text("변경 내용 (선택)"))
+                        .onSubmit(publish)
+                    Button(action: publish) {
                         if server.isPackaging {
                             ProgressView().controlSize(.small)
                         } else {
-                            Label("최신 워커 패키지 생성", systemImage: "hammer.fill")
+                            Label("새 버전 배포", systemImage: "shippingbox.and.arrow.backward")
                         }
                     }
                     .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
                     .disabled(server.isPackaging)
+                    .help("지금 실행 중인 앱을 이 버전으로 묶어 배포합니다")
                 }
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.small)
 
-                if let m = server.manifest, !m.artifacts.isEmpty {
-                    HStack(spacing: 12) {
-                        ForEach(WorkerDeployPlatform.allCases) { p in
-                            if let art = m.artifact(for: p) {
-                                Text("\(p.rawValue): \(String(format: "%.2f MB", Double(art.sizeBytes) / 1_048_576.0)) · SHA256 \(art.sha256.prefix(10))…")
-                                    .font(.caption2.monospaced())
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
+                runningAppLine
+
+                if !server.releases.isEmpty {
+                    Divider()
+                    ForEach(server.releases) { releaseRow($0) }
                 }
             }
             .padding(6)
+        }
+        .confirmationDialog(
+            "v\(releaseToDelete?.releaseVersion ?? "") 배포본을 지울까요?",
+            isPresented: Binding(get: { releaseToDelete != nil }, set: { if !$0 { releaseToDelete = nil } }),
+            presenting: releaseToDelete
+        ) { release in
+            Button("지우기", role: .destructive) { server.deleteRelease(release.id) }
+        } message: { _ in
+            Text("다시 내려받거나 이 버전으로 되돌릴 수 없게 됩니다.")
+        }
+    }
+
+    /// 지금 실행 중인 앱을 이미 배포했는지 알려 줍니다.
+    private var runningAppLine: some View {
+        let built = server.runningAppBuiltAt?.formatted(date: .abbreviated, time: .shortened) ?? "?"
+        return Group {
+            if let release = server.releaseOfRunningApp {
+                Label("실행 중인 앱(\(built) 빌드)은 v\(release.releaseVersion)(으)로 배포했습니다", systemImage: "checkmark.circle")
+            } else {
+                Label("실행 중인 앱(\(built) 빌드)은 아직 배포하지 않았습니다", systemImage: "info.circle")
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+    }
+
+    private func releaseRow(_ release: WorkerReleaseManifest) -> some View {
+        let current = release.id == server.manifest?.id
+        return HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 8) {
+                    Text("v\(release.releaseVersion)").font(.callout.weight(.semibold))
+                    if current {
+                        Label("배포 중", systemImage: "checkmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.green)
+                    }
+                }
+                Text("Build \(release.buildNumber) · \(release.publishedAt.formatted(date: .abbreviated, time: .shortened)) · \(release.totalBytes.formatted(.byteCount(style: .file)))\(release.app == nil ? " · 앱 없음" : "")")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                if !release.releaseNotes.isEmpty {
+                    Text(release.releaseNotes).font(.caption).lineLimit(2)
+                }
+            }
+            Spacer(minLength: 8)
+            if let app = release.app {
+                Button("앱 주소 복사") {
+                    copyToClipboard(server.masterBaseURL + app.url, label: "v\(release.releaseVersion) 앱 주소")
+                }
+                .help("배포 웹서비스가 켜져 있을 때 다른 Mac에서 이 주소로 앱을 내려받습니다")
+            }
+            if !current {
+                Button("이 버전으로 배포") { server.activateRelease(release.id) }
+                    .help("워커가 받을 버전을 바꿉니다. 아래 업데이트 단추를 눌러야 설치됩니다")
+                Button("배포본 지우기", systemImage: "trash", role: .destructive) { releaseToDelete = release }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .help("배포본 지우기")
+            }
+        }
+        .controlSize(.small)
+        .disabled(server.isPackaging || server.isRollingUpdating)
+    }
+
+    private func publish() {
+        let version = newVersion.isEmpty ? server.suggestedVersion : newVersion
+        Task {
+            if await server.publishRelease(version: version, notes: newNotes) {
+                newVersion = ""
+                newNotes = ""
+            }
         }
     }
 

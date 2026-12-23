@@ -8,7 +8,8 @@ enum WorkerDeployWebPage {
         masterBaseURL: String,
         bootstrapToken: String,
         expiresAt: Date,
-        manifest: WorkerReleaseManifest?
+        manifest: WorkerReleaseManifest?,
+        releases: [WorkerReleaseManifest] = []
     ) -> String {
         let base = masterBaseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let unixCmd = "curl -fsSL \"\(base)/install.sh?token=\(bootstrapToken)\" | bash"
@@ -37,8 +38,34 @@ enum WorkerDeployWebPage {
             }
         }
         if artifactRows.isEmpty {
-            artifactRows = "<p class='muted'>아직 패키징된 워커 아카이브가 없습니다. 마스터 노트북의 [분산 워커 &amp; 배포 센터]에서 ‘최신 워커 패키지 생성’을 눌러주세요.</p>"
+            artifactRows = "<p class='muted'>아직 패키징된 워커 아카이브가 없습니다. 마스터 노트북의 [분산 워커 &amp; 배포 센터]에서 ‘새 버전 배포’를 눌러주세요.</p>"
         }
+
+        let day = DateFormatter()
+        day.dateFormat = "yyyy-MM-dd HH:mm"
+        let appRows = releases.compactMap { release -> String? in
+            guard let app = release.app else { return nil }
+            let mb = String(format: "%.0f MB", Double(app.sizeBytes) / 1_048_576.0)
+            let current = release.id == manifest?.id ? " <span class='badge ok'>배포 중</span>" : ""
+            let notes = release.releaseNotes.isEmpty ? "" : "<p class='notes'>\(htmlEscape(release.releaseNotes))</p>"
+            return """
+            <div class="art-row">
+              <div>
+                <strong>v\(release.releaseVersion)</strong>\(current)
+                <small>Build \(release.buildNumber) · \(day.string(from: release.publishedAt)) · \(mb)</small>
+                \(notes)
+              </div>
+              <a class="btn" href="\(app.url)">앱 다운로드</a>
+            </div>
+            """
+        }.joined()
+        let appCard = appRows.isEmpty ? "" : """
+        <section class="card">
+          <h2>VAutoLang 앱 · 버전별 다운로드 (Apple Silicon Mac)</h2>
+          \(appRows)
+          <p class="muted">압축을 풀어 응용 프로그램 폴더로 옮기세요. 처음 열 때 막히면 시스템 설정 → 개인정보 보호 및 보안에서 ‘그래도 열기’를 누르세요.</p>
+        </section>
+        """
 
         return """
         <!doctype html>
@@ -70,6 +97,7 @@ enum WorkerDeployWebPage {
           .art-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-top:1px solid var(--line)}
           .art-row:first-of-type{border-top:0;padding-top:0}
           .art-row small{display:block;color:var(--dim);font-size:12.5px}
+          .notes{white-space:pre-line;font-size:13.5px;margin-top:4px}
           .muted{color:var(--dim);font-size:13.5px}
           code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
         </style>
@@ -103,6 +131,8 @@ enum WorkerDeployWebPage {
             <h2>2단계 · 수동 패키지 다운로드 (오프라인/직접 확인)</h2>
             \(artifactRows)
           </section>
+
+          \(appCard)
         </div>
         <script>
           const CMDS = {
@@ -132,6 +162,12 @@ enum WorkerDeployWebPage {
         </body>
         </html>
         """
+    }
+
+    private static func htmlEscape(_ text: String) -> String {
+        text.replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
     }
 
     private static func jsonEscape(_ string: String) -> String {
