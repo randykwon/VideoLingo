@@ -24,13 +24,17 @@ struct BatchTrashResult: Sendable {
 
 private enum BatchListFilter: String, CaseIterable, Identifiable {
     case active
+    case untranslated
+    case incomplete
     case all
     case completed
 
     var id: Self { self }
     var title: String {
         switch self {
-        case .active: "완료 숨기기"
+        case .active: "미번역·덜 됨"
+        case .untranslated: "번역 없음"
+        case .incomplete: "덜 됨"
         case .all: "전체"
         case .completed: "번역 완료"
         }
@@ -97,6 +101,31 @@ final class BatchProcessor {
         var sttCompleted = false
 
         var isFinished: Bool { [.completed, .failed, .cancelled].contains(status) }
+
+        /// 아직 목표 언어 전체 번역이 완료되지 않아 대량 번역이 필요한 항목인지 여부입니다.
+        var needsTranslation: Bool {
+            status != .completed && !existingResult.isComplete
+        }
+
+        /// 기존 STT·번역 기록이 전혀 없는 순수 미번역 항목인지 여부입니다.
+        var isUntranslated: Bool {
+            guard needsTranslation else { return false }
+            if [.failed, .cancelled, .paused].contains(status) { return false }
+            if case .notFound = existingResult { return true }
+            return false
+        }
+
+        /// STT만 끝났거나 일부 언어만 번역됐거나 실패·중단된 '덜 됨' 항목인지 여부입니다.
+        var isIncompleteTranslation: Bool {
+            guard needsTranslation else { return false }
+            if [.failed, .cancelled, .paused].contains(status) { return true }
+            switch existingResult {
+            case .transcriptOnly, .partial, .error:
+                return true
+            case .checking, .notFound, .complete:
+                return false
+            }
+        }
     }
 
     var items: [Item] = []
@@ -336,6 +365,18 @@ final class BatchProcessor {
     var runningCount: Int { items.filter(\.isProcessing).count }
     var completedCount: Int { items.filter { $0.status == .completed }.count }
     var alreadyTranslatedCount: Int { items.filter { $0.existingResult.isComplete }.count }
+    var needsTranslationItems: [Item] { items.filter(\.needsTranslation) }
+    var untranslatedItems: [Item] { items.filter(\.isUntranslated) }
+    var incompleteTranslationItems: [Item] { items.filter(\.isIncompleteTranslation) }
+
+    /// 이미 번역이 완료된 영상만 목록에서 제외해 미번역·덜 됨 영상만 남깁니다.
+    func removeAlreadyTranslatedItems() {
+        guard !isRunning else { return }
+        let completedIDs = Set(items.filter { $0.status == .completed || $0.existingResult.isComplete }.map(\.id))
+        guard !completedIDs.isEmpty else { return }
+        remove(ids: completedIDs)
+        resultCheckMessage = String(localized: "완료된 영상 \(completedIDs.count)개를 목록에서 제외했습니다 · 남은 미번역·덜 됨 \(needsTranslationItems.count)개")
+    }
     var duplicateFilenameGroups: [DuplicateFilenameGroup] {
         let grouped = Dictionary(grouping: items) { item in
             item.url.lastPathComponent.folding(
@@ -940,7 +981,9 @@ final class BatchProcessor {
                     guard let index = self.items.firstIndex(where: { $0.id == itemID }), !self.items[index].isProcessing else { continue }
                     self.applyExistingResult(result, at: index)
                 }
-                self.resultCheckMessage = String(localized: "확인 완료 · 이미 번역된 영상 \(self.alreadyTranslatedCount)개")
+                self.resultCheckMessage = String(
+                    localized: "확인 완료 · 번역 없음 \(self.untranslatedItems.count)개 · 덜 됨 \(self.incompleteTranslationItems.count)개 · 완료 \(self.alreadyTranslatedCount)개"
+                )
             } catch is CancellationError {
                 self?.resultCheckMessage = String(localized: "기존 결과 확인을 취소했습니다.")
             } catch {
@@ -2280,15 +2323,46 @@ struct BatchTranslationView: View {
                 }
             } else {
                 VStack(spacing: 0) {
-                    Picker("목록 보기", selection: $listFilter) {
-                        ForEach(BatchListFilter.allCases) { filter in
-                            Text(filterTitle(filter)).tag(filter)
+                    VStack(spacing: 8) {
+                        Picker("목록 보기", selection: $listFilter) {
+                            ForEach(BatchListFilter.allCases) { filter in
+                                Text(filterTitle(filter)).tag(filter)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+
+                        HStack(spacing: 8) {
+                            Button("미번역·덜 됨 다시 확인", systemImage: "magnifyingglass.circle") {
+                                listFilter = .active
+                                processor.refreshExistingResults()
+                            }
+                            .controlSize(.small)
+                            .disabled(processor.isRunning || processor.isCheckingExistingResults || processor.items.isEmpty)
+
+                            Button("완료 항목 제외", systemImage: "line.3.horizontal.decrease.circle") {
+                                processor.removeAlreadyTranslatedItems()
+                                listFilter = .active
+                            }
+                            .controlSize(.small)
+                            .disabled(processor.isRunning || processor.isCheckingExistingResults || (processor.completedCount == 0 && processor.alreadyTranslatedCount == 0))
+
+                            Spacer()
+
+                            if !processor.isRunning,
+                               (listFilter == .untranslated || listFilter == .incomplete),
+                               !filteredItems.isEmpty {
+                                Button("\(listFilter.title) \(filteredItems.count)개만 번역 시작", systemImage: "play.fill") {
+                                    requestStart(ids: Set(filteredItems.map(\.id)))
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                                .disabled(processor.isCheckingExistingResults)
+                            }
                         }
                     }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
                     .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
+                    .padding(.vertical, 10)
 
                     Divider()
 
@@ -2519,11 +2593,12 @@ struct BatchTranslationView: View {
                             processor.cancelAll()
                         }
                     } else {
-                        Button("대량 번역 시작", systemImage: "play.fill") {
-                            requestStart(ids: Set(processor.items.filter { !$0.isFinished }.map(\.id)))
+                        let targetCount = processor.needsTranslationItems.count
+                        Button(targetCount > 0 ? "미번역·덜 됨 번역 시작 (\(targetCount)개)" : "대량 번역 시작", systemImage: "play.fill") {
+                            requestStart(ids: Set(processor.needsTranslationItems.map(\.id)))
                         }
                             .buttonStyle(.borderedProminent)
-                            .disabled(processor.isCheckingExistingResults || !processor.items.contains(where: { !$0.isFinished }))
+                            .disabled(processor.isCheckingExistingResults || targetCount == 0)
                             .keyboardShortcut(.defaultAction)
                     }
                 }
@@ -2807,8 +2882,10 @@ struct BatchTranslationView: View {
     private var filteredItems: [BatchProcessor.Item] {
         switch listFilter {
         case .all: processor.items
-        case .active: processor.items.filter { $0.status != .completed }
-        case .completed: processor.items.filter { $0.status == .completed }
+        case .active: processor.needsTranslationItems
+        case .untranslated: processor.untranslatedItems
+        case .incomplete: processor.incompleteTranslationItems
+        case .completed: processor.items.filter { $0.status == .completed || $0.existingResult.isComplete }
         }
     }
 
@@ -2816,8 +2893,10 @@ struct BatchTranslationView: View {
         let count: Int
         switch filter {
         case .all: count = processor.items.count
-        case .active: count = processor.items.filter { $0.status != .completed }.count
-        case .completed: count = processor.completedCount
+        case .active: count = processor.needsTranslationItems.count
+        case .untranslated: count = processor.untranslatedItems.count
+        case .incomplete: count = processor.incompleteTranslationItems.count
+        case .completed: count = processor.items.filter { $0.status == .completed || $0.existingResult.isComplete }.count
         }
         return "\(filter.title) \(count)"
     }
