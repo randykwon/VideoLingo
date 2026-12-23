@@ -281,6 +281,7 @@
 		F331E69AC775238E04520ECB /* VideoEnhancerSetupManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A621AD1148967FF9AFA69679 /* VideoEnhancerSetupManager.swift */; };
 		F4213D94DD58975598B29BEB /* StudioVisuals.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1824359E46B8F3BEACC3C97E /* StudioVisuals.swift */; };
 		F435B1B1439F6747A2191990 /* RemoteWorkerPool.swift in Sources */ = {isa = PBXBuildFile; fileRef = 45F5D328BCCFF44DB68B115B /* RemoteWorkerPool.swift */; };
+		248123FBB21243AFB56D5572 /* TranslationServerSetup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6EAEE12BE7CC429785569432 /* TranslationServerSetup.swift */; };
 		F54751ECA8FFC3C61C240919 /* NaturalLanguage.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = EA435637755E4FAA9CFA5048 /* NaturalLanguage.framework */; };
 		F60B18D54AB749FC03566017 /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7CD60344D8EAC5BD9D96EC7 /* main.swift */; };
 		F7E331D7AD07DA1808DA09B6 /* JobStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A14B444585205085F771932 /* JobStore.swift */; };
@@ -445,6 +446,7 @@
 		43DA3FB5370BB9623A46A72F /* PersonLookupService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PersonLookupService.swift; sourceTree = "<group>"; };
 		444B3B00A0E724811C570FEC /* YouTubeDownloadManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YouTubeDownloadManager.swift; sourceTree = "<group>"; };
 		45F5D328BCCFF44DB68B115B /* RemoteWorkerPool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteWorkerPool.swift; sourceTree = "<group>"; };
+		6EAEE12BE7CC429785569432 /* TranslationServerSetup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranslationServerSetup.swift; sourceTree = "<group>"; };
 		46546950666544E955B03C39 /* EmbeddedAPIServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EmbeddedAPIServer.swift; sourceTree = "<group>"; };
 		46A4E7731B6179DCD661AA9A /* HubGGUFPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HubGGUFPicker.swift; sourceTree = "<group>"; };
 		4A14B444585205085F771932 /* JobStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JobStore.swift; sourceTree = "<group>"; };
@@ -815,6 +817,7 @@
 				A69BCC96C71BB567B63C4A3F /* RemoteServerMetrics.swift */,
 				3C7F9084D8CDF7DA4C10CD51 /* RemoteWorkerClient.swift */,
 				45F5D328BCCFF44DB68B115B /* RemoteWorkerPool.swift */,
+				6EAEE12BE7CC429785569432 /* TranslationServerSetup.swift */,
 				52E7758D782FF4A15625B1C3 /* SavedClipStoryManagerSheetView.swift */,
 				31E7609E372C133EC673C252 /* SceneCutDetectionService.swift */,
 				E757ACCD151A678913D8E3F6 /* SceneCutDetectionSheetView.swift */,
@@ -1512,6 +1515,7 @@
 				50D8EBD54CADB4E5C062CBF8 /* RemoteServerMetrics.swift in Sources */,
 				9D86CCF6AD6AFD5D22FEF48D /* RemoteWorkerClient.swift in Sources */,
 				F435B1B1439F6747A2191990 /* RemoteWorkerPool.swift in Sources */,
+				248123FBB21243AFB56D5572 /* TranslationServerSetup.swift in Sources */,
 				C8B50347D9F60259974A8764 /* SavedClipStoryManagerSheetView.swift in Sources */,
 				1D9EDD44023F5DC4D4AADDD4 /* SceneCutDetectionService.swift in Sources */,
 				D0DD6E56FDC738DB2DDBC512 /* SceneCutDetectionSheetView.swift in Sources */,

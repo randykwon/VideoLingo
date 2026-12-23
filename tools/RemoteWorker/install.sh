@@ -53,4 +53,8 @@ fi
 extras="cpu,llamacpp,audio"
 if (( mac )) && [[ "$(uname -m)" == "arm64" ]]; then extras="mlx,audio"; fi
 .venv/bin/python -m pip install --quiet -e "./STTLMMServer[$extras]"
+echo "==> 모델 준비"
+if [[ -f .env ]]; then set -a; source ./.env; set +a; fi
+export STTLMM_PERFORMANCE__PROFILE="${STTLMM_PROFILE:-balanced}"
+.venv/bin/python prepare_models.py
 echo "✅ 설치 완료. ./start.sh 로 실행하거나, ./service.sh start 로 항상 켜 두세요."

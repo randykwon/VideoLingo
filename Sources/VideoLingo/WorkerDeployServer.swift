@@ -92,6 +92,14 @@ final class WorkerDeployServer {
         "curl -fsSL \"\(masterBaseURL)/stt/install.sh?token=\(bootstrapToken.token)\" | bash"
     }
 
+    var sttInstallURL: String { "\(masterBaseURL)/stt/install.sh?token=\(bootstrapToken.token)" }
+
+    /// 설치 스크립트가 앱에 들어 있어, 앱을 바꾸면 예전에 만든 묶음은 낡은 것입니다.
+    var sttPackageIsOutdated: Bool {
+        guard let sttPackage else { return true }
+        return runningAppBuiltAt.map { sttPackage.updatedAt < $0 } ?? false
+    }
+
     var sttWindowsCommand: String {
         "irm \"\(masterBaseURL)/stt/install.ps1?token=\(bootstrapToken.token)\" | iex"
     }
@@ -175,7 +183,7 @@ final class WorkerDeployServer {
             }
             newListener.start(queue: queue)
             listener = newListener
-            if sttPackage == nil { Task { await fetchSTTServer() } }
+            if sttPackageIsOutdated { Task { await fetchSTTServer() } }
         } catch {
             lastError = "배포 웹서버를 시작하지 못했습니다: \(error.localizedDescription)"
         }

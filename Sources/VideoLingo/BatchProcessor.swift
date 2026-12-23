@@ -2398,6 +2398,7 @@ struct BatchTranslationView: View {
                                 .foregroundStyle(.secondary)
                             BatchWorkerMenu()
                             BatchWorkerStatusLabel()
+                            BatchComputerSetupProgress()
                             Toggle("원격 서버 우선 사용", isOn: $processor.prefersRemoteWorkers)
                                 .disabled(processor.focusedTranslationMode)
                             Stepper(value: $processor.remoteRequestMultiplier, in: 1...4) {
@@ -3998,7 +3999,7 @@ struct BatchRemoteServerSection: View {
         GroupBox {
             VStack(alignment: .leading, spacing: 10) {
                 if pool.workers.isEmpty {
-                    Text("등록된 원격 서버가 없습니다. 주소를 입력하면 STT와 번역을 그 서버에서 처리합니다.")
+                    Text("등록된 서버가 없습니다. 아래에서 연결된 컴퓨터의 번역 서버를 켜거나 주소를 직접 입력하세요.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {
@@ -4042,6 +4043,12 @@ struct BatchRemoteServerSection: View {
                             }
                             .buttonStyle(.borderless)
                             .controlSize(.small)
+                            if let node = TranslationServerSetup.shared.pairedNode(for: worker) {
+                                Button("서버 끄기") { Task { await TranslationServerSetup.shared.stop(node) } }
+                                    .buttonStyle(.borderless)
+                                    .controlSize(.small)
+                                    .help("그 컴퓨터의 번역 서버를 끄고 자동 시작을 해제합니다. 맡긴 작업은 이 Mac이 이어서 합니다")
+                            }
                             Button("제거", systemImage: "trash") { pool.remove(worker.id) }
                                 .labelStyle(.iconOnly)
                                 .buttonStyle(.borderless)
@@ -4081,7 +4088,7 @@ struct BatchRemoteServerSection: View {
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)
                 }
-                BatchDeployOnlyWorkerNote()
+                BatchConnectedComputers()
                 let usable = pool.availableWorkers(in: processor.workerSelection).count
                 if usable > 0 {
                     Text("서버 \(usable)대 합계 · STT \(pool.sttSlots(in: processor.workerSelection))자리 · 번역 \(pool.translationSlots(in: processor.workerSelection))자리 — 가장 한가한 서버로 자동 분산됩니다.")
@@ -4153,6 +4160,8 @@ private struct BatchWorkerModePicker: View {
 /// 처리 설정 줄에서 서버를 바로 고르는 메뉴입니다. 실행 중에도 바꿀 수 있습니다.
 private struct BatchWorkerMenu: View {
     @Environment(BatchProcessor.self) private var processor
+    @Environment(\.openWindow) private var openWindow
+    @State private var setup = TranslationServerSetup.shared
     @State private var pool = RemoteWorkerPool.shared
 
     var body: some View {
@@ -4165,17 +4174,26 @@ private struct BatchWorkerMenu: View {
                         .disabled(!worker.isEnabled)
                 }
             }
+            Section("연결된 컴퓨터") {
+                ForEach(setup.candidates.filter { $0.platform != .windowsX64 }) { node in
+                    Button("\(node.name) 번역 서버 켜기") { setup.start(node) }
+                        .disabled(isWorking(node))
+                }
+                Button("다른 컴퓨터 연결…") { openWindow(id: "worker-deploy-center") }
+            }
         } label: {
             Label(title, systemImage: "network")
         }
         .fixedSize()
-        .disabled(pool.workers.isEmpty)
-        .help(pool.workers.isEmpty
-            ? "대량 번역 시작 창이나 설정에서 서버를 추가하면 고를 수 있습니다"
-            : "대량 번역에 쓸 서버를 고릅니다. 실행 중에 바꾸면 다음 요청부터 적용됩니다")
+        .help("대량 번역을 나눠 맡을 컴퓨터를 고릅니다. 실행 중에 바꾸면 다음 요청부터 적용됩니다")
+    }
+
+    private func isWorking(_ node: PairedWorkerNode) -> Bool {
+        if case .working = setup.states[node.id] { true } else { false }
     }
 
     private var title: String {
+        if pool.workers.isEmpty { return String(localized: "나눠서 번역…") }
         switch processor.workerSelection.mode {
         case .all: return String(localized: "모든 서버")
         case .localOnly: return String(localized: "이 Mac만")
@@ -4219,22 +4237,81 @@ private struct BatchWorkerStatusLabel: View {
     }
 }
 
-/// 배포 센터에 연결된 기기는 설치·업데이트만 받으므로 고를 수 없는 이유를 알려 줍니다.
-private struct BatchDeployOnlyWorkerNote: View {
-    @State private var pool = RemoteWorkerPool.shared
-    @State private var deploy = WorkerDeployServer.shared
+/// 메뉴에서 켠 서버의 설치 진행을 처리 설정 줄에 보여 줍니다.
+private struct BatchComputerSetupProgress: View {
+    @State private var setup = TranslationServerSetup.shared
 
     var body: some View {
-        let hosts = Set(pool.workers.compactMap { $0.baseURL.host() })
-        let names = deploy.pairedWorkers.filter { !hosts.contains($0.address) }.map(\.name)
-        if !names.isEmpty {
-            Label(
-                String(localized: "배포 센터의 \(names.joined(separator: ", "))은(는) 대량번역 작업을 받지 못합니다. 그 기기에서 STTLMMServer를 실행하고 주소를 추가하세요."),
-                systemImage: "info.circle"
-            )
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
+        ForEach(setup.candidates) { node in
+            switch setup.states[node.id] {
+            case let .working(message):
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.mini)
+                    Text("\(node.name): \(message)").monospacedDigit()
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            case let .failed(message):
+                Label("\(node.name): \(message)", systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            case nil:
+                EmptyView()
+            }
+        }
+    }
+}
+
+/// 배포 센터에 연결된 컴퓨터를 대량번역 서버로 켭니다. 이미 켠 컴퓨터는 서버 목록에 나옵니다.
+private struct BatchConnectedComputers: View {
+    @Environment(\.openWindow) private var openWindow
+    @State private var setup = TranslationServerSetup.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(setup.candidates) { node in
+                HStack(spacing: 8) {
+                    Image(systemName: node.platform == .windowsX64 ? "pc" : "desktopcomputer")
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(node.name).font(.callout)
+                        detail(for: node)
+                            .font(.caption)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 8)
+                    action(for: node)
+                        .controlSize(.small)
+                }
+            }
+        }
+        .task { await setup.resume() }
+    }
+
+    @ViewBuilder private func detail(for node: PairedWorkerNode) -> some View {
+        switch setup.states[node.id] {
+        case let .working(message):
+            Text(message).foregroundStyle(.secondary).monospacedDigit()
+        case let .failed(message):
+            Label(message, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).textSelection(.enabled)
+        case nil where node.platform == .windowsX64:
+            Text("그 컴퓨터에서 설치 명령을 한 번 실행해야 합니다.").foregroundStyle(.secondary)
+        case nil:
+            Text("연결됨 · 켜면 받아쓰기와 번역을 나눠 맡습니다.").foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private func action(for node: PairedWorkerNode) -> some View {
+        if node.platform == .windowsX64 {
+            Button("설치 안내…") { openWindow(id: "worker-deploy-center") }
+        } else if case .working = setup.states[node.id] {
+            ProgressView().controlSize(.small)
+            Button("중단") { Task { await setup.stop(node) } }
+        } else {
+            Button(setup.states[node.id] == nil ? "번역 서버 켜기" : "다시 시도") { setup.start(node) }
+                .help("그 컴퓨터에 번역 서버와 모델(몇 GB)을 설치하고 항상 켜 둡니다. 배포 웹서비스도 함께 켜집니다")
         }
     }
 }

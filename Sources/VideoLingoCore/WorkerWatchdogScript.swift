@@ -2,6 +2,7 @@ import Foundation
 
 /// 페어링한 Mac·Linux에서 도는 관리 프로그램(`watchdog.py`)입니다. Python 3 표준 라이브러리만 씁니다.
 /// 업데이트를 받고, Mac에서는 영상 분석 작업을 받아 배포된 앱을 창 없이 실행합니다.
+/// 마스터가 요청하면 대량번역 서버(STTLMMServer)도 이 컴퓨터에 설치하고 끕니다.
 public enum WorkerWatchdogScript {
     public static let source = #"""
 #!/usr/bin/env python3
@@ -23,6 +24,9 @@ FREE_RESERVE = int(os.environ.get("VAUTOLANG_WORKER_RESERVE_BYTES", 3 * 1024 ** 
 NAME_RE = re.compile(r"^[0-9a-f]{16,64}\.[a-z0-9]{1,8}$")
 STATE = {"version": "0.0.0", "build": 0, "updateState": "idle", "lastError": None, "activeJobs": 0}
 ANALYSIS = {"protocol": 1, "ready": False, "checking": True, "ffmpeg": False, "faceBackend": "", "error": None}
+STT_DIR = os.environ.get("VAUTOLANG_STT_DIR") or os.path.expanduser("~/.vautolang-stt-server")
+TRANSLATION = {"state": "none", "message": ""}
+SETUP = {"proc": None, "stopped": False}
 LOCK = threading.Lock()
 RUN_SLOT = threading.Semaphore(1)
 JOBS = {}
@@ -120,6 +124,12 @@ def apply_update(manifest_url=None, drain_seconds=60, only_if_new=False):
     with LOCK:
         if STATE["updateState"] in ("downloading", "draining", "restarting"):
             return
+        if TRANSLATION["state"] == "installing":
+            # 업데이트하면 이 프로그램이 다시 시작되어 진행 중인 설치가 끊깁니다.
+            if not only_if_new:
+                STATE["updateState"] = "failed"
+                STATE["lastError"] = "번역 서버를 설치하는 중입니다. 끝난 뒤 다시 업데이트하세요."
+            return
         before = STATE["updateState"]
         STATE["updateState"] = "downloading"
         STATE["lastError"] = None
@@ -211,6 +221,65 @@ def replace_self(candidate):
     os.chmod(me + ".new", 0o755)
     os.replace(me + ".new", me)
     os.execv(sys.executable, [sys.executable, me])
+
+
+# ---- 대량번역 서버 ----
+
+def setup_translation(url):
+    """배포 센터의 설치 스크립트를 실행합니다. 등록은 스크립트가 마스터에 직접 알립니다."""
+    script = os.path.join(BASE_DIR, "stt-install.sh")
+    tail = ""
+    failure = None
+    try:
+        with urllib.request.urlopen(url, timeout=30) as r:
+            data = r.read()
+        with open(os.open(script, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f:
+            f.write(data)
+        args = ["/bin/bash", script]
+        if sys.platform == "darwin":
+            args = ["/usr/bin/caffeinate", "-i"] + args
+        proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                start_new_session=True, env={**os.environ, "VAUTOLANG_STT_DIR": STT_DIR})
+        SETUP["proc"] = proc
+        if SETUP["stopped"]:
+            kill_setup()
+        for raw in proc.stdout:
+            line = raw.decode("utf-8", "replace").strip()
+            if line.startswith("==> "):
+                TRANSLATION["message"] = line[4:]
+            elif line.startswith(("✗", "⚠️")):
+                failure = failure or line.lstrip("✗⚠️ ")
+            tail = line or tail
+        code = proc.wait()
+        if code != 0 or failure:
+            raise RuntimeError(failure or tail[-300:] or f"설치 프로그램이 중단되었습니다 ({code})")
+        TRANSLATION.update(state="ready", message="")
+    except Exception as e:
+        TRANSLATION.update(state="none" if SETUP["stopped"] else "failed", message="" if SETUP["stopped"] else str(e))
+    finally:
+        SETUP["proc"] = None
+        if os.path.exists(script):
+            os.remove(script)
+
+
+def kill_setup():
+    proc = SETUP["proc"]
+    if proc and proc.poll() is None:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+def stop_translation():
+    SETUP["stopped"] = True
+    kill_setup()
+    service = os.path.join(STT_DIR, "service.sh")
+    if os.path.exists(service):
+        done = subprocess.run(["/bin/bash", service, "stop"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+        if done.returncode != 0:
+            raise RuntimeError(done.stdout.decode("utf-8", "replace").strip()[-200:])
+    TRANSLATION.update(state="none", message="")
 
 
 # ---- 영상 분석 작업 ----
@@ -336,7 +405,7 @@ class AdminHandler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/health":
-            self.reply(200, {"ok": True, **STATE, "analysis": ANALYSIS})
+            self.reply(200, {"ok": True, **STATE, "analysis": ANALYSIS, "translation": TRANSLATION})
             return
         if not self.authorized():
             return
@@ -405,6 +474,27 @@ class AdminHandler(http.server.BaseHTTPRequestHandler):
         if self.path == "/v1/admin/update":
             threading.Thread(target=apply_update, args=(body.get("manifestURL"), int(body.get("drainTimeoutSeconds", 60))), daemon=True).start()
             self.reply(202, {"accepted": True})
+        elif self.path == "/v1/translation/setup":
+            url = str(body.get("url", ""))
+            if not url.startswith(("http://", "https://")):
+                self.reply(400, {"error": "bad_request"})
+                return
+            with LOCK:
+                busy = TRANSLATION["state"] == "installing" or STATE["updateState"] in ("downloading", "draining", "restarting")
+                if not busy:
+                    TRANSLATION.update(state="installing", message="설치 준비 중")
+                    SETUP["stopped"] = False
+            if busy:
+                self.reply(409, {"error": "busy"})
+                return
+            threading.Thread(target=setup_translation, args=(url,), daemon=True).start()
+            self.reply(202, {"accepted": True})
+        elif self.path == "/v1/translation/stop":
+            try:
+                stop_translation()
+                self.reply(200, {"ok": True})
+            except Exception as e:
+                self.reply(500, {"error": str(e)})
         elif self.path == "/v1/analysis/check":
             name = str(body.get("name", ""))
             if not NAME_RE.match(name):

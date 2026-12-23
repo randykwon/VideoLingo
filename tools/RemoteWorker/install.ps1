@@ -51,4 +51,7 @@ Test-Step 'pip 업데이트'
 if ($LASTEXITCODE -ne 0) {
     throw '구성 요소 설치에 실패했습니다. C++ 빌드 도구가 없으면 "winget install Microsoft.VisualStudio.2022.BuildTools"로 설치하고, "C++를 사용한 데스크톱 개발"을 고른 뒤 다시 실행하세요.'
 }
+Write-Host '==> 모델 준비 (몇 GB를 내려받습니다)'
+& .\.venv\Scripts\python.exe prepare_models.py
+Test-Step '모델 준비'
 Write-Host '설치 완료. .\start.ps1 로 실행하세요.'
