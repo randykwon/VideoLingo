@@ -24,19 +24,15 @@ struct BatchTrashResult: Sendable {
 
 private enum BatchListFilter: String, CaseIterable, Identifiable {
     case active
-    case untranslated
-    case incomplete
-    case all
     case completed
+    case all
 
     var id: Self { self }
     var title: String {
         switch self {
-        case .active: "미번역·덜 됨"
-        case .untranslated: "번역 없음"
-        case .incomplete: "덜 됨"
-        case .all: "전체"
-        case .completed: "번역 완료"
+        case .active: String(localized: "남은 영상")
+        case .completed: String(localized: "완료")
+        case .all: String(localized: "전체")
         }
     }
 }
@@ -1053,9 +1049,10 @@ final class BatchProcessor {
         duplicateFilenameGroups.first(where: { group in group.items.contains { $0.id == itemID } })?.items.count ?? 0
     }
 
-    func clearFinished() {
+    /// 번역을 마친 영상만 뺍니다. 실패한 영상은 다시 시도할 수 있게 남깁니다.
+    func clearFinishedSuccessfully() {
         guard !isRunning else { return }
-        items.removeAll { $0.isFinished }
+        items.removeAll { $0.status == .completed }
         rememberCurrentVideoList()
     }
 
@@ -2629,27 +2626,7 @@ final class BatchProcessor {
     }
 }
 
-private enum BatchWorkspaceTab: String, CaseIterable, Identifiable {
-    case files
-    case library
-    case monitoring
-
-    var id: Self { self }
-    var title: String {
-        switch self {
-        case .files: String(localized: "번역 작업")
-        case .library: String(localized: "영상 가져오기")
-        case .monitoring: String(localized: "모니터링")
-        }
-    }
-    var systemImage: String {
-        switch self {
-        case .files: "list.bullet.rectangle"
-        case .library: "rectangle.stack"
-        case .monitoring: "chart.xyaxis.line"
-        }
-    }
-}
+private enum BatchWorkspaceTab { case files, library, monitoring }
 
 struct BatchTranslationView: View {
     @Environment(BatchProcessor.self) private var processor
@@ -2666,6 +2643,8 @@ struct BatchTranslationView: View {
     @State private var isTrashingSameNameDuplicates = false
     @State private var sameNameTrashResult = ""
     @State private var showingStartConfirmation = false
+    @State private var showingSettings = false
+    @State private var pendingRedo: BatchRedo?
     @State private var pendingStartIDs: Set<UUID> = []
     @State private var workspaceTab: BatchWorkspaceTab = .files
     @State private var monitoringIsReady = false
@@ -2674,345 +2653,34 @@ struct BatchTranslationView: View {
     var body: some View {
         @Bindable var processor = processor
         VStack(spacing: 0) {
-            Picker("대량 번역 화면", selection: $workspaceTab) {
-                ForEach(BatchWorkspaceTab.allCases) { tab in
-                    Label(tab.title, systemImage: tab.systemImage).tag(tab)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(maxWidth: 420)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-
-            Divider()
-
-            if workspaceTab == .files {
-                batchFileToolbar
-                batchDuplicateToolbar
-                Divider()
-            }
-
-            if workspaceTab == .monitoring {
+            switch workspaceTab {
+            case .monitoring:
+                backBar("처리 현황")
                 if monitoringIsReady {
                     BatchMonitoringWorkspace()
                 } else {
-                    ContentUnavailableView {
-                        Label("모니터링 화면 준비 중", systemImage: "chart.xyaxis.line")
-                    } description: {
-                        Text("영상 미리보기와 처리 현황을 불러오고 있습니다.")
-                    }
+                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-            } else if workspaceTab == .library {
+            case .library:
+                backBar("라이브러리에서 고르기")
                 BatchMediaLibraryView { addedCount in
                     guard addedCount > 0 else { return }
                     workspaceTab = .files
-                    listFilter = .all
+                    listFilter = .active
                 }
-            } else if processor.items.isEmpty {
+            case .files where processor.items.isEmpty:
                 batchEmptyImportView
-            } else {
-                VStack(spacing: 0) {
-                    VStack(spacing: 8) {
-                        Picker("목록 보기", selection: $listFilter) {
-                            ForEach(BatchListFilter.allCases) { filter in
-                                Text(filterTitle(filter)).tag(filter)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-
-                        HStack(spacing: 8) {
-                            Button("미번역·덜 됨 다시 확인", systemImage: "magnifyingglass.circle") {
-                                listFilter = .active
-                                processor.refreshExistingResults()
-                            }
-                            .controlSize(.small)
-                            .disabled(processor.isRunning || processor.isCheckingExistingResults || processor.items.isEmpty)
-
-                            Button("완료 항목 제외", systemImage: "line.3.horizontal.decrease.circle") {
-                                processor.removeAlreadyTranslatedItems()
-                                listFilter = .active
-                            }
-                            .controlSize(.small)
-                            .disabled(processor.isRunning || processor.isCheckingExistingResults || (processor.completedCount == 0 && processor.alreadyTranslatedCount == 0))
-
-                            Spacer()
-
-                            if !processor.isRunning,
-                               (listFilter == .untranslated || listFilter == .incomplete),
-                               !filteredItems.isEmpty {
-                                Button("\(listFilter.title) \(filteredItems.count)개만 번역 시작", systemImage: "play.fill") {
-                                    requestStart(ids: Set(filteredItems.map(\.id)))
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .controlSize(.small)
-                                .disabled(processor.isCheckingExistingResults)
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-
-                    Divider()
-
-                    if filteredItems.isEmpty {
-                        ContentUnavailableView(
-                            listFilter == .completed ? "완료된 번역이 없습니다" : "표시할 작업이 없습니다",
-                            systemImage: listFilter == .completed ? "checkmark.circle" : "tray",
-                            description: Text(listFilter == .completed
-                                ? "번역이 완료되면 이곳에서 영상을 재생하고 결과를 확인할 수 있습니다."
-                                : "다른 목록 보기를 선택하거나 영상을 추가하세요.")
-                        )
-                    } else {
-                        List(selection: $selection) {
-                            ForEach(filteredItems) { item in
-                                BatchTranslationRow(
-                                    item: item,
-                                    duplicateNameCount: processor.duplicateNameCount(for: item.id),
-                                    onRetry: { processor.retry(item.id) },
-                                    onRestart: { requestStart(ids: [item.id]) },
-                                    onReanalyzeSpeakers: {
-                                        processor.reanalyzeSpeakers(ids: [item.id])
-                                        requestStart(ids: [item.id])
-                                    },
-                                    onRedoFromScratch: {
-                                        processor.redoFromScratch(ids: [item.id])
-                                        requestStart(ids: [item.id])
-                                    },
-                                    onPause: { processor.pause(ids: [item.id]) },
-                                    onCancel: { processor.stop(ids: [item.id]) },
-                                    onRemove: { requestRemoval(ids: [item.id]) },
-                                    canRestart: !item.isProcessing && [.failed, .cancelled, .paused].contains(item.status),
-                                    canPause: processor.isRunning && !item.isFinished && item.status != .paused,
-                                    canCancel: item.isProcessing || !item.isFinished,
-                                    onShowDetails: { openWindow(id: "batch-detail", value: item.id) },
-                                    onPreview: item.status == .completed
-                                        ? { openWindow(id: "batch-preview", value: item.id) }
-                                        : nil
-                                )
-                                .tag(item.id)
-                            }
-                        }
-                    }
-                }
+                    .frame(maxHeight: .infinity)
+                if !statusMessage.isEmpty { Divider(); statusBar }
+            case .files:
+                header
+                Divider()
+                videoList
+                Divider()
+                if selection.isEmpty { statusBar } else { selectionBar }
             }
-
-            Divider()
-            VStack(spacing: 12) {
-                if workspaceTab == .files {
-                    BatchLanguageSettingsView()
-
-                    HStack(spacing: 12) {
-                        Image(systemName: "externaldrive.badge.plus")
-                            .foregroundStyle(processor.readOnlyItemCount() > 0 && processor.alternateResultDirectoryURL == nil ? .red : .secondary)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("읽기 전용 영상 결과")
-                                .font(.headline)
-                            Text(processor.alternateResultDirectoryDisplayPath
-                                ?? "읽기 전용 디스크의 STT·번역 파일을 저장할 폴더를 지정하세요.")
-                                .font(.caption)
-                                .foregroundStyle(processor.readOnlyItemCount() > 0 && processor.alternateResultDirectoryURL == nil ? .red : .secondary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                        }
-                        Spacer()
-                        if processor.alternateResultDirectoryURL != nil {
-                            Button("해제") { processor.clearAlternateResultDirectory() }
-                                .disabled(processor.isRunning)
-                        }
-                        Button(processor.alternateResultDirectoryURL == nil ? "폴더 지정…" : "변경…") {
-                            processor.chooseAlternateResultDirectory()
-                        }
-                            .disabled(processor.isRunning)
-                    }
-
-                    HStack {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("처리 설정")
-                                .font(.headline)
-                            Text(processor.optionsSummary)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                        Spacer()
-                        VStack(alignment: .trailing, spacing: 4) {
-                            Toggle("앱 재시작 후 자동 재개", isOn: $processor.automaticallyResumeOnLaunch)
-                                .help("현재 실행 중인 대량 번역을 저장하고 다음 실행에서 체크포인트부터 계속합니다")
-                            BatchFocusedModeToggle()
-                            Toggle("Mac 성능에 맞게 자동 조정", isOn: $processor.automaticallyAdjustConcurrentJobs)
-                                .disabled(processor.isRunning || processor.focusedTranslationMode)
-                            Stepper(value: $processor.maximumConcurrentJobs, in: 1...10) {
-                                Text(processor.automaticallyAdjustConcurrentJobs
-                                    ? "자동 번역 \(processor.effectiveConcurrentJobs)개"
-                                    : "수동 번역 \(processor.maximumConcurrentJobs)개")
-                                    .monospacedDigit()
-                            }
-                            .disabled(processor.isRunning || processor.automaticallyAdjustConcurrentJobs || processor.focusedTranslationMode)
-                            Stepper(value: $processor.maximumConcurrentSTTJobs, in: 1...10) {
-                                Text(processor.automaticallyAdjustConcurrentJobs
-                                    ? "자동 STT \(processor.effectiveSTTConcurrentJobs)개"
-                                    : "수동 STT \(processor.maximumConcurrentSTTJobs)개")
-                                    .monospacedDigit()
-                            }
-                            .disabled(processor.isRunning || processor.automaticallyAdjustConcurrentJobs || processor.focusedTranslationMode)
-                            Text(processor.automaticConcurrencySummary)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                            BatchWorkerMenu()
-                            BatchWorkerStatusLabel()
-                            BatchComputerSetupProgress()
-                            Toggle("원격 서버 우선 사용", isOn: $processor.prefersRemoteWorkers)
-                                .disabled(processor.focusedTranslationMode)
-                            Stepper(value: $processor.remoteRequestMultiplier, in: 1...4) {
-                                Text("원격 요청 \(processor.remoteRequestMultiplier)배")
-                                    .monospacedDigit()
-                            }
-                            .disabled(!processor.prefersRemoteWorkers)
-                            Stepper(value: $processor.localCPUUsageLimit, in: 20...90, step: 5) {
-                                Text("내장 CPU 상한 \(processor.localCPUUsageLimit)%")
-                                    .monospacedDigit()
-                            }
-                            Toggle("큰 오디오 분할 전송", isOn: $processor.usesChunkedAudioUpload)
-                            Stepper(value: $processor.chunkedAudioThresholdMB, in: 25...500, step: 25) {
-                                Text("분할 기준 \(processor.chunkedAudioThresholdMB)MB")
-                                    .monospacedDigit()
-                            }
-                            .disabled(!processor.usesChunkedAudioUpload)
-                            Text(processor.workloadRoutingSummary)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                        .help("원격 서버에 대기 요청을 더 보내고, 내장 서버는 CPU 상한을 넘으면 새 작업 시작을 늦춥니다")
-                    }
-                }
-
-                if processor.isRunning || processor.completedCount > 0 {
-                    HStack(spacing: 12) {
-                        ProgressView(value: processor.overallProgress)
-                        Text(processor.isPaused
-                            ? "일시 정지 · 마무리 중 \(processor.runningCount) · 대기 \(processor.pendingCount) · 완료 \(processor.completedCount)"
-                            : "실행 \(processor.runningCount) · 대기 \(processor.pendingCount) · 완료 \(processor.completedCount)")
-                            .font(.caption)
-                            .foregroundStyle(processor.isPaused ? .orange : .secondary)
-                            .monospacedDigit()
-                    }
-                }
-
-                if workspaceTab == .files && (processor.isCheckingExistingResults || !processor.resultCheckMessage.isEmpty) {
-                    HStack(spacing: 8) {
-                        if processor.isCheckingExistingResults { ProgressView().controlSize(.small) }
-                        Text(processor.resultCheckMessage)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                        Spacer()
-                        if !processor.isRunning {
-                            Button("다시 확인", systemImage: "arrow.clockwise") {
-                                processor.refreshExistingResults()
-                            }
-                            .controlSize(.small)
-                            .disabled(processor.isCheckingExistingResults || processor.items.isEmpty)
-                        }
-                    }
-                }
-
-                if workspaceTab == .files && (processor.isScanningFolders || !processor.folderScanMessage.isEmpty) {
-                    HStack(spacing: 8) {
-                        if processor.isScanningFolders { ProgressView().controlSize(.small) }
-                        Text(processor.folderScanMessage)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                        Spacer()
-                        if processor.isScanningFolders {
-                            Button("검색 취소", role: .cancel) { processor.cancelFolderScan() }
-                                .controlSize(.small)
-                        } else if processor.canUndoLastImport {
-                            Button("방금 추가 취소", systemImage: "arrow.uturn.backward") {
-                                processor.undoLastImport()
-                            }
-                            .controlSize(.small)
-                            .help("직전에 가져온 영상만 대량 번역 목록에서 제거합니다")
-                        }
-                    }
-                }
-
-                if workspaceTab == .files && !selection.isEmpty {
-                    HStack(spacing: 8) {
-                        Text("\(selection.count)개 선택")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
-                        Button("선택 시작", systemImage: "play.fill") {
-                            requestStart(ids: selection)
-                        }
-                        .disabled(processor.isCheckingExistingResults || !canStartSelection)
-                        .help(canStartSelection ? "선택한 영상만 번역 시작 또는 재개" : "선택 항목 중 시작할 작업이 없습니다")
-                        Button("선택 중단", systemImage: "stop.fill", role: .destructive) {
-                            processor.stop(ids: selection)
-                        }
-                        .disabled(!processor.isRunning || !canStopSelection)
-                        .help(processor.isRunning ? "선택한 작업만 안전하게 중단하고 중간 결과 유지" : "현재 실행 중인 대량 번역이 없습니다")
-                        Spacer()
-                        Button("목록에서 삭제", systemImage: "trash", role: .destructive) {
-                            requestSelectedRemoval()
-                        }
-                        .keyboardShortcut(.delete, modifiers: [])
-                        .help("선택한 영상을 대량 번역 목록에서 삭제")
-                    }
-                    .controlSize(.small)
-                }
-
-                HStack {
-                    Button("완료 항목 지우기", systemImage: "clear") { processor.clearFinished() }
-                        .disabled(processor.isRunning || processor.completedCount == 0)
-                    Spacer()
-                    if processor.isRunning {
-                        Button(
-                            processor.isPaused ? "계속" : "일시 정지",
-                            systemImage: processor.isPaused ? "play.fill" : "pause.fill"
-                        ) {
-                            if processor.isPaused {
-                                processor.resume()
-                            } else {
-                                processor.pause()
-                            }
-                        }
-                        .buttonStyle(.bordered)
-                        .tint(processor.isPaused ? Color.accentColor : nil)
-                        .help(processor.isPaused
-                            ? "남은 대량 번역 대기열을 계속 처리"
-                            : "새 영상 시작을 멈추고 현재 실행 중인 영상만 마무리")
-                        Button("전체 취소", systemImage: "stop.fill", role: .destructive) {
-                            processor.cancelAll()
-                        }
-                    } else {
-                        let targetCount = processor.needsTranslationItems.count
-                        Button(targetCount > 0 ? "미번역·덜 됨 번역 시작 (\(targetCount)개)" : "대량 번역 시작", systemImage: "play.fill") {
-                            requestStart(ids: Set(processor.needsTranslationItems.map(\.id)))
-                        }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(processor.isCheckingExistingResults || targetCount == 0)
-                            .keyboardShortcut(.defaultAction)
-                    }
-                }
-            }
-            .padding(16)
-            .background(.bar)
         }
         .navigationTitle("대량 번역")
-        .onChange(of: selection) { _, newSelection in
-            if newSelection.count == 1, let id = newSelection.first {
-                if listFilter == .completed,
-                   processor.items.first(where: { $0.id == id })?.status == .completed {
-                    openWindow(id: "batch-preview", value: id)
-                } else {
-                    openWindow(id: "batch-detail", value: id)
-                }
-            }
-        }
         .onChange(of: listFilter) { _, _ in selection.removeAll() }
         .onChange(of: workspaceTab) { _, tab in
             monitoringIsReady = false
@@ -3047,9 +2715,33 @@ struct BatchTranslationView: View {
                 let ids = pendingStartIDs
                 pendingStartIDs.removeAll()
                 processor.start(ids: ids)
-                workspaceTab = .monitoring
             }
             .environment(processor)
+        }
+        .sheet(isPresented: $showingSettings) {
+            BatchProcessingSettingsView()
+                .environment(processor)
+        }
+        .confirmationDialog(
+            pendingRedo?.title ?? "",
+            isPresented: Binding(get: { pendingRedo != nil }, set: { if !$0 { pendingRedo = nil } }),
+            titleVisibility: .visible,
+            presenting: pendingRedo
+        ) { redo in
+            Button("지우고 처음부터 다시 하기", role: .destructive) {
+                processor.redoFromScratch(ids: [redo.id])
+                requestStart(ids: [redo.id])
+            }
+            Button("취소", role: .cancel) {}
+        } message: { _ in
+            Text("저장된 받아쓰기와 번역을 지우고 새로 만듭니다. 영상 파일은 그대로 둡니다.")
+        }
+        .background {
+            // 메뉴를 열지 않아도 단축키가 듣도록 둡니다.
+            Button("") { processor.addFilesOrFolders() }
+                .keyboardShortcut("o", modifiers: .command)
+                .disabled(workspaceTab != .files || processor.isScanningFolders)
+                .hidden()
         }
         .sheet(isPresented: $showingContentDuplicateReview) {
             ContentDuplicateReviewView()
@@ -3114,67 +2806,279 @@ struct BatchTranslationView: View {
         }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
-                if workspaceTab == .files {
-                    Button("기존 번역 확인", systemImage: "checkmark.magnifyingglass") {
-                        processor.refreshExistingResults()
+                switch workspaceTab {
+                case .files:
+                    addMenu
+                    Button("처리 현황", systemImage: "chart.xyaxis.line") { workspaceTab = .monitoring }
+                        .disabled(processor.items.isEmpty)
+                        .help("영상 미리보기와 서버별 처리 속도 보기")
+                    Button("처리 설정", systemImage: "gearshape") { showingSettings = true }
+                        .help("동시 처리, 나눠 맡길 컴퓨터, 결과 저장 위치")
+                    moreMenu
+                case .monitoring:
+                    Button("별도 창으로 열기", systemImage: "macwindow.on.rectangle") { openWindow(id: "batch-monitor") }
+                        .disabled(processor.items.isEmpty)
+                case .library:
+                    Button("새로 고침", systemImage: "arrow.clockwise") { MediaLibrary.shared.refresh() }
+                        .disabled(MediaLibrary.shared.isScanning || MediaLibrary.shared.folders.isEmpty)
+                    Button("폴더 추가…", systemImage: "folder.badge.plus") { MediaLibrary.shared.chooseFolders() }
+                }
+            }
+        }
+    }
+
+    // MARK: 화면 구성
+
+    private func backBar(_ title: LocalizedStringKey) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Button("목록으로", systemImage: "chevron.left") { workspaceTab = .files }
+                Text(title).font(.headline)
+                Spacer()
+                if processor.isRunning { runButtons }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            Divider()
+        }
+    }
+
+    /// 지금 할 일 하나와 언어만 보여 줍니다. 나머지 설정은 '처리 설정'에 있습니다.
+    private var header: some View {
+        let remaining = processor.needsTranslationItems.count
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 16) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(headline(remaining: remaining))
+                        .font(.title2.weight(.semibold))
+                        .monospacedDigit()
+                    if processor.isRunning {
+                        Text(verbatim: "\(processor.sourceLanguageName(processor.batchSourceLanguage)) → \(processor.batchTargetLanguages.map(processor.sourceLanguageName).joined(separator: ", "))")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        BatchLanguageSettingsView()
                     }
-                    .disabled(processor.isRunning || processor.isCheckingExistingResults || processor.items.isEmpty)
-                    .help("현재 모델과 언어 기준으로 저장된 STT·번역 다시 확인")
-                // 실패·취소된 항목이 있으면 원인 점검으로 바로 들어갈 수 있게 합니다.
+                }
+                Spacer(minLength: 8)
+                if processor.isRunning {
+                    runButtons
+                } else {
+                    Button("번역 시작", systemImage: "play.fill") {
+                        requestStart(ids: Set(processor.needsTranslationItems.map(\.id)))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .disabled(processor.isCheckingExistingResults || remaining == 0)
+                    .keyboardShortcut(.defaultAction)
+                }
+            }
+            if processor.isRunning {
+                HStack(spacing: 12) {
+                    ProgressView(value: processor.overallProgress)
+                    Text("완료 \(processor.completedCount)/\(processor.items.count)")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+            }
+            HStack(spacing: 12) {
+                Picker("목록 보기", selection: $listFilter) {
+                    ForEach(BatchListFilter.allCases) { Text(filterTitle($0)).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+                Spacer()
                 if !processor.attentionItems.isEmpty {
-                    Button("주의 필요 \(processor.attentionItems.count)건 점검", systemImage: "stethoscope") {
+                    Button("실패 \(processor.attentionItems.count)개 원인 보기", systemImage: "exclamationmark.triangle") {
                         showingAttentionReview = true
                     }
+                    .foregroundStyle(.orange)
                     .disabled(processor.isRunning)
-                    .help("실패한 영상을 실제로 열어 원인을 판정하고, 손상 파일을 정리합니다")
+                    .help(processor.isRunning ? "번역이 끝나면 확인할 수 있습니다" : "실패한 영상을 실제로 열어 원인을 확인합니다")
                 }
-                // 같은 이름이 여러 개면 한 번 눌러 바로 정리할 수 있게 메뉴 밖으로 꺼냈습니다.
-                if processor.duplicateFilenameRemovalCount > 0 {
-                    Button("중복 \(processor.duplicateFilenameRemovalCount)개 휴지통 이동", systemImage: "trash") {
-                        showingSameNameTrashConfirmation = true
-                    }
-                    .disabled(processor.isRunning || isTrashingSameNameDuplicates)
-                    .help("이름이 같은 영상마다 첫 번째 하나만 남기고 나머지 파일을 휴지통으로 옮깁니다")
-                    if isTrashingSameNameDuplicates { ProgressView().controlSize(.small) }
+            }
+        }
+        .padding(16)
+        .background(.bar)
+    }
+
+    private func headline(remaining: Int) -> String {
+        if processor.isPaused { return String(localized: "일시 정지됨 · \(processor.pendingCount)개 대기") }
+        if processor.isRunning { return String(localized: "\(processor.runningCount)개 번역 중 · \(processor.pendingCount)개 대기") }
+        if processor.isCheckingExistingResults { return String(localized: "저장된 번역을 확인하는 중…") }
+        return remaining > 0 ? String(localized: "번역할 영상 \(remaining)개") : String(localized: "모두 번역했습니다")
+    }
+
+    private var runButtons: some View {
+        HStack(spacing: 8) {
+            Button(processor.isPaused ? "계속" : "일시 정지", systemImage: processor.isPaused ? "play.fill" : "pause.fill") {
+                if processor.isPaused { processor.resume() } else { processor.pause() }
+            }
+            .help(processor.isPaused ? "남은 영상을 계속 처리" : "새 영상 시작을 멈추고 지금 하는 영상만 마무리")
+            Button("모두 중지", systemImage: "stop.fill", role: .destructive) { processor.cancelAll() }
+                .help("지금까지의 결과는 저장되며 다시 시작하면 이어집니다")
+        }
+    }
+
+    @ViewBuilder
+    private var videoList: some View {
+        if filteredItems.isEmpty {
+            ContentUnavailableView(
+                listFilter == .completed ? "아직 완료된 영상이 없습니다" : "남은 영상이 없습니다",
+                systemImage: listFilter == .completed ? "tray" : "checkmark.circle",
+                description: Text(listFilter == .completed
+                    ? "번역이 끝난 영상이 여기에 모입니다."
+                    : "‘영상 추가’를 누르거나 영상을 끌어 놓으세요.")
+            )
+            .frame(maxHeight: .infinity)
+        } else {
+            List(selection: $selection) {
+                ForEach(filteredItems) { item in
+                    BatchTranslationRow(
+                        item: item,
+                        duplicateNameCount: processor.duplicateNameCount(for: item.id),
+                        onRestart: { requestStart(ids: [item.id]) },
+                        onReanalyzeSpeakers: {
+                            processor.reanalyzeSpeakers(ids: [item.id])
+                            requestStart(ids: [item.id])
+                        },
+                        onRedoFromScratch: { pendingRedo = BatchRedo(id: item.id, name: item.url.lastPathComponent) },
+                        onPause: { processor.pause(ids: [item.id]) },
+                        onCancel: { processor.stop(ids: [item.id]) },
+                        onRemove: { requestRemoval(ids: [item.id]) },
+                        canRestart: !item.isProcessing && [.failed, .cancelled, .paused].contains(item.status),
+                        canRerun: !processor.isRunning && item.isFinished && !item.isProcessing,
+                        canPause: processor.isRunning && !item.isFinished && item.status != .paused,
+                        canCancel: processor.isRunning && !item.isFinished,
+                        onShowDetails: { openWindow(id: "batch-detail", value: item.id) },
+                        onPreview: item.status == .completed
+                            ? { openWindow(id: "batch-preview", value: item.id) }
+                            : nil
+                    )
+                    .tag(item.id)
                 }
-                Menu("중복 파일 정리", systemImage: "doc.on.doc") {
-                    Button("중복 전체 일괄 제거", systemImage: "rectangle.stack.badge.minus") {
-                        showingDuplicateCleanupConfirmation = true
+            }
+        }
+    }
+
+    /// 확인·검색 안내는 가장 최근 것 하나만 보여 줍니다.
+    private var statusMessage: String {
+        if processor.isScanningFolders { return processor.folderScanMessage }
+        if processor.isCheckingExistingResults { return processor.resultCheckMessage }
+        return processor.folderScanMessage
+    }
+
+    private var statusBar: some View {
+        HStack(spacing: 8) {
+            if processor.isScanningFolders || processor.isCheckingExistingResults { ProgressView().controlSize(.small) }
+            Text(verbatim: statusMessage)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer(minLength: 8)
+            if processor.isScanningFolders {
+                Button("검색 취소", role: .cancel) { processor.cancelFolderScan() }
+            } else if processor.canUndoLastImport {
+                Button("방금 추가 취소", systemImage: "arrow.uturn.backward") { processor.undoLastImport() }
+            }
+            BatchWorkerStatusLabel()
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .controlSize(.small)
+        .padding(.horizontal, 16)
+        .frame(minHeight: 36)
+        .background(.bar)
+    }
+
+    private var selectionBar: some View {
+        HStack(spacing: 8) {
+            Text("\(selection.count)개 선택")
+                .font(.callout.weight(.medium))
+                .monospacedDigit()
+            Spacer()
+            if canStartSelection {
+                Button("선택한 영상만 번역", systemImage: "play.fill") { requestStart(ids: selection) }
+                    .disabled(processor.isCheckingExistingResults)
+            }
+            if processor.isRunning, canStopSelection {
+                Button("중지", systemImage: "stop.fill") { processor.stop(ids: selection) }
+            }
+            Button("목록에서 빼기", systemImage: "minus.circle") { requestSelectedRemoval() }
+                .keyboardShortcut(.delete, modifiers: [])
+                .help("영상 파일과 저장된 번역은 그대로 둡니다")
+        }
+        .controlSize(.small)
+        .padding(.horizontal, 16)
+        .frame(minHeight: 36)
+        .background(.bar)
+    }
+
+    private var addMenu: some View {
+        Menu("영상 추가", systemImage: "plus") {
+            Button("파일·폴더 선택…  ⌘O", systemImage: "folder") { processor.addFilesOrFolders() }
+            Button("라이브러리에서 고르기…", systemImage: "rectangle.stack") { workspaceTab = .library }
+            Button("Finder에서 복사한 영상 붙여넣기", systemImage: "doc.on.clipboard") { processor.importFromClipboard() }
+                .keyboardShortcut("v", modifiers: .command)
+            Divider()
+            Button("라이브러리의 번역 안 된 영상 모두 (\(libraryUntranslatedCount)개)") {
+                processor.importFromMediaLibrary(onlyUntranslated: true)
+            }
+            .disabled(libraryUntranslatedCount == 0)
+            Button("라이브러리의 최근 30일 영상 (\(libraryRecent30DaysCount)개)") {
+                processor.importFromMediaLibrary(onlyUntranslated: false, recentDays: 30)
+            }
+            .disabled(libraryRecent30DaysCount == 0)
+            Button("웹에서 내려받은 영상 (\(completedYouTubeVideoCount)개)") { processor.importFromYouTubeDownloads() }
+                .disabled(completedYouTubeVideoCount == 0)
+            if !processor.recentImportFolders.isEmpty || !processor.quickImportFolders.isEmpty {
+                Divider()
+                Menu("최근·자주 쓰는 폴더") {
+                    ForEach(processor.recentImportFolders, id: \.path) { folder in
+                        Button(folder.lastPathComponent, systemImage: "clock") { processor.importFromFolder(folder) }
                     }
-                    Button("경로별로 검토…", systemImage: "list.bullet.rectangle") {
-                        showingDuplicateReview = true
+                    if !processor.recentImportFolders.isEmpty { Divider() }
+                    ForEach(processor.quickImportFolders) { folder in
+                        Button(folder.title, systemImage: folder.systemImage) { processor.importFromFolder(folder.url) }
                     }
-                    Divider()
-                    Button("같은 내용 찾기 (파일명 무관)…", systemImage: "doc.viewfinder") {
-                        showingContentDuplicateReview = true
-                    }
-                    .help("크기와 앞뒤 내용을 비교해 이름이 다른 중복 영상을 찾습니다")
-                }
-                .disabled(processor.isRunning)
-                .help(processor.duplicateFilenameGroups.isEmpty
-                    ? "동일한 파일명의 영상이 없습니다"
-                    : "\(processor.duplicateFilenameGroups.count)개 중복 그룹에서 \(processor.duplicateFilenameRemovalCount)개를 정리")
-                    Button("파일·폴더 추가…", systemImage: "plus") { processor.addFilesOrFolders() }
-                        .disabled(processor.isScanningFolders)
-                        .keyboardShortcut("o", modifiers: .command)
-                        .help("영상 파일이나 폴더를 한 번에 선택해 추가 (⌘O)")
-                } else if workspaceTab == .monitoring {
-                    Button("모니터링 별도 창", systemImage: "macwindow.on.rectangle") {
-                        openWindow(id: "batch-monitor")
-                    }
-                    .disabled(processor.items.isEmpty)
-                    .help("현재 모니터링 화면을 별도 창으로 열기")
-                } else {
-                    Button("라이브러리 새로 고침", systemImage: "arrow.clockwise") {
-                        MediaLibrary.shared.refresh()
-                    }
-                    .disabled(MediaLibrary.shared.isScanning || MediaLibrary.shared.folders.isEmpty)
-                    Button("라이브러리 폴더 추가…", systemImage: "folder.badge.plus") {
-                        MediaLibrary.shared.chooseFolders()
+                    if !processor.recentImportFolders.isEmpty {
+                        Divider()
+                        Button("최근 폴더 기록 지우기", role: .destructive) { processor.clearRecentImportFolders() }
                     }
                 }
             }
         }
+        .disabled(processor.isScanningFolders)
+        .help("영상 추가 · 창에 끌어 놓아도 됩니다")
+    }
+
+    private var moreMenu: some View {
+        Menu("더 보기", systemImage: "ellipsis.circle") {
+            Button("저장된 번역 다시 확인", systemImage: "arrow.clockwise") { processor.refreshExistingResults() }
+                .disabled(processor.isRunning || processor.isCheckingExistingResults || processor.items.isEmpty)
+            Button("완료된 영상 목록에서 빼기", systemImage: "checkmark.circle") {
+                processor.removeAlreadyTranslatedItems()
+                processor.clearFinishedSuccessfully()
+            }
+            .disabled(processor.isRunning || processor.isCheckingExistingResults || (processor.completedCount == 0 && processor.alreadyTranslatedCount == 0))
+            Button("모두 선택", systemImage: "checkmark.square") { selection = Set(filteredItems.map(\.id)) }
+                .disabled(workspaceTab != .files || filteredItems.isEmpty)
+            Divider()
+            Menu("중복 영상 정리", systemImage: "doc.on.doc") {
+                Button("이름이 같은 영상 검토…") { showingDuplicateReview = true }
+                    .disabled(processor.duplicateFilenameGroups.isEmpty)
+                Button("이름이 같은 영상 한꺼번에 정리…") { showingDuplicateCleanupConfirmation = true }
+                    .disabled(processor.isRunning || processor.duplicateFilenameGroups.isEmpty)
+                Button("같은 이름 \(processor.duplicateFilenameRemovalCount)개 휴지통으로…", role: .destructive) { showingSameNameTrashConfirmation = true }
+                    .disabled(processor.isRunning || processor.duplicateFilenameRemovalCount == 0 || isTrashingSameNameDuplicates)
+                Divider()
+                Button("내용이 같은 영상 찾기…") { showingContentDuplicateReview = true }
+                    .disabled(processor.isRunning)
+            }
+        }
+        .menuIndicator(.hidden)
+        .help("다시 확인, 완료 정리, 중복 정리")
     }
 
     private var libraryUntranslatedCount: Int {
@@ -3272,152 +3176,6 @@ struct BatchTranslationView: View {
         }
     }
 
-    private var batchFileToolbar: some View {
-        HStack(spacing: 8) {
-            Button("파일·폴더 추가…", systemImage: "plus") {
-                processor.addFilesOrFolders()
-            }
-            .buttonStyle(.bordered)
-            .disabled(processor.isScanningFolders)
-            .help("영상 파일과 폴더를 한 번에 선택해 작업 목록에 추가 (⌘O)")
-
-            Menu {
-                Button("클립보드에서 붙여넣기 (Finder ⌘C)", systemImage: "doc.on.clipboard") {
-                    processor.importFromClipboard()
-                }
-                .keyboardShortcut("v", modifiers: .command)
-                .disabled(processor.isScanningFolders)
-
-                Divider()
-
-                Button("라이브러리 미처리 영상 바로 추가 (\(libraryUntranslatedCount)개)", systemImage: "sparkles.rectangle.stack") {
-                    processor.importFromMediaLibrary(onlyUntranslated: true)
-                    listFilter = .active
-                }
-                .disabled(libraryUntranslatedCount == 0)
-
-                Button("라이브러리 최근 30일 영상 추가 (\(libraryRecent30DaysCount)개)", systemImage: "clock") {
-                    processor.importFromMediaLibrary(onlyUntranslated: false, recentDays: 30)
-                }
-                .disabled(libraryRecent30DaysCount == 0)
-
-                Button("영상 라이브러리에서 골라오기…", systemImage: "rectangle.stack") {
-                    workspaceTab = .library
-                }
-
-                Divider()
-
-                Button("웹 다운로드 완료 영상 추가 (\(completedYouTubeVideoCount)개)", systemImage: "arrow.down.circle") {
-                    processor.importFromYouTubeDownloads()
-                    listFilter = .active
-                }
-                .disabled(completedYouTubeVideoCount == 0)
-
-                Divider()
-
-                Menu("최근 가져온 폴더", systemImage: "clock.arrow.circlepath") {
-                    if processor.recentImportFolders.isEmpty {
-                        Text("최근 가져온 폴더 없음")
-                    } else {
-                        ForEach(processor.recentImportFolders, id: \.path) { folder in
-                            Button(folder.lastPathComponent, systemImage: "folder") {
-                                processor.importFromFolder(folder)
-                            }
-                            .help(folder.path(percentEncoded: false))
-                        }
-                        Divider()
-                        Button("최근 폴더 기록 지우기", role: .destructive) {
-                            processor.clearRecentImportFolders()
-                        }
-                    }
-                }
-                .disabled(processor.isScanningFolders)
-
-                if !processor.quickImportFolders.isEmpty {
-                    Menu("자주 쓰는 폴더", systemImage: "folder.badge.gearshape") {
-                        ForEach(processor.quickImportFolders) { folder in
-                            Button(folder.title, systemImage: folder.systemImage) {
-                                processor.importFromFolder(folder.url)
-                            }
-                        }
-                    }
-                    .disabled(processor.isScanningFolders)
-                }
-
-                Divider()
-
-                Button("영상 파일만 선택…", systemImage: "film.stack") { processor.addFiles() }
-                Button("폴더만 검색해서 추가…", systemImage: "folder.badge.plus") { processor.addFolders() }
-                    .disabled(processor.isScanningFolders)
-            } label: {
-                Label("빠른 가져오기", systemImage: "square.and.arrow.down.on.square")
-            }
-            .menuStyle(.borderedButton)
-            .fixedSize()
-            .help("클립보드 붙여넣기(⌘V), 라이브러리 미처리, 웹 다운로드, 최근 폴더에서 원클릭 가져오기")
-
-            Button("라이브러리", systemImage: "rectangle.stack") {
-                workspaceTab = .library
-            }
-            .help("등록한 영상 폴더를 탐색하고 골라서 추가")
-
-            Spacer()
-
-            Text("전체 \(processor.items.count)개")
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
-
-            Button("전체 선택", systemImage: "checkmark.square") {
-                selection = Set(filteredItems.map(\.id))
-            }
-            .disabled(filteredItems.isEmpty)
-
-            Button("선택 항목을 목록에서 제거", systemImage: "minus.circle", role: .destructive) {
-                requestSelectedRemoval()
-            }
-            .disabled(selection.isEmpty)
-            .help(selection.isEmpty
-                ? "제거할 작업을 먼저 선택하세요"
-                : "선택한 작업만 대량 번역 목록에서 제거하고 영상 파일은 유지")
-        }
-        .controlSize(.small)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(.bar)
-    }
-
-    private var batchDuplicateToolbar: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 12) {
-                Label("같은 이름 정리", systemImage: "doc.on.doc")
-                    .font(.headline)
-                Text("중복 \(processor.duplicateFilenameRemovalCount)개")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                Spacer(minLength: 8)
-                Button("경로별 검토…", systemImage: "list.bullet.rectangle") {
-                    showingDuplicateReview = true
-                }
-                .disabled(processor.duplicateFilenameGroups.isEmpty)
-                Button("중복 파일 휴지통 이동…", systemImage: "trash") {
-                    showingSameNameTrashConfirmation = true
-                }
-                .disabled(processor.isRunning || processor.duplicateFilenameRemovalCount == 0 || isTrashingSameNameDuplicates)
-            }
-            if processor.isRunning {
-                Label("번역 실행 중에는 파일 이동이 잠깁니다. 경로별 검토는 사용할 수 있습니다.", systemImage: "lock")
-                    .font(.caption).foregroundStyle(.secondary)
-            } else {
-                Text("같은 이름의 파일은 내용이 다를 수 있습니다. 경로를 확인한 뒤 휴지통으로 이동하세요.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-        }
-        .controlSize(.small)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 12)
-        .background(.bar)
-    }
-
     /// 이름이 같은 영상마다 첫 번째만 남기고 나머지 파일을 휴지통으로 옮깁니다.
     private func trashSameNameDuplicates() {
         let ids = processor.recommendedDuplicateRemovalIDs
@@ -3435,26 +3193,18 @@ struct BatchTranslationView: View {
         processor.items.filter { selection.contains($0.id) }
     }
 
-    private var filteredItems: [BatchProcessor.Item] {
-        switch listFilter {
+    private var filteredItems: [BatchProcessor.Item] { items(in: listFilter) }
+
+    private func items(in filter: BatchListFilter) -> [BatchProcessor.Item] {
+        switch filter {
         case .all: processor.items
-        case .active: processor.needsTranslationItems
-        case .untranslated: processor.untranslatedItems
-        case .incomplete: processor.incompleteTranslationItems
-        case .completed: processor.items.filter { $0.status == .completed || $0.existingResult.isComplete }
+        case .active: processor.items.filter { $0.isProcessing || $0.needsTranslation }
+        case .completed: processor.items.filter { !$0.isProcessing && !$0.needsTranslation }
         }
     }
 
     private func filterTitle(_ filter: BatchListFilter) -> String {
-        let count: Int
-        switch filter {
-        case .all: count = processor.items.count
-        case .active: count = processor.needsTranslationItems.count
-        case .untranslated: count = processor.untranslatedItems.count
-        case .incomplete: count = processor.incompleteTranslationItems.count
-        case .completed: count = processor.items.filter { $0.status == .completed || $0.existingResult.isComplete }.count
-        }
-        return "\(filter.title) \(count)"
+        "\(filter.title) \(items(in: filter).count)"
     }
 
     private var canStartSelection: Bool {
@@ -3491,20 +3241,20 @@ struct BatchTranslationView: View {
             ids.contains($0.id) && $0.status != .completed && !$0.isProcessing
         }.map(\.id))
         guard !availableIDs.isEmpty else { return }
-        pendingStartIDs = availableIDs
-        showingStartConfirmation = true
+        // 언어가 화면에 보이므로 바로 시작합니다. 원어가 정해지지 않았을 때만 한 번 묻습니다.
+        if processor.isRunning || !processor.batchSourceLanguage.isEmpty {
+            processor.start(ids: availableIDs)
+        } else {
+            pendingStartIDs = availableIDs
+            showingStartConfirmation = true
+        }
     }
 }
 
-private struct BatchFocusedModeToggle: View {
-    @Environment(BatchProcessor.self) private var processor
-
-    var body: some View {
-        @Bindable var processor = processor
-        Toggle("집중 번역 모드", isOn: $processor.focusedTranslationMode)
-            .disabled(processor.isRunning)
-            .help("진행률이 높은 영상 하나를 STT부터 번역까지 먼저 끝내고, 연결된 원격 서버를 우선 사용합니다")
-    }
+private struct BatchRedo: Identifiable {
+    let id: UUID
+    let name: String
+    var title: String { String(localized: "‘\(name)’을(를) 처음부터 다시 할까요?") }
 }
 
 private struct BatchStartConfirmationView: View {
@@ -3512,173 +3262,34 @@ private struct BatchStartConfirmationView: View {
     @Environment(\.dismiss) private var dismiss
     let itemIDs: Set<UUID>
     let onStart: () -> Void
-    @State private var languagesConfirmed = false
 
     var body: some View {
-        @Bindable var processor = processor
-        VStack(alignment: .leading, spacing: 20) {
-            VStack(alignment: .leading, spacing: 6) {
-                Label("대량 번역 시작 전 확인", systemImage: "checklist.checked")
-                    .font(.title2.weight(.semibold))
-                Text("STT 원어와 번역 대상 언어가 올바른지 확인한 뒤 시작하세요.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
-
-            GroupBox {
-                BatchLanguageSettingsView()
-                    .padding(4)
-            } label: {
-                Label("언어 설정", systemImage: "globe")
-            }
-
-            Toggle(isOn: $languagesConfirmed) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("STT 원어와 번역 언어를 확인했습니다")
-                        .font(.callout.weight(.semibold))
-                    Text("\(confirmedSourceLanguage) → \(confirmedTargetLanguages)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            GroupBox {
-                VStack(alignment: .leading, spacing: 12) {
-                    LabeledContent("실행 대상") {
-                        Text("\(startableCount)개 영상")
-                            .monospacedDigit()
-                    }
-                    LabeledContent("STT 모델") {
-                        Text(processor.batchSTTModelName)
-                            .lineLimit(1)
-                    }
-                    LabeledContent("번역 모델") {
-                        Text(processor.batchTranslationModelName)
-                            .lineLimit(1)
-                    }
-                    LabeledContent("동시 처리") {
-                        VStack(alignment: .trailing, spacing: 6) {
-                            BatchFocusedModeToggle()
-                            Toggle("Mac 성능에 맞게 자동 조정", isOn: $processor.automaticallyAdjustConcurrentJobs)
-                                .disabled(processor.focusedTranslationMode)
-                            Stepper(value: $processor.maximumConcurrentSTTJobs, in: 1...10) {
-                                Text(processor.automaticallyAdjustConcurrentJobs
-                                    ? "자동 STT \(processor.effectiveSTTConcurrentJobs)개"
-                                    : "수동 STT \(processor.maximumConcurrentSTTJobs)개")
-                                    .monospacedDigit()
-                            }
-                            .disabled(processor.isRunning || processor.automaticallyAdjustConcurrentJobs || processor.focusedTranslationMode)
-                            Stepper(value: $processor.maximumConcurrentJobs, in: 1...10) {
-                                Text(processor.automaticallyAdjustConcurrentJobs
-                                    ? "자동 번역 \(processor.effectiveConcurrentJobs)개"
-                                    : "수동 번역 \(processor.maximumConcurrentJobs)개")
-                                    .monospacedDigit()
-                            }
-                            .disabled(processor.automaticallyAdjustConcurrentJobs || processor.focusedTranslationMode)
-                            Text(processor.automaticConcurrencySummary)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                            BatchWorkerMenu()
-                            BatchWorkerStatusLabel()
-                            Toggle("원격 서버 우선 사용", isOn: $processor.prefersRemoteWorkers)
-                                .disabled(processor.focusedTranslationMode)
-                            Stepper(value: $processor.remoteRequestMultiplier, in: 1...4) {
-                                Text("원격 요청 \(processor.remoteRequestMultiplier)배")
-                                    .monospacedDigit()
-                            }
-                            .disabled(!processor.prefersRemoteWorkers)
-                            Stepper(value: $processor.localCPUUsageLimit, in: 20...90, step: 5) {
-                                Text("내장 CPU 상한 \(processor.localCPUUsageLimit)%")
-                                    .monospacedDigit()
-                            }
-                            Toggle("큰 오디오 분할 전송", isOn: $processor.usesChunkedAudioUpload)
-                            Stepper(value: $processor.chunkedAudioThresholdMB, in: 25...500, step: 25) {
-                                Text("분할 기준 \(processor.chunkedAudioThresholdMB)MB")
-                                    .monospacedDigit()
-                            }
-                            .disabled(!processor.usesChunkedAudioUpload)
-                            Text(processor.workloadRoutingSummary)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                .padding(4)
-            } label: {
-                Label("처리 설정", systemImage: "gearshape.2")
-            }
-
-            BatchRemoteServerSection()
-
-            if readOnlyCount > 0 {
-                GroupBox {
-                    HStack(spacing: 12) {
-                        // 쓸 수 없어도 결과는 자동으로 다른 곳에 저장되므로 경고가 아니라 안내입니다.
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("읽기 전용 위치의 영상 \(readOnlyCount)개")
-                                .font(.callout.weight(.semibold))
-                            Text(processor.alternateResultDirectoryURL == nil
-                                ? String(localized: "원본 옆에 쓸 수 없어 앱 폴더에 저장합니다: \(processor.managedResultsDisplayPath)")
-                                : String(localized: "지정한 폴더에 저장합니다: \(processor.alternateResultDirectoryDisplayPath ?? "")"))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(2)
-                                .truncationMode(.middle)
-                                .textSelection(.enabled)
-                        }
-                        Spacer()
-                        if processor.alternateResultDirectoryURL == nil {
-                            Button("앱 폴더 열기") { processor.revealManagedResultsFolder() }
-                        }
-                        Button(processor.alternateResultDirectoryURL == nil ? "다른 폴더 지정…" : "변경…") {
-                            processor.chooseAlternateResultDirectory()
-                        }
-                    }
-                    .padding(4)
-                } label: {
-                    Label("결과 저장 위치", systemImage: "externaldrive")
-                }
-            }
-
-            if processor.isCheckingExistingResults {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text("변경한 언어 설정으로 기존 결과를 다시 확인 중…")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            } else if processor.batchSourceLanguage.isEmpty {
-                Label("STT 원어는 영상마다 자동 감지됩니다.", systemImage: "waveform.badge.magnifyingglass")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            Divider()
-
+        VStack(alignment: .leading, spacing: 16) {
+            Text("영상의 언어를 골라 주세요")
+                .font(.title2.weight(.semibold))
+            Text("고르면 받아쓰기가 더 정확합니다. 영상마다 언어가 다르면 자동 감지로 두세요.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            BatchLanguageSettingsView()
             HStack {
+                if processor.isCheckingExistingResults {
+                    ProgressView().controlSize(.small)
+                    Text("저장된 번역을 확인하는 중…").font(.caption).foregroundStyle(.secondary)
+                }
                 Spacer()
                 Button("취소", role: .cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button("확인하고 번역 시작", systemImage: "play.fill") {
+                Button("\(startableCount)개 번역 시작", systemImage: "play.fill") {
                     dismiss()
                     onStart()
                 }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
-                .disabled(processor.isCheckingExistingResults
-                    || !languagesConfirmed
-                    || processor.batchTargetLanguages.isEmpty
-                    || startableCount == 0)
-                .help(processor.isCheckingExistingResults ? "기존 결과 확인이 끝나면 시작할 수 있습니다" : "확인한 설정으로 대량 번역 시작")
+                .disabled(processor.isCheckingExistingResults || startableCount == 0)
             }
         }
         .padding(24)
-        .frame(width: 600)
-        .interactiveDismissDisabled(processor.isCheckingExistingResults)
-        .onChange(of: processor.batchSourceLanguage) { _, _ in languagesConfirmed = false }
-        .onChange(of: processor.batchTargetLanguages) { _, _ in languagesConfirmed = false }
+        .frame(width: 480)
     }
 
     private var startableCount: Int {
@@ -3686,19 +3297,103 @@ private struct BatchStartConfirmationView: View {
             itemIDs.contains($0.id) && $0.status != .completed && !$0.isProcessing
         }.count
     }
+}
 
-    private var readOnlyCount: Int {
-        processor.readOnlyItemCount(in: itemIDs)
-    }
+/// 자주 바꾸지 않는 설정을 한곳에 모았습니다.
+private struct BatchProcessingSettingsView: View {
+    @Environment(BatchProcessor.self) private var processor
+    @Environment(\.dismiss) private var dismiss
+    @State private var showsAdvanced = false
 
-    private var confirmedSourceLanguage: String {
-        processor.sourceLanguageName(processor.batchSourceLanguage)
-    }
+    var body: some View {
+        @Bindable var processor = processor
+        let manual = !processor.automaticallyAdjustConcurrentJobs && !processor.focusedTranslationMode
+        VStack(spacing: 0) {
+            Form {
+                Section {
+                    LabeledContent("받아쓰기 모델") { Text(processor.batchSTTModelName).lineLimit(1) }
+                    LabeledContent("번역 모델") { Text(processor.batchTranslationModelName).lineLimit(1) }
+                } footer: {
+                    Text("모델은 메인 창의 번역 설정에서 바꿉니다.")
+                }
 
-    private var confirmedTargetLanguages: String {
-        processor.batchTargetLanguages
-            .map { processor.sourceLanguageName($0) }
-            .joined(separator: ", ")
+                Section("처리 방법") {
+                    Toggle(isOn: $processor.automaticallyAdjustConcurrentJobs) {
+                        Text("동시 처리 수 자동 조정")
+                        Text(verbatim: processor.automaticConcurrencySummary)
+                    }
+                    .disabled(processor.isRunning || processor.focusedTranslationMode)
+                    if manual {
+                        Stepper("동시 받아쓰기 \(processor.maximumConcurrentSTTJobs)개", value: $processor.maximumConcurrentSTTJobs, in: 1...10)
+                            .disabled(processor.isRunning)
+                        Stepper("동시 번역 \(processor.maximumConcurrentJobs)개", value: $processor.maximumConcurrentJobs, in: 1...10)
+                            .disabled(processor.isRunning)
+                    }
+                    Toggle(isOn: $processor.focusedTranslationMode) {
+                        Text("한 영상씩 끝내기")
+                        Text("여러 영상을 함께 처리하지 않고 하나를 번역까지 마친 뒤 다음으로 갑니다.")
+                    }
+                    .disabled(processor.isRunning)
+                    Toggle(isOn: $processor.automaticallyResumeOnLaunch) {
+                        Text("앱을 다시 켜면 이어서 하기")
+                    }
+                }
+
+                Section("다른 컴퓨터와 나누기") {
+                    HStack {
+                        BatchWorkerMenu()
+                        Spacer()
+                        BatchWorkerStatusLabel()
+                    }
+                    BatchComputerSetupProgress()
+                    BatchRemoteServerSection()
+                }
+
+                Section {
+                    LabeledContent {
+                        if processor.alternateResultDirectoryURL != nil {
+                            Button("해제") { processor.clearAlternateResultDirectory() }
+                        }
+                        Button(processor.alternateResultDirectoryURL == nil ? "폴더 지정…" : "변경…") { processor.chooseAlternateResultDirectory() }
+                    } label: {
+                        Text("쓸 수 없는 디스크의 결과 저장 위치")
+                        Text(verbatim: processor.alternateResultDirectoryDisplayPath ?? processor.managedResultsDisplayPath)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    .disabled(processor.isRunning)
+                } footer: {
+                    Text("보통은 영상 옆에 저장합니다. 읽기 전용 디스크의 영상만 이 폴더를 씁니다.")
+                }
+
+                Section(isExpanded: $showsAdvanced) {
+                    Toggle("다른 컴퓨터를 먼저 사용", isOn: $processor.prefersRemoteWorkers)
+                        .disabled(processor.focusedTranslationMode)
+                    Stepper("다른 컴퓨터에 미리 보낼 작업 \(processor.remoteRequestMultiplier)배", value: $processor.remoteRequestMultiplier, in: 1...4)
+                        .disabled(!processor.prefersRemoteWorkers)
+                    Stepper("이 Mac의 CPU 사용 상한 \(processor.localCPUUsageLimit)%", value: $processor.localCPUUsageLimit, in: 20...90, step: 5)
+                    Toggle("큰 오디오 나눠 보내기", isOn: $processor.usesChunkedAudioUpload)
+                    if processor.usesChunkedAudioUpload {
+                        Stepper("나누는 기준 \(processor.chunkedAudioThresholdMB)MB", value: $processor.chunkedAudioThresholdMB, in: 25...500, step: 25)
+                    }
+                } header: {
+                    Button { withAnimation(.snappy) { showsAdvanced.toggle() } } label: {
+                        Label("고급", systemImage: showsAdvanced ? "chevron.down" : "chevron.right")
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .formStyle(.grouped)
+            Divider()
+            HStack {
+                Spacer()
+                Button("완료") { dismiss() }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+            }
+            .padding(16)
+        }
+        .frame(width: 560, height: 600)
     }
 }
 
@@ -4971,7 +4666,6 @@ private struct BatchMonitorPlayer: NSViewRepresentable {
 private struct BatchTranslationRow: View {
     let item: BatchProcessor.Item
     let duplicateNameCount: Int
-    let onRetry: () -> Void
     let onRestart: () -> Void
     let onReanalyzeSpeakers: () -> Void
     let onRedoFromScratch: () -> Void
@@ -4980,7 +4674,7 @@ private struct BatchTranslationRow: View {
     let onRemove: () -> Void
     let canRestart: Bool
     /// 이미 결과가 있는 항목을 다시 처리할 수 있는지. 완료 항목도 포함합니다.
-    private var canRerun: Bool { item.isFinished && !item.isProcessing }
+    let canRerun: Bool
     let canPause: Bool
     let canCancel: Bool
     let onShowDetails: () -> Void
@@ -4988,65 +4682,58 @@ private struct BatchTranslationRow: View {
     @State private var showLiveDetails = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
                 Image(systemName: statusSymbol)
                     .foregroundStyle(statusColor)
                     .frame(width: 20)
                     .accessibilityLabel(statusText)
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 4) {
                     Text(item.url.lastPathComponent)
-                        .font(.body.weight(.semibold))
                         .lineLimit(1)
-                    Text(item.message.isEmpty ? statusText : item.message)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    ExistingResultBadge(state: item.existingResult)
-                    if duplicateNameCount > 1 {
-                        Label("동일 이름 \(duplicateNameCount)개", systemImage: "doc.on.doc.fill")
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(.orange)
-                            .help("다른 폴더에 같은 이름의 영상이 있습니다")
+                        .truncationMode(.middle)
+                    HStack(spacing: 8) {
+                        Text(item.message.isEmpty ? statusText : item.message)
+                            .foregroundStyle(item.status == .failed ? Color.red : Color.secondary)
+                            .lineLimit(1)
+                            .help(item.message)
+                        if duplicateNameCount > 1 {
+                            Label("같은 이름 \(duplicateNameCount)개", systemImage: "doc.on.doc")
+                                .foregroundStyle(.orange)
+                                .fixedSize()
+                                .help("다른 폴더에 같은 이름의 영상이 있습니다")
+                        }
                     }
+                    .font(.caption)
                 }
                 Spacer(minLength: 12)
-                if item.totalChunks > 0 {
-                    Text("청크 \(min(item.currentChunk + 1, item.totalChunks))/\(item.totalChunks)")
-                        .font(.caption.monospacedDigit())
+                if item.isProcessing {
+                    ProgressView(value: item.progress)
+                        .frame(width: 96)
+                    Text(item.progress, format: .percent.precision(.fractionLength(0)))
+                        .font(.callout)
+                        .monospacedDigit()
                         .foregroundStyle(.secondary)
-                }
-                Text(item.progress, format: .percent.precision(.fractionLength(0)))
-                    .font(.callout.monospacedDigit().weight(.medium))
-                if hasLiveDetails {
-                    Button(showLiveDetails ? "실시간 내용 감추기" : "실시간 내용 보기", systemImage: "waveform") {
-                        withAnimation(.snappy) { showLiveDetails.toggle() }
+                        .frame(width: 40, alignment: .trailing)
+                    if hasLiveDetails {
+                        Button(showLiveDetails ? "실시간 내용 감추기" : "실시간 내용 보기", systemImage: "text.bubble") {
+                            withAnimation(.snappy) { showLiveDetails.toggle() }
+                        }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderless)
+                        .help(showLiveDetails ? "실시간 내용 감추기" : "받아쓰기와 번역을 실시간으로 보기")
                     }
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.borderless)
-                    .help(showLiveDetails ? "실시간 내용 감추기" : "실시간 STT·번역 내용 보기")
-                }
-                if item.isFinished && item.status != .completed {
-                    Button("다시 시도", systemImage: "arrow.clockwise", action: onRetry)
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.borderless)
-                        .help("이 영상 다시 시도")
-                }
-                Button("상세 진행 보기", systemImage: "doc.text.magnifyingglass", action: onShowDetails)
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.borderless)
-                    .help("STT·번역 상세 진행 창 열기")
-                if let onPreview {
-                    Button("번역 결과 재생", systemImage: "play.rectangle.fill", action: onPreview)
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.borderless)
-                        .help("영상을 재생하며 원문·번역 자막 확인")
+                } else if canRestart {
+                    Button(item.status == .paused ? "계속" : "다시 시도", action: onRestart)
+                        .controlSize(.small)
+                } else if let onPreview {
+                    Button("결과 보기", action: onPreview)
+                        .controlSize(.small)
+                        .help("영상을 재생하며 원문과 번역 자막 확인")
                 }
             }
 
-            BatchPipelineView(item: item)
-
-            if showLiveDetails, hasLiveDetails {
+            if showLiveDetails, hasLiveDetails, item.isProcessing {
                 BatchLiveTextView(
                     transcript: item.liveTranscriptText ?? item.lastTranscriptText,
                     translation: item.liveTranslationText ?? item.lastTranslationText
@@ -5054,22 +4741,22 @@ private struct BatchTranslationRow: View {
                 .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
-        .padding(.vertical, 8)
+        .padding(.vertical, 6)
         .contentShape(Rectangle())
-        .help("클릭하여 선택 · 돋보기 버튼으로 상세 진행 보기")
+        .simultaneousGesture(TapGesture(count: 2).onEnded { (onPreview ?? onShowDetails)() })
         .contextMenu {
-            Button("재시작", systemImage: "arrow.clockwise", action: onRestart)
-                .disabled(!canRestart)
+            if let onPreview { Button("결과 보기", systemImage: "play.rectangle", action: onPreview) }
+            Button("자세한 진행 보기", systemImage: "doc.text.magnifyingglass", action: onShowDetails)
+            Divider()
+            if canRestart { Button("다시 시도", systemImage: "arrow.clockwise", action: onRestart) }
+            if canPause { Button("일시 정지", systemImage: "pause.fill", action: onPause) }
+            if canCancel { Button("중지", systemImage: "stop.fill", action: onCancel) }
             Button("화자 다시 분석", systemImage: "person.text.rectangle", action: onReanalyzeSpeakers)
                 .disabled(!canRerun)
-            Button("STT·번역 다시 하기", systemImage: "arrow.trianglehead.2.clockwise.rotate.90", role: .destructive, action: onRedoFromScratch)
+            Button("처음부터 다시 하기…", systemImage: "arrow.trianglehead.2.clockwise.rotate.90", role: .destructive, action: onRedoFromScratch)
                 .disabled(!canRerun)
-            Button("일시 정지", systemImage: "pause.fill", action: onPause)
-                .disabled(!canPause)
-            Button("취소", systemImage: "stop.fill", role: .destructive, action: onCancel)
-                .disabled(!canCancel)
             Divider()
-            Button("목록에서 삭제", systemImage: "trash", role: .destructive, action: onRemove)
+            Button("목록에서 빼기", systemImage: "minus.circle", action: onRemove)
         }
         .animation(.smooth, value: item.status)
     }
@@ -5117,54 +4804,33 @@ private struct BatchLanguageSettingsView: View {
     @Environment(BatchProcessor.self) private var processor
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 12) {
-                Picker("STT 원어", selection: sourceBinding) {
-                    ForEach(processor.availableSourceLanguages, id: \.self) { language in
-                        Text(processor.sourceLanguageName(language)).tag(language)
-                    }
-                }
-                .frame(maxWidth: 300)
-                .help("자동 감지하거나 모든 대량 번역 영상에 공통으로 사용할 원어를 선택합니다")
-
-                Menu {
-                    ForEach(processor.availableTargetLanguages, id: \.self) { language in
-                        Button {
-                            processor.toggleBatchTargetLanguage(language)
-                        } label: {
-                            Label(
-                                processor.sourceLanguageName(language),
-                                systemImage: processor.batchTargetLanguages.contains(language)
-                                    ? "checkmark.circle.fill"
-                                    : "circle"
-                            )
-                        }
-                        .disabled(
-                            processor.batchTargetLanguages.count == 1
-                                && processor.batchTargetLanguages.contains(language)
-                        )
-                    }
-                } label: {
-                    Label(
-                        "번역 언어 · \(processor.batchTargetLanguages.map { $0.uppercased() }.joined(separator: ", "))",
-                        systemImage: "globe"
-                    )
-                }
-                .help("하나 이상의 번역 대상 언어를 선택합니다")
-
-                Spacer(minLength: 8)
-                if processor.isRunning {
-                    Label("실행 중 변경 잠김", systemImage: "lock.fill")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+        HStack(spacing: 8) {
+            Picker("영상 언어", selection: sourceBinding) {
+                ForEach(processor.availableSourceLanguages, id: \.self) { language in
+                    Text(processor.sourceLanguageName(language)).tag(language)
                 }
             }
-            .disabled(processor.isRunning || processor.isCheckingExistingResults)
+            .labelsHidden()
+            .fixedSize()
+            .help("영상에서 말하는 언어")
 
-            Text("대량 번역 전체 파일에 적용됩니다. 변경하면 현재 설정 기준으로 기존 STT·번역 결과를 다시 확인합니다.")
-                .font(.caption)
+            Image(systemName: "arrow.right")
                 .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+
+            Menu(processor.batchTargetLanguages.map(processor.sourceLanguageName).joined(separator: ", ")) {
+                ForEach(processor.availableTargetLanguages, id: \.self) { language in
+                    Toggle(processor.sourceLanguageName(language), isOn: Binding(
+                        get: { processor.batchTargetLanguages.contains(language) },
+                        set: { _ in processor.toggleBatchTargetLanguage(language) }
+                    ))
+                    .disabled(processor.batchTargetLanguages == [language])
+                }
+            }
+            .fixedSize()
+            .help("번역할 언어 · 여러 개를 고를 수 있습니다")
         }
+        .disabled(processor.isRunning || processor.isCheckingExistingResults)
     }
 
     private var sourceBinding: Binding<String> {
