@@ -18,6 +18,10 @@ final class WorkerDeployServer {
     }
 
     var port: UInt16 = 8890
+    /// 켜 두면 앱을 열 때 배포 서버도 함께 시작합니다.
+    var startsWithApp = UserDefaults.standard.bool(forKey: "workerDeployStartsWithApp") {
+        didSet { UserDefaults.standard.set(startsWithApp, forKey: "workerDeployStartsWithApp") }
+    }
     private(set) var isRunning = false
     private(set) var availableLANAddresses: [NetworkInterfaceAddress] = []
     var lanAddress: String = "127.0.0.1"
@@ -185,6 +189,11 @@ final class WorkerDeployServer {
         } catch {
             lastError = "배포 웹서버를 시작하지 못했습니다: \(error.localizedDescription)"
         }
+    }
+
+    /// 앱을 열 때 한 번 부릅니다.
+    func startWithAppIfNeeded() {
+        if startsWithApp { start() }
     }
 
     func stop() {

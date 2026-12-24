@@ -124,6 +124,17 @@ import VideoLingoCore
     let saved = URL.applicationSupportDirectory.appending(path: "VideoLingo/WorkerDeploy/install-token")
     await check(server.bootstrapToken.token == token && WorkerBootstrapToken.load(from: saved).token == token, "웹서비스나 앱을 다시 켜도 같은 주소")
     await check(try await get("/deploy?token=\(token)").0.contains("/stt/install"), "나눠 준 주소가 계속 열림")
+    // 자동 시작은 처음에 꺼져 있고, 켠 뒤에만 앱과 함께 시작합니다.
+    server.stop()
+    try await Task.sleep(for: .milliseconds(300))
+    server.startWithAppIfNeeded()
+    try await Task.sleep(for: .milliseconds(500))
+    await check(!server.startsWithApp && !server.isRunning, "자동 시작을 켜지 않으면 앱을 열어도 시작하지 않음")
+    server.startsWithApp = true
+    server.startWithAppIfNeeded()
+    for _ in 0..<50 where !server.isRunning { try await Task.sleep(for: .milliseconds(100)) }
+    await check(server.isRunning && UserDefaults.standard.bool(forKey: "workerDeployStartsWithApp"), "자동 시작을 켜면 저장되고 앱과 함께 시작함")
+    server.lanAddress = "127.0.0.1"
     server.regenerateBootstrapToken()
     let oldCode = try await get("/stt/install.sh?token=\(token)").1, newCode = try await get("/stt/install.sh?token=\(server.bootstrapToken.token)").1
     await check(oldCode == 403 && newCode == 200, "새 주소를 만들면 옛 주소만 막힘")

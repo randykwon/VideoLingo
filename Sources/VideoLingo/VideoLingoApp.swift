@@ -49,6 +49,10 @@ enum VideoLingoEntryPoint {
 
 @MainActor
 private final class VideoLingoAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        WorkerDeployServer.shared.startWithAppIfNeeded()
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         AppModel.flushEditorSaves()
         LibraryWebServer.shared.stop()

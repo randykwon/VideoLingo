@@ -52,6 +52,8 @@ struct DistributedWorkerCenterSheetView: View {
         .padding(18)
         .frame(minWidth: 760, minHeight: 560)
         .task {
+            // 자동 시작한 뒤 네트워크가 늦게 연결됐어도 맞는 주소를 보여 줍니다.
+            server.refreshNetworkAddresses()
             while !Task.isCancelled {
                 await analysis.refresh(all: true)
                 try? await Task.sleep(for: .seconds(15))
@@ -75,6 +77,10 @@ struct DistributedWorkerCenterSheetView: View {
                 )
                 .foregroundStyle(server.isRunning ? .green : .secondary)
             Spacer()
+            Toggle("앱 열 때 자동 시작", isOn: $server.startsWithApp)
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .help("VAutoLang을 열면 배포 서버도 함께 시작합니다")
             Button(server.isRunning ? "배포 서버 중지" : "배포 웹서비스 시작") {
                 if server.isRunning { server.stop() } else { server.start() }
             }
