@@ -3304,7 +3304,7 @@ private struct BatchStartConfirmationView: View {
 }
 
 /// 자주 바꾸지 않는 설정을 한곳에 모았습니다.
-private struct BatchProcessingSettingsView: View {
+struct BatchProcessingSettingsView: View {
     @Environment(BatchProcessor.self) private var processor
     @Environment(\.dismiss) private var dismiss
     @State private var showsAdvanced = false

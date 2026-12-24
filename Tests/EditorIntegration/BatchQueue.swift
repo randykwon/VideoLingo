@@ -27,12 +27,12 @@ import VideoLingoCore
       return done()
     }
     let batch = BatchProcessor.shared
-    @MainActor func shot(_ name: String) async throws {
+    @MainActor func shot(_ name: String, _ content: some View = BatchTranslationView()) async throws {
       guard let folder = env["SHOT"] else { return }
       let window = NSWindow(contentRect: .init(x: -4000, y: 0, width: 920, height: 640), styleMask: [.titled], backing: .buffered, defer: false)
       window.isReleasedWhenClosed = false
       window.appearance = NSAppearance(named: .darkAqua)
-      let root = BatchTranslationView().environment(batch).environment(LocalizationManager.shared).environment(ThemeManager.shared).environment(\.locale, Locale(identifier: "ko"))
+      let root = content.environment(batch).environment(LocalizationManager.shared).environment(ThemeManager.shared).environment(\.locale, Locale(identifier: "ko"))
       window.contentView = NSHostingView(rootView: root)
       window.orderBack(nil)
       try await Task.sleep(for: .seconds(1))
@@ -67,6 +67,7 @@ import VideoLingoCore
     check(try await wait { batch.queueState(for: first)?.failure != nil }, "바로 시작함(모델이 없어 실패로 표시): \(batch.queueState(for: first)?.failure ?? "")")
     check(try await wait { !batch.isRunning } && batch.items.count == 2, "대량 번역 목록에 남음")
     try await shot("idle")
+    try await shot("settings", BatchProcessingSettingsView())
     check(batch.enqueue(first, options: options), "실패한 영상을 다시 보냄")
     check(try await wait { batch.queueState(for: first)?.failure != nil && !batch.isRunning }, "다시 시도함")
 

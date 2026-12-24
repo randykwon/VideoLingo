@@ -72,10 +72,14 @@ import VideoLingoCore
       try JSONDecoder().decode([String: WebTranslationMailbox.Status].self, from: await get("requests").1)
     }
     let mine = ["X-Playback": "translate", "Origin": origin]
-    check(try await ask(second, ["X-Playback": "translate", "Origin": "http://evil.example"]) == 404 && states().isEmpty, "다른 사이트에서 몰래 요청할 수 없음")
-    check(try await get("translate/\(second)").0.statusCode == 405 && ask("unknown", mine) == 404 && states().isEmpty, "주소를 열기만 해서는 요청되지 않고, 공유하지 않은 영상은 요청할 수 없음")
+    let outside = try await ask(second, ["X-Playback": "translate", "Origin": "http://evil.example"])
+    let afterOutside = try await states()
+    check(outside == 404 && afterOutside.isEmpty, "다른 사이트에서 몰래 요청할 수 없음")
+    let opened = try await get("translate/\(second)").0.statusCode, unknown = try await ask("unknown", mine), none = try await states()
+    check(opened == 405 && unknown == 404 && none.isEmpty, "주소를 열기만 해서는 요청되지 않고, 공유하지 않은 영상은 요청할 수 없음")
     let twice = try await (ask(second, mine), ask(second, mine))
-    check(twice == (202, 202) && states() == [second: .init(state: "saved")], "앱이 꺼져 있으면 요청을 저장해 둠")
+    let saved = try await states()
+    check(twice == (202, 202) && saved == [second: .init(state: "saved")], "앱이 꺼져 있으면 요청을 저장해 둠")
     let batch = BatchProcessor.shared
     UserDefaults.standard.set("없는 모델", forKey: "VideoLingo.managedSTTModel")
     var settings = ProcessingOptions()
