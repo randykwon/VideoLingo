@@ -5022,7 +5022,7 @@ private func storySourceProject() -> VideoEditProject {
     #expect(parsedLLM[.viralShorts]?.keepRanges.count == 2)
 }
 
-@Test func workerDeployCryptoTokensManifestAndInstallerScriptsWorkEndToEnd() {
+@Test func workerDeployCryptoTokensManifestAndInstallerScriptsWorkEndToEnd() throws {
     let payload = Data("vautolang-worker-release-binary".utf8)
     let sha = WorkerDeployCrypto.sha256Hex(of: payload)
     #expect(sha.count == 64)
