@@ -105,7 +105,6 @@ final class TranslationServerSetup {
         guard deploy.sttPackage != nil, !deploy.sttPackageIsOutdated else {
             throw Failure(deploy.lastError ?? String(localized: "서버 파일을 받지 못했습니다."))
         }
-        deploy.renewTokenIfNeeded()
         try await post("/v1/translation/setup", body: ["url": deploy.sttInstallURL], to: node, timeout: 15)
         try await waitUntilReady(node)
     }

@@ -7,17 +7,14 @@ enum WorkerDeployWebPage {
     static func html(
         masterBaseURL: String,
         bootstrapToken: String?,
-        expiresAt: Date,
         sttPackage: WorkerDeployServer.STTPackage? = nil,
         manifest: WorkerReleaseManifest?,
         releases: [WorkerReleaseManifest] = []
     ) -> String {
         let base = masterBaseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let time = DateFormatter()
-        time.dateFormat = "HH:mm"
         let badge = bootstrapToken == nil
-            ? "<span class='badge warn'>설치 주소가 만료되었습니다</span>"
-            : "<span class='badge ok'>\(time.string(from: expiresAt))까지 설치 시작 가능</span>"
+            ? "<span class='badge warn'>설치 주소가 올바르지 않습니다</span>"
+            : "<span class='badge ok'>설치 가능</span>"
 
         var installCards = """
         <section class="card">
@@ -65,7 +62,7 @@ enum WorkerDeployWebPage {
                   <li>편집의 장면 분석·자동 컷·인물 화면에서 ‘분석: 이 Mac만’을 눌러 이 Mac을 고릅니다.</li>
                 </ol>
                 <details><summary>파일로 받아 직접 설치하기</summary>
-                  <p>내려받은 뒤 터미널에서 <code>bash ~/Downloads/VAutoLang-Analysis-Install.sh</code>를 실행하세요. 파일은 \(time.string(from: expiresAt))까지 쓸 수 있습니다.</p>
+                  <p>내려받은 뒤 터미널에서 <code>bash ~/Downloads/VAutoLang-Analysis-Install.sh</code>를 실행하세요. 파일은 배포 센터에서 새 주소를 만들기 전까지 쓸 수 있습니다.</p>
                   <a class="btn" href="/install.sh?token=\(token)" download="VAutoLang-Analysis-Install.sh">설치 파일 다운로드</a>
                 </details>
                 """

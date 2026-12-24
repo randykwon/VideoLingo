@@ -5032,10 +5032,16 @@ private func storySourceProject() -> VideoEditProject {
     #expect(!WorkerDeployCrypto.verifyArtifact(version: "1.2.1", platform: .macosArm64, sha256: sha, signature: sig, signingKey: "master-secret"))
 
     let now = Date()
-    let tok = WorkerBootstrapToken(token: "abc12345", ttlSeconds: 600, now: now)
-    #expect(tok.isValid(matching: "abc12345", at: now.addingTimeInterval(300)))
-    #expect(!tok.isValid(matching: "wrong", at: now.addingTimeInterval(300)))
-    #expect(!tok.isValid(matching: "abc12345", at: now.addingTimeInterval(601)))
+    let tokenFile = URL.temporaryDirectory.appending(path: "token-\(UUID())/install-token")
+    defer { try? FileManager.default.removeItem(at: tokenFile.deletingLastPathComponent()) }
+    let tok = WorkerBootstrapToken.load(from: tokenFile)
+    #expect(tok.isValid(matching: tok.token) && !tok.isValid(matching: "wrong") && !tok.isValid(matching: ""))
+    #expect(WorkerBootstrapToken.load(from: tokenFile) == tok)
+    #expect(try FileManager.default.attributesOfItem(atPath: tokenFile.path)[.posixPermissions] as? Int == 0o600)
+    let replaced = WorkerBootstrapToken.create(at: tokenFile)
+    #expect(replaced != tok && WorkerBootstrapToken.load(from: tokenFile) == replaced)
+    try Data("broken".utf8).write(to: tokenFile)
+    #expect(WorkerBootstrapToken.load(from: tokenFile).token.count == 32)
 
     let manifest = WorkerReleaseManifest(
         releaseVersion: "1.2.0",

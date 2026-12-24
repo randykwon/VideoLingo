@@ -131,20 +131,34 @@ public struct WorkerReleaseManifest: Codable, Sendable, Equatable, Identifiable 
     }
 }
 
-public struct WorkerBootstrapToken: Codable, Sendable, Equatable {
+/// 설치 주소에 들어가는 비밀 값입니다. 시간이 지나도 끝나지 않고, 새 주소를 만들 때만 바뀝니다.
+public struct WorkerBootstrapToken: Sendable, Equatable {
     public var token: String
-    public var createdAt: Date
-    public var expiresAt: Date
 
-    public init(token: String = WorkerDeployCrypto.randomHexToken(byteCount: 16), ttlSeconds: TimeInterval = 900, now: Date = .now) {
+    public init(token: String = WorkerDeployCrypto.randomHexToken(byteCount: 16)) {
         self.token = token
-        self.createdAt = now
-        self.expiresAt = now.addingTimeInterval(max(60, ttlSeconds))
     }
 
-    public func isValid(matching candidate: String, at now: Date = .now) -> Bool {
-        guard !candidate.isEmpty, now <= expiresAt else { return false }
-        return WorkerDeployCrypto.constantTimeEquals(token, candidate)
+    /// 저장해 둔 값을 읽습니다. 없거나 손상됐으면 새로 만들어 이 사용자만 읽을 수 있게 저장합니다.
+    public static func load(from file: URL) -> Self {
+        if let saved = try? String(contentsOf: file, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
+           saved.count == 32, saved.allSatisfy({ $0.isASCII && $0.isHexDigit }) {
+            return Self(token: saved)
+        }
+        return create(at: file)
+    }
+
+    public static func create(at file: URL) -> Self {
+        let fresh = Self()
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if (try? Data(fresh.token.utf8).write(to: file, options: .atomic)) != nil {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        }
+        return fresh
+    }
+
+    public func isValid(matching candidate: String) -> Bool {
+        !candidate.isEmpty && WorkerDeployCrypto.constantTimeEquals(token, candidate)
     }
 }
 

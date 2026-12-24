@@ -117,8 +117,14 @@ import VideoLingoCore
       await check(!stopped.contains("LEFT") && !stopped.contains(label), "끄면 자동 시작도 해제됨")
     }
 
-    server.renewTokenIfNeeded()
-    await check(server.bootstrapToken.token == token, "쓸 수 있는 주소는 그대로 둠")
+    server.stop(); server.start()
+    for _ in 0..<50 where !server.isRunning { try await Task.sleep(for: .milliseconds(100)) }
+    let saved = URL.applicationSupportDirectory.appending(path: "VideoLingo/WorkerDeploy/install-token")
+    await check(server.bootstrapToken.token == token && WorkerBootstrapToken.load(from: saved).token == token, "웹서비스나 앱을 다시 켜도 같은 주소")
+    await check(try await get("/deploy?token=\(token)").0.contains("/stt/install"), "나눠 준 주소가 계속 열림")
+    server.regenerateBootstrapToken()
+    let oldCode = try await get("/stt/install.sh?token=\(token)").1, newCode = try await get("/stt/install.sh?token=\(server.bootstrapToken.token)").1
+    await check(oldCode == 403 && newCode == 200, "새 주소를 만들면 옛 주소만 막힘")
     if let shot = env["SHOT"] {
       let host = NSHostingView(rootView: DistributedWorkerCenterSheetView().background(Color.white).environment(\.locale, Locale(identifier: "ko")))
       let window = NSWindow(contentRect: .init(x: -4000, y: 0, width: 860, height: 960), styleMask: [.titled], backing: .buffered, defer: false)

@@ -21,7 +21,7 @@ final class WorkerDeployServer {
     private(set) var isRunning = false
     private(set) var availableLANAddresses: [NetworkInterfaceAddress] = []
     var lanAddress: String = "127.0.0.1"
-    private(set) var bootstrapToken = WorkerBootstrapToken()
+    private(set) var bootstrapToken: WorkerBootstrapToken
     /// 지금 배포 중인(워커가 받을) 버전입니다.
     private(set) var manifest: WorkerReleaseManifest?
     /// 보관 중인 모든 배포본, 최근 것부터.
@@ -72,6 +72,10 @@ final class WorkerDeployServer {
         rootDirectory.appending(path: "paired_workers.json")
     }
 
+    private var installTokenFileURL: URL {
+        rootDirectory.appending(path: "install-token")
+    }
+
     private var signingKeyFileURL: URL {
         rootDirectory.appending(path: "signing.key")
     }
@@ -104,11 +108,6 @@ final class WorkerDeployServer {
         "irm \"\(masterBaseURL)/stt/install.ps1?token=\(bootstrapToken.token)\" | iex"
     }
 
-    /// 만료된 주소나 명령을 복사하지 않도록, 끝났거나 곧 끝날 토큰이면 새로 만듭니다.
-    func renewTokenIfNeeded() {
-        if bootstrapToken.expiresAt.timeIntervalSinceNow < 60 { bootstrapToken = WorkerBootstrapToken() }
-    }
-
     var outdatedOnlineWorkers: [PairedWorkerNode] {
         pairedWorkers.filter { $0.isOnline() && $0.needsUpdate(comparedTo: manifest) }
     }
@@ -118,6 +117,8 @@ final class WorkerDeployServer {
             ?? FileManager.default.temporaryDirectory
         let dir = support.appending(path: "VideoLingo/WorkerDeploy", directoryHint: .isDirectory)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        // 앱을 다시 켜도 이미 나눠 준 설치 주소가 그대로 열리게 합니다.
+        bootstrapToken = .load(from: dir.appending(path: "install-token"))
         let keyURL = dir.appending(path: "signing.key")
         if let existing = try? String(contentsOf: keyURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
            !existing.isEmpty {
@@ -148,9 +149,6 @@ final class WorkerDeployServer {
         guard !isRunning else { return }
         lastError = nil
         refreshNetworkAddresses()
-        if Date.now >= bootstrapToken.expiresAt {
-            bootstrapToken = WorkerBootstrapToken()
-        }
         do {
             guard let nwPort = NWEndpoint.Port(rawValue: port) else {
                 throw VideoLingoError.invalidPayload
@@ -197,8 +195,8 @@ final class WorkerDeployServer {
     }
 
     func regenerateBootstrapToken() {
-        bootstrapToken = WorkerBootstrapToken(ttlSeconds: 900)
-        statusMessage = "새 15분 설치 부트스트랩 토큰을 발급했습니다."
+        bootstrapToken = .create(at: installTokenFileURL)
+        statusMessage = "새 설치 주소를 만들었습니다. 이전 주소와 명령은 더 이상 쓸 수 없습니다."
     }
 
     func removePairedWorker(id: UUID) {
@@ -598,7 +596,6 @@ final class WorkerDeployServer {
                 masterBaseURL: requestBaseURL,
                 // 설치 명령은 이 Mac 화면의 주소나 QR로 연 사람에게만 보여 줍니다.
                 bootstrapToken: bootstrapToken.isValid(matching: query["token"] ?? "") ? bootstrapToken.token : nil,
-                expiresAt: bootstrapToken.expiresAt,
                 sttPackage: sttPackage,
                 manifest: manifest,
                 releases: releases
@@ -610,7 +607,7 @@ final class WorkerDeployServer {
         if method == "GET" && path == "/install.sh" {
             let tok = query["token"] ?? ""
             guard bootstrapToken.isValid(matching: tok) else {
-                await sendHTTP(conn, status: "403 Forbidden", contentType: "text/plain; charset=utf-8", body: Data("설치 토큰이 만료되었거나 유효하지 않습니다. 마스터에서 새 링크를 확인하세요.\n".utf8))
+                await sendHTTP(conn, status: "403 Forbidden", contentType: "text/plain; charset=utf-8", body: Data("설치 주소가 바뀌었습니다. 배포 센터에서 새 명령을 복사하세요.\n".utf8))
                 return
             }
             let script = WorkerInstallerScriptBuilder.buildUnixInstallScript(masterBaseURL: requestBaseURL, bootstrapToken: tok)
@@ -621,7 +618,7 @@ final class WorkerDeployServer {
         if method == "GET" && path == "/install.ps1" {
             let tok = query["token"] ?? ""
             guard bootstrapToken.isValid(matching: tok) else {
-                await sendHTTP(conn, status: "403 Forbidden", contentType: "text/plain; charset=utf-8", body: Data("Bootstrap token expired or invalid.\n".utf8))
+                await sendHTTP(conn, status: "403 Forbidden", contentType: "text/plain; charset=utf-8", body: Data("This install address is no longer valid. Copy a new command from the deploy center.\n".utf8))
                 return
             }
             let script = WorkerInstallerScriptBuilder.buildWindowsInstallScript(masterBaseURL: requestBaseURL, bootstrapToken: tok)
@@ -632,7 +629,7 @@ final class WorkerDeployServer {
         if method == "GET" && path.hasPrefix("/stt/") {
             let text = "text/plain; charset=utf-8"
             guard bootstrapToken.isValid(matching: query["token"] ?? "") else {
-                await sendHTTP(conn, status: "403 Forbidden", contentType: text, body: Data("설치 주소가 만료되었습니다. 배포 센터에서 새 명령을 복사하세요.\n".utf8))
+                await sendHTTP(conn, status: "403 Forbidden", contentType: text, body: Data("설치 주소가 바뀌었습니다. 배포 센터에서 새 명령을 복사하세요.\n".utf8))
                 return
             }
             guard let sttPackage else {

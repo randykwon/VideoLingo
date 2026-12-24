@@ -121,7 +121,6 @@ struct DistributedWorkerCenterSheetView: View {
                         Spacer()
                         Button("주소 복사") { copyInstall("설치 페이지 주소") { server.deployPortalURL } }
                         Button("브라우저 열기") {
-                            server.renewTokenIfNeeded()
                             if let url = URL(string: server.deployPortalURL) { NSWorkspace.shared.open(url) }
                         }
                         Button("새 주소 만들기", systemImage: "arrow.clockwise") { server.regenerateBootstrapToken() }
@@ -133,7 +132,7 @@ struct DistributedWorkerCenterSheetView: View {
                     .disabled(!server.isRunning)
 
                     Text(server.isRunning
-                        ? "다른 컴퓨터에서 이 주소를 열면 설치 안내와 파일이 나옵니다. 주소와 명령은 15분 동안 쓸 수 있습니다."
+                        ? "다른 컴퓨터에서 이 주소를 열면 설치 안내와 파일이 나옵니다. 주소와 명령은 새 주소를 만들기 전까지 계속 쓸 수 있습니다."
                         : "‘배포 웹서비스 시작’을 누르면 다른 컴퓨터에서 설치할 수 있습니다.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -208,7 +207,6 @@ struct DistributedWorkerCenterSheetView: View {
     }
 
     private func copyInstall(_ label: String, _ value: () -> String) {
-        server.renewTokenIfNeeded()
         copyToClipboard(value(), label: label)
     }
 
