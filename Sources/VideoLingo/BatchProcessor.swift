@@ -48,6 +48,8 @@ final class BatchProcessor {
     private static let maximumServiceRecoveryAttempts = 3
     private static let slowProgressWarningInterval: TimeInterval = 90
     private static let stalledProgressRecoveryInterval: TimeInterval = 300
+    /// 테스트에서 사용자의 휴지통을 쓰지 않도록 바꿀 수 있습니다.
+    @ObservationIgnored var moveToTrash: @Sendable (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
     /// 파일 문제로 실패한 영상과 그때의 파일 상태
     private var unusableFiles: [URL: String] = [:]
     /// 열리기는 하지만 일부가 빈 영상과 빈 비율(%)
@@ -426,14 +428,16 @@ final class BatchProcessor {
         resultCheckMessage = String(localized: "완료된 영상 \(completedIDs.count)개를 목록에서 제외했습니다 · 남은 미번역·덜 됨 \(needsTranslationItems.count)개")
     }
     var duplicateFilenameGroups: [DuplicateFilenameGroup] {
-        let grouped = Dictionary(grouping: items) { item in
-            item.url.lastPathComponent.folding(
-                options: [.caseInsensitive, .diacriticInsensitive],
-                locale: .current
-            )
-        }
-        return grouped.compactMap { key, groupedItems in
-            guard groupedItems.count > 1 else { return nil }
+        // 탁점·악센트가 다르면 다른 이름입니다.
+        let grouped = Dictionary(grouping: items) { MediaFilenameDeduplicator.canonicalFilenameKey(for: $0.url) }
+        return grouped.compactMap { key, members in
+            guard members.count > 1 else { return nil }
+            // 맨 앞이 남길 영상입니다. 처리 중인 것을 먼저, 파일에 문제가 있는 것을 나중에 둡니다.
+            @MainActor func rank(_ item: Item) -> Int {
+                if item.isProcessing { return 0 }
+                return incompleteFiles[item.url] != nil || isKnownUnusable(item.url) ? 2 : 1
+            }
+            let groupedItems = (0...2).flatMap { level in members.filter { rank($0) == level } }
             return DuplicateFilenameGroup(
                 id: key,
                 displayName: groupedItems[0].url.lastPathComponent,
@@ -443,7 +447,7 @@ final class BatchProcessor {
         .sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
     }
     var recommendedDuplicateRemovalIDs: Set<UUID> {
-        Set(duplicateFilenameGroups.flatMap { $0.items.dropFirst().map(\.id) })
+        Set(duplicateFilenameGroups.flatMap { $0.items.dropFirst().filter { !$0.isProcessing }.map(\.id) })
     }
     var duplicateFilenameRemovalCount: Int { recommendedDuplicateRemovalIDs.count }
     var overallProgress: Double {
@@ -939,20 +943,28 @@ final class BatchProcessor {
         rememberCurrentVideoList()
     }
 
+    /// 번역이 도는 중에도 쓸 수 있습니다. 지금 처리 중인 영상만 건드리지 않습니다.
     func moveVideosToTrash(ids: Set<UUID>) async -> BatchTrashResult {
-        guard !isRunning, !ids.isEmpty else {
-            return BatchTrashResult(movedCount: 0, failureMessage: String(localized: "실행 중에는 영상 파일을 이동할 수 없습니다."))
-        }
+        let busy = items.filter { ids.contains($0.id) && $0.isProcessing }
+        let ids = ids.subtracting(busy.map(\.id))
+        let busyNote = busy.isEmpty ? nil : String(localized: "번역 중인 영상 \(busy.count)개는 옮기지 않았습니다. 끝난 뒤 다시 시도하세요.")
+        guard !ids.isEmpty else { return BatchTrashResult(movedCount: 0, failureMessage: busyNote) }
         let candidates = items.compactMap { item in
             ids.contains(item.id) ? BatchTrashCandidate(itemID: item.id, url: item.url.standardizedFileURL) : nil
         }
         guard candidates.count == ids.count else {
             return BatchTrashResult(movedCount: 0, failureMessage: String(localized: "선택 항목 일부를 목록에서 찾을 수 없습니다."))
         }
+        // 옮기는 동안 번역이 시작되지 않게 대기열에서 빼 둡니다. 옮기지 못한 영상은 되돌려 놓습니다.
+        let scheduled = scheduledItemIDs.intersection(ids), pending = pendingEnqueueIDs.intersection(ids)
+        scheduledItemIDs.subtract(ids)
+        pendingEnqueueIDs.subtract(ids)
+        for candidate in candidates { AppModel.releaseDeletedVideo(candidate.url) }
 
+        let trash = moveToTrash
         let outcome = await Task.detached(priority: .userInitiated) {
             var movedIDs: [UUID] = []
-            var failure: String?
+            var failures: [String] = []
             for candidate in candidates {
                 do {
                     let values = try candidate.url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
@@ -965,20 +977,26 @@ final class BatchProcessor {
                     }
                     let accessed = candidate.url.startAccessingSecurityScopedResource()
                     defer { if accessed { candidate.url.stopAccessingSecurityScopedResource() } }
-                    try FileManager.default.trashItem(at: candidate.url, resultingItemURL: nil)
+                    try trash(candidate.url)
                     movedIDs.append(candidate.itemID)
                 } catch {
-                    failure = "\(candidate.url.path): \(error.localizedDescription)"
-                    break
+                    failures.append("\(candidate.url.path): \(error.localizedDescription)")
                 }
             }
-            return (movedIDs, failure)
+            return (movedIDs, failures)
         }.value
 
         let movedSet = Set(outcome.0)
         items.removeAll { movedSet.contains($0.id) }
+        if isRunning {
+            scheduledItemIDs.formUnion(scheduled.subtracting(movedSet))
+            pendingEnqueueIDs.formUnion(pending.subtracting(movedSet))
+            wakeQueue?.yield()
+        }
         rememberCurrentVideoList()
-        return BatchTrashResult(movedCount: movedSet.count, failureMessage: outcome.1)
+        persistAutoResumeState()
+        let notes = outcome.1 + (busyNote.map { [$0] } ?? [])
+        return BatchTrashResult(movedCount: movedSet.count, failureMessage: notes.isEmpty ? nil : notes.joined(separator: "\n"))
     }
 
     /// 파일명이 달라도 내용이 같은 영상 묶음입니다.
@@ -1733,7 +1751,7 @@ final class BatchProcessor {
             return STTRoutingDecision(
                 useRemote: false,
                 audioDuration: duration,
-                summary: String(localized: "STT 경로 · 내장 서버 예상 (formattedEstimate(localTotal)) · 사용 가능한 원격 없음")
+                summary: String(localized: "STT 경로 · 내장 서버 예상 \(formattedEstimate(localTotal)) · 사용 가능한 원격 없음")
             )
         }
 
@@ -1782,8 +1800,8 @@ final class BatchProcessor {
 
     private func formattedEstimate(_ seconds: TimeInterval) -> String {
         let value = max(0, seconds)
-        if value < 60 { return String(localized: "(Int(value.rounded()))초") }
-        return String(localized: "(Int((value / 60).rounded()))분")
+        if value < 60 { return String(localized: "\(Int(value.rounded()))초") }
+        return String(localized: "\(Int((value / 60).rounded()))분")
     }
 
     private func runQueue() async {
@@ -3112,9 +3130,9 @@ struct BatchTranslationView: View {
                 Button("이름이 같은 영상 검토…") { showingDuplicateReview = true }
                     .disabled(processor.duplicateFilenameGroups.isEmpty)
                 Button("이름이 같은 영상 한꺼번에 정리…") { showingDuplicateCleanupConfirmation = true }
-                    .disabled(processor.isRunning || processor.duplicateFilenameGroups.isEmpty)
+                    .disabled(processor.duplicateFilenameRemovalCount == 0)
                 Button("같은 이름 \(processor.duplicateFilenameRemovalCount)개 휴지통으로…", role: .destructive) { showingSameNameTrashConfirmation = true }
-                    .disabled(processor.isRunning || processor.duplicateFilenameRemovalCount == 0 || isTrashingSameNameDuplicates)
+                    .disabled(processor.duplicateFilenameRemovalCount == 0 || isTrashingSameNameDuplicates)
                 Divider()
                 Button("내용이 같은 영상 찾기…") { showingContentDuplicateReview = true }
                     .disabled(processor.isRunning)
@@ -4943,7 +4961,11 @@ private struct DuplicateFilenameReviewView: View {
                                                 .truncationMode(.middle)
                                         }
                                         Spacer(minLength: 12)
-                                        if offset == 0 && !removalSelection.contains(item.id) {
+                                        if item.isProcessing {
+                                            Text("번역 중")
+                                                .font(.caption.weight(.medium))
+                                                .foregroundStyle(.secondary)
+                                        } else if offset == 0 && !removalSelection.contains(item.id) {
                                             Text("유지 권장")
                                                 .font(.caption.weight(.medium))
                                                 .foregroundStyle(.green)
@@ -4956,6 +4978,8 @@ private struct DuplicateFilenameReviewView: View {
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
+                                .disabled(item.isProcessing)
+                                .help(item.isProcessing ? "번역이 끝나면 지울 수 있습니다" : "")
                             }
                         }
                     }
@@ -4982,14 +5006,14 @@ private struct DuplicateFilenameReviewView: View {
                 Button("실제 영상을 휴지통으로 이동", systemImage: "trash", role: .destructive) {
                     showingTrashConfirmation = true
                 }
-                .disabled(removalSelection.isEmpty || processor.isRunning || isMovingToTrash)
+                .disabled(removalSelection.isEmpty || isMovingToTrash)
                 .help("선택한 실제 영상 파일을 macOS 휴지통으로 이동합니다")
                 Button("선택 항목 목록에서 제거", systemImage: "rectangle.badge.minus", role: .destructive) {
-                    processor.remove(ids: removalSelection)
+                    processor.remove(ids: removalSelection.subtracting(processor.items.filter(\.isProcessing).map(\.id)))
                     removalSelection.removeAll()
                     if processor.duplicateFilenameGroups.isEmpty { dismiss() }
                 }
-                .disabled(removalSelection.isEmpty || processor.isRunning)
+                .disabled(removalSelection.isEmpty || isMovingToTrash)
                 .keyboardShortcut(.defaultAction)
             }
             .padding(16)

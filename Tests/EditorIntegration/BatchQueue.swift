@@ -94,7 +94,29 @@ import VideoLingoCore
     check(try await wait(2) { processing(second) } && processing(slow), "도는 중에 보낸 영상도 빈자리에서 바로 시작")
     check(batch.optionsSummary.contains("한국어") || !batch.optionsSummary.contains("영어"), "도는 중에는 실행 중인 설정을 유지")
     try await shot("running")
+    // 번역이 도는 중에도 이름이 같은 영상을 지울 수 있고, 처리 중인 영상은 지키며, 못 옮긴 영상은 대기열에 남습니다.
+    let bin = URL.temporaryDirectory.appending(path: "bin-\(UUID())", directoryHint: .isDirectory)
+    var copies: [URL] = []
+    for name in ["a", "b"] {
+      let folder = bin.appending(path: name, directoryHint: .isDirectory)
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+      let copy = folder.appending(path: slow.lastPathComponent).standardizedFileURL
+      try FileManager.default.copyItem(at: slow, to: copy)
+      copies.append(copy)
+    }
+    files.append(bin)
     batch.pause()
+    for copy in copies { batch.enqueue(copy, options: options) }
+    let locked = copies[1]
+    batch.moveToTrash = { url in
+      if url == locked { throw CocoaError(.fileWriteNoPermission) }
+      try FileManager.default.moveItem(at: url, to: bin.appending(path: "trashed.mp4"))
+    }
+    check(batch.isRunning && processing(slow) && batch.duplicateFilenameRemovalCount == 2 && batch.duplicateFilenameGroups.first?.items.first?.url == slow, "처리 중인 영상을 남길 영상으로 고름")
+    let trashed = await batch.moveVideosToTrash(ids: Set(batch.duplicateFilenameGroups.flatMap(\.items).map(\.id)))
+    check(trashed.movedCount == 1 && !FileManager.default.fileExists(atPath: copies[0].path) && FileManager.default.fileExists(atPath: slow.path), "번역 중에도 휴지통으로 옮기고 처리 중인 영상은 그대로 둠")
+    check(trashed.failureMessage?.contains("번역 중인 영상 1개") == true && batch.queueState(for: locked)?.isActive == true, "못 옮긴 이유를 알리고 대기열에 남김: \(trashed.failureMessage ?? "")")
+    batch.stop(url: locked)
     batch.enqueue(third, options: options)
     check(try await wait(3) { batch.queueState(for: third)?.message.contains("일시 정지") == true } && !processing(third), "일시 정지 중에는 기다림")
     batch.stop(url: third)
