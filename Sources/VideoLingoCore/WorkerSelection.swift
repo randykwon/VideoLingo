@@ -140,3 +140,17 @@ public enum WorkerDispatch {
             }?.id
     }
 }
+
+/// 이 Mac에서 받아쓰면 얼마나 걸릴지 어림합니다. 다른 컴퓨터로 보낼지 정할 때 씁니다.
+public enum LocalSTTEstimate {
+    /// `queued`는 이 Mac이 이미 맡은 영상 수입니다. 처리 중인 것과 기다리는 것을 모두 셉니다.
+    public static func total(audioDuration: Double, realtimeFactor: Double, queued: Int, slots: Int) -> Double {
+        audioDuration / max(0.25, realtimeFactor) * (1 + Double(max(0, queued)) / Double(max(1, slots)))
+    }
+
+    /// 새로 받아쓴 길이로만 속도를 잽니다. 거의 다 저장돼 있던 영상은 속도를 부풀리므로 nil입니다.
+    public static func realtimeFactor(newAudio: Double, elapsed: Double) -> Double? {
+        guard newAudio >= 60, elapsed > 0.1 else { return nil }
+        return min(50, max(0.25, newAudio / elapsed))
+    }
+}

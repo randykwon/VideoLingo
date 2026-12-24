@@ -79,3 +79,14 @@ private func worker(_ id: UUID, _ name: String, _ connection: WorkerSelectionSta
     // 골라 둔 서버를 목록에서 지워도 나머지 서버로 몰래 넓히지 않습니다.
     #expect(status(.init(mode: .selected, workerIDs: [UUID()])) == .nothingSelected)
 }
+
+@Test func localSTTEstimateCountsWaitingVideosAndOnlyNewAudio() {
+    // 기다리는 영상이 쌓일수록 이 Mac의 예상 시간이 늘어 다른 컴퓨터로 갑니다.
+    #expect(LocalSTTEstimate.total(audioDuration: 7200, realtimeFactor: 10, queued: 0, slots: 1) == 720)
+    #expect(LocalSTTEstimate.total(audioDuration: 7200, realtimeFactor: 10, queued: 13, slots: 1) == 10_080)
+    #expect(LocalSTTEstimate.total(audioDuration: 7200, realtimeFactor: 10, queued: 2, slots: 2) == 1440)
+    #expect(LocalSTTEstimate.realtimeFactor(newAudio: 7200, elapsed: 900) == 8)
+    // 저장된 결과를 다시 쓴 영상은 속도로 치지 않습니다.
+    #expect(LocalSTTEstimate.realtimeFactor(newAudio: 0, elapsed: 2) == nil)
+    #expect(LocalSTTEstimate.realtimeFactor(newAudio: -30, elapsed: 2) == nil)
+}

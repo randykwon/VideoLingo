@@ -328,10 +328,14 @@ final class BatchProcessor {
     private var resultCheckTask: Task<Void, Never>?
     private var activeJobIDsByItem: [UUID: UUID] = [:]
     private var activeLocalSTTJobs = 0
+    /// 이 Mac에서 받아쓰기로 정한 영상 수입니다. 자리를 기다리는 영상도 셉니다.
+    private var localSTTQueueCount = 0
     private var activeLocalTranslationJobs = 0
     private var localServiceCPUSample: (uptime: TimeInterval, cpuNanoseconds: UInt64)?
+    // 예전 값에는 저장된 결과를 건너뛴 작업이 섞여 있어 새로 잽니다.
+    private static let localSTTFactorKey = "batchLocalSTTRealtimeFactor.v2"
     private var localSTTRealtimeFactor: Double {
-        let stored = UserDefaults.standard.double(forKey: "batchLocalSTTRealtimeFactor")
+        let stored = UserDefaults.standard.double(forKey: Self.localSTTFactorKey)
         return stored > 0 ? min(50, max(0.25, stored)) : 2
     }
 
@@ -1737,9 +1741,9 @@ final class BatchProcessor {
             return STTRoutingDecision(useRemote: prefersRemoteWorkers, audioDuration: 0, summary: String(localized: "STT 경로 계산 정보 부족"))
         }
 
-        let localProcessing = duration / localSTTRealtimeFactor
-        let localQueue = Double(activeLocalSTTJobs) / Double(max(1, localConcurrencyLimit)) * localProcessing
-        let localTotal = localProcessing + localQueue
+        let localTotal = LocalSTTEstimate.total(
+            audioDuration: duration, realtimeFactor: localSTTRealtimeFactor, queued: localSTTQueueCount, slots: localConcurrencyLimit
+        )
         let estimatedBytes = Int64((duration * 32_000 / 8).rounded(.up))
         let pool = RemoteWorkerPool.shared
         let candidates = pool.availableWorkers(in: workerSelection).filter { $0.1.capabilities.sttSlots > 0 }
@@ -1792,10 +1796,9 @@ final class BatchProcessor {
     }
 
     private func recordLocalSTTPerformance(audioDuration: TimeInterval, elapsed: TimeInterval) {
-        guard audioDuration > 0, elapsed > 0.1 else { return }
-        let measured = min(50, max(0.25, audioDuration / elapsed))
+        guard let measured = LocalSTTEstimate.realtimeFactor(newAudio: audioDuration, elapsed: elapsed) else { return }
         let updated = localSTTRealtimeFactor * 0.7 + measured * 0.3
-        UserDefaults.standard.set(updated, forKey: "batchLocalSTTRealtimeFactor")
+        UserDefaults.standard.set(updated, forKey: Self.localSTTFactorKey)
     }
 
     private func formattedEstimate(_ seconds: TimeInterval) -> String {
@@ -1932,6 +1935,9 @@ final class BatchProcessor {
         do {
             var sttDecision: STTRoutingDecision?
             var localSTTStartedAt: Date?
+            var savedSTTChunks = 0
+            var countsAsLocalSTT = false
+            defer { if countsAsLocalSTT { localSTTQueueCount -= 1 } }
             let paths = try AppPaths()
             let jobID = AppModel.stableJobID(
                 forPath: url.path,
@@ -2011,6 +2017,11 @@ final class BatchProcessor {
                 items[index].message = note
             }
 
+            if phase == .stt {
+                localSTTQueueCount += 1
+                countsAsLocalSTT = true
+                savedSTTChunks = (try? JobStore(url: paths.database).transcript(jobID: jobID).count) ?? 0
+            }
             try await acquireLocalExecutionSlot(for: phase, itemID: itemID)
             defer { releaseLocalExecutionSlot(for: phase) }
             if phase == .stt { localSTTStartedAt = .now }
@@ -2149,7 +2160,7 @@ final class BatchProcessor {
                     items[index].sttCompleted = true
                     if let started = localSTTStartedAt, let decision = sttDecision {
                         recordLocalSTTPerformance(
-                            audioDuration: decision.audioDuration,
+                            audioDuration: decision.audioDuration - Double(savedSTTChunks) * options.chunkDuration,
                             elapsed: Date.now.timeIntervalSince(started)
                         )
                     }
@@ -2202,6 +2213,9 @@ final class BatchProcessor {
                 if pausedItemIDs.contains(itemID) {
                     items[index].status = .paused
                     items[index].message = String(localized: "일시 정지됨 · 저장된 결과부터 재시작할 수 있습니다.")
+                } else if error is CancellationError || (error as? URLError)?.code == .cancelled {
+                    items[index].status = .cancelled
+                    items[index].message = String(localized: "대량 번역을 중단했습니다. 저장된 결과에서 재개할 수 있습니다.")
                 } else {
                     items[index].status = .failed
                     items[index].message = error.localizedDescription

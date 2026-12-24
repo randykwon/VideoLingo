@@ -126,6 +126,39 @@ import VideoLingoCore
     batch.enqueue(third, options: options)
     check(try await wait(40) { processing(third) }, "전체 취소가 끝나는 중에 보낸 영상도 시작됨")
     batch.cancelAll()
+    check(try await wait(40) { !batch.isRunning }, "전체 취소가 끝남")
+    check(!batch.items.contains { $0.message.contains("CancellationError") }, "중단을 실패로 표시하지 않음")
+
+    // 이 Mac이 빨라도 영상이 밀리면 다른 컴퓨터로 보냅니다.
+    let log = URL.temporaryDirectory.appending(path: "stt-\(UUID()).log")
+    files.append(log)
+    let server = Process(), pipe = Pipe()
+    server.executableURL = URL(filePath: "/usr/bin/python3")
+    server.arguments = ["-c", """
+      import http.server, json, sys
+      class H(http.server.BaseHTTPRequestHandler):
+          def log_message(self, *a): pass
+          def do_GET(self):
+              d = json.dumps({"status": "ok", "version": "t", "accelerator": "metal", "effective_performance": {"stt_concurrency": 4, "llm_concurrency": 1}}).encode()
+              self.send_response(200); self.send_header("Content-Length", str(len(d))); self.end_headers(); self.wfile.write(d)
+          def do_POST(self):
+              open(sys.argv[1], "a").write(self.path + "\\n")
+              self.rfile.read(int(self.headers.get("Content-Length") or 0))
+              self.send_response(500); self.send_header("Content-Length", "0"); self.end_headers()
+      s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H); print(s.server_address[1], flush=True); s.serve_forever()
+      """, log.path]
+    server.standardOutput = pipe
+    try server.run()
+    let port = String(decoding: pipe.fileHandleForReading.availableData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    try await RemoteWorkerPool.shared.connectAndAdd(name: "다른 PC", address: "http://127.0.0.1:\(port)", token: "", usesAuthentication: false)
+    batch.prefersRemoteWorkers = true
+    UserDefaults.standard.set(25.0, forKey: "batchLocalSTTRealtimeFactor.v2")
+    for n in 0..<10 { batch.enqueue(try video("many\(n)"), options: options) }
+    let sent = try await wait(20) { (try? String(contentsOf: log, encoding: .utf8))?.isEmpty == false }
+    let messages = Set(batch.items.suffix(10).map(\.message))
+    server.terminate()
+    check(sent, "이 Mac에 밀린 영상은 다른 컴퓨터로 보냄 \(sent ? "" : "\(messages)")")
+    batch.cancelAll()
     print("PASS BatchQueue")
     finish(0)
   }
