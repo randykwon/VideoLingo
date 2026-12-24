@@ -19,7 +19,7 @@ private enum MediaLibraryResultFilter: String, CaseIterable, Identifiable {
 struct PlayerMediaLibraryView: View {
     @Environment(AppModel.self) private var model
     @State private var library = MediaLibrary.shared
-    @State private var backgroundManager = BackgroundTranslationManager.shared
+    private var batch: BatchProcessor { .shared }
     @AppStorage("playerLibraryClickToBackgroundTranslate") private var clickToBackgroundTranslate = false
     @State private var searchText = ""
     @State private var pendingDeleteItem: MediaLibraryItem?
@@ -303,7 +303,7 @@ struct PlayerMediaLibraryView: View {
                 Toggle("클릭 시 백그라운드 STT·번역", isOn: $clickToBackgroundTranslate)
                     .toggleStyle(.checkbox)
                     .font(.caption)
-                    .help("켜면 목록에서 영상을 클릭할 때 재생을 바꾸지 않고 바로 백그라운드 STT·번역 대기열에 추가합니다. 꺼져 있어도 각 항목 오른쪽 버튼으로 백그라운드 실행이 가능합니다.")
+                    .help("켜면 목록에서 영상을 클릭할 때 재생을 바꾸지 않고 바로 대량 번역 대기열에 넣습니다. 꺼져 있어도 각 항목 오른쪽 버튼으로 넣을 수 있습니다.")
             }
 
             if library.isScanning {
@@ -336,7 +336,10 @@ struct PlayerMediaLibraryView: View {
                 ScrollViewReader { proxy in
                     List(selection: listSelection) {
                         ForEach(items) { item in
-                            libraryRow(item, isPlayingThis: item.id == currentMediaID)
+                            LibraryQueueReader(url: item.videoURL) { job in
+                                libraryRow(item, isPlayingThis: item.id == currentMediaID, bgJob: job)
+                            }
+                                .tag(item.id)
                                 .listRowInsets(EdgeInsets(top: isCompact ? 0 : 4, leading: 4, bottom: isCompact ? 0 : 4, trailing: 4))
                                 .listRowSeparator(.hidden)
                         }
@@ -366,9 +369,7 @@ struct PlayerMediaLibraryView: View {
                 .help("↑↓ 이동 · Return 재생 · Esc 목록에서 나가기")
             }
 
-            if backgroundManager.hasJobs {
-                backgroundSummaryBar
-            }
+            LibraryQueueBar()
 
             HStack(spacing: 8) {
                 Text("영상 \(items.count)개 · 동명 파일 \(max(0, cachedMatchingCount - items.count))개 숨김")
@@ -449,9 +450,7 @@ struct PlayerMediaLibraryView: View {
     }
 
     @ViewBuilder
-    private func libraryRow(_ item: MediaLibraryItem, isPlayingThis: Bool) -> some View {
-        let bgJob = backgroundManager.job(for: item.videoURL)
-
+    private func libraryRow(_ item: MediaLibraryItem, isPlayingThis: Bool, bgJob: BatchProcessor.QueueState?) -> some View {
         HStack(spacing: isCompact ? 4 : 8) {
             rowStatus(item, job: bgJob)
                 .frame(width: 28)
@@ -477,8 +476,8 @@ struct PlayerMediaLibraryView: View {
                     }
                     .font(.caption2)
                     .foregroundStyle(Color.accentColor)
-                } else if let bgJob, bgJob.status == .failed {
-                    Label(bgJob.error ?? "백그라운드 실패", systemImage: "exclamationmark.triangle.fill")
+                } else if let failure = bgJob?.failure {
+                    Label(failure, systemImage: "exclamationmark.triangle.fill")
                         .font(.caption2)
                         .foregroundStyle(.orange)
                         .lineLimit(1)
@@ -487,11 +486,6 @@ struct PlayerMediaLibraryView: View {
                         Text(verbatim: (basicInfo(item) + statusInfo(item)).joined(separator: " · "))
                             .monospacedDigit()
                             .lineLimit(1)
-                        if bgJob?.status == .completed {
-                            Label("완료", systemImage: "checkmark.circle.fill")
-                                .foregroundStyle(.green)
-                                .fixedSize()
-                        }
                     }
                     .font(.caption2)
                     .foregroundStyle(.secondary)
@@ -539,14 +533,13 @@ struct PlayerMediaLibraryView: View {
                 rowBackgroundAction(for: item, job: bgJob)
             }
         }
-        .tag(item.id)
         .help(rowHelp(item, job: bgJob))
         .onAppear { mediaInfo.prioritize(item) }
     }
 
     @ViewBuilder
     private func rowMenu(_ item: MediaLibraryItem) -> some View {
-        let bgJob = backgroundManager.job(for: item.videoURL)
+        let bgJob = batch.queueState(for: item.videoURL)
         Button("재생", systemImage: "play.fill") { model.playLibraryVideo(item.videoURL) }
         if let existingTile = model.multiView.tiles.first(where: { $0.url == item.videoURL.standardizedFileURL }) {
             Button("멀티 뷰에서 제외", systemImage: "minus.circle", role: .destructive) {
@@ -560,13 +553,14 @@ struct PlayerMediaLibraryView: View {
             .disabled(!model.multiView.canAddMore)
         }
         if let bgJob, bgJob.isActive {
-            Button("백그라운드 STT·번역 중지", systemImage: "stop.circle", role: .destructive) {
-                backgroundManager.cancel(url: item.videoURL)
+            Button("이 영상의 STT·번역 중지", systemImage: "stop.circle", role: .destructive) {
+                batch.stop(url: item.videoURL)
             }
         } else {
             Button("백그라운드에서 STT·번역 시작", systemImage: "waveform.badge.plus") {
                 startBackgroundTranslation(for: item)
             }
+            .disabled(AppModel.windowIsProcessing(item.videoURL))
         }
         Divider()
         Button("이 영상의 폴더만 보기", systemImage: "folder") {
@@ -588,17 +582,17 @@ struct PlayerMediaLibraryView: View {
         .disabled(isTrashing || AppModel.videoIsBeingProcessed(item.videoURL))
     }
 
-    /// 줄 맨 앞의 STT·번역 여부. 촘촘한 목록에서는 진행 중이거나 실패한 백그라운드 작업을 그 자리에 보여줍니다.
+    /// 줄 맨 앞의 STT·번역 여부. 촘촘한 목록에서는 진행 중이거나 실패한 대량 번역 작업을 그 자리에 보여줍니다.
     @ViewBuilder
-    private func rowStatus(_ item: MediaLibraryItem, job: BackgroundTranslationManager.BackgroundJob?) -> some View {
+    private func rowStatus(_ item: MediaLibraryItem, job: BatchProcessor.QueueState?) -> some View {
         if isCompact, let job, job.isActive {
             ProgressView(value: job.progress)
                 .progressViewStyle(.circular)
                 .controlSize(.mini)
-        } else if isCompact, job?.status == .failed {
+        } else if isCompact, job?.failure != nil {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(.orange)
-                .accessibilityLabel("백그라운드 실패")
+                .accessibilityLabel("STT·번역 실패")
         } else {
             switch LibraryResultStatus(item.resultSummary) {
             case .translated: statusBadge(String(localized: "library.badge.translated", defaultValue: "번역"), tint: .green)
@@ -667,7 +661,7 @@ struct PlayerMediaLibraryView: View {
         return parts
     }
 
-    private func rowHelp(_ item: MediaLibraryItem, job: BackgroundTranslationManager.BackgroundJob?) -> String {
+    private func rowHelp(_ item: MediaLibraryItem, job: BatchProcessor.QueueState?) -> String {
         var lines = [item.id, basicInfo(item).joined(separator: " · ")]
         if let date = sortDateText(item) { lines.append(date) }
         let summary = item.resultSummary
@@ -677,37 +671,37 @@ struct PlayerMediaLibraryView: View {
             ? String(localized: "번역: \(summary.translationLanguages.map { $0.uppercased() }.joined(separator: ", "))")
             : String(localized: "번역: 없음"))
         if let job, job.isActive { lines.append("\(Int((job.progress * 100).rounded()))% · \(job.message)") }
-        if let job, job.status == .failed, let error = job.error { lines.append(error) }
+        if let failure = job?.failure { lines.append(failure) }
         return lines.joined(separator: "\n")
     }
 
     @ViewBuilder
     private func rowBackgroundAction(
         for item: MediaLibraryItem,
-        job: BackgroundTranslationManager.BackgroundJob?
+        job: BatchProcessor.QueueState?
     ) -> some View {
         if let job, job.isActive {
             Button {
-                backgroundManager.cancel(url: item.videoURL)
+                batch.stop(url: item.videoURL)
             } label: {
                 Image(systemName: "stop.circle.fill")
                     .foregroundStyle(.red)
             }
-            .accessibilityLabel("이 영상의 백그라운드 STT·번역 중지")
+            .accessibilityLabel("이 영상의 STT·번역 중지")
             .buttonStyle(.borderless)
-            .help("이 영상의 백그라운드 STT·번역 중지")
-        } else if job?.status == .failed {
+            .help("이 영상만 중지 · 다른 대량 번역은 계속됩니다")
+        } else if job?.failure != nil {
             Button {
                 startBackgroundTranslation(for: item)
             } label: {
                 Image(systemName: "arrow.clockwise.circle")
                     .foregroundStyle(.orange)
             }
-            .accessibilityLabel("백그라운드 STT·번역 다시 시도")
+            .accessibilityLabel("STT·번역 다시 시도")
             .buttonStyle(.borderless)
-            .help("백그라운드 STT·번역 다시 시도")
+            .help("대량 번역 대기열에 다시 넣기")
         } else {
-            let busyElsewhere = AppModel.videoIsBeingProcessed(item.videoURL)
+            let busyElsewhere = AppModel.windowIsProcessing(item.videoURL)
             Button {
                 startBackgroundTranslation(for: item)
             } label: {
@@ -716,46 +710,12 @@ struct PlayerMediaLibraryView: View {
             }
             .buttonStyle(.borderless)
             .disabled(busyElsewhere)
-            .help(busyElsewhere ? "현재 다른 작업에서 처리 중입니다." : "재생을 유지한 채 이 영상을 백그라운드에서 STT·번역")
+            .help(busyElsewhere ? "열려 있는 창에서 처리 중입니다." : "재생을 유지한 채 대량 번역 대기열에 넣기")
         }
-    }
-
-    private var backgroundSummaryBar: some View {
-        HStack(spacing: 8) {
-            if backgroundManager.activeCount > 0 {
-                ProgressView().controlSize(.small)
-                Text("백그라운드 \(backgroundManager.activeCount)개 처리 중")
-                    .font(.caption)
-                    .monospacedDigit()
-            } else {
-                Image(systemName: backgroundManager.failedCount > 0 ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                    .font(.caption)
-                    .foregroundStyle(backgroundManager.failedCount > 0 ? .orange : .green)
-                Text("백그라운드 완료 \(backgroundManager.completedCount)개" + (backgroundManager.failedCount > 0 ? " · 실패 \(backgroundManager.failedCount)개" : ""))
-                    .font(.caption)
-                    .monospacedDigit()
-            }
-            Spacer(minLength: 4)
-            if backgroundManager.activeCount > 0 {
-                Button("모두 중지", role: .destructive) {
-                    backgroundManager.cancelAll()
-                }
-                .controlSize(.mini)
-            } else {
-                Button("지우기") {
-                    backgroundManager.clearFinished()
-                }
-                .controlSize(.mini)
-            }
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 6))
     }
 
     private func startBackgroundTranslation(for item: MediaLibraryItem) {
-        let options = model.currentProcessingOptions()
-        backgroundManager.enqueue(url: item.videoURL, options: options)
+        batch.enqueue(item.videoURL, options: model.currentProcessingOptions())
     }
 
     private func deleteItem(_ item: MediaLibraryItem, mode: MediaLibrary.VideoDeleteMode) {
@@ -1734,6 +1694,44 @@ private struct EditorFolderBrowser: View {
             selected.formIntersection(result.4)
             if !key.isEmpty && !directories.contains(key) { folder = "" }
             filtering = false
+        }
+    }
+}
+
+/// 진행률이 바뀔 때 목록 전체가 아니라 해당 줄만 다시 그리도록, 줄마다 대기열 상태를 읽습니다.
+private struct LibraryQueueReader<Content: View>: View {
+    let url: URL
+    @ViewBuilder let content: (BatchProcessor.QueueState?) -> Content
+
+    var body: some View { content(BatchProcessor.shared.queueState(for: url)) }
+}
+
+/// 대량 번역이 도는 동안 미디어 목록 아래에 보이는 요약입니다.
+private struct LibraryQueueBar: View {
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        let batch = BatchProcessor.shared
+        let counts = batch.activeQueueCounts
+        if counts.running + counts.waiting > 0 {
+            HStack(spacing: 8) {
+                if batch.isPaused {
+                    Image(systemName: "pause.circle.fill").foregroundStyle(.orange)
+                } else {
+                    ProgressView().controlSize(.small)
+                }
+                Text(batch.isPaused
+                    ? "대량 번역 일시 정지 · 대기 \(counts.waiting)개"
+                    : "대량 번역 \(counts.running)개 처리 중 · 대기 \(counts.waiting)개")
+                    .font(.caption)
+                    .monospacedDigit()
+                Spacer(minLength: 4)
+                Button("대기열 보기") { openWindow(id: "batch") }
+                    .controlSize(.mini)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 6))
         }
     }
 }

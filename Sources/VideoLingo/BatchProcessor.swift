@@ -339,6 +339,12 @@ final class BatchProcessor {
         let summary: String
     }
     private var scheduledItemIDs: Set<UUID> = []
+    /// 미디어 목록에서 보냈고, 저장된 결과를 확인하면 바로 시작할 항목입니다.
+    private var pendingEnqueueIDs: Set<UUID> = []
+    @ObservationIgnored private var enqueueTask: Task<Void, Never>?
+    /// 실행 루프가 마지막으로 살펴본 뒤에 예약된 항목. 루프가 끝나는 순간에 눌러도 잃지 않게 합니다.
+    @ObservationIgnored private var newlyScheduledIDs: Set<UUID> = []
+    @ObservationIgnored private var wakeQueue: AsyncStream<Void>.Continuation?
     /// 집중 모드에서 STT와 번역 레인이 같은 영상을 끝까지 이어받도록 고정합니다.
     private var focusedItemID: UUID?
     private var pausedItemIDs: Set<UUID> = []
@@ -1317,6 +1323,109 @@ final class BatchProcessor {
         return results
     }
 
+    // MARK: 미디어 목록에서 보내기
+
+    struct QueueState: Equatable {
+        var isActive: Bool
+        var progress: Double
+        var message: String
+        var failure: String?
+    }
+
+    private func isActive(_ item: Item) -> Bool {
+        item.isProcessing || pendingEnqueueIDs.contains(item.id) || (scheduledItemIDs.contains(item.id) && !item.isFinished)
+    }
+
+    private func itemIndex(for url: URL) -> Int? {
+        let path = url.standardizedFileURL.path(percentEncoded: false)
+        return items.firstIndex { $0.url.path(percentEncoded: false) == path }
+    }
+
+    /// 이 영상이 대기열에서 어떤 상태인지. 목록에만 있고 시작하지 않았거나 끝난 영상은 nil입니다.
+    func queueState(for url: URL) -> QueueState? {
+        guard let index = itemIndex(for: url) else { return nil }
+        let item = items[index]
+        if isActive(item) { return QueueState(isActive: true, progress: item.progress, message: item.message) }
+        guard item.status == .failed else { return nil }
+        return QueueState(isActive: false, progress: item.progress, message: item.message, failure: item.message)
+    }
+
+    var activeQueueCounts: (running: Int, waiting: Int) {
+        let active = items.filter(isActive)
+        let running = active.count { $0.isProcessing }
+        return (running, active.count - running)
+    }
+
+    /// 영상 하나를 대기열에 넣고 바로 시작합니다. 이미 실행 중이면 그 실행의 설정으로 함께 처리합니다.
+    @discardableResult
+    func enqueue(_ rawURL: URL, options newOptions: ProcessingOptions) -> Bool {
+        let url = rawURL.standardizedFileURL
+        guard isSupportedVideo(url), !MediaLibrary.shared.isMovingVideo(url), !AppModel.windowIsProcessing(url) else { return false }
+        if let index = itemIndex(for: url), isActive(items[index]) { return false }
+        // 앞서 보낸 영상을 아직 확인하는 중이면 그 설정을 유지합니다.
+        if !isRunning, pendingEnqueueIDs.isEmpty, !hasReceivedOptions || options != newOptions {
+            configure(options: newOptions)
+        }
+        let index: Int
+        if let existing = itemIndex(for: url) {
+            index = existing
+            resetForRetry(at: index)
+        } else {
+            items.append(Item(url: url))
+            index = items.count - 1
+            rememberCurrentVideoList()
+        }
+        items[index].message = String(localized: "대량 번역 대기열에 넣는 중…")
+        pendingEnqueueIDs.insert(items[index].id)
+        if enqueueTask == nil {
+            enqueueTask = Task { [weak self] in await self?.startPendingItems() }
+        }
+        return true
+    }
+
+    /// 목록에서 보낸 영상만 멈춥니다. 다른 대량 번역은 계속됩니다.
+    func stop(url: URL) {
+        guard let index = itemIndex(for: url) else { return }
+        stop(ids: [items[index].id])
+    }
+
+    private func startPendingItems() async {
+        defer { enqueueTask = nil }
+        while !pendingEnqueueIDs.isEmpty {
+            // 전체 목록 확인이 끝나기 전에는 시작할 수 없습니다.
+            if isCheckingExistingResults {
+                try? await Task.sleep(for: .milliseconds(100))
+                continue
+            }
+            let currentOptions = options
+            let candidates = items.filter { pendingEnqueueIDs.contains($0.id) }.map {
+                BatchResultCandidate(itemID: $0.id, jobID: AppModel.stableJobID(
+                    forPath: $0.url.path,
+                    sttModel: currentOptions.sttModel,
+                    sourceLanguage: currentOptions.sourceLanguage ?? "",
+                    chunkDuration: currentOptions.chunkDuration
+                ))
+            }
+            // 이미 번역된 영상을 다시 번역해 덮어쓰지 않도록 저장된 결과를 먼저 봅니다.
+            let results = (try? await Self.makeExistingResultInspectionTask(candidates: candidates, options: currentOptions).value) ?? []
+            if isCheckingExistingResults { continue }
+            for (id, result) in results {
+                guard pendingEnqueueIDs.contains(id), let index = items.firstIndex(where: { $0.id == id }) else { continue }
+                applyExistingResult(result, at: index)
+            }
+            let ids = Set(candidates.map(\.itemID))
+            let ready = ids.intersection(pendingEnqueueIDs)
+            pendingEnqueueIDs.subtract(ids)
+            pendingEnqueueIDs.formIntersection(items.map(\.id))
+            start(ids: ready)
+            if isPaused {
+                for index in items.indices where ready.contains(items[index].id) && !items[index].isFinished {
+                    items[index].message = String(localized: "일시 정지됨 · 계속하면 자동으로 시작합니다.")
+                }
+            }
+        }
+    }
+
     func start() {
         start(ids: Set(items.filter { !$0.isFinished }.map(\.id)))
     }
@@ -1344,7 +1453,11 @@ final class BatchProcessor {
         guard !eligible.isEmpty else { return }
         scheduledItemIDs.formUnion(eligible)
         persistAutoResumeState()
-        guard !isRunning else { return }
+        guard !isRunning else {
+            newlyScheduledIDs.formUnion(eligible)
+            wakeQueue?.yield()
+            return
+        }
         isRunning = true
         isPaused = false
         runTask = Task { [weak self] in
@@ -1384,6 +1497,8 @@ final class BatchProcessor {
     func stop(ids: Set<UUID>) {
         guard !ids.isEmpty else { return }
         pausedItemIDs.subtract(ids)
+        pendingEnqueueIDs.subtract(ids)
+        newlyScheduledIDs.subtract(ids)
         scheduledItemIDs.subtract(ids)
         persistAutoResumeState()
         for id in ids {
@@ -1403,6 +1518,8 @@ final class BatchProcessor {
     func pause(ids: Set<UUID>) {
         guard !ids.isEmpty else { return }
         pausedItemIDs.formUnion(ids)
+        pendingEnqueueIDs.subtract(ids)
+        newlyScheduledIDs.subtract(ids)
         scheduledItemIDs.subtract(ids)
         persistAutoResumeState()
         for id in ids {
@@ -1422,6 +1539,8 @@ final class BatchProcessor {
     func cancelAll() {
         isPaused = false
         runTask?.cancel()
+        pendingEnqueueIDs.removeAll()
+        newlyScheduledIDs.removeAll()
         scheduledItemIDs.removeAll()
         clearAutoResumeState()
         let ids = activeJobIDsByItem.values
@@ -1657,10 +1776,15 @@ final class BatchProcessor {
     }
 
     private func runQueue() async {
-        await withTaskGroup(of: JobPhase.self) { group in
+        // 실행 중에 새 영상을 보내면 빈자리가 있을 때 바로 시작하도록 기다림을 깨웁니다.
+        let (wakeUps, wake) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
+        wakeQueue = wake
+        await withTaskGroup(of: JobPhase?.self) { group in
             var sttActive = 0
             var translationActive = 0
+            var isListening = false
             while !Task.isCancelled {
+                newlyScheduledIDs.removeAll()
                 // STT 레인: 번역이 밀려 있어도 다음 영상들의 STT를 계속 진행합니다.
                 while !isPaused,
                       sttActive < effectiveSTTConcurrentJobs,
@@ -1705,14 +1829,24 @@ final class BatchProcessor {
                     }
                 }
                 guard activeTasks > 0 else { break }
+                if !isListening {
+                    isListening = group.addTaskUnlessCancelled {
+                        for await _ in wakeUps { break }
+                        return nil
+                    }
+                }
                 switch await group.next() {
-                case .stt: sttActive -= 1
-                case .translation: translationActive -= 1
-                case nil: sttActive = 0; translationActive = 0
+                case .some(.some(.stt)): sttActive -= 1
+                case .some(.some(.translation)): translationActive -= 1
+                case .some(.none): isListening = false
+                case .none: sttActive = 0; translationActive = 0
                 }
             }
             group.cancelAll()
         }
+        wakeQueue = nil
+        let leftOver = newlyScheduledIDs
+        newlyScheduledIDs.removeAll()
         for index in items.indices where items[index].isProcessing {
             items[index].isProcessing = false
             if !items[index].isFinished { items[index].status = .cancelled }
@@ -1724,6 +1858,7 @@ final class BatchProcessor {
         isRunning = false
         isPaused = false
         runTask = nil
+        if !leftOver.isEmpty { start(ids: leftOver) }
     }
 
     private func process(_ itemID: UUID, phase: JobPhase) async {
@@ -1740,6 +1875,11 @@ final class BatchProcessor {
             }
         }
         let url = items[initialIndex].url
+        // 미디어 목록의 표시와 이 영상을 보고 있는 창의 자막에도 저장된 결과를 알립니다.
+        defer {
+            MediaLibrary.shared.refreshResultSummary(for: url)
+            AppModel.refreshOpenWindows(for: url)
+        }
         do {
             var sttDecision: STTRoutingDecision?
             var localSTTStartedAt: Date?
@@ -1929,6 +2069,9 @@ final class BatchProcessor {
                         items[index].message = String(localized: "\(stage) 진행이 느림 · 자동 복구 감시 중 (\(Int(stalledFor))초)")
                     }
                 }
+                let advanced = snapshot.sttProgress > items[index].sttProgress
+                    || (phase == .translation && snapshot.translationProgress > items[index].translationProgress)
+                if advanced { AppModel.refreshOpenWindows(for: url) }
                 items[index].sttProgress = snapshot.sttProgress
                 items[index].currentChunk = snapshot.currentChunk
                 items[index].totalChunks = snapshot.totalChunks
