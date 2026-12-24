@@ -1,0 +1,81 @@
+import Foundation
+import VideoLingoCore
+
+@testable import VAutoLang
+
+/// 미디어 목록의 '백그라운드에서 STT·번역 시작'이 대량 번역 대기열로 들어가는지 봅니다. 설정과 작업 기록은 임시 홈에만 씁니다.
+@main struct BatchQueue {
+  @MainActor static func main() async throws {
+    let env = ProcessInfo.processInfo.environment, domain = ProcessInfo.processInfo.processName
+    guard Bundle.main.bundleIdentifier == nil, let home = env["CFFIXED_USER_HOME"], URL.applicationSupportDirectory.path.hasPrefix(home)
+    else { print("FAIL run.sh로 실행하세요"); exit(1) }
+    var files: [URL] = []
+    func finish(_ code: Int32) -> Never {
+      for url in files { try? FileManager.default.removeItem(at: url) }
+      UserDefaults.standard.removePersistentDomain(forName: domain)
+      exit(code)
+    }
+    func check(_ ok: Bool, _ what: String) { print(ok ? "OK" : "FAIL", what); if !ok { finish(1) } }
+    func video(_ name: String) throws -> URL {
+      let url = URL.temporaryDirectory.appending(path: "\(name)-\(UUID()).mp4").standardizedFileURL
+      try FileManager.default.copyItem(at: URL(filePath: CommandLine.arguments[1]), to: url)
+      files.append(url)
+      return url
+    }
+    @MainActor func wait(_ seconds: Double = 20, _ done: () -> Bool) async throws -> Bool {
+      for _ in 0..<Int(seconds * 20) { if done() { return true }; try await Task.sleep(for: .milliseconds(50)) }
+      return done()
+    }
+    let batch = BatchProcessor.shared
+    UserDefaults.standard.set("없는 모델", forKey: "VideoLingo.managedSTTModel")
+
+    var options = ProcessingOptions()
+    options.targetLanguages = ["ko"]
+    options.sourceLanguage = "ja"
+    options.sttEngine = .managedWhisper  // 받아쓰기 모델이 없어 곧바로 실패합니다.
+
+    // 이미 끝난 영상은 다시 번역하지 않습니다.
+    let done = try video("done")
+    let store = try JobStore(url: AppPaths().database)
+    let id = AppModel.stableJobID(forPath: done.path, sttModel: options.sttModel, sourceLanguage: "ja", chunkDuration: options.chunkDuration)
+    try store.createJob(id: id, mediaURL: done, options: options)
+    let part = TranscriptSegment(jobID: id, chunkIndex: 0, startTime: 0, endTime: 1, text: "こんにちは")
+    try store.saveChunk(transcript: part, translations: [TranslationSegment(transcriptID: part.id, jobID: id, targetLanguage: "ko", modelID: options.translationModel, text: "안녕")], snapshot: store.snapshot(jobID: id)!)
+    check(batch.enqueue(done, options: options) && batch.batchSourceLanguage == "ja", "대량 번역 창을 연 적이 없어도 보내고, 지금 설정을 씀")
+    check(batch.queueState(for: done)?.isActive == true && !batch.enqueue(done, options: options), "보낸 영상은 바로 처리 중으로 보이고 두 번 들어가지 않음")
+    check(try await wait { batch.items.first?.status == .completed } && !batch.isRunning && batch.queueState(for: done) == nil, "이미 번역된 영상은 다시 번역하지 않음")
+
+    // 새 영상은 시작 버튼 없이 바로 돌고, 실패하면 다시 보낼 수 있습니다.
+    let first = try video("first")
+    batch.enqueue(first, options: options)
+    check(try await wait { batch.queueState(for: first)?.failure != nil }, "바로 시작함(모델이 없어 실패로 표시): \(batch.queueState(for: first)?.failure ?? "")")
+    check(try await wait { !batch.isRunning } && batch.items.count == 2, "대량 번역 목록에 남음")
+    check(batch.enqueue(first, options: options), "실패한 영상을 다시 보냄")
+    check(try await wait { batch.queueState(for: first)?.failure != nil && !batch.isRunning }, "다시 시도함")
+
+    // 한 영상이 도는 동안 보낸 영상도 빈자리가 있으면 기다리지 않고 시작합니다.
+    // 테스트에는 내장 AI 서비스가 없어, 이 설정의 작업은 연결을 다시 시도하며 몇 초 동안 처리 중으로 남습니다.
+    options.sttEngine = .whisperKit
+    let slow = try video("slow"), second = try video("second"), third = try video("third")
+    func processing(_ url: URL) -> Bool { batch.items.first { $0.url == url }?.isProcessing == true }
+    batch.enqueue(slow, options: options)
+    check(try await wait { processing(slow) }, "첫 영상 처리 중")
+    var other = options
+    other.targetLanguages = ["en"]
+    batch.enqueue(second, options: other)
+    check(try await wait(2) { processing(second) } && processing(slow), "도는 중에 보낸 영상도 빈자리에서 바로 시작")
+    check(batch.optionsSummary.contains("한국어") || !batch.optionsSummary.contains("영어"), "도는 중에는 실행 중인 설정을 유지")
+    batch.pause()
+    batch.enqueue(third, options: options)
+    check(try await wait(3) { batch.queueState(for: third)?.message.contains("일시 정지") == true } && !processing(third), "일시 정지 중에는 기다림")
+    batch.stop(url: third)
+    check(batch.queueState(for: third) == nil && batch.queueState(for: slow) != nil, "한 영상만 멈추고 나머지는 계속함")
+    // 전체 취소 직후에 보낸 영상도 잃지 않습니다.
+    batch.cancelAll()
+    batch.enqueue(third, options: options)
+    check(try await wait(40) { processing(third) }, "전체 취소가 끝나는 중에 보낸 영상도 시작됨")
+    batch.cancelAll()
+    print("PASS BatchQueue")
+    finish(0)
+  }
+}
