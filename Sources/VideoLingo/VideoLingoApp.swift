@@ -199,7 +199,10 @@ private struct PlayerWindow: View {
             .environment(\.locale, localization.locale)
             .id(localization.language)
             .focusedSceneValue(\.appModel, model)
-            .onAppear { BatchProcessor.shared.configureIfNeeded(options: model.currentProcessingOptions()) }
+            .onAppear {
+                BatchProcessor.shared.configureIfNeeded(options: model.currentProcessingOptions())
+                WebTranslationReceiver.shared.start()
+            }
             .onReceive(NotificationCenter.default.publisher(for: .vautolangOpenDownloadedVideo)) { note in
                 guard let url = note.userInfo?["url"] as? URL else { return }
                 let edit = (note.userInfo?["edit"] as? Bool) ?? false

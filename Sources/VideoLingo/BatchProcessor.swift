@@ -560,6 +560,9 @@ final class BatchProcessor {
     /// 메인 창의 번역 설정을 한 번이라도 받았는지. 받기 전의 기본값으로 시작하면 저장된 결과를 못 알아봅니다.
     private var hasReceivedOptions = false
 
+    /// 지금 대량 번역 화면에 보이는 설정입니다.
+    var currentOptions: ProcessingOptions { options }
+
     /// 앱을 켠 뒤 처음 한 번만 설정을 받습니다. 대량 번역 창을 윈도우 메뉴로 열어도 같은 설정을 쓰게 합니다.
     func configureIfNeeded(options: ProcessingOptions) {
         guard !hasReceivedOptions else { return }
@@ -2015,7 +2018,7 @@ final class BatchProcessor {
                         )
                     }
                     if let index = items.firstIndex(where: { $0.id == itemID }) {
-                        items[index].message = String(localized: "AI 서비스 연결 복구 중… ((recoveryAttempts)/(Self.maximumServiceRecoveryAttempts))")
+                        items[index].message = String(localized: "AI 서비스 연결 복구 중… (\(recoveryAttempts)/\(Self.maximumServiceRecoveryAttempts))")
                     }
                     try await Task.sleep(for: recoveryDelay(for: recoveryAttempts))
                     service = try await sendWithRecovery(payload: makePayload(), itemID: itemID)
@@ -2581,7 +2584,7 @@ final class BatchProcessor {
                 lastError = error
                 guard attempt < Self.maximumServiceRecoveryAttempts else { break }
                 if let index = items.firstIndex(where: { $0.id == itemID }) {
-                    items[index].message = String(localized: "AI 서비스 재연결 중… ((attempt + 1)/(Self.maximumServiceRecoveryAttempts))")
+                    items[index].message = String(localized: "AI 서비스 재연결 중… (\(attempt + 1)/\(Self.maximumServiceRecoveryAttempts))")
                 }
                 try await Task.sleep(for: recoveryDelay(for: attempt + 1))
             }
@@ -2905,8 +2908,9 @@ struct BatchTranslationView: View {
     }
 
     private func headline(remaining: Int) -> String {
-        if processor.isPaused { return String(localized: "일시 정지됨 · \(processor.pendingCount)개 대기") }
-        if processor.isRunning { return String(localized: "\(processor.runningCount)개 번역 중 · \(processor.pendingCount)개 대기") }
+        let queue = processor.activeQueueCounts
+        if processor.isPaused { return String(localized: "일시 정지됨 · \(queue.waiting)개 대기") }
+        if processor.isRunning { return String(localized: "\(queue.running)개 번역 중 · \(queue.waiting)개 대기") }
         if processor.isCheckingExistingResults { return String(localized: "저장된 번역을 확인하는 중…") }
         return remaining > 0 ? String(localized: "번역할 영상 \(remaining)개") : String(localized: "모두 번역했습니다")
     }

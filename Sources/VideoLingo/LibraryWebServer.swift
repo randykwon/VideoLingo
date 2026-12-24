@@ -71,7 +71,7 @@ struct SharedMovie: Encodable, Sendable {
         self.url = url
         self.translated = translated
         title = url.deletingPathExtension().lastPathComponent
-        id = SHA256.hash(data: Data(url.path.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
+        id = Self.id(for: url)
         var labels = PlaybackFolders.labels(for: url, root: root)
         if let rootLabel { labels[0] = rootLabel }
         folders = labels
@@ -84,6 +84,10 @@ struct SharedMovie: Encodable, Sendable {
             self.sizeBytes = Int64(values?.fileSize ?? 0)
             self.modifiedAt = (modifiedAt ?? values?.contentModificationDate)?.timeIntervalSince1970
         }
+    }
+
+    static func id(for url: URL) -> String {
+        SHA256.hash(data: Data(url.path.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
     }
 
     static func catalog(_ urls: [URL], library: [MediaLibraryItem]) -> [SharedMovie] {
@@ -538,6 +542,7 @@ private final class PlaybackSession: Sendable {
     let movies: [String: URL]
     let previews = WebPreviews()
     let progressStore: WebProgressStore
+    let requests: WebTranslationMailbox
 
     init(movies: [SharedMovie], token: String, progressFile: URL) {
         prefix = "/\(token)/"
@@ -550,6 +555,7 @@ private final class PlaybackSession: Sendable {
         movieCount = movies.count
         self.movies = Dictionary(movies.map { ($0.id, $0.url) }, uniquingKeysWith: { first, _ in first })
         self.progressStore = WebProgressStore(fileURL: progressFile)
+        self.requests = WebTranslationMailbox(directory: progressFile.deletingLastPathComponent())
     }
 
     static func etag(for data: Data) -> String {
@@ -665,8 +671,10 @@ private struct PlaybackClient: Sendable {
                 let isConvertPost = method == "POST" && headers["x-playback"] == "convert" && sameOrigin
                 let isProgressPost = method == "POST" && headers["x-playback"] == "progress" && sameOrigin
 
+                let isTranslatePost = method == "POST" && headers["x-playback"] == "translate" && sameOrigin
+
                 guard first.count == 3,
-                      method == "GET" || method == "HEAD" || isConvertPost || isProgressPost,
+                      method == "GET" || method == "HEAD" || isConvertPost || isProgressPost || isTranslatePost,
                       rawPath.hasPrefix(session.prefix) else {
                     try await reply("404 Not Found", keepAlive: false)
                     return
@@ -677,6 +685,11 @@ private struct PlaybackClient: Sendable {
                 let ifNoneMatch = headers["if-none-match"]
 
                 if isConvertPost && !path.hasPrefix("compatible/") {
+                    try await reply("405 Method Not Allowed", keepAlive: keepAlive)
+                    if !keepAlive { return }
+                    continue
+                }
+                if isTranslatePost && !path.hasPrefix("translate/") {
                     try await reply("405 Method Not Allowed", keepAlive: keepAlive)
                     if !keepAlive { return }
                     continue
@@ -711,6 +724,9 @@ private struct PlaybackClient: Sendable {
                         try await reply("200 OK", "application/json", session.index, head,
                                         etag: session.indexETag, cacheControl: "private, no-cache", keepAlive: keepAlive)
                     }
+                } else if path == "requests" {
+                    let payload = try JSONEncoder().encode(session.requests.statuses())
+                    try await reply("200 OK", "application/json", payload, head, keepAlive: keepAlive)
                 } else if path == "progress" {
                     let payload = await session.progressStore.snapshotJSON()
                     try await reply("200 OK", "application/json", payload, head, keepAlive: keepAlive)
@@ -782,6 +798,13 @@ private struct PlaybackClient: Sendable {
                         }
                         await session.progressStore.update(movieID: String(route[1]), progress: decoded)
                         try await reply("204 No Content", keepAlive: keepAlive)
+                    case "translate":
+                        guard isTranslatePost else {
+                            try await reply("405 Method Not Allowed", keepAlive: keepAlive)
+                            break
+                        }
+                        try session.requests.submit(id: String(route[1]), video: url)
+                        try await reply("202 Accepted", keepAlive: keepAlive)
                     case "compatible":
                         let quality = PlaybackTranscodeQuality(rawValue: query["q"] ?? "") ?? .p720
                         switch await session.previews.compatible(url, quality: quality, start: isConvertPost) {

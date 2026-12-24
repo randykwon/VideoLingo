@@ -47,6 +47,9 @@ h1,h2,p{margin:0}h1{font-size:clamp(21px,2vw,28px);letter-spacing:-.7px}h2{font-
 .dl svg{width:17px;height:17px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .dl.main{background:var(--accent);border-color:var(--accent);color:#1a0605;font-weight:650}.dl.main:hover{background:#ff7a76}
 .item .dl{position:absolute;top:8px;right:8px;width:40px;height:40px;padding:0;background:rgba(13,14,18,.82);border-color:rgba(255,255,255,.16);color:#fff}
+.req{margin-top:8px;min-height:34px;padding:4px 12px;font-size:13px}.req.on{color:var(--ok)}.req.bad{color:var(--warn)}
+.req:disabled{opacity:1;background:none;border-color:transparent;padding-inline:0}
+#grid.list .item .req{margin-left:0}
 .item .dl:hover{background:var(--accent);color:#1a0605}
 #grid.list .item{align-self:stretch}#grid.list .item .dl{top:50%;right:12px;transform:translateY(-50%)}#grid.list .item .card{padding-right:64px}
 .card{text-align:left;border:1px solid transparent;background:none;padding:0;min-width:0;align-self:start;border-radius:14px;transition:transform .16s,color .15s}
@@ -159,6 +162,7 @@ details .row{margin:8px 0}
       <a class="dl main" id="dlVideo"></a>
       <button id="dlSrt" title="선택한 자막을 영상과 같은 이름의 SRT 파일로 저장">자막 다운로드 (.srt)</button>
       <a class="dl" id="dlCompat" hidden></a>
+      <button class="req" id="reqNow" style="margin-top:0" hidden></button>
     </div>
     <details id="options"><summary>재생 · 자막 · 변환 설정</summary>
       <div class="row">
@@ -248,6 +252,34 @@ function downloadLink(link,href,label,text){
   if(text)link.append(el("span",text));
   return link;
 }
+// 번역 요청은 Mac의 대량 번역 대기열로 들어갑니다.
+let jobs={},reqButtons=[];
+function paintRequest(button,m){
+  const job=jobs[m.id],state=job?.state;
+  button.hidden=!!m.translated;
+  button.className="req"+(state==="failed"?" bad":state?" on":"");
+  button.disabled=!!state&&state!=="failed";
+  button.textContent=state==="saved"?"요청됨 · Mac에서 VAutoLang을 켜면 시작합니다":state==="waiting"?"번역 대기 중":state==="paused"?"번역 일시 정지됨"
+    :state==="working"?"번역 중 "+Math.round((job.progress||0)*100)+"%":state==="failed"?"번역 실패 · 다시 요청":"번역 요청";
+  button.setAttribute("aria-label",m.title+" "+button.textContent);
+}
+async function requestTranslation(button,m){
+  button.disabled=true;button.textContent="요청 중…";
+  try{
+    const res=await fetch("translate/"+m.id,{method:"POST",headers:{"X-Playback":"translate"}});
+    if(!res.ok)throw Error();
+    jobs[m.id]={state:"waiting"};paintRequest(button,m);setTimeout(loadRequests,3000);
+  }catch{button.disabled=false;button.textContent="요청 실패 · 다시 시도"}
+}
+async function loadRequests(){
+  try{
+    const res=await fetch("requests",{cache:"no-store"});if(!res.ok)return;
+    jobs=await res.json();
+    for(const m of movies)if(!m.translated&&jobs[m.id]?.state==="done"){m.translated=true;if(m===current)loadCaptions()}
+    for(const [button,m] of reqButtons)paintRequest(button,m);
+    if(current)paintRequest($("reqNow"),current);
+  }catch{}
+}
 const localPos=m=>{try{return JSON.parse(localStorage.getItem("val-"+m.id))||{}}catch{return {}}};
 function mergeProgress(local,remote){
   const la=local?.updatedAt||local?.at||0,ra=remote?.updatedAt||0;
@@ -305,7 +337,7 @@ function render(reset=true){
   else if(sort==="newest")filtered.sort((x,y)=>(y.modifiedAt||0)-(x.modifiedAt||0));
   else if(sort==="size")filtered.sort((x,y)=>(y.sizeBytes||0)-(x.sizeBytes||0));
   $("count").textContent=filtered.length+"개";
-  const grid=$("grid");grid.classList.toggle("list",listMode);grid.replaceChildren();
+  const grid=$("grid");grid.classList.toggle("list",listMode);grid.replaceChildren();reqButtons=[];
   $("notice").textContent=filtered.length?"":"조건에 맞는 영상이 없습니다.";
   for(const m of filtered.slice(0,limit)){
     const card=el("button"),pic=el("div"),img=el("img"),meta=el("div"),badges=el("div");
@@ -328,7 +360,11 @@ function render(reset=true){
     card.onclick=()=>multi?addExtra(m):play(m);
     const item=el("div"),dl=el("a");item.className="item";dl.className="dl";
     downloadLink(dl,"download/"+m.id,m.title+" 다운로드"+(sz?" ("+sz+")":""));
-    item.append(card,dl);grid.append(item);
+    item.append(card,dl);
+    if(!m.translated){
+      const req=el("button");req.onclick=()=>requestTranslation(req,m);paintRequest(req,m);reqButtons.push([req,m]);item.append(req);
+    }
+    grid.append(item);
   }
   $("more").hidden=filtered.length<=limit;navigation();
 }
@@ -364,6 +400,7 @@ function play(m){
   $("options").open=false;$("dlCompat").hidden=true;
   const size=fmtBytes(m.sizeBytes);
   downloadLink($("dlVideo"),"download/"+m.id,"원본 영상 다운로드",["영상 다운로드",m.ext,size].filter(Boolean).join(" · "));
+  $("reqNow").onclick=()=>requestTranslation($("reqNow"),m);paintRequest($("reqNow"),m);
   v.poster="poster/"+m.id;
   source("video/"+m.id,m.progress?.time||0);
   updateMediaSession(m);loadCaptions();navigation();window.scrollTo({top:0,behavior:"smooth"});
@@ -592,6 +629,7 @@ Promise.all([
   $("status").textContent="Mac 연결됨";$("status").classList.remove("off");
   render();
   setInterval(checkHealth,15000);
+  loadRequests();setInterval(()=>{if(!document.hidden)loadRequests()},5000);
 }).catch(()=>{
   $("status").textContent="연결 끊김";$("status").classList.add("off");
   $("notice").textContent="Mac에서 공유를 시작한 뒤 이 페이지를 새로 고치세요.";

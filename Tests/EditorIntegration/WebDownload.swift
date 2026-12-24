@@ -60,6 +60,38 @@ import VideoLingoCore
     let play = try await get("video/\(id)").0
     check(play.value(forHTTPHeaderField: "Content-Disposition") == nil, "재생은 그대로")
 
+    // 번역 요청: 앱이 받기 전에는 저장된 요청으로, 받은 뒤에는 대기열 상태로 보입니다.
+    let second = movies[1].id, origin = base.absoluteString.components(separatedBy: "/").prefix(3).joined(separator: "/")
+    func ask(_ id: String, _ headers: [String: String]) async throws -> Int {
+      var request = URLRequest(url: URL(string: "translate/\(id)", relativeTo: base)!)
+      request.httpMethod = "POST"
+      for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
+      return (try await session.data(for: request).1 as! HTTPURLResponse).statusCode
+    }
+    func states() async throws -> [String: WebTranslationMailbox.Status] {
+      try JSONDecoder().decode([String: WebTranslationMailbox.Status].self, from: await get("requests").1)
+    }
+    let mine = ["X-Playback": "translate", "Origin": origin]
+    check(try await ask(second, ["X-Playback": "translate", "Origin": "http://evil.example"]) == 404 && states().isEmpty, "다른 사이트에서 몰래 요청할 수 없음")
+    check(try await get("translate/\(second)").0.statusCode == 405 && ask("unknown", mine) == 404 && states().isEmpty, "주소를 열기만 해서는 요청되지 않고, 공유하지 않은 영상은 요청할 수 없음")
+    let twice = try await (ask(second, mine), ask(second, mine))
+    check(twice == (202, 202) && states() == [second: .init(state: "saved")], "앱이 꺼져 있으면 요청을 저장해 둠")
+    let batch = BatchProcessor.shared
+    UserDefaults.standard.set("없는 모델", forKey: "VideoLingo.managedSTTModel")
+    var settings = ProcessingOptions()
+    settings.sourceLanguage = "ja"
+    settings.sttEngine = .managedWhisper  // 받아쓰기 모델이 없어 곧바로 실패합니다.
+    batch.configureIfNeeded(options: settings)
+    WebTranslationReceiver.shared.exchange()
+    check(batch.items.map(\.url.lastPathComponent) == ["second.mp4"] && batch.batchSourceLanguage == "ja", "대량 번역 대기열에 한 번만 들어감")
+    check(["waiting", "working"].contains(try await states()[second]?.state), "페이지에 진행 상태가 보임")
+    for _ in 0..<100 where batch.isRunning || batch.queueState(for: other)?.isActive == true { try await Task.sleep(for: .milliseconds(100)) }
+    WebTranslationReceiver.shared.exchange()
+    check(try await states()[second]?.state == "failed", "실패하면 페이지에서 다시 요청할 수 있음")
+    batch.remove(ids: Set(batch.items.map(\.id)))
+    WebTranslationReceiver.shared.exchange()
+    if env["HOLD"] != nil { WebTranslationReceiver.shared.start() }
+
     if let hold = env["HOLD"].flatMap(Double.init) { print("OPEN", base.absoluteString); fflush(stdout); try await Task.sleep(for: .seconds(hold)) }
     server.stop()
     print("PASS WebDownload")
