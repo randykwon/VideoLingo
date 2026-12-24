@@ -46,6 +46,8 @@ import VideoLingoCore
     let root = URL(filePath: home).appending(path: "worker"), stt = root.appending(path: "stt")
     try fm.createDirectory(at: stt, withIntermediateDirectories: true)
     let clientEnv = env.merging(["HOME": home, "VAUTOLANG_STT_DIR": stt.path, "VAUTOLANG_WORKER_BIND": "127.0.0.1",
+      // 함께 도는 다른 테스트와 같은 포트를 고르지 않게 합니다.
+      "VAUTOLANG_STT_PORT": "\(20000 + Int(ProcessInfo.processInfo.processIdentifier) % 2000 * 10)",
       "VAUTOLANG_STT_LABEL": "com.vvv.VideoLingo.stt-test-\(ProcessInfo.processInfo.processIdentifier)"]) { $1 }
     func launch(_ path: String, _ args: [String], _ extra: [String: String] = [:]) throws -> Process {
       let process = Process()
@@ -153,7 +155,7 @@ import VideoLingoCore
       check(setup.states[node.id] == nil && pool.workers.isEmpty, "설치 중에 중단할 수 있음")
       try fm.removeItem(at: root.appending(path: "slow"))
       setup.start(node); seen = try await settle()
-      check(setup.states[node.id] == nil && pool.workers.count == 1, "중단한 뒤 다시 켤 수 있음 \(seen)")
+      check(setup.states[node.id] == nil && pool.workers.count == 1, "중단한 뒤 다시 켤 수 있음 \(seen) \(setup.states[node.id].map { "\($0)" } ?? "")")
       check(batch.workerSelection.allows(pool.workers[0].id), "‘선택한 서버만’이면 새 서버도 골라 둠")
       if let shot = env["SHOT"] { try await shoot(shot + "-ready.png") }
       agent?.terminate(); agent?.waitUntilExit()
