@@ -86,6 +86,21 @@ enum NormalizedAudioExporter {
     static func export(
         asset: AVURLAsset,
         start: TimeInterval = 0,
+        duration: TimeInterval,
+        to outputURL: URL
+    ) async throws {
+        do {
+            try await decode(asset: asset, start: start, duration: duration, to: outputURL)
+        } catch {
+            // macOS가 못 읽는 소리면 ffmpeg로 꺼냅니다.
+            try Task.checkCancellation()
+            try await AudioRescue.extract(from: asset.url, start: start, duration: duration, to: outputURL)
+        }
+    }
+
+    private static func decode(
+        asset: AVURLAsset,
+        start: TimeInterval = 0,
         duration: TimeInterval? = nil,
         to outputURL: URL
     ) async throws {

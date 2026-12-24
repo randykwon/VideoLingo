@@ -358,7 +358,8 @@ struct RemoteWorkerClient: Sendable {
     /// 이미 만들어 둔 STT 결과만 원격 서버에서 번역합니다.
     /// 영상 원본을 올리지 않으므로 서버의 업로드 용량 한도와 무관합니다.
     func translateOnly(
-        texts: [String], sourceLanguage: String?, targetLanguage: String, options: ProcessingOptions
+        texts: [String], sourceLanguage: String?, targetLanguage: String, options: ProcessingOptions,
+        onProgress: @escaping @MainActor @Sendable (Int) -> Void = { _ in }
     ) async throws -> [String] {
         // 서버의 번역 모델이 `[화자 2]` 같은 라벨을 번역해 버립니다(실측).
         // 보내기 전에 치환해 보호하고 받은 뒤 되돌립니다.
@@ -368,7 +369,8 @@ struct RemoteWorkerClient: Sendable {
             texts: masked,
             sourceLanguage: sourceLanguage,
             targetLanguage: targetLanguage,
-            options: options
+            options: options,
+            onProgress: onProgress
         )
         return translated.map { Self.restoreSpeakerLabels(in: $0, using: labels) }
     }
@@ -401,12 +403,16 @@ struct RemoteWorkerClient: Sendable {
         }
     }
 
+    /// 서버는 묶음 하나가 끝나야 답하므로, 진행률이 움직이고 시간 초과에 걸리지 않게 작게 나눕니다.
+    private static let translationBatchSize = 40
+
     private func translate(
-        texts: [String], sourceLanguage: String?, targetLanguage: String, options: ProcessingOptions
+        texts: [String], sourceLanguage: String?, targetLanguage: String, options: ProcessingOptions,
+        onProgress: @escaping @MainActor @Sendable (Int) -> Void = { _ in }
     ) async throws -> [String] {
         var results: [String] = []
-        for batchStart in stride(from: 0, to: texts.count, by: 200) {
-            let batch = Array(texts[batchStart..<min(texts.count, batchStart + 200)])
+        for batchStart in stride(from: 0, to: texts.count, by: Self.translationBatchSize) {
+            let batch = Array(texts[batchStart..<min(texts.count, batchStart + Self.translationBatchSize)])
             let glossary = Dictionary(uniqueKeysWithValues: (options.glossary ?? []).map { ($0.source, $0.target) })
             var body: [String: Any] = [
                 "text": batch,
@@ -441,6 +447,7 @@ struct RemoteWorkerClient: Sendable {
                     translatedTexts: decoded.translations.count
                 )
                 results += decoded.translations.map(\.text)
+                await onProgress(results.count)
             } catch {
                 await RemoteServerMetrics.shared.requestFinished(
                     worker: worker,

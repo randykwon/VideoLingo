@@ -2085,7 +2085,7 @@ final class BatchProcessor {
                 }
                 items[index].progress = (items[index].sttProgress + items[index].translationProgress) / 2
                 items[index].status = snapshot.status
-                items[index].message = snapshot.message
+                items[index].message = snapshot.status == .failed ? snapshot.error ?? snapshot.message : snapshot.message
                 if pausedItemIDs.contains(itemID), snapshot.status == .cancelled {
                     items[index].status = .paused
                     items[index].message = String(localized: "일시 정지됨 · 저장된 결과부터 재시작할 수 있습니다.")
@@ -2203,8 +2203,8 @@ final class BatchProcessor {
         let asset = AVURLAsset(url: mediaURL)
         let duration = try await asset.load(.duration).seconds
         guard duration.isFinite, duration > 0 else { throw VideoLingoError.mediaHasNoAudio }
-        guard try await !asset.loadTracks(withMediaType: .audio).isEmpty else {
-            throw VideoLingoError.mediaHasNoAudio
+        if try await asset.loadTracks(withMediaType: .audio).isEmpty {
+            guard try await AudioRescue.hasAudio(mediaURL) else { throw VideoLingoError.mediaHasNoAudio }
         }
         let chunkDuration = max(10, options.chunkDuration)
         let total = max(1, Int(ceil(duration / chunkDuration)))
@@ -2457,6 +2457,7 @@ final class BatchProcessor {
         if let index = items.firstIndex(where: { $0.id == itemID }) {
             items[index].status = .translating
             items[index].sttProgress = 1
+            items[index].progress = 0.5
             items[index].message = String(localized: "\(worker.name)에서 번역 중")
         }
 
@@ -2475,7 +2476,13 @@ final class BatchProcessor {
                 sourceLanguage: options.sourceLanguage,
                 targetLanguage: language,
                 options: options
-            )
+            ) { [weak self] done in
+                guard let self, let index = self.items.firstIndex(where: { $0.id == itemID }) else { return }
+                let share = Double(done) / Double(transcripts.count)
+                self.items[index].translationProgress = (Double(languageIndex) + share) / Double(max(1, languages.count))
+                self.items[index].progress = (1 + self.items[index].translationProgress) / 2
+                self.items[index].message = String(localized: "\(worker.name)에서 번역 중 · \(done)/\(transcripts.count)")
+            }
             guard translatedTexts.count == transcripts.count else {
                 throw RemoteWorkerClientError.failed(
                     String(localized: "원격 서버가 \(transcripts.count)개 중 \(translatedTexts.count)개만 번역했습니다.")

@@ -102,7 +102,10 @@ final class MediaPipeline: @unchecked Sendable {
             let duration = try await asset.load(.duration).seconds
             guard duration.isFinite, duration > 0 else { throw VideoLingoError.mediaHasNoAudio }
             let audioTracks = try await asset.loadTracks(withMediaType: .audio)
-            guard !audioTracks.isEmpty else { throw VideoLingoError.mediaHasNoAudio }
+            if audioTracks.isEmpty {
+                // MP4 안의 MP3처럼 macOS만 못 읽는 소리일 수 있습니다.
+                guard try await AudioRescue.hasAudio(mediaURL) else { throw VideoLingoError.mediaHasNoAudio }
+            }
 
             let chunkDuration = max(10, request.options.chunkDuration)
             let qualityMode = request.options.qualityMode ?? .fast
@@ -653,7 +656,7 @@ final class MediaPipeline: @unchecked Sendable {
 
     private func runContinuousRefinement(
         request: StartJobRequest,
-        asset: AVAsset,
+        asset: AVURLAsset,
         duration: TimeInterval,
         chunkDuration: TimeInterval,
         total: Int,
@@ -1000,7 +1003,18 @@ final class MediaPipeline: @unchecked Sendable {
         }
     }
 
-    private func exportAudio(asset: AVAsset, start: TimeInterval, duration: TimeInterval, to outputURL: URL) async throws {
+    private func exportAudio(asset: AVURLAsset, start: TimeInterval, duration: TimeInterval, to outputURL: URL) async throws {
+        do {
+            try await copyAudio(asset: asset, start: start, duration: duration, to: outputURL)
+            if AudioRescue.isReadable(outputURL) { return }
+        } catch {
+            try Task.checkCancellation()
+        }
+        try await AudioRescue.extract(from: asset.url, start: start, duration: duration, to: outputURL)
+    }
+
+    /// 원본 조각을 그대로 옮겨 빠르지만, 깨진 조각도 함께 옮겨집니다.
+    private func copyAudio(asset: AVURLAsset, start: TimeInterval, duration: TimeInterval, to outputURL: URL) async throws {
         guard let exporter = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A) else {
             throw VideoLingoError.mediaHasNoAudio
         }

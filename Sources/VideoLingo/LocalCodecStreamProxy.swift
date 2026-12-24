@@ -5,23 +5,7 @@ import VideoLingoCore
 /// 로컬 환경(앱 번들 · Application Support · Homebrew)에서 ffmpeg / ffprobe 실행 파일을 찾습니다.
 enum FFmpegToolLocator {
     static func executable(named tool: String) -> URL? {
-        let fm = FileManager.default
-        let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSHomeDirectory()).appending(path: "Library/Application Support", directoryHint: .isDirectory)
-        var candidates: [URL] = []
-        if let res = Bundle.main.resourceURL {
-            candidates.append(res.appending(path: "ManagedRuntime/\(tool)"))
-        }
-        candidates.append(appSupport.appending(path: "VideoLingo/ManagedRuntime/\(tool)"))
-        candidates.append(URL(fileURLWithPath: "/opt/homebrew/bin/\(tool)"))
-        candidates.append(URL(fileURLWithPath: "/usr/local/bin/\(tool)"))
-        candidates.append(URL(fileURLWithPath: "/usr/bin/\(tool)"))
-        if let pathEnv = ProcessInfo.processInfo.environment["PATH"] {
-            for dir in pathEnv.split(separator: ":").map(String.init) where !dir.isEmpty {
-                candidates.append(URL(fileURLWithPath: dir).appending(path: tool))
-            }
-        }
-        return candidates.first { fm.isExecutableFile(atPath: $0.path) }
+        MediaToolLocator.executable(named: tool)
     }
 
     static var isAvailable: Bool {

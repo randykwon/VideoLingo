@@ -75,6 +75,12 @@ import VideoLingoCore
     check(pool.acquire(for: .translation, selection: batch.workerSelection) == nil, "고른 서버가 꽉 차도 다른 서버로 새지 않음")
     check(try String(contentsOf: log, encoding: .utf8) == "B\nB\n", "번역 요청은 고른 서버에만 도착")
 
+    // 긴 영상은 나눠 보내며 중간에도 진행 상황을 알립니다.
+    var steps: [Int] = []
+    let long = try await RemoteWorkerClient(worker: pool.workers[1]).translateOnly(
+      texts: (0..<95).map(String.init), sourceLanguage: "en", targetLanguage: "ko", options: ProcessingOptions()) { steps.append($0) }
+    check(long.count == 95 && steps == [40, 80, 95], "원격 번역 진행률이 중간에도 보임 \(steps)")
+
     // 빈 자리를 기다리는 중에 ‘이 Mac만’으로 바꾸면 기다림을 끝냅니다.
     let clock = ContinuousClock()
     var started = clock.now
