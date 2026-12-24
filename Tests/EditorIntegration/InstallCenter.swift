@@ -117,7 +117,9 @@ import VideoLingoCore
       await check(!stopped.contains("LEFT") && !stopped.contains(label), "끄면 자동 시작도 해제됨")
     }
 
-    server.stop(); server.start()
+    server.stop()
+    try await Task.sleep(for: .milliseconds(500))  // 포트가 닫힐 때까지
+    server.start()
     for _ in 0..<50 where !server.isRunning { try await Task.sleep(for: .milliseconds(100)) }
     let saved = URL.applicationSupportDirectory.appending(path: "VideoLingo/WorkerDeploy/install-token")
     await check(server.bootstrapToken.token == token && WorkerBootstrapToken.load(from: saved).token == token, "웹서비스나 앱을 다시 켜도 같은 주소")
