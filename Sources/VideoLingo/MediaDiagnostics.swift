@@ -81,6 +81,9 @@ enum MediaDiagnostics {
                 return result(.corruptContainer, String(localized: "재생 길이를 읽을 수 없습니다."), size: size)
             }
         } catch {
+            if case let .unusable(reason)? = try? await MediaFileCheck.check(url) {
+                return result(.corruptContainer, reason, size: size)
+            }
             // moov atom이 없는 등 컨테이너가 깨진 경우 여기서 걸립니다.
             return result(
                 .corruptContainer,
@@ -91,6 +94,10 @@ enum MediaDiagnostics {
 
         let audioTracks = (try? await asset.loadTracks(withMediaType: .audio)) ?? []
         guard let track = audioTracks.first else {
+            // macOS만 못 읽는 소리는 번역할 때 ffmpeg로 처리하므로 정상으로 봅니다.
+            if (try? await AudioRescue.hasAudio(url)) == true {
+                return result(.healthy, String(localized: "소리 형식이 특이하지만 번역할 수 있습니다."), size: size)
+            }
             return result(.noAudioTrack, String(localized: "오디오 트랙이 없어 STT를 할 수 없습니다."), size: size)
         }
 

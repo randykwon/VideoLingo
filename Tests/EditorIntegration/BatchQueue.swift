@@ -71,6 +71,16 @@ import VideoLingoCore
     check(batch.enqueue(first, options: options), "실패한 영상을 다시 보냄")
     check(try await wait { batch.queueState(for: first)?.failure != nil && !batch.isRunning }, "다시 시도함")
 
+    // 열 수 없는 파일은 서버로 보내기 전에 이유를 알리고, 파일이 바뀌기 전에는 자동으로 다시 하지 않습니다.
+    let broken = try video("broken")
+    try Data(count: 200_000).write(to: broken)
+    batch.enqueue(broken, options: options)
+    check(try await wait { batch.queueState(for: broken)?.failure?.contains("열 수 없습니다") == true && !batch.isRunning }, "손상된 파일의 이유를 보여 줌: \(batch.queueState(for: broken)?.failure ?? "")")
+    check(batch.isKnownUnusable(broken) && !batch.isKnownUnusable(first), "파일 문제만 자동 재시도에서 빠짐")
+    try FileManager.default.removeItem(at: broken)
+    try FileManager.default.copyItem(at: URL(filePath: CommandLine.arguments[1]), to: broken)
+    check(!batch.isKnownUnusable(broken), "파일을 다시 받으면 자동 재시도 대상이 됨")
+
     // 한 영상이 도는 동안 보낸 영상도 빈자리가 있으면 기다리지 않고 시작합니다.
     // 테스트에는 내장 AI 서비스가 없어, 이 설정의 작업은 연결을 다시 시도하며 몇 초 동안 처리 중으로 남습니다.
     options.sttEngine = .whisperKit

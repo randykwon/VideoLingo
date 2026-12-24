@@ -48,6 +48,10 @@ final class BatchProcessor {
     private static let maximumServiceRecoveryAttempts = 3
     private static let slowProgressWarningInterval: TimeInterval = 90
     private static let stalledProgressRecoveryInterval: TimeInterval = 300
+    /// 파일 문제로 실패한 영상과 그때의 파일 상태
+    private var unusableFiles: [URL: String] = [:]
+    /// 열리기는 하지만 일부가 빈 영상과 빈 비율(%)
+    private var incompleteFiles: [URL: Int] = [:]
     private static let remoteFailureRetryInterval = Duration.seconds(10 * 60)
     private static let rememberedVideoPathsKey = "batchRememberedVideoPaths"
     private static let autoResumePathsKey = "batchAutoResumePaths"
@@ -470,12 +474,18 @@ final class BatchProcessor {
         NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
-    /// 결과가 원본 옆이 아닌 곳에 저장될 때 항목에 덧붙일 안내 문구입니다.
-    private func resultLocationNote(for mediaURL: URL) -> String? {
-        guard needsAlternateResultDirectory(mediaURL) else { return nil }
-        return alternateResultDirectoryURL == nil
-            ? String(localized: "앱 폴더에 저장됨")
-            : String(localized: "지정한 결과 폴더에 저장됨")
+    /// 끝난 항목에 덧붙일 안내입니다. 결과가 원본 옆이 아닌 곳에 있거나, 영상 일부가 비어 자막이 빠졌을 때 나옵니다.
+    private func completionNote(for mediaURL: URL) -> String? {
+        var notes: [String] = []
+        if let percent = incompleteFiles[mediaURL] {
+            notes.append(String(localized: "⚠️ 덜 받은 파일(약 \(percent)% 비어 있음) · 빈 구간은 자막이 없습니다"))
+        }
+        if needsAlternateResultDirectory(mediaURL) {
+            notes.append(alternateResultDirectoryURL == nil
+                ? String(localized: "앱 폴더에 저장됨")
+                : String(localized: "지정한 결과 폴더에 저장됨"))
+        }
+        return notes.isEmpty ? nil : notes.joined(separator: " · ")
     }
 
     /// 주의가 필요한 항목입니다. 실패·취소·일시정지된 영상이 여기 들어옵니다.
@@ -1102,7 +1112,8 @@ final class BatchProcessor {
             await RemoteWorkerPool.shared.refreshAll()
             guard !RemoteWorkerPool.shared.availableWorkers(in: workerSelection).isEmpty else { continue }
 
-            let failedIDs = Set(items.lazy.filter { $0.status == .failed }.map(\.id))
+            // 파일 문제로 실패한 영상은 다시 받기 전까지 시도하지 않습니다.
+            let failedIDs = Set(items.filter { $0.status == .failed && !isKnownUnusable($0.url) }.map(\.id))
             guard !failedIDs.isEmpty else { continue }
 
             folderScanMessage = String(
@@ -1861,6 +1872,26 @@ final class BatchProcessor {
         if !leftOver.isEmpty { start(ids: leftOver) }
     }
 
+    /// 파일 문제로 실패했고 그 뒤로 파일이 바뀌지 않았습니다.
+    func isKnownUnusable(_ url: URL) -> Bool {
+        guard let failed = unusableFiles[url] else { return false }
+        return failed == MediaFileCheck.signature(of: url)
+    }
+
+    /// 서버로 보내기 전에 파일을 확인해, 안 되는 파일은 이유를 알리고 바로 끝냅니다.
+    private func checkFile(_ url: URL) async throws {
+        unusableFiles[url] = nil
+        incompleteFiles[url] = nil
+        let signature = MediaFileCheck.signature(of: url)
+        switch try await MediaFileCheck.check(url) {
+        case .ready: break
+        case let .incomplete(percent): incompleteFiles[url] = percent
+        case let .unusable(reason):
+            unusableFiles[url] = signature
+            throw NSError(domain: "VideoLingo.BatchProcessor", code: 5, userInfo: [NSLocalizedDescriptionKey: reason])
+        }
+    }
+
     private func process(_ itemID: UUID, phase: JobPhase) async {
         guard let initialIndex = items.firstIndex(where: { $0.id == itemID }) else { return }
         defer {
@@ -1915,6 +1946,7 @@ final class BatchProcessor {
             var lastRemoteFailure: String?
             switch phase {
             case .stt:
+                try await checkFile(url)
                 let decision = await sttRoutingDecision(for: url)
                 sttDecision = decision
                 if let index = items.firstIndex(where: { $0.id == itemID }) {
@@ -2123,14 +2155,14 @@ final class BatchProcessor {
                     items[index].progress = 1
                     items[index].message = [
                         String(localized: "STT·번역 완료 · 품질 개선은 백그라운드에서 계속됩니다."),
-                        resultLocationNote(for: url)
+                        completionNote(for: url)
                     ].compactMap { $0 }.joined(separator: " · ")
                     items[index].existingResult = .complete(languages: options.targetLanguages)
                     break
                 }
                 if snapshot.status == .completed {
                     items[index].existingResult = .complete(languages: options.targetLanguages)
-                    if let note = resultLocationNote(for: url) {
+                    if let note = completionNote(for: url) {
                         items[index].message = "\(snapshot.message) · \(note)"
                     }
                 }
@@ -2532,7 +2564,7 @@ final class BatchProcessor {
         items[completed].existingResult = .complete(languages: languages)
         items[completed].message = [
             String(localized: "\(worker.name)에서 번역 완료"),
-            resultLocationNote(for: mediaURL)
+            completionNote(for: mediaURL)
         ].compactMap { $0 }.joined(separator: " · ")
     }
 
