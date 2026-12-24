@@ -2005,7 +2005,7 @@ final class BatchProcessor {
             while !Task.isCancelled {
                 // 고빈도 실시간 갱신은 재설계 전까지 중단하고 저빈도 상태 확인만 유지합니다.
                 try await Task.sleep(for: Self.snapshotPollingInterval)
-                guard let snapshot = await snapshot(service, jobID: jobID) else {
+                guard let snapshot = await snapshot(jobID: jobID) else {
                     consecutiveMissingSnapshots += 1
                     guard consecutiveMissingSnapshots >= Self.missingSnapshotRecoveryThreshold else { continue }
 
@@ -2057,7 +2057,7 @@ final class BatchProcessor {
                             )
                         }
                         items[index].message = String(localized: "\(stage) 정체 감지 · 서버 자동 재연결 중 (\(recoveryAttempts)/\(Self.maximumServiceRecoveryAttempts))")
-                        await cancelJob(service, jobID: jobID)
+                        await cancelJob(jobID: jobID)
                         connection?.invalidate()
                         connection = nil
                         try await Task.sleep(for: recoveryDelay(for: recoveryAttempts))
@@ -2555,6 +2555,12 @@ final class BatchProcessor {
         return connection?.remoteObjectProxyWithErrorHandler { @Sendable _ in } as? VideoLingoAIServiceProtocol
     }
 
+    /// 답을 기다리는 호출용입니다. 서비스가 끊기면 답 대신 onError가 불리므로 기다림이 영원히 멈추지 않습니다.
+    private func service(onError: @escaping @Sendable (Error) -> Void) -> VideoLingoAIServiceProtocol? {
+        guard service() != nil else { return nil }
+        return connection?.remoteObjectProxyWithErrorHandler(onError) as? VideoLingoAIServiceProtocol
+    }
+
     private func recoveryDelay(for attempt: Int) -> Duration {
         .seconds(min(4, 1 << max(0, attempt - 1)))
     }
@@ -2572,7 +2578,7 @@ final class BatchProcessor {
                 continue
             }
             do {
-                _ = try await send(service, payload: payload)
+                _ = try await send(payload: payload)
                 return service
             } catch {
                 lastError = error
@@ -2590,8 +2596,12 @@ final class BatchProcessor {
         )
     }
 
-    private func send(_ service: VideoLingoAIServiceProtocol, payload: Data) async throws {
+    private func send(payload: Data) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            guard let service = self.service(onError: { continuation.resume(throwing: $0) }) else {
+                continuation.resume(throwing: VideoLingoError.serviceUnavailable)
+                return
+            }
             service.startJob(payload) { _, error in
                 if let error { continuation.resume(throwing: NSError(domain: "VideoLingo", code: 1, userInfo: [NSLocalizedDescriptionKey: error])) }
                 else { continuation.resume() }
@@ -2599,14 +2609,19 @@ final class BatchProcessor {
         }
     }
 
-    private func cancelJob(_ service: VideoLingoAIServiceProtocol, jobID: UUID) async {
+    private func cancelJob(jobID: UUID) async {
         await withCheckedContinuation { continuation in
+            guard let service = self.service(onError: { _ in continuation.resume() }) else { continuation.resume(); return }
             service.cancelJob(jobID.uuidString) { _ in continuation.resume() }
         }
     }
 
-    private func snapshot(_ service: VideoLingoAIServiceProtocol, jobID: UUID) async -> JobSnapshot? {
+    private func snapshot(jobID: UUID) async -> JobSnapshot? {
         await withCheckedContinuation { (continuation: CheckedContinuation<JobSnapshot?, Never>) in
+            guard let service = self.service(onError: { _ in continuation.resume(returning: nil) }) else {
+                continuation.resume(returning: nil)
+                return
+            }
             service.snapshot(for: jobID.uuidString) { data, _ in
                 continuation.resume(returning: data.flatMap { try? WireCodec.decode(JobSnapshot.self, from: $0) })
             }
