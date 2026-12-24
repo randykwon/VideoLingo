@@ -45,6 +45,20 @@ import Testing
         #expect(abs(Double(try AVAudioFile(forReading: repaired).length) / 16_000 - 20) < 0.2)
     }
 
+    @Test func fullyBrokenSectionBecomesSilence() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let movie = try make("half.m4a", ["-f", "lavfi", "-i", "anoisesrc=d=40:a=0.3", "-c:a", "aac", "-b:a", "128k"])
+        // 뒤쪽 절반의 조각을 전부 같은 값으로 덮어 하나도 풀 수 없게 합니다.
+        var bytes = try Data(contentsOf: movie)
+        let range = (bytes.count / 2)..<(bytes.count * 95 / 100)
+        bytes.replaceSubrange(range, with: Data(repeating: 0xFF, count: range.count))
+        try bytes.write(to: movie)
+        let audio = folder.appending(path: "silent.m4a")
+        try await AudioRescue.extract(from: movie, start: 25, duration: 8, to: audio)
+        #expect(AudioRescue.isReadable(audio))
+        #expect(abs(Double(try AVAudioFile(forReading: audio).length) / 16_000 - 8) < 0.2)
+    }
+
     @Test func silentMovieStillHasNoAudio() async throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         let movie = try make("silent.mp4", ["-f", "lavfi", "-i", "color=black:s=64x36:r=5:d=2"])

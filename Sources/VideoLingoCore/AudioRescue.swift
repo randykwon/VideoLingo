@@ -38,10 +38,13 @@ public enum AudioRescue {
             "-af", "aresample=16000:async=1:first_pts=0,apad", "-t", String(duration),
             "-ac", "1", "-c:a", "aac", "-b:a", "48k", "-f", "ipod", output.path
         ])
-        guard done, isReadable(output) else {
-            try? FileManager.default.removeItem(at: output)
-            throw VideoLingoError.mediaHasNoAudio
-        }
+        if done, isReadable(output) { return }
+        try? FileManager.default.removeItem(at: output)
+        // 구간의 조각이 전부 깨졌으면 나올 소리가 없습니다. 영상에 소리가 있다면 이 구간만 무음으로 넘어갑니다.
+        guard try await hasAudio(url), try await run([
+            "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono", "-t", String(duration),
+            "-c:a", "aac", "-b:a", "48k", "-f", "ipod", output.path
+        ]) else { throw VideoLingoError.mediaHasNoAudio }
     }
 
     /// 끝까지 풀어 봅니다. 꺼낼 때는 성공해도 안에 깨진 조각이 들어 있을 수 있습니다.
