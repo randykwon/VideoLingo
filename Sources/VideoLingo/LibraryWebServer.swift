@@ -729,9 +729,9 @@ private struct PlaybackClient: Sendable {
 
                     switch route[0] {
                     case "video":
-                        try await stream(url, range: headers["range"], ifNoneMatch: ifNoneMatch, head: head, downloadName: nil, keepAlive: keepAlive)
+                        try await stream(url, range: headers["range"], ifRange: headers["if-range"], ifNoneMatch: ifNoneMatch, head: head, downloadName: nil, keepAlive: keepAlive)
                     case "download":
-                        try await stream(url, range: headers["range"], ifNoneMatch: ifNoneMatch, head: head, downloadName: url.lastPathComponent, keepAlive: false)
+                        try await stream(url, range: headers["range"], ifRange: headers["if-range"], ifNoneMatch: ifNoneMatch, head: head, downloadName: url.lastPathComponent, keepAlive: false)
                         return
                     case "poster":
                         guard let image = await session.previews.poster(url) else {
@@ -756,19 +756,24 @@ private struct PlaybackClient: Sendable {
                             try await reply("200 OK", "application/json", encoded, head,
                                             etag: etag, cacheControl: "private, no-cache", keepAlive: keepAlive)
                         }
-                    case "vtt":
+                    case "vtt", "srt":
                         let mode = route.count >= 3
                             ? (String(route[2]).removingPercentEncoding ?? String(route[2]))
                             : (query["mode"] ?? "original")
                         let (live, translated) = await AppModel.liveCaptions(for: url)
                         let captions = MediaSidecarStore.playbackCaptions(for: url, live: live, translated: translated)
-                        let vttData = Data(captions.webVTT(for: mode).utf8)
+                        let isSRT = route[0] == "srt"
+                        let subtitle = Data((isSRT ? captions.srt(for: mode) : captions.webVTT(for: mode)).utf8)
+                        if isSRT && subtitle.isEmpty {
+                            try await reply("404 Not Found", keepAlive: keepAlive)
+                            break
+                        }
                         var extra = ""
                         if query["dl"] == "1" {
-                            let safeBase = url.deletingPathExtension().lastPathComponent.replacingOccurrences(of: "\"", with: "")
-                            extra = "Content-Disposition: attachment; filename=\"\(safeBase).vtt\"\r\n"
+                            let name = url.deletingPathExtension().lastPathComponent + "." + String(route[0])
+                            extra = "Content-Disposition: \(PlaybackDownload.disposition(filename: name))\r\n"
                         }
-                        try await reply("200 OK", "text/vtt; charset=utf-8", vttData, head, extra: extra, keepAlive: keepAlive)
+                        try await reply("200 OK", isSRT ? "application/x-subrip; charset=utf-8" : "text/vtt; charset=utf-8", subtitle, head, extra: extra, keepAlive: keepAlive)
                     case "progress":
                         guard isProgressPost,
                               let decoded = try? JSONDecoder().decode(PlaybackWatchProgress.self, from: body) else {
@@ -784,7 +789,8 @@ private struct PlaybackClient: Sendable {
                             if isConvertPost {
                                 try await reply("200 OK", keepAlive: keepAlive)
                             } else {
-                                try await stream(result, range: headers["range"], ifNoneMatch: ifNoneMatch, head: head, downloadName: nil, keepAlive: keepAlive)
+                                let name = query["dl"] == "1" ? url.deletingPathExtension().lastPathComponent + " (\(quality.rawValue)p).mp4" : nil
+                                try await stream(result, range: headers["range"], ifRange: headers["if-range"], ifNoneMatch: ifNoneMatch, head: head, downloadName: name, keepAlive: keepAlive)
                             }
                         case .working(let progress):
                             let pct = String(format: "%.3f", min(0.99, max(0, progress)))
@@ -881,7 +887,8 @@ private struct PlaybackClient: Sendable {
 
     private func stream(
         _ url: URL,
-        range: String?,
+        range requestedRange: String?,
+        ifRange: String?,
         ifNoneMatch: String?,
         head: Bool,
         downloadName: String?,
@@ -896,6 +903,7 @@ private struct PlaybackClient: Sendable {
         let length = try file.seekToEnd()
         let mtime = Int64(values.contentModificationDate?.timeIntervalSince1970 ?? 0)
         let etag = "\"\(length)-\(mtime)\""
+        let range = PlaybackDownload.honorsRange(ifRange: ifRange, etag: etag) ? requestedRange : nil
         if range == nil, downloadName == nil, PlaybackETag.matches(ifNoneMatch: ifNoneMatch, etag: etag) {
             return try await replyNotModified(etag: etag, cacheControl: "private, no-cache", keepAlive: keepAlive)
         }
@@ -903,8 +911,7 @@ private struct PlaybackClient: Sendable {
         var bounds = UInt64(0)..<length
         var extra = "Accept-Ranges: bytes\r\n"
         if let downloadName {
-            let safeName = downloadName.replacingOccurrences(of: "\"", with: "")
-            extra += "Content-Disposition: attachment; filename=\"\(safeName)\"\r\n"
+            extra += "Content-Disposition: \(PlaybackDownload.disposition(filename: downloadName))\r\n"
         }
         if let range {
             guard let parsed = PlaybackRange.parse(range, length: length) else {
@@ -920,7 +927,8 @@ private struct PlaybackClient: Sendable {
             range == nil ? "200 OK" : "206 Partial Content",
             mime,
             remaining,
-            cacheControl: "private, max-age=3600",
+            // 내려받는 큰 파일이 브라우저 캐시에도 쌓이지 않게 합니다.
+            cacheControl: downloadName == nil ? "private, max-age=3600" : "private, no-cache",
             etag: etag,
             extra: extra,
             keepAlive: keepAlive

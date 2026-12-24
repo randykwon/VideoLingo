@@ -41,6 +41,14 @@ h1,h2,p{margin:0}h1{font-size:clamp(21px,2vw,28px);letter-spacing:-.7px}h2{font-
 #filters{margin:14px 0 20px}#filters button{border-radius:20px}
 #grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(272px,100%),1fr));gap:26px 18px}
 #grid.list{display:flex;flex-direction:column;gap:10px}
+.item{position:relative;min-width:0;align-self:start}.item .card{width:100%}
+.dl{display:inline-flex;align-items:center;justify-content:center;gap:7px;color:inherit;text-decoration:none;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:7px 12px;min-height:38px;font-size:13.5px;cursor:pointer;touch-action:manipulation}
+.dl:hover{background:var(--panel2);border-color:#444a5d}
+.dl svg{width:17px;height:17px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.dl.main{background:var(--accent);border-color:var(--accent);color:#1a0605;font-weight:650}.dl.main:hover{background:#ff7a76}
+.item .dl{position:absolute;top:8px;right:8px;width:40px;height:40px;padding:0;background:rgba(13,14,18,.82);border-color:rgba(255,255,255,.16);color:#fff}
+.item .dl:hover{background:var(--accent);color:#1a0605}
+#grid.list .item{align-self:stretch}#grid.list .item .dl{top:50%;right:12px;transform:translateY(-50%)}#grid.list .item .card{padding-right:64px}
 .card{text-align:left;border:1px solid transparent;background:none;padding:0;min-width:0;align-self:start;border-radius:14px;transition:transform .16s,color .15s}
 .card:hover{background:none;color:#ff9a94;transform:translateY(-2px)}
 #grid.list .card{display:grid;grid-template-columns:196px 1fr;gap:14px;align-items:center;padding:8px;background:var(--panel);border-color:var(--line)}
@@ -147,7 +155,12 @@ details .row{margin:8px 0}
       <button id="pip">PiP</button>
       <button id="full">전체 화면</button>
     </div>
-    <details id="options"><summary>재생 · 자막 · 변환 및 다운로드 설정</summary>
+    <div class="row" id="downloads" style="margin-top:10px">
+      <a class="dl main" id="dlVideo"></a>
+      <button id="dlSrt" title="선택한 자막을 영상과 같은 이름의 SRT 파일로 저장">자막 다운로드 (.srt)</button>
+      <a class="dl" id="dlCompat" hidden></a>
+    </div>
+    <details id="options"><summary>재생 · 자막 · 변환 설정</summary>
       <div class="row">
         <label>화면 <select id="fit"><option value="contain">맞춤</option><option value="cover">채우기</option><option value="fill">늘이기</option></select></label>
         <label>자막 크기 <select id="size"><option value="80">80%</option><option value="100" selected>100%</option><option value="125">125%</option><option value="150">150%</option><option value="180">180%</option></select></label>
@@ -163,7 +176,6 @@ details .row{margin:8px 0}
         <select id="quality" aria-label="호환 변환 화질"><option value="720">720p (빠름)</option><option value="1080">1080p (고화질)</option></select>
         <button id="convert">호환 MP4 준비</button>
         <button id="dlVtt">자막(.vtt)</button>
-        <button id="dlVideo">영상 저장</button>
       </div>
       <small>단축키: Space 재생 · ←/→ 10초 · ↑/↓ 음량 · M 음소거 · F 전체화면 · C 자막 · [ / ] 배속 · 모바일 화면 좌/우 더블탭 10초 이동</small>
     </details>
@@ -229,6 +241,13 @@ const time=t=>{
   if(!Number.isFinite(t)||t<0)return "00:00";
   return [Math.floor(t/3600),Math.floor(t/60)%60,Math.floor(t)%60].slice(t>=3600?0:1).map(n=>String(n).padStart(2,"0")).join(":");
 };
+// 링크로 두면 재생을 멈추지 않고 브라우저의 다운로드 목록에서 진행률과 이어받기를 쓸 수 있습니다.
+function downloadLink(link,href,label,text){
+  link.href=href;link.setAttribute("download","");link.setAttribute("aria-label",label);link.title=label;
+  link.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0 4.5-4.5M12 15l-4.5-4.5M5 20h14"/></svg>';
+  if(text)link.append(el("span",text));
+  return link;
+}
 const localPos=m=>{try{return JSON.parse(localStorage.getItem("val-"+m.id))||{}}catch{return {}}};
 function mergeProgress(local,remote){
   const la=local?.updatedAt||local?.at||0,ra=remote?.updatedAt||0;
@@ -307,7 +326,9 @@ function render(reset=true){
     meta.append(sub);
     card.title=m.title;card.append(pic,meta);
     card.onclick=()=>multi?addExtra(m):play(m);
-    grid.append(card);
+    const item=el("div"),dl=el("a");item.className="item";dl.className="dl";
+    downloadLink(dl,"download/"+m.id,m.title+" 다운로드"+(sz?" ("+sz+")":""));
+    item.append(card,dl);grid.append(item);
   }
   $("more").hidden=filtered.length<=limit;navigation();
 }
@@ -340,7 +361,9 @@ function play(m){
   $("watch").hidden=false;$("multi").hidden=false;$("heading").textContent="다른 영상";
   $("title").textContent=m.title;$("note").textContent="";$("find").value="";$("offset").value="0";
   $("convert").disabled=false;$("convert").textContent="호환 MP4 준비";$("convertBar").hidden=true;
-  $("options").open=false;
+  $("options").open=false;$("dlCompat").hidden=true;
+  const size=fmtBytes(m.sizeBytes);
+  downloadLink($("dlVideo"),"download/"+m.id,"원본 영상 다운로드",["영상 다운로드",m.ext,size].filter(Boolean).join(" · "));
   v.poster="poster/"+m.id;
   source("video/"+m.id,m.progress?.time||0);
   updateMediaSession(m);loadCaptions();navigation();window.scrollTo({top:0,behavior:"smooth"});
@@ -414,7 +437,7 @@ function setCaptions(){
   // 커스텀 오버레이가 표시 중일 때는 네이티브 트랙 중복 표시를 방지(iOS 네이티브 전체화면에서는 webkitPresentationMode로 표시)
   track.mode="hidden";
   if(!lines.length)panel.textContent="표시할 대본이 없습니다.";
-  $("dlVtt").disabled=!mode||!lines.length;
+  $("dlVtt").disabled=$("dlSrt").disabled=!mode||!lines.length;
   searchLines();update();
 }
 function searchLines(){
@@ -462,6 +485,7 @@ async function convert(){
     if(res.status===409)throw Error("다른 영상을 변환 중입니다. 잠시 후 다시 시도하세요.");
     if(!res.ok)throw Error("호환 영상 준비 실패 · Mac의 FFmpeg 설치와 여유 공간을 확인하세요.");
     $("convertBar").hidden=true;$("note").textContent=`호환 MP4(${q}p) 스트리밍 중`;source(path,at);
+    downloadLink($("dlCompat"),path+"&dl=1","변환한 MP4 다운로드",`변환한 MP4 다운로드 · ${q}p`);$("dlCompat").hidden=false;
   }catch(e){if(id===epoch){$("convertBar").hidden=true;$("note").textContent=e.message;$("convert").disabled=false}}
 }
 function speed(rate){
@@ -501,8 +525,11 @@ $("size").onchange=()=>document.documentElement.style.setProperty("--sub-size",$
 $("subPos").onchange=()=>$("subOverlay").classList.toggle("top",$("subPos").value==="top");
 $("subBg").onchange=()=>document.documentElement.style.setProperty("--sub-bg",$("subBg").value);
 $("fit").onchange=()=>v.style.objectFit=$("fit").value;
-$("dlVtt").onclick=()=>{if(!current||!$("lang").value)return;location.href="vtt/"+current.id+"/"+encodeURIComponent($("lang").value)+"?dl=1"};
-$("dlVideo").onclick=()=>{if(!current)return;location.href="download/"+current.id};
+for(const [id,type] of [["dlVtt","vtt"],["dlSrt","srt"]])$(id).onclick=()=>{
+  if(!current||!$("lang").value)return;
+  const link=el("a");link.href=type+"/"+current.id+"/"+encodeURIComponent($("lang").value)+"?dl=1";link.setAttribute("download","");
+  document.body.append(link);link.click();link.remove();
+};
 $("copyLine").onclick=async()=>{
   const text=active>=0?lines[active]?.text:"";if(!text)return;
   try{await navigator.clipboard.writeText(text);toast("대사 복사됨")}catch{}

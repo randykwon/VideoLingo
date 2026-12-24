@@ -2600,6 +2600,15 @@ import Testing
     #expect(dualVTT.contains("00:00:01.500 --> 00:00:04.250"))
     #expect(dualVTT.contains("안녕하세요\nHello world"))
 
+    #expect(captions.srt(for: "dual:ko") == "1\n00:00:01,500 --> 00:00:04,250\n안녕하세요\nHello world\n")
+    #expect(captions.srt(for: "t:fr").isEmpty)
+
+    let name = PlaybackDownload.disposition(filename: "\u{1112}\u{1161}\u{11AB} \"1\"\r\n.mp4")
+    #expect(name == "attachment; filename=\"_ _1_.mp4\"; filename*=UTF-8''%ED%95%9C%20%221%22.mp4")
+    #expect(PlaybackDownload.honorsRange(ifRange: nil, etag: "\"1\""))
+    #expect(PlaybackDownload.honorsRange(ifRange: "\"1\"", etag: "\"1\""))
+    #expect(!PlaybackDownload.honorsRange(ifRange: "\"2\"", etag: "\"1\""))
+
     let progress = PlaybackWatchProgress(time: 120, duration: 100, updatedAt: 1000)
     #expect(progress.time == 100)
     #expect(PlaybackTranscodeQuality.p1080.maxWidth == 1920)

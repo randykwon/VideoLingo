@@ -39,6 +39,26 @@ public enum PlaybackETag {
     }
 }
 
+/// 웹에서 파일로 내려받을 때 쓰는 헤더 값입니다.
+public enum PlaybackDownload {
+    /// 한글·일본어 이름이 브라우저마다 깨지지 않도록 ASCII 이름과 UTF-8 이름(RFC 6266)을 함께 보냅니다.
+    public static func disposition(filename: String) -> String {
+        // macOS 파일 이름은 자모가 풀려 있을 수 있어 Windows·Android에서 읽히도록 합칩니다.
+        let scalars = filename.precomposedStringWithCanonicalMapping.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }
+        let name = String(String.UnicodeScalarView(scalars))
+        let ascii = String(name.map { $0.isASCII && !"\"\\%/".contains($0) ? $0 : "_" })
+        let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+        let encoded = name.addingPercentEncoding(withAllowedCharacters: allowed) ?? ascii
+        return "attachment; filename=\"\(ascii)\"; filename*=UTF-8''\(encoded)"
+    }
+
+    /// 이어받는 사이 파일이 바뀌었으면 구간 요청을 무시하고 처음부터 보내야 합니다.
+    public static func honorsRange(ifRange: String?, etag: String) -> Bool {
+        guard let ifRange, !ifRange.isEmpty else { return true }
+        return ifRange.trimmingCharacters(in: .whitespaces) == etag
+    }
+}
+
 /// 호환 MP4 변환 품질 프리셋입니다.
 public enum PlaybackTranscodeQuality: String, Codable, Sendable, CaseIterable {
     case p720 = "720"
@@ -90,6 +110,23 @@ public struct PlaybackCaptions: Encodable, Sendable {
     /// 지정된 언어 키(`"original"`, `"t:ko"`, `"dual:ko"`)를 표준 WebVTT 문자열로 직렬화합니다.
     public func webVTT(for mode: String) -> String {
         var lines: [String] = ["WEBVTT", ""]
+        for cue in cues(for: mode) {
+            lines.append("\(Self.formatTime(cue.start, separator: ".")) --> \(Self.formatTime(cue.end, separator: "."))")
+            lines.append(cue.text.replacingOccurrences(of: "-->", with: "→"))
+            lines.append("")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// 내려받은 영상 옆에 두면 대부분의 플레이어가 읽는 SRT입니다.
+    public func srt(for mode: String) -> String {
+        cues(for: mode).enumerated().map { index, cue in
+            "\(index + 1)\n\(Self.formatTime(cue.start, separator: ",")) --> \(Self.formatTime(cue.end, separator: ","))\n\(cue.text.replacingOccurrences(of: "-->", with: "→"))\n"
+        }.joined(separator: "\n")
+    }
+
+    /// 빈 줄은 자막 형식에서 항목의 끝을 뜻하므로 문장 안의 빈 줄을 없앱니다.
+    private func cues(for mode: String) -> [(start: TimeInterval, end: TimeInterval, text: String)] {
         let cues: [(start: TimeInterval, end: TimeInterval, text: String)]
 
         if mode == "original" {
@@ -112,17 +149,16 @@ public struct PlaybackCaptions: Encodable, Sendable {
             cues = []
         }
 
-        for cue in cues where cue.end > cue.start {
-            let text = cue.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else { continue }
-            lines.append("\(Self.formatVTTTime(cue.start)) --> \(Self.formatVTTTime(cue.end))")
-            lines.append(text.replacingOccurrences(of: "-->", with: "→"))
-            lines.append("")
+        return cues.compactMap { cue in
+            guard cue.end > cue.start else { return nil }
+            let text = cue.text.components(separatedBy: .newlines)
+                .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.joined(separator: "\n")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return text.isEmpty ? nil : (cue.start, cue.end, text)
         }
-        return lines.joined(separator: "\n")
     }
 
-    private static func formatVTTTime(_ seconds: TimeInterval) -> String {
+    private static func formatTime(_ seconds: TimeInterval, separator: String) -> String {
         let clamped = max(0, seconds.isFinite ? seconds : 0)
         let totalMillis = Int((clamped * 1000).rounded())
         let ms = totalMillis % 1000
@@ -130,7 +166,7 @@ public struct PlaybackCaptions: Encodable, Sendable {
         let s = totalSec % 60
         let m = (totalSec / 60) % 60
         let h = totalSec / 3600
-        return String(format: "%02d:%02d:%02d.%03d", h, m, s, ms)
+        return String(format: "%02d:%02d:%02d%@%03d", h, m, s, separator, ms)
     }
 }
 
