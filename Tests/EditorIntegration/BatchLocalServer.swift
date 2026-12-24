@@ -61,7 +61,33 @@ import VideoLingoCore
     // 대량번역이 실제로 이 준비를 거치는지: 받아쓰기 모델이 없으면 연결 오류 대신 할 일을 알려야 합니다.
     let batch = BatchProcessor.shared
     options.sttEngine = .managedWhisper
-    batch.configure(options: options)
+
+    // 말소리가 없는 구간만 비어 있으면 끝난 영상입니다. 진짜 빠진 구간이 있으면 덜 된 영상입니다.
+    let done = URL.temporaryDirectory.appending(path: "done-\(UUID()).mp4"), partial = URL.temporaryDirectory.appending(path: "partial-\(UUID()).mp4")
+    let store = try JobStore(url: AppPaths().database)
+    for (url, missing) in [(done, false), (partial, true)] {
+      try FileManager.default.copyItem(at: URL(filePath: CommandLine.arguments[1]), to: url)
+      let id = AppModel.stableJobID(forPath: url.standardizedFileURL.path, sttModel: options.sttModel, sourceLanguage: options.sourceLanguage ?? "", chunkDuration: options.chunkDuration)
+      try store.createJob(id: id, mediaURL: url, options: options)
+      guard let snapshot = try store.snapshot(jobID: id) else { check(false, "작업 기록"); return }
+      for (index, text) in ["こんにちは", "", "さようなら"].enumerated() {
+        let part = TranscriptSegment(jobID: id, chunkIndex: index, startTime: Double(index), endTime: Double(index + 1), text: text)
+        let korean = text.isEmpty || (missing && index == 2) ? "" : "번역"
+        try store.saveChunk(transcript: part, translations: [TranslationSegment(transcriptID: part.id, jobID: id, targetLanguage: "ko", modelID: options.translationModel, text: korean)], snapshot: snapshot)
+      }
+    }
+    _ = batch.add([done, partial])
+    batch.configureIfNeeded(options: options)
+    for _ in 0..<100 where batch.isCheckingExistingResults { try await Task.sleep(for: .milliseconds(100)) }
+    let left = batch.needsTranslationItems.map(\.url.lastPathComponent)
+    check(left == [partial.lastPathComponent], "빈 구간만 있는 영상은 끝난 것으로 봄: 남은 것 \(left.count)개")
+    var other = options
+    other.sourceLanguage = "fr"
+    batch.configureIfNeeded(options: other)
+    check(batch.batchSourceLanguage == options.sourceLanguage ?? "", "처음 받은 설정을 유지")
+    batch.remove(ids: Set(batch.items.map(\.id)))
+    for url in [done, partial] { try? FileManager.default.removeItem(at: url) }
+
     _ = batch.add([URL(filePath: CommandLine.arguments[1])])
     for _ in 0..<100 where batch.isCheckingExistingResults { try await Task.sleep(for: .milliseconds(100)) }
     batch.start()

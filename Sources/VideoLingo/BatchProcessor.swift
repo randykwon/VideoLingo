@@ -555,8 +555,18 @@ final class BatchProcessor {
         refreshExistingResults()
     }
 
+    /// 메인 창의 번역 설정을 한 번이라도 받았는지. 받기 전의 기본값으로 시작하면 저장된 결과를 못 알아봅니다.
+    private var hasReceivedOptions = false
+
+    /// 앱을 켠 뒤 처음 한 번만 설정을 받습니다. 대량 번역 창을 윈도우 메뉴로 열어도 같은 설정을 쓰게 합니다.
+    func configureIfNeeded(options: ProcessingOptions) {
+        guard !hasReceivedOptions else { return }
+        configure(options: options)
+    }
+
     func configure(options: ProcessingOptions) {
         guard !isRunning else { return }
+        hasReceivedOptions = true
         self.options = options
         refreshExistingResults()
     }
@@ -1263,7 +1273,10 @@ final class BatchProcessor {
                     continue
                 }
 
-                let transcriptIDs = Set(transcripts.map(\.id))
+                // 말소리가 없어 원문이 빈 구간은 번역할 것이 없으므로 세지 않습니다.
+                let transcriptIDs = Set(transcripts.filter {
+                    !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                }.map(\.id))
                 var completedLanguages: [String] = []
                 var missingLanguages: [String] = []
                 var translatedSegments = 0
