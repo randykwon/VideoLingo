@@ -1,4 +1,4 @@
-import Foundation
+import SwiftUI
 import VideoLingoCore
 
 @testable import VAutoLang
@@ -27,6 +27,22 @@ import VideoLingoCore
       return done()
     }
     let batch = BatchProcessor.shared
+    @MainActor func shot(_ name: String) async throws {
+      guard let folder = env["SHOT"] else { return }
+      let window = NSWindow(contentRect: .init(x: -4000, y: 0, width: 920, height: 640), styleMask: [.titled], backing: .buffered, defer: false)
+      window.isReleasedWhenClosed = false
+      window.appearance = NSAppearance(named: .darkAqua)
+      let root = BatchTranslationView().environment(batch).environment(LocalizationManager.shared).environment(ThemeManager.shared).environment(\.locale, Locale(identifier: "ko"))
+      window.contentView = NSHostingView(rootView: root)
+      window.orderBack(nil)
+      try await Task.sleep(for: .seconds(1))
+      let view = window.contentView!
+      if let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+        view.cacheDisplay(in: view.bounds, to: rep)
+        try rep.representation(using: .png, properties: [:])?.write(to: URL(filePath: folder).appending(path: "batch-\(name).png"))
+      }
+      window.close()
+    }
     UserDefaults.standard.set("없는 모델", forKey: "VideoLingo.managedSTTModel")
 
     var options = ProcessingOptions()
@@ -50,6 +66,7 @@ import VideoLingoCore
     batch.enqueue(first, options: options)
     check(try await wait { batch.queueState(for: first)?.failure != nil }, "바로 시작함(모델이 없어 실패로 표시): \(batch.queueState(for: first)?.failure ?? "")")
     check(try await wait { !batch.isRunning } && batch.items.count == 2, "대량 번역 목록에 남음")
+    try await shot("idle")
     check(batch.enqueue(first, options: options), "실패한 영상을 다시 보냄")
     check(try await wait { batch.queueState(for: first)?.failure != nil && !batch.isRunning }, "다시 시도함")
 
@@ -65,6 +82,7 @@ import VideoLingoCore
     batch.enqueue(second, options: other)
     check(try await wait(2) { processing(second) } && processing(slow), "도는 중에 보낸 영상도 빈자리에서 바로 시작")
     check(batch.optionsSummary.contains("한국어") || !batch.optionsSummary.contains("영어"), "도는 중에는 실행 중인 설정을 유지")
+    try await shot("running")
     batch.pause()
     batch.enqueue(third, options: options)
     check(try await wait(3) { batch.queueState(for: third)?.message.contains("일시 정지") == true } && !processing(third), "일시 정지 중에는 기다림")
