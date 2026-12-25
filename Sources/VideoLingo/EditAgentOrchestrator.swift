@@ -21,7 +21,7 @@ enum EditAgentOrchestrator {
     }
 
     static func plan(request: String, target: EditRequestTarget, editor: VideoEditorModel, appModel: AppModel,
-                     onStage: @MainActor (String) -> Void) async throws -> EditAgentResponse {
+                     onStage: @escaping @MainActor (String) -> Void) async throws -> EditAgentResponse {
         // 원본이 바뀌어 맞지 않는 장면 분석은 근거로 쓰지 않습니다.
         var project = target.project
         if project.footageIndex != nil, await !FootageIndexService.isCurrent(project) { project.footageIndex = nil }

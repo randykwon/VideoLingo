@@ -33,7 +33,6 @@ final class EditLLMPool {
         var results: [Result<Output, Error>?]
         /// 서버가 실패해 이 Mac만 할 수 있는 묶음입니다.
         var localOnly: Set<Int> = []
-        var remoteActive = 0
         var excluded: Set<UUID> = []
         var answering: Set<UUID> = []
         var counts: [String: Int] = [:]
@@ -63,30 +62,12 @@ final class EditLLMPool {
         }
 
         try await withThrowingTaskGroup(of: Void.self) { group in
-            group.addTask { @MainActor in
-                while run.value.done < items.count {
-                    try Task.checkCancellation()
-                    guard let index = run.value.pending.first else {
-                        // 남은 묶음은 서버가 하는 중입니다. 실패하면 이 Mac으로 돌아옵니다.
-                        try await Task.sleep(for: .milliseconds(100))
-                        continue
-                    }
-                    run.value.pending.removeFirst()
-                    do {
-                        run.value.results[index] = .success(try await work(items[index], client, false))
-                        run.value.counts["이 Mac", default: 0] += 1
-                    } catch is CancellationError {
-                        throw CancellationError()
-                    } catch {
-                        guard continues else { throw error }
-                        run.value.results[index] = .failure(error)
-                    }
-                    onProgress(run.value.done, items.count)
-                }
+            group.addTask {
+                try await self.workHere(run, items: items, client: client, continues: continues, onProgress: onProgress, work: work)
             }
             if shares {
                 for _ in 0..<min(8, items.count - 1) {
-                    group.addTask { @MainActor in
+                    group.addTask {
                         try await self.serve(run, items: items, onProgress: onProgress, work: work)
                     }
                 }
@@ -95,6 +76,33 @@ final class EditLLMPool {
         }
         lastSplit = run.value.counts.sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
         return run.value.results.compactMap { $0 }
+    }
+
+    /// 이 Mac의 몫입니다. 서버가 실패한 묶음도 여기로 돌아옵니다.
+    private func workHere<Item: Sendable, Output: Sendable>(
+        _ run: Box<Run<Output>>, items: [Item], client: ExternalLLMClient, continues: Bool,
+        onProgress: @MainActor (Int, Int) -> Void,
+        work: @MainActor (Item, ExternalLLMClient, Bool) async throws -> Output
+    ) async throws {
+        while run.value.done < items.count {
+            try Task.checkCancellation()
+            guard let index = run.value.pending.first else {
+                // 남은 묶음은 서버가 하는 중입니다.
+                try await Task.sleep(for: .milliseconds(100))
+                continue
+            }
+            run.value.pending.removeFirst()
+            do {
+                run.value.results[index] = .success(try await work(items[index], client, false))
+                run.value.counts["이 Mac", default: 0] += 1
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                guard continues else { throw error }
+                run.value.results[index] = .failure(error)
+            }
+            onProgress(run.value.done, items.count)
+        }
     }
 
     /// 빈 서버를 하나 빌려 묶음을 하나씩 맡깁니다. 대량 번역과 같은 자리를 나눠 쓰므로 서로 몰리지 않습니다.

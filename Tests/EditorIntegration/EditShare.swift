@@ -1,0 +1,132 @@
+import AppKit
+import SwiftUI
+import VideoLingoCore
+
+@testable import VAutoLang
+
+/// 편집용 글 작업 나누기: 가짜 서버로 실제로 나뉘는지, 틀린 답·끊긴 서버의 몫을 이 Mac이 다시 하는지 봅니다.
+@main struct EditShare {
+  static let script = """
+  import http.server, json, sys, time
+  name = sys.argv[1]
+  class H(http.server.BaseHTTPRequestHandler):
+      def log_message(self, *a): pass
+      def reply(self, body, code=200):
+          data = json.dumps(body).encode()
+          self.send_response(code); self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
+      def do_GET(self):
+          if self.path.endswith("/health"): self.reply({"status": "ok", "version": "t", "accelerator": "cpu" if name == "cpu" else "metal"})
+          else: self.reply({"effective_performance": {"stt_concurrency": 1, "llm_concurrency": 2}, "defaults": {"llm_model": "qwen3-8b-test"}})
+      def do_POST(self):
+          b = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+          system, user = b["messages"][0]["content"], b["messages"][1]["content"]
+          time.sleep(0.3)
+          if name == "broken": return self.reply({"error": "x"}, 500)
+          if name == "away":
+              ok = "response_format" not in b and "conforming to this schema" in system and "/no_think" in system
+              if not ok: return self.reply({"error": "schema"}, 400)
+          n = user.split("[자막 ")[1].split("줄]")[0]
+          lines = [{"n": i + 1, "text": name + l.split(". ", 1)[1]} for i, l in enumerate(user.split("줄]\\n")[1].splitlines())]
+          if name == "partial": lines = lines[:-1]
+          self.reply({"choices": [{"message": {"content": json.dumps({"lines": lines})}}]})
+  s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+  print(s.server_address[1], flush=True)
+  s.serve_forever()
+  """
+
+  @MainActor static func main() async throws {
+    var servers: [Process] = []
+    func finish(_ code: Int32) -> Never { servers.forEach { $0.terminate() }; exit(code) }
+    func check(_ ok: Bool, _ what: String) { print(ok ? "OK" : "FAIL", what); if !ok { finish(1) } }
+    guard Bundle.main.bundleIdentifier == nil,
+      ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"].map(URL.applicationSupportDirectory.path.hasPrefix) == true
+    else { print("FAIL 임시 홈이 필요합니다. run.sh로 실행하세요"); exit(1) }
+    UserDefaults.standard.removePersistentDomain(forName: ProcessInfo.processInfo.processName)
+    func serve(_ name: String) throws -> String {
+      let process = Process(), pipe = Pipe()
+      process.executableURL = URL(filePath: "/usr/bin/python3")
+      process.arguments = ["-c", script, name]
+      process.standardOutput = pipe
+      try process.run()
+      servers.append(process)
+      return "http://127.0.0.1:" + String(decoding: pipe.fileHandleForReading.availableData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    let here = try serve("here")
+    let client = ExternalLLMClient(configuration: .init(endpoint: here, model: "local", apiKey: nil)!, timeout: 20, maxAttempts: 1)
+    let pool = RemoteWorkerPool.shared, share = EditLLMPool.shared
+    var project = VideoEditProject(sourceURL: URL(filePath: "/tmp/none.mp4"), duration: 600)
+    let cues = (0..<96).map { EditableSubtitleCue(startTime: Double($0), endTime: Double($0) + 1, text: "줄\($0)") }
+    project.subtitleTracks = [EditableSubtitleTrack(name: "자막", languageCode: "ko", cues: cues)]
+    func rewrite() async throws -> (lines: [SubtitleRewrite], seconds: Double, note: String?) {
+      let start = ContinuousClock.now
+      let made = try await EditAgentService.rewritten("짧게", project: project, client: client) { _ in }
+      guard case .rewriteSubtitles(_, let lines) = made.action else { return ([], 0, nil) }
+      return (lines, Double((ContinuousClock.now - start).components.attoseconds) / 1e18 + Double((ContinuousClock.now - start).components.seconds), made.note)
+    }
+    /// 줄이 빠지거나 섞이지 않고 원래 순서인지.
+    func whole(_ lines: [SubtitleRewrite]) -> Bool {
+      lines.map(\.id) == cues.map(\.id) && zip(lines, cues).allSatisfy { $0.text.hasSuffix($1.text) }
+    }
+    func count(_ name: String) -> Int { share.lastSplit.first { $0.name == name }?.count ?? 0 }
+
+    let alone = try await rewrite()
+    check(whole(alone.lines) && count("이 Mac") == 8, "서버가 없으면 이 Mac이 모두 함")
+
+    share.isOwnModel = { $0.absoluteString.hasPrefix(here) }
+    try await pool.connectAndAdd(name: "거실", address: serve("away"), token: "", usesAuthentication: false)
+    let both = try await rewrite()
+    print("   혼자 \(alone.seconds)초 → 나눠서 \(both.seconds)초", share.lastSplit)
+    check(whole(both.lines) && both.note == nil && count("거실") >= 3 && count("이 Mac") >= 1, "나눠서 하고 순서가 지켜짐")
+    check(both.seconds < alone.seconds * 0.7, "나누면 빨라짐")
+    check(both.lines.contains { $0.text.hasPrefix("away") }, "형식을 지시문에 적어 보냄")
+    check(pool.activeLeaseCount(for: pool.workers[0].id) == 0, "빌린 자리를 돌려줌")
+
+    share.selection.setMode(.localOnly, registered: pool.workers.map(\.id))
+    let off = try await rewrite()
+    check(whole(off.lines) && count("거실") == 0, "‘이 Mac만’이면 보내지 않음")
+    share.selection.setMode(.all, registered: [])
+    share.isOwnModel = { _ in false }
+    _ = try await rewrite()
+    check(count("거실") == 0, "직접 고른 외부 모델이면 나누지 않음")
+    share.isOwnModel = { $0.absoluteString.hasPrefix(here) }
+
+    for (name, what) in [("partial", "줄을 빠뜨린 서버"), ("broken", "오류를 내는 서버"), ("cpu", "그래픽카드가 없는 서버")] {
+      pool.remove(pool.workers[0].id)
+      try await pool.connectAndAdd(name: "거실", address: serve(name), token: "", usesAuthentication: false)
+      let made = try await rewrite()
+      check(whole(made.lines) && made.lines.allSatisfy { $0.text.hasPrefix("here") } && count("이 Mac") == 8, "\(what)의 몫은 이 Mac이 다시 함")
+      check(pool.activeLeaseCount(for: pool.workers[0].id) == 0, "\(what): 빌린 자리를 돌려줌")
+    }
+
+    pool.remove(pool.workers[0].id)
+    try await pool.connectAndAdd(name: "거실", address: serve("away"), token: "", usesAuthentication: false)
+    servers.last?.terminate()
+    try await Task.sleep(for: .milliseconds(300))
+    let dead = try await rewrite()
+    check(whole(dead.lines) && count("거실") == 0 && dead.seconds < 15, "연결됐던 서버가 꺼져도 멈추지 않음")
+
+    let task = Task { try await rewrite() }
+    try await Task.sleep(for: .milliseconds(200))
+    task.cancel()
+    var cancelled = false
+    do { _ = try await task.value } catch { cancelled = error is CancellationError }
+    check(cancelled, "취소하면 바로 멈춤")
+
+    if let out = ProcessInfo.processInfo.environment["SHOTS"] {
+      _ = NSApplication.shared
+      pool.remove(pool.workers[0].id)
+      try await pool.connectAndAdd(name: "거실 맥", address: serve("away"), token: "", usesAuthentication: false)
+      try await pool.connectAndAdd(name: "윈도우 PC", address: serve("cpu"), token: "", usesAuthentication: false)
+      _ = try await rewrite()
+      let view = NSHostingView(rootView: EditLLMWorkerSection().padding(16).frame(width: 460).background(.background))
+      let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 240), styleMask: [.titled], backing: .buffered, defer: false)
+      window.contentView = view
+      try await Task.sleep(for: .milliseconds(500))
+      let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+      view.cacheDisplay(in: view.bounds, to: rep)
+      try rep.representation(using: .png, properties: [:])!.write(to: URL(filePath: out).appending(path: "share.png"))
+    }
+    finish(0)
+  }
+}
