@@ -49,6 +49,20 @@ private let ding = EditAgentAction.Kind.insertSFX(sfxID: "sfx-ding", title: "딩
     #expect(tickets("자막이랑 음악을 정리하고 화면은 세로로 해줘").first?.role == nil)
 }
 
+@Test func crewDoesNotGuessTheWrongAgent() {
+    #expect(tickets("오른쪽 위에 ‘LIVE’ 글자를 처음부터 끝까지 띄워줘").map(\.role) == [.look])
+    // 화면 속 사람 지우기는 할 수 없는 일이지 자르기가 아닙니다.
+    #expect(tickets("지나가는 사람들을 화면에서 지워줘").map(\.role) == [nil])
+    // 따옴표 뒤의 ‘이라고’에서 갈라지지 않습니다.
+    let made = tickets("15초에 ‘점심시간’이라고 자막 넣고 딩동 소리도 같이 넣어줘")
+    #expect(made.map(\.role) == [.caption, .sound] && made.first?.text.contains("‘점심시간’이라고 자막") == true)
+    // 인물이 나올 때의 자막을 지우는 것이지 영상을 자르는 것이 아닙니다.
+    let minji = PersonIndex.entries(people: [RecognizedPerson(name: "민지", colorHex: "#fff", appearances: [
+        PersonAppearanceSegment(sourcePath: "/tmp/trip.mp4", sourceDuration: 60, startTime: 34, endTime: 38)])], in: trip)
+    #expect(tickets("민지가 나올 때 자막 지워줘", people: minji).map(\.role) == [.caption])
+    #expect(tickets("민지가 나오는 부분만 남겨줘", people: minji).map(\.role) == [.cut])
+}
+
 @Test func crewWaitsForNewFootageBeforeOtherEdits() throws {
     let made = tickets("v1, v2에서 랜덤하게 뽑아서 1분 영상 만들고 자막은 크게 해줘")
     let order = try #require(EditAgentCrew.waves(made))

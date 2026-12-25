@@ -131,17 +131,35 @@ public enum EditAgentCrew {
         // "자막 나올 때 어둡게"의 자막은 때를 가리킬 뿐 바뀌는 대상이 아닙니다.
         let target = words.replacingOccurrences(of: #"^.*(?:때|동안|순간에?|장면(?:에서|에|만|은|을)?|부분(?:에서|에|만|은|을)?)"#, with: "", options: .regularExpression)
         let said = target.isEmpty ? words : target
-        if item.found != nil, item.onlyThese || item.removes { return .cut }
+        // 화면 속 물체 지우기는 어느 담당도 못 하는 일이라 자르기로 때우지 않습니다.
+        if item.removes, EditAgentIntent.has(words, "화면에서(?:지워|지우|없애|빼)") { return nil }
         let named: [(EditAgentRole, String)] = [
-            (.look, "스티커|이모지|이모티콘|제목|화살표|말풍선|이름표"),
+            (.look, "스티커|이모지|이모티콘|제목|화살표|말풍선|이름표|글자.*띄워|흑백|전환|디졸브|세로|가로|정사각"),
             (.sound, "음악|브금|bgm|효과음|소리|볼륨|음량|잡음|노이즈|잔향|우쉬|딩동|셔터음|목소리"),
             (.caption, "자막|캡션|글씨"),
+            (.cut, "순서"),
+            (.lead, "프레임으로|fps|해상도|4k|내보내"),
         ]
         let subjects = named.filter { EditAgentIntent.has(said, $0.1) }.map(\.0)
         if subjects.count == 1 { return subjects[0] }
         if subjects.count > 1 { return nil }
+        if item.onlyThese || item.removes, item.found != nil || item.range != nil { return .cut }
         let roles = Set(EditAgentRelevance.evidence.filter { EditAgentIntent.has(said, $0.value) }.compactMap { EditAgentRole.owner(ofTool: $0.key) })
         return roles.count == 1 ? roles.first : nil
+    }
+
+    /// "15초에 ‘점심시간’이라고 자막 넣고"의 ‘…이라고’는 한 절이므로 갈라진 것을 다시 붙입니다.
+    private static func whole(_ items: [EditRequestPlan.Item]) -> [EditRequestPlan.Item] {
+        var out: [EditRequestPlan.Item] = []
+        for item in items {
+            guard let last = out.last, last.text.range(of: "[’”\"']\\s*(?:이)?라$", options: .regularExpression) != nil else { out.append(item); continue }
+            var joined = item
+            joined.text = last.text + "고 " + item.text
+            joined.range = item.range ?? last.range
+            joined.tools = Set(last.tools + item.tools).sorted()
+            out[out.count - 1] = joined
+        }
+        return out
     }
 
     /// 요청을 작업표로 나눕니다. 모델 없이 정할 수 없는 담당은 비워 둡니다.
@@ -158,7 +176,7 @@ public enum EditAgentCrew {
         }
         var remakes: Int?
         let first = out.count
-        for (i, item) in plan.tasks.enumerated() {
+        for (i, item) in Self.whole(plan.tasks).enumerated() {
             let id = first + i + 1
             let made = item.tools.contains("random_cut")
             var needs: [Int] = []
