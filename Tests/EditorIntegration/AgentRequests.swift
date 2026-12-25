@@ -57,6 +57,7 @@ import VideoLingoCore
     if sets.contains("practice") { asks += practice }
     if sets.contains("fresh") { asks += fresh }
     if sets.contains("complex") { asks += complex }
+    if sets.contains("compound") { asks += compound }
     if let only { asks = asks.filter { ask in only.contains { ask.text.contains($0) } } }
 
     let split = [10.0, 30].reduce(base) { EditTimelineEngine.splitClip(in: $0, at: $1).project }
@@ -64,7 +65,7 @@ import VideoLingoCore
       for _ in 0..<1200 where chat.busy { try await Task.sleep(for: .milliseconds(100)) }
       return !chat.busy
     }
-    var count = ["맞음": 0, "멈춤": 0, "틀림": 0]
+    var count = ["맞음": 0, "멈춤": 0, "틀림": 0], seconds: [Double] = [], callCounts: [Int] = []
     for (i, item) in asks.enumerated() where i % parts == part {
       chat.dismissProposal(editor)
       editor.project = item.clips ? split : base
@@ -94,13 +95,15 @@ import VideoLingoCore
       if ProcessInfo.processInfo.environment["TRACE_AGENT"] == "1", !item.earlier.isEmpty { print("PRE", chat.messages.last?.text.prefix(180) ?? "") }
       let before = editor.project, seen = chat.messages.count
       chat.draft = item.text
-      let began = Date()
+      let began = Date(), sent = ExternalLLMClient.sentRequests
       chat.submit(editor, app: app)
       let late = try await !wait()
       if ProcessInfo.processInfo.environment["TRACE_AGENT"] == "1" {
         print("FLOW", chat.planningStages.joined(separator: " → "))
       }
-      let waited = Int(-began.timeIntervalSinceNow)
+      let waited = Int(-began.timeIntervalSinceNow), calls = ExternalLLMClient.sentRequests - sent
+      seconds.append(-began.timeIntervalSinceNow)
+      callCounts.append(calls)
       let messages = Array(chat.messages.dropFirst(seen + 1))
       let reply = messages.map(\.text).joined(separator: " / ").replacingOccurrences(of: "\n", with: " / ")
       // 서버가 고장 난 것을 '멈춤'으로 세면 점수가 거짓이 됩니다.
@@ -125,9 +128,9 @@ import VideoLingoCore
       let mark = item.ok(result) ? "맞음" : idle && !EditAgentIntent.claimsWork(reply) ? "멈춤" : "틀림"
       count[mark]! += 1
       let talk = (item.earlier + [item.text]).joined(separator: " → ")
-      print("\(mark) [\(i + 1)] <\(item.group)> \(talk) (\(waited)초\(late ? ", 시간 초과 · \(chat.statusText)" : ""))\n      \(did)\n      \(reply.prefix(230))")
+      print("\(mark) [\(i + 1)] <\(item.group)> \(talk) (\(waited)초 · 모델 \(calls)번\(late ? ", 시간 초과 · \(chat.statusText)" : ""))\n      \(did)\n      \(reply.prefix(230))")
     }
-    print("SCORE \(count["맞음"]!) \(count["멈춤"]!) \(count["틀림"]!)")
+    print("SCORE \(count["맞음"]!) \(count["멈춤"]!) \(count["틀림"]!) \(Int(seconds.reduce(0, +))) \(callCounts.reduce(0, +))")
     try? FileManager.default.removeItem(at: folder)
     exit(0)
   }
