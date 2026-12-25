@@ -224,7 +224,7 @@ extension EditAgentCrew {
         }
         problems += EditAgentRepair.problems(in: raw, duration: total, playhead: playhead, allowReads: false, request: request)
             // 거르기는 위에서 했고, "잡음 없애줘"는 자르라는 말이 아닙니다.
-            .filter { !$0.contains("은 요청에 없는 작업입니다") && (job.role == .cut || !$0.hasPrefix("요청은 자르기인데")) }
+            .filter { note in !extra.contains { note.hasPrefix($0 + "은 요청에 없는") } && (job.role == .cut || !note.hasPrefix("요청은 자르기인데")) }
         problems += EditAgentIntent.problems(actions, request: request, project: project, playhead: playhead).map(\.message)
         problems += EditAgentIntent.missed(actions, request: request).map { "맡은 일 ‘\($0)’을 하는 작업이 빠졌습니다." }
         problems += actions.filter { EditAgentRole.owner(of: $0) != job.role }.map { "‘\($0.summary)’는 맡은 일이 아닙니다. 빼세요." }
