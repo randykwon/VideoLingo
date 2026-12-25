@@ -588,7 +588,7 @@ public enum STTServerInstallScript {
           if [ "${SUM%% *}" != "\#(sha256)" ]; then echo "✗ 내려받은 파일이 손상되었습니다. 다시 실행하세요." >&2; exit 1; fi
           tar -xzf package.tar.gz; rm -f package.tar.gz
           # Qwen 4는 다 받아 시험 번역까지 되는지 본 뒤에 바꿉니다. 그동안 쓰던 서버는 켜 둡니다.
-          [ -n "$MODEL" ] || MODEL="$(sed -n 's/^VAUTOLANG_LLM=//p' .env 2>/dev/null | tail -1)"
+          [ -n "$MODEL" ] || MODEL="$(sed -n 's/^VAUTOLANG_LLM=//p' .env 2>/dev/null | tail -1 || true)"
           if [ "$MODEL" = qwen4 ]; then ./qwen4.sh; fi
           ./service.sh stop >/dev/null 2>&1 || true
 
