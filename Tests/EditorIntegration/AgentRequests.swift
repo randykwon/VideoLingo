@@ -89,7 +89,7 @@ import VideoLingoCore
       for text in item.earlier {
         chat.draft = text
         chat.submit(editor, app: app)
-        _ = try await wait()
+        if try await !wait() { chat.cancel(editor) }
         if chat.pendingAgent != nil { chat.apply(editor, app: app); _ = try await wait() }
       }
       if ProcessInfo.processInfo.environment["TRACE_AGENT"] == "1", !item.earlier.isEmpty { print("PRE", chat.messages.last?.text.prefix(180) ?? "") }
@@ -104,7 +104,9 @@ import VideoLingoCore
       let waited = Int(-began.timeIntervalSinceNow), calls = ExternalLLMClient.sentRequests - sent
       seconds.append(-began.timeIntervalSinceNow)
       callCounts.append(calls)
-      let messages = Array(chat.messages.dropFirst(seen + 1))
+      let messages = Array(chat.messages.dropFirst(seen + 1)), stuck = chat.statusText
+      // 멈추지 않고 넘어가면 늦게 온 답이 다음 문장의 결과로 섞입니다.
+      if late { chat.cancel(editor) }
       let reply = messages.map(\.text).joined(separator: " / ").replacingOccurrences(of: "\n", with: " / ")
       // 서버가 고장 난 것을 '멈춤'으로 세면 점수가 거짓이 됩니다.
       // 서버는 답했는데 형식이 어긋나 앱이 보류한 것은 실제 결과이므로 그대로 셉니다.
@@ -126,10 +128,10 @@ import VideoLingoCore
       var same = result.after
       same.updatedAt = before.updatedAt
       let idle = same == before && result.kinds.isEmpty
-      let mark = item.ok(result) ? "맞음" : idle && !EditAgentIntent.claimsWork(reply) ? "멈춤" : "틀림"
+      let mark = item.ok(result) && !late ? "맞음" : idle && !EditAgentIntent.claimsWork(reply) ? "멈춤" : "틀림"
       count[mark]! += 1
       let talk = (item.earlier + [item.text]).joined(separator: " → ")
-      print("\(mark) [\(i + 1)] <\(item.group)> \(talk) (\(waited)초 · 모델 \(calls)번\(late ? ", 시간 초과 · \(chat.statusText)" : ""))\n      \(did)\n      \(reply.prefix(230))")
+      print("\(mark) [\(i + 1)] <\(item.group)> \(talk) (\(waited)초 · 모델 \(calls)번\(late ? ", 시간 초과 · \(stuck)" : ""))\n      \(did)\n      \(reply.prefix(230))")
     }
     print("SCORE \(count["맞음"]!) \(count["멈춤"]!) \(count["틀림"]!) \(Int(seconds.reduce(0, +))) \(callCounts.reduce(0, +))")
     try? FileManager.default.removeItem(at: folder)
