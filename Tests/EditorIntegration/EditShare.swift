@@ -61,7 +61,7 @@ import VideoLingoCore
     func rewrite() async throws -> (lines: [SubtitleRewrite], seconds: Double, note: String?) {
       let start = ContinuousClock.now
       let made = try await EditAgentService.rewritten("짧게", project: project, client: client) { _ in }
-      guard case .rewriteSubtitles(_, let lines) = made.action else { return ([], 0, nil) }
+      guard case .rewriteSubtitles(_, let lines) = made.action.kind else { return ([], 0, nil) }
       return (lines, Double((ContinuousClock.now - start).components.attoseconds) / 1e18 + Double((ContinuousClock.now - start).components.seconds), made.note)
     }
     /// 줄이 빠지거나 섞이지 않고 원래 순서인지.
