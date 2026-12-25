@@ -113,7 +113,15 @@ extension EditAgentIntent {
         let span = spokenSpan(text, project: project) ?? (aboutLayer(c) ? nil : saidRange(c, total: total))
         if let span, !aboutLayer(c), !text.contains(where: { "‘“\"'".contains($0) }) {
             if has(c, keepWords) { return [.init(kind: .keepRange(start: span.lowerBound, end: span.upperBound))] }
-            if has(c, cutWords) { return [.init(kind: .cutRange(start: span.lowerBound, end: span.upperBound))] }
+            if has(c, cutWords) {
+                // "앞 3초랑 마지막 5초 잘라줘"는 두 곳입니다. 둘 다 읽지 못하면 한 곳만 자르지 않고 모델에게 맡깁니다.
+                if has(c, "초(?:간)?(?:를|을)?(?:이랑|랑|와|과|하고|도)[^0-9]*[0-9]") {
+                    guard let a = c.firstMatch(of: /(?:처음|첫|앞|앞부분|시작)에?([0-9]+(?:\.[0-9]+)?)초/), let b = c.firstMatch(of: /(?:마지막|끝|끝부분|맨뒤|뒤)(?:에|에서|의|쪽)?([0-9]+(?:\.[0-9]+)?)초/),
+                          let head = Double(a.1), let tail = Double(b.1), c.matches(of: /[0-9]+(?:\.[0-9]+)?초/).count == 2, head > 0, tail > 0, head + tail < total - 0.5 else { return nil }
+                    return [.init(kind: .cutRange(start: 0, end: head)), .init(kind: .cutRange(start: total - tail, end: total))]
+                }
+                return [.init(kind: .cutRange(start: span.lowerBound, end: span.upperBound))]
+            }
         }
         // "바다로 가는 장면만 슬로모션으로", "전체적으로 조금만 느리게"
         if has(c, "느리|느려|천천|슬로|빠르|빨리|빨라|배속|[0-9두세네]배|절반(?:의)?속도|반속"), !has(c, "점점|서서히|곡선|램프|" + keepsSound + "|자막|효과음|음악|전환|줌|넣|추가|뒤|이후|전까지|" + cutWords), let rate = spokenRate(c) {

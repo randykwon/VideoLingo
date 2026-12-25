@@ -58,7 +58,9 @@ enum EditAgentOrchestrator {
             onStage("\(job.role.title) 담당이 \(problems.isEmpty ? "계획하는" : "고치는") 중…")
             let system = EditAgentCrew.instructions(for: job.role)
             let user = EditAgentCrew.prompt(for: job, request: request, project: project, playhead: target.time, problems: problems, previous: answers[job.id] ?? "")
-            let raw = try await ask(system, user, tokens: 700, schema: EditAgentCatalog.responseSchema(allowReads: false, only: job.role.offered))
+            // 앱이 다 읽은 일을 되물었으면 두 번째에는 작업만 고르게 합니다. 맞는 작업이 없으면 비워 둘 수 있습니다.
+            let tools = !problems.isEmpty && job.isRead ? job.role.tools : job.role.offered
+            let raw = try await ask(system, user, tokens: 700, schema: EditAgentCatalog.responseSchema(allowReads: false, only: tools))
             let result = EditAgentCrew.review(raw, job: job, project: project, playhead: target.time)
             answers[job.id] = raw
             proposals[job.id] = result.proposal

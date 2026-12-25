@@ -358,7 +358,7 @@ public enum EditAgentIntent {
     // MARK: 요청과 견주기
 
     static let keepWords = "만(?:딱|좀)?(?:남겨|남기|살려|살리|놔두|뽑아)|빼고(?:다|전부|모두|나머지|싹)"
-    static let cutWords = "들어내|덜어내|지워|지우|잘라|짤라|자르|삭제|없애|빼줘|빼고|빼버|빼$|날려"
+    static let cutWords = "들어내|덜어내|지워|지우|잘라|짤라|자르|삭제|없애|빼줘|빼고|빼버|빼$|날려|날리"
 
     static let keepsSound = "(?:소리|음성|목소리|오디오|원음)(?:는|은|를|을)?(?:그대로|유지|건드리지|놔)"
 

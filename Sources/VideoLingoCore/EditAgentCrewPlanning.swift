@@ -11,6 +11,8 @@ extension EditAgentCrew {
         public var id: Int { parts.first?.ticket.id ?? 0 }
         /// 검사에 쓰는 이 담당 몫의 요청.
         public var request: String { parts.map(\.spoken).joined(separator: " 그리고 ") }
+        /// 앱이 맡은 일을 모두 규칙으로 읽었는지.
+        public var isRead: Bool { parts.allSatisfy { !$0.hint.isEmpty } }
         public var ticket: EditAgentTicket {
             .init(id: id, role: role, text: request, ranges: parts.flatMap(\.ticket.ranges), forbids: parts.first?.ticket.forbids ?? [])
         }
@@ -235,8 +237,7 @@ extension EditAgentCrew {
         }
         if let question = answer.question {
             // 앱이 이미 다 읽은 일이면 한 번 더 맡깁니다. 그래도 물으면 사용자에게 묻습니다.
-            let known = job.parts.allSatisfy { !$0.hint.isEmpty }
-            return (.init(ticket: job.id, actions: [], question: question), known ? ["‘앱의 풀이’에 대상과 값이 모두 있습니다. 요청과 다르지 않으면 묻지 말고 그대로 쓰세요."] : [])
+            return (.init(ticket: job.id, actions: [], question: question), job.isRead ? ["‘앱의 풀이’에 대상과 값이 모두 있습니다. 요청과 다르지 않으면 묻지 말고 그대로 쓰세요."] : [])
         }
         let single = job.parts.count == 1 ? job.parts[0].time : nil
         var actions = single.flatMap { EditAgentIntent.placing(answer.actions, at: $0) } ?? answer.actions
@@ -244,6 +245,10 @@ extension EditAgentCrew {
         // 요청에 근거가 없는 꾸미기는 다시 묻지 않고 뺍니다(지금 구조의 실행 전 거르기와 같은 기준).
         let extra = Set(EditAgentRelevance.unrequested(tools: actions.compactMap(EditAgentRelevance.tool(of:)), request: request))
         actions.removeAll { action in EditAgentRelevance.tool(of: action).map(extra.contains) ?? false }
+        // "딩동 소리만 넣어줘"의 소리는 넣을 효과음이지 바꿀 음량이 아닙니다.
+        if job.parts.allSatisfy({ part in part.hint.contains { EditAgentRole.toolName(of: $0) == "insert_sfx" } && EditSoundCommand.parse(part.spoken) == nil }) {
+            actions.removeAll { EditAgentRole.toolName(of: $0) == "set_volume" }
+        }
         var problems: [String] = []
         // 앱과 담당이 같은 도구를 골랐으면 값은 앱이 읽은 것을 씁니다. 다르면 한 번 더 묻습니다.
         let hints = job.parts.flatMap(\.hint)

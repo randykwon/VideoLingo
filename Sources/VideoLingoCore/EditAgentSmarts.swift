@@ -502,7 +502,7 @@ public enum EditAgentRelevance {
         "set_volume": "소리|음악|bgm|브금|볼륨|음량|오디오|효과음|노래|음소거|시끄|원음|목소리|음성",
         "set_speed_range": "속도|배속|배로|빠르|빨리|빨라|느리|느려|천천|슬로|타임랩스|스피드|템포",
         "split_at": "나눠|나누|분할|쪼개|끊|갈라|split|잘라|자르|컷",
-        "cut_range": "잘라|자르|지워|지우|삭제|빼|없애|컷|남기|남겨|줄여|줄이|짧|정리|다듬|요약|하이라이트|쇼츠|숏|만들|추려|뽑|초로|분으로|덜어|날려|늘어|지루|건너|스킵|골라|압축|타이트|군더더기|필요없|편집|살려",
+        "cut_range": "잘라|자르|지워|지우|삭제|빼|없애|컷|남기|남겨|줄여|줄이|짧|정리|다듬|요약|하이라이트|쇼츠|숏|만들|추려|뽑|초로|분으로|덜어|들어내|날려|날리|짤라|늘어|지루|건너|스킵|골라|압축|타이트|군더더기|필요없|편집|살려",
         "insert_freeze_frame": "멈|정지|프리즈|스틸|얼려|freeze|스톱",
         "toggle_reverse": "거꾸로|역재생|되감|뒤로",
         "set_stabilization": "흔들|안정|손떨림",
@@ -865,7 +865,7 @@ public struct EditRequestPlan: Sendable, Equatable {
             }
             conditions += EditMoments.sceneConditions(plain)
             let only = EditAgentIntent.has(plain, "만(?:남|살|모|뽑|골|보여|이어|추려|써|쓰|있)|만으로|모아|추려|골라")
-            let removes = !only && EditAgentIntent.has(plain, "잘라|자르|지워|지우|삭제|빼|없애|날려|제거|덜어")
+            let removes = !only && EditAgentIntent.has(plain, "잘라|자르|짤라|지워|지우|삭제|빼|없애|날려|날리|제거|덜어|들어내")
             if role == .task, tools.isEmpty, !conditions.isEmpty, !only, !removes, n < all.count - 1 {
                 carried = (restore(clause), (carried?.conditions ?? []) + conditions)
                 continue

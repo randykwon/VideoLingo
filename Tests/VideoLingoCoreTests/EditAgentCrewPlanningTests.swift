@@ -170,3 +170,24 @@ private func answer(_ actions: String) -> String { #"{"reply":"","actions":[\#(a
     let made = EditSubtitleStyle.parse("자막 굵게 해줘")?.apply(to: &project)
     #expect(made?.done == false && made?.satisfied == true)
 }
+
+@Test func cuttingBothEndsReadsBothPlacesOrNeither() {
+    let both = EditAgentIntent.direct("앞 2초랑 끝 4초 잘라줘", project: trip, playhead: 0)
+    #expect(both?.map(\.kind) == [.cutRange(start: 0, end: 2), .cutRange(start: 56, end: 60)])
+    #expect(EditAgentIntent.direct("앞 2초랑 30초부터 35초까지 잘라줘", project: trip, playhead: 0) == nil)
+    #expect(EditAgentIntent.direct("앞 2초 잘라줘", project: trip, playhead: 0)?.map(\.kind) == [.cutRange(start: 0, end: 2)])
+}
+
+@Test func spokenCutsAndSpeedGoToTheCutAgent() {
+    #expect(jobs("뒤에 6초 날리고 자막은 노란색으로 해줘").map(\.role) == [.cut, .caption])
+    #expect(jobs("시장 장면은 천천히 보여주고 자막은 작게 해줘").map(\.role) == [.cut, .caption])
+    #expect(jobs("음악은 천천히 작아지게 하고 자막은 작게 해줘").map(\.role) == [.sound, .caption])
+    #expect(EditAgentRelevance.unrequested(tools: ["cut_range"], request: "뒤에 6초 날리고 자막은 노란색으로 해줘").isEmpty)
+}
+
+@Test func insertedSoundIsNotAVolumeChange() throws {
+    let sound = try job("30초에 딩동 소리만 넣고 화면은 밝게 해줘", .sound)
+    let raw = answer(#"{"tool":"insert_sfx","args":{"sfx":"sfx-ding","time":30}},{"tool":"set_volume","args":{"target":"all","level":80}}"#)
+    let made = EditAgentCrew.review(raw, job: sound, project: trip, playhead: 0)
+    #expect(made.problems.isEmpty && made.proposal.actions.count == 1)
+}
