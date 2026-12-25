@@ -81,6 +81,29 @@ enum EditAgentService {
         return value
     }
 
+    /// 번역이나 말투처럼 자막 전체를 다시 쓰는 일은 줄이 많아도 빠지지 않게 나눠서 묻습니다.
+    static func rewritten(_ instruction: String, project: VideoEditProject, client: ExternalLLMClient, hint: String = "",
+                          onProgress: @MainActor (String) -> Void) async throws -> (action: EditAgentAction, note: String?) {
+        let source = SubtitleRewrite.source(project)
+        var out: [SubtitleRewrite] = []
+        for start in stride(from: 0, to: source.count, by: 12) {
+            var left = source[start..<min(start + 12, source.count)]
+            for _ in 0..<2 where !left.isEmpty {
+                onProgress("자막 \(min(start + 12, source.count))/\(source.count)줄")
+                let answer = try await client.complete(instructions: SubtitleRewrite.instructions, prompt: hint + "\n" + SubtitleRewrite.prompt(left, instruction: instruction),
+                                                       maximumTokens: min(2048, max(400, left.reduce(0) { $0 + $1.text.count } * 3)), schema: SubtitleRewrite.schema)
+                try Task.checkCancellation()
+                let got = SubtitleRewrite.read(answer, for: left)
+                // 지시를 따르지 않은 줄은 한 번 더 묻고, 그래도 같으면 원래 글을 둡니다.
+                let good = got.filter { !SubtitleRewrite.ignores(instruction, $0.text) }
+                out += good
+                let done = Set(good.map(\.id))
+                left = left.filter { !done.contains($0.id) }[...]
+            }
+        }
+        return (.init(kind: .rewriteSubtitles(instruction: instruction, lines: out)), out.count < source.count ? "자막 \(source.count - out.count)줄은 다시 쓰지 못해 그대로 두었습니다." : nil)
+    }
+
     /// 현재 프로젝트 상태와 최근 대화 이력을 함께 LLM에 전달해 구조화된 편집 도구 호출 목록을 생성합니다.
     static func planWithLLM(
         userRequest: String, target: EditRequestTarget,
@@ -255,26 +278,8 @@ enum EditAgentService {
                 return try await llm.fittedPrompt(system: system, user: prompt(350, short: true))
             }
         }
-        // 번역이나 말투처럼 자막 전체를 다시 쓰는 일은 줄이 많아도 빠지지 않게 나눠서 묻습니다.
         func rewritten(_ instruction: String) async throws -> (action: EditAgentAction, note: String?) {
-            let source = SubtitleRewrite.source(target.project)
-            var out: [SubtitleRewrite] = []
-            for start in stride(from: 0, to: source.count, by: 12) {
-                var left = source[start..<min(start + 12, source.count)]
-                for _ in 0..<2 where !left.isEmpty {
-                    onLookup?(["자막 \(min(start + 12, source.count))/\(source.count)줄"])
-                    let answer = try await client.complete(instructions: SubtitleRewrite.instructions, prompt: directionHint + "\n" + SubtitleRewrite.prompt(left, instruction: instruction),
-                                                           maximumTokens: min(2048, max(400, left.reduce(0) { $0 + $1.text.count } * 3)), schema: SubtitleRewrite.schema)
-                    try Task.checkCancellation()
-                    let got = SubtitleRewrite.read(answer, for: left)
-                    // 지시를 따르지 않은 줄은 한 번 더 묻고, 그래도 같으면 원래 글을 둡니다.
-                    let good = got.filter { !SubtitleRewrite.ignores(instruction, $0.text) }
-                    out += good
-                    let done = Set(good.map(\.id))
-                    left = left.filter { !done.contains($0.id) }[...]
-                }
-            }
-            return (.init(kind: .rewriteSubtitles(instruction: instruction, lines: out)), out.count < source.count ? "자막 \(source.count - out.count)줄은 다시 쓰지 못해 그대로 두었습니다." : nil)
+            try await Self.rewritten(instruction, project: target.project, client: client, hint: directionHint) { onLookup?([$0]) }
         }
         let readOnly = EditAgentIntent.readOnlyQuestion(userRequest)
         if !readOnly, !answersOnly, !featureHelp, !revising, recalled == nil, let instruction = EditAgentIntent.rewriteInstruction(request) {

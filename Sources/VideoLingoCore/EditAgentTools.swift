@@ -228,6 +228,10 @@ public struct EditAgentResponse: Sendable, Equatable {
     public var rawJSON: String?
     /// 저절로 고친 내용(말 경계 맞춤, 응답 고치기).
     public var adjustments: [String] = []
+    /// 총괄이 담당별로 구간 지정을 이미 확인했는지. 요청 전체를 한 덩어리로 보는 검사를 되풀이하지 않습니다.
+    public var scopeChecked = false
+    /// 말로 가리킨 클립의 순번(0부터). 없으면 지금 고른 클립입니다.
+    public var clipIndex: Int?
 
     public init(reply: String, actions: [EditAgentAction], source: Source) {
         self.reply = reply

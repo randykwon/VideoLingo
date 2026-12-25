@@ -1,0 +1,96 @@
+import Foundation
+import Testing
+@testable import VideoLingoCore
+
+private let trip = VideoEditProject(
+    clips: [VideoClipSegment(sourcePath: "/tmp/trip.mp4", sourceDuration: 60, sourceStart: 0, sourceEnd: 60)],
+    subtitleTracks: [EditableSubtitleTrack(name: "ko", language: "ko", cues: [
+        EditableSubtitleCue(startTime: 10, endTime: 12.5, text: "먼저 시장에서 국수를 먹어 볼게요"),
+        EditableSubtitleCue(startTime: 30, endTime: 32.5, text: "다음은 등대로 가 보겠습니다"),
+    ])],
+    bgmTrack: AudioBGMTrack(sourcePath: "/tmp/m.mp3", displayName: "음악", sourceDuration: 60, timelineStart: 0, volume: 0.4))
+
+private func plan(_ text: String) -> EditRequestPlan { .read(text, project: trip, people: []) }
+private func compound(_ text: String) -> Bool { EditAgentCrew.isCompound(text, plan: plan(text)) }
+private func jobs(_ text: String) -> [EditAgentCrew.Job] { EditAgentCrew.jobs(EditAgentCrew.tickets(for: plan(text)), project: trip, playhead: 0) ?? [] }
+private func job(_ text: String, _ role: EditAgentRole) throws -> EditAgentCrew.Job { try #require(jobs(text).first { $0.role == role }) }
+private func answer(_ actions: String) -> String { #"{"reply":"","actions":[\#(actions)]}"# }
+
+@Test func crewTakesOnlyMixedRequests() {
+    #expect(compound("앞 3초 자르고 자막은 초록색으로 하고 음악은 줄여줘"))
+    // 한 분야, 질문, 앞 대화를 가리키는 말, 새 영상 만들기는 지금 구조가 맡습니다.
+    for text in ["자막 크게 하고 노란색으로 해줘", "앞 3초 잘라줘", "음악 볼륨이랑 자막 색은 어떻게 바꿔?", "아까처럼 자막 키우고 음악 줄여줘",
+                 "V1, V2에서 랜덤으로 1분 영상 만들고 음악 줄여줘", "알아서 자막이랑 음악 예쁘게 해줘"] {
+        #expect(!compound(text), "\(text)")
+    }
+}
+
+@Test func crewCallsEachAgentOnce() {
+    let made = jobs("앞 3초 자르고 자막은 초록색으로 하고 음악은 반으로 줄이고 자막은 크게 해줘")
+    #expect(made.map(\.role) == [.cut, .caption, .sound])
+    #expect(made[1].parts.count == 2)
+}
+
+@Test func crewFinishesClausesSoRulesCanReadThem() {
+    #expect(EditAgentCrew.finished("음악은 반으로 줄이") == "음악은 반으로 줄여줘")
+    #expect(EditAgentCrew.finished("앞 3초 잘라내") == "앞 3초 잘라내줘")
+    #expect(EditAgentCrew.finished("음악은 줄여줘") == "음악은 줄여줘")
+}
+
+@Test func crewCarriesTheSpotToTheNextAgent() throws {
+    // 소리에는 곳이 없으므로 앞에서 말한 20초를 이어받습니다.
+    let made = jobs("20초에 ‘점심’ 자막 넣고 비프 소리도 넣고 화면은 세로로 해줘")
+    #expect(made.first { $0.role == .sound }?.parts.first?.time == 20)
+    #expect(made.first { $0.role == .look }?.parts.first?.time == nil)
+    #expect(try job("국수 먹는다고 할 때 하트 스티커 붙이고 음악은 줄여줘", .look).parts[0].time == 10)
+}
+
+@Test func crewUsesTheValueTheAppReadWhenTheAgentAgreesOnTheTool() throws {
+    let mine = try job("앞 3초 자르고 음악은 반으로 줄여줘", .sound)
+    #expect(mine.parts[0].hint.count == 1)
+    let good = EditAgentCrew.review(answer(#"{"tool":"set_volume","args":{"target":"배경음악","percent":70}}"#), job: mine, project: trip, playhead: 0)
+    #expect(good.problems.isEmpty && good.proposal.actions.map(\.kind) == mine.parts[0].hint.map(\.kind))
+    let other = EditAgentCrew.review(answer(#"{"tool":"fade_audio","args":{"target":"배경음악","out":3}}"#), job: mine, project: trip, playhead: 0)
+    #expect(!other.problems.isEmpty)
+}
+
+@Test func crewRejectsWorkOutsideTheAgentsJob() throws {
+    let mine = try job("앞 3초 자르고 음악은 반으로 줄여줘", .sound)
+    let raw = answer(#"{"tool":"set_volume","args":{"target":"배경음악","percent":50}},{"tool":"cut_range","args":{"start":0,"end":3}}"#)
+    #expect(EditAgentCrew.review(raw, job: mine, project: trip, playhead: 0).problems.contains { $0.contains("맡은 일이 아닙니다") })
+    #expect(!EditAgentCrew.review(answer(""), job: mine, project: trip, playhead: 0).problems.isEmpty)
+}
+
+@Test func crewShowsAgentsOnlyTheirTools() {
+    let sound = EditAgentCrew.instructions(for: .sound)
+    #expect(sound.contains("set_volume") && sound.contains("ask_user") && !sound.contains("cut_range") && !sound.contains("style_subtitle"))
+}
+
+@Test func crewStopsWhenEvidenceIsMissing() {
+    // 화면 글자를 분석한 적이 없으면 짐작하지 않습니다.
+    #expect(EditAgentCrew.blocker(in: plan("화면에 ‘할인’이 보이는 장면만 남기고 음악은 줄여줘"))?.contains("화면 글자 분석") == true)
+    #expect(EditAgentCrew.blocker(in: plan("앞 3초 자르고 음악은 줄여줘")) == nil)
+}
+
+@Test func crewReadsTheLeadsAssignment() {
+    var open = [EditAgentTicket(id: 1, role: nil, text: "정리"), EditAgentTicket(id: 2, role: .sound, text: "음악")]
+    #expect(EditAgentCrew.assign(#"{"roles":["cut"]}"#, to: &open) == nil && open.map(\.role) == [.cut, .sound])
+    var wrong = [EditAgentTicket(id: 1, role: nil, text: "사람 지우기")]
+    #expect(EditAgentCrew.assign(#"{"roles":["none"]}"#, to: &wrong)?.contains("도구가 없습니다") == true)
+    #expect(EditAgentCrew.assign(#"{"roles":[]}"#, to: &wrong) != nil && wrong[0].role == nil)
+}
+
+@Test func crewDoesNotMixUpClips() {
+    func clip(_ text: String, _ kinds: [EditAgentAction.Kind]) -> (index: Int?, problem: String?) { EditAgentCrew.clip(in: jobs(text), actions: kinds.map { .init(kind: $0) }, count: 3) }
+    #expect(clip("두 번째 클립 흔들림 잡고 음악은 줄여줘", [.setStabilizationSelectedClip(enabled: true, strength: .medium)]).index == 1)
+    let two = clip("첫 번째 클립 흔들림 잡고 두 번째 클립은 거꾸로 재생해줘", [.setStabilizationSelectedClip(enabled: true, strength: .medium), .toggleReverseSelectedClip(enable: true)])
+    #expect(two.index == nil && two.problem != nil)
+}
+
+@Test func crewReportsWhatItCannotDoWithoutApplyingHalf() {
+    let made = jobs("앞 3초 자르고 음악은 반으로 줄여줘")
+    var merged = EditAgentCrew.Merged()
+    merged.failed = [made[1].id: "편집안이 비어 있습니다."]
+    let said = EditAgentCrew.shortfall(merged, jobs: made)
+    #expect(said.contains("아무것도 바꾸지 않았습니다") && said.contains("✗ 소리") && said.contains("○ 컷·구성"))
+}

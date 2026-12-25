@@ -1139,6 +1139,10 @@ import VideoLingoCore
             runAgentActions([EditAgentAction(kind: .findPeopleInfo(who: who))], replyPrefix: "", on: e, app: app, target: target)
             return
         }
+        // 여러 분야가 섞인 요청은 총괄이 담당별로 나눕니다(개발용 스위치가 켜졌을 때만).
+        if EditAgentOrchestrator.handles(text, editor: e) {
+            askModel(text, editor: e, app: app, target: target, state: state, orchestrated: true); return
+        }
         if EditAgentIntent.rewriteInstruction(text) != nil { askModel(text, editor: e, app: app, target: target, state: state); return }
         // 명확한 수치와 대상은 앱에서 후보로 고정하고 모델 검토 후 적용합니다.
         if let actions = EditAgentIntent.direct(text, project: e.project, playhead: target.time) {
@@ -1329,7 +1333,7 @@ import VideoLingoCore
 
     /// 지금까지 알아낸 인물. 모델이 색인할지 정보를 찾을지 스스로 정하는 데 씁니다.
     private func askModel(_ text: String, editor e: VideoEditorModel, app: AppModel, target: EditRequestTarget, state: Memory, recalls: Bool = false, answersOnly: Bool = false, featureHelp: Bool = false,
-                          candidates: [String] = [], approved: (@MainActor () -> Void)? = nil) {
+                          candidates: [String] = [], orchestrated: Bool = false, approved: (@MainActor () -> Void)? = nil) {
         let id = UUID()
         let learnedBlock = isPrivate ? nil : EditAgentExampleBank.promptBlock(EditAgentExampleBank.relevant(to: text, in: examples))
         let hits = recalls && !isPrivate && store.memory.searchesPast ? ChatRecall.search(store.chats, query: text, excluding: record.id) : []
@@ -1346,7 +1350,11 @@ import VideoLingoCore
         agentTask = Task { [weak self, weak e, weak app] in
             guard let self, let e, let app else { return }
             do {
-                var response = try await EditAgentService.planWithLLM(
+                var response = orchestrated ? try await EditAgentOrchestrator.plan(request: text, target: target, editor: e, appModel: app) { [weak self] stage in
+                    guard let self, self.requestID == id else { return }
+                    self.planningStages.append(stage)
+                    self.statusText = stage
+                } : try await EditAgentService.planWithLLM(
                     userRequest: text, target: target,
                     editor: e,
                     appModel: app,
@@ -1430,6 +1438,11 @@ import VideoLingoCore
 
     private func handleAgentResponse(_ response: EditAgentResponse, on editor: VideoEditorModel, app: AppModel, target: EditRequestTarget, request: String, recalled: String? = nil, reviewed: Bool = false) {
         guard editor.project == target.project else { say("계획 중 프로젝트가 바뀌었습니다. 다시 요청하세요."); return }
+        var target = target
+        if let index = response.clipIndex, editor.clipPlacements.indices.contains(index) {
+            target.clip = editor.clipPlacements[index].clip.id
+            target.time = editor.clipPlacements[index].timelineStart
+        }
         if !reviewed, response.source == .localFastParser, response.question == nil,
            response.actions.contains(where: \.mutatesProject),
            !EditAgentLocalParser.violatesScope(response.actions, request: request) {
@@ -1453,7 +1466,7 @@ import VideoLingoCore
             }
         }
         response.actions = EditAgentIntent.corrected(response.actions, request: request, project: target.project)
-        guard !EditAgentLocalParser.violatesScope(response.actions, request: request) else {
+        guard response.scopeChecked || !EditAgentLocalParser.violatesScope(response.actions, request: request) else {
             say("지정 범위를 벗어나는 전체 편집을 보류했습니다."); return
         }
         if !response.lookups.isEmpty {

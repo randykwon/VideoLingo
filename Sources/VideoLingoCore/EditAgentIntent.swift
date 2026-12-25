@@ -625,7 +625,7 @@ public enum EditAgentIntent {
         return out
     }
 
-    static func forUser(_ message: String) -> String {
+    public static func forUser(_ message: String) -> String {
         message.components(separatedBy: ". ").filter { !has($0, "[a-z]+_[a-z]+|brightness|graphic|rate|time을|\\[대사\\]") }
             .joined(separator: ". ").trimmingCharacters(in: .whitespaces)
     }
