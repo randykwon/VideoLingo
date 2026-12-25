@@ -30,6 +30,16 @@ VideoLingo의 원격 STT·LLM 처리는 [randykwon/STTLMMServer](https://github.
 
 끄고 자동 시작을 해제하려면 설치한 컴퓨터에서 `~/.vautolang-stt-server/service.sh stop`을 실행한다. MP4 처리를 위해 ffmpeg가 필요하다.
 
+## Qwen 4 쓰기
+
+메모리 32GB 이상인 Apple Silicon Mac에 설치할 수 있다. 대량번역 `처리 설정`의 서버 목록에서 `모델 > Qwen 4 설치…`를 누른다. 그 컴퓨터가 배포 센터에 연결돼 있어야 한다. 연결하지 않았으면 그 Mac의 터미널에서 설치 명령의 주소 끝에 `&model=qwen4`를 붙여 실행한다.
+
+- 모델 파일은 28.7GB(UD-IQ3_XXS)이고, 이 가운데 11.5GB는 찾아보기 표라서 메모리에 올리지 않고 디스크에서 읽는다.
+- 다 받은 뒤 시험 번역이 되고 충분히 빠를 때만 바꾼다. 실패하면 쓰던 서버와 모델을 그대로 둔다. 끊기면 다음에 이어서 받는다.
+- 주소와 API는 그대로다. 번역 엔진만 llama.cpp의 `llama-server`로 바뀌며, `/v1/chat/completions`에서 `response_format`(JSON 스키마)도 지킨다.
+- 편집에도 쓰려면 편집용 LLM 설정에서 `원격 서버의 Qwen 4`를 고른다. 연결되지 않으면 이 Mac의 자체 모델로 편집한다. 장면 이미지는 이 Mac의 모델이 본다.
+- `기본 모델로 되돌리기`를 해도 받은 파일은 `~/.vautolang-stt-server/qwen4`에 남는다.
+
 ## 직접 설치
 
 STTLMMServer 저장소의 README대로 설치한 다음 외부 PC에서 접근할 수 있도록 실행한다.

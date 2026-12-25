@@ -104,3 +104,44 @@ import Testing
     bash.waitUntilExit()
     #expect(bash.terminationStatus == 0)
 }
+
+/// 설치 스크립트를 실제로 돌려, Qwen 4가 안 되면 쓰던 서버를 끄지 않고, 되면 그 뒤에 바꾸는지 봅니다.
+@Test(arguments: [("qwen4", "", true, "stop install start", "qwen4"), ("qwen4", "", false, "", ""), ("", "qwen4", true, "stop install start", "qwen4"),
+                  ("auto", "qwen4", true, "stop install start", ""), ("", "", true, "stop install start", "")])
+func qwen4ReplacesTheModelOnlyAfterItsTrial(asked: String, before: String, works: Bool, steps: String, after: String) throws {
+    let fm = FileManager.default, root = fm.temporaryDirectory.appending(path: "stt-\(UUID().uuidString)")
+    defer { try? fm.removeItem(at: root) }
+    let bin = root.appending(path: "bin"), package = root.appending(path: "package"), home = root.appending(path: "server")
+    for folder in [bin, package, home] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
+    func write(_ text: String, _ url: URL) throws {
+        try text.write(to: url, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+    }
+    func run(_ path: String, _ arguments: [String], _ environment: [String: String]? = nil) throws -> Int32 {
+        let process = Process()
+        process.executableURL = URL(filePath: path); process.arguments = arguments
+        if let environment { process.environment = environment }
+        process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.nullDevice
+        try process.run(); process.waitUntilExit()
+        return process.terminationStatus
+    }
+    // 네트워크 대신 이 폴더의 묶음을 줍니다.
+    try write("#!/bin/bash\nwhile [ $# -gt 0 ]; do if [ \"$1\" = -o ]; then cp '\(root.path)/package.tar.gz' \"$2\"; exit; fi; shift; done\necho ok\n", bin.appending(path: "curl"))
+    try write("#!/bin/bash\necho $1 >> steps\n", package.appending(path: "service.sh"))
+    try write("#!/bin/bash\necho install >> steps\n", package.appending(path: "install.sh"))
+    try write("#!/bin/bash\nexit \(works ? 0 : 1)\n", package.appending(path: "qwen4.sh"))
+    try write("STTLMM_API_KEY=x\nSTTLMM_PORT=8848\n", package.appending(path: ".env.example"))
+    if !before.isEmpty { try write("STTLMM_API_KEY=old\nSTTLMM_PORT=8848\nVAUTOLANG_LLM=\(before)\n", home.appending(path: ".env")) }
+    #expect(try run("/usr/bin/tar", ["-czf", root.appending(path: "package.tar.gz").path, "-C", package.path, "."]) == 0)
+    let sum = WorkerDeployCrypto.sha256Hex(of: try Data(contentsOf: root.appending(path: "package.tar.gz")))
+    let script = STTServerInstallScript.unix(masterBaseURL: "http://m", token: "t", install: .init(id: "a", apiKey: "new"), sha256: sum,
+                                             model: STTServerModel(rawValue: asked))
+    try write(script, root.appending(path: "go.sh"))
+    let code = try run("/bin/bash", [root.appending(path: "go.sh").path], ["PATH": bin.path + ":/usr/bin:/bin:/usr/sbin", "HOME": root.path, "VAUTOLANG_STT_DIR": home.path])
+    #expect((code == 0) == (works || asked != "qwen4"))
+    let did = (try? String(contentsOf: home.appending(path: "steps"), encoding: .utf8))?.split(separator: "\n").joined(separator: " ") ?? ""
+    #expect(did == steps)
+    let env = (try? String(contentsOf: home.appending(path: ".env"), encoding: .utf8)) ?? ""
+    #expect(env.contains("VAUTOLANG_LLM=qwen4") == (after == "qwen4") && env.components(separatedBy: "VAUTOLANG_LLM").count <= 2)
+    if works { #expect(env.contains("STTLMM_API_KEY=new")) }
+}

@@ -16,7 +16,7 @@ import VideoLingoCore
           self.send_response(code); self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
       def do_GET(self):
           if self.path.endswith("/health"): self.reply({"status": "ok", "version": "t", "accelerator": "cpu" if name == "cpu" else "metal"})
-          else: self.reply({"effective_performance": {"stt_concurrency": 1, "llm_concurrency": 2}, "defaults": {"llm_model": "qwen3-8b-test"}})
+          else: self.reply({"effective_performance": {"stt_concurrency": 1, "llm_concurrency": 2}, "defaults": {"llm_model": "qwen4-35b-a3b" if name == "qwen4" else "qwen3-8b-test"}})
       def do_POST(self):
           b = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
           system, user = b["messages"][0]["content"], b["messages"][1]["content"]
@@ -25,6 +25,7 @@ import VideoLingoCore
           if name == "away":
               ok = "response_format" not in b and "conforming to this schema" in system and "/no_think" in system
               if not ok: return self.reply({"error": "schema"}, 400)
+          if name == "qwen4" and ("response_format" not in b or "conforming to this schema" in system): return self.reply({"error": "schema"}, 400)
           # 한글은 실행 인자로 넘어오며 자모로 풀리므로, 번호로만 줄을 찾습니다.
           rows = re.findall(r"^(\\d+)\\. (.*)$", user, re.M)
           lines = [{"n": int(i), "text": name + t} for i, t in rows]
@@ -119,6 +120,23 @@ import VideoLingoCore
     var cancelled = false
     do { _ = try await task.value } catch { cancelled = error is CancellationError }
     check(cancelled, "취소하면 바로 멈춤")
+
+    // 편집 판단까지 원격 Qwen 4에 맡기기
+    let app = AppModel(autoloadLastVideo: false)
+    var preference = AIEditLLMPreference.load()
+    preference.mode = .remoteWorker
+    var refused = false
+    do { _ = try await AIEditPlannerService.resolveLLM(preference: preference, appModel: app) } catch { refused = error.localizedDescription.contains("원격 서버") }
+    check(refused, "Qwen 4 서버도 이 Mac의 모델도 없으면 이유를 알림")
+    pool.remove(pool.workers[0].id)
+    try await pool.connectAndAdd(name: "서재", address: serve("qwen4"), token: "", usesAuthentication: false)
+    let remote = try await AIEditPlannerService.resolveLLM(preference: preference, appModel: app)
+    check(remote.displayLabel == "Qwen 4 (서재)" && remote.configuration.model == STTServerModel.qwen4ID, "편집 모델로 원격 Qwen 4를 씀")
+    let judged = try await EditAgentService.rewritten("짧게", project: project, client: ExternalLLMClient(configuration: remote.configuration, timeout: 20, maxAttempts: 1)) { _ in }
+    guard case .rewriteSubtitles(_, let judgedLines) = judged.action.kind else { check(false, "원격 답"); return }
+    check(whole(judgedLines) && judgedLines.allSatisfy { $0.text.hasPrefix("qwen4") }, "답 형식을 서버가 강제하도록 보냄")
+    let shared = try await rewrite()
+    check(whole(shared.lines) && count("서재") >= 1, "이 Mac의 모델을 쓸 때도 Qwen 4 서버와 나눔")
 
     if let out = ProcessInfo.processInfo.environment["SHOTS"] {
       _ = NSApplication.shared

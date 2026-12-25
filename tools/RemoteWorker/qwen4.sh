@@ -16,6 +16,7 @@ Qwen4-35B-A3B-UD-IQ3_XXS-00002-of-00002.gguf 11520258240 419b93856e79a6f2338160d
 [[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]] || fail "Qwen 4는 Apple Silicon Mac에만 설치할 수 있습니다."
 ram=$(( $(sysctl -n hw.memsize) / 1073741824 ))
 (( ram >= ${QWEN4_MIN_RAM_GB:-32} )) || fail "Qwen 4에는 메모리 32GB 이상이 필요합니다. 이 Mac은 ${ram}GB입니다."
+[[ -x .venv/bin/python ]] || fail "이 컴퓨터에 번역 서버를 먼저 설치한 뒤 Qwen 4를 설치하세요."
 mkdir -p qwen4/model
 total=0; have=0
 while read -r name size sum; do
@@ -65,5 +66,4 @@ done 3<<< "$files"
 # 이미 Qwen 4로 도는 서버가 있으면 메모리에 두 번 올리지 않습니다.
 if grep -q '^VAUTOLANG_LLM=qwen4' .env 2>/dev/null; then exit 0; fi
 echo "==> Qwen 4 시험 번역 중"
-python=.venv/bin/python; [[ -x "$python" ]] || python=python3
-"$python" qwen4_server.py --check
+.venv/bin/python qwen4_server.py --check

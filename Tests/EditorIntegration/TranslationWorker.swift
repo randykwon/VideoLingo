@@ -14,6 +14,11 @@ import VideoLingoCore
     echo "==> 번역 모델 내려받는 중 1.0/2.0GB"
     if [ -f ../slow ]; then sleep 60; else sleep 1; fi
     """
+  static let qwen4 = """
+    #!/bin/bash
+    echo "==> Qwen 4 시험 번역 중"; sleep 1
+    [ ! -f ../slow4 ] || { echo "✗ Qwen 4가 이 Mac에서는 너무 느려 지금 모델을 계속 씁니다." >&2; exit 1; }
+    """
   static let service = """
     #!/bin/bash
     cd "$(dirname "$0")"
@@ -29,7 +34,8 @@ import VideoLingoCore
     class H(http.server.BaseHTTPRequestHandler):
         def log_message(self, *a): pass
         def do_GET(self):
-            body = {"status": "ok", "version": "test", "accelerator": "metal"} if self.path == "/health" else {"effective_performance": {"stt_concurrency": 1, "llm_concurrency": 2}}
+            body = {"status": "ok", "version": "test", "accelerator": "metal"} if self.path == "/health" else {"effective_performance": {"stt_concurrency": 1, "llm_concurrency": 2},
+                "defaults": {"llm_model": "qwen4-35b-a3b" if "VAUTOLANG_LLM=qwen4" in open(".env").read() else "qwen3-8b"}}
             data = json.dumps(body).encode()
             self.send_response(200); self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
     http.server.ThreadingHTTPServer(("0.0.0.0", int(sys.argv[1])), H).serve_forever()
@@ -69,7 +75,7 @@ import VideoLingoCore
     // 가짜 서버 저장소와 설치 스크립트
     let repo = URL(filePath: home).appending(path: "repo"), fake = URL(filePath: home).appending(path: "fake")
     try fm.createDirectory(at: fake, withIntermediateDirectories: true)
-    for (name, text) in ["install.sh": install, "service.sh": service, "server.py": server] {
+    for (name, text) in ["install.sh": install, "qwen4.sh": qwen4, "service.sh": service, "server.py": server] {
       try text.write(to: fake.appending(path: name), atomically: true, encoding: .utf8)
       try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake.appending(path: name).path)
     }
@@ -136,6 +142,25 @@ import VideoLingoCore
     if real {
       try await translate(CommandLine.arguments[1], check)
     } else {
+      // Qwen 4로 바꾸기: 시험이 안 되면 쓰던 서버가 그대로 돌고, 되면 바뀝니다.
+      let first = pool.workers[0]
+      check(!pool.usesQwen4(first.id), "처음에는 기본 모델")
+      fm.createFile(atPath: root.appending(path: "slow4").path, contents: nil)
+      setup.start(node, model: .qwen4); _ = try await settle()
+      check(setup.states[node.id] == .failed("Qwen 4가 이 Mac에서는 너무 느려 지금 모델을 계속 씁니다."), "Qwen 4를 쓸 수 없으면 이유를 알림")
+      await pool.refresh(first.id)
+      check(pool.workers.count == 1 && pool.totalTranslationSlots > 0 && !pool.usesQwen4(first.id), "그동안 쓰던 서버는 그대로 켜져 있음")
+      setup.dismiss(node)
+      check(setup.states[node.id] == nil && setup.candidates.isEmpty, "실패 안내를 닫을 수 있음")
+      try fm.removeItem(at: root.appending(path: "slow4"))
+      setup.start(node, model: .qwen4); let steps = try await settle()
+      check(setup.states[node.id] == nil && steps.contains("Qwen 4 시험 번역 중"), "Qwen 4 설치 \(setup.states[node.id].map { "\($0)" } ?? "")")
+      check(pool.workers.count == 1 && pool.usesQwen4(pool.workers[0].id), "같은 서버가 Qwen 4로 바뀜")
+      if let shot = env["SHOT"] { try await shoot(shot + "-qwen4.png") }
+      let remote = await EditLLMPool.qwen4Server()
+      check(remote?.configuration.model == STTServerModel.qwen4ID, "편집용 모델도 이 서버를 씀")
+      setup.start(node, model: .automatic); _ = try await settle()
+      check(setup.states[node.id] == nil && !pool.usesQwen4(pool.workers[0].id), "기본 모델로 되돌릴 수 있음")
       // 실패 이유, 다시 시도, ‘선택한 서버만’일 때 자동 선택
       await setup.stop(node)
       check(setup.states[node.id] == nil && pool.workers.isEmpty && setup.candidates.count == 1, "끄면 서버 목록에서 빠짐")
