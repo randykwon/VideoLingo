@@ -188,7 +188,9 @@ public enum EditAgentCrew {
             if let research, item.found?.isComplete == false { needs.append(research) }
             var owner = made ? .cut : role(for: item)
             // "자막 크게 하고 노란색으로 해줘"의 뒤 절은 앞에서 말한 자막의 일입니다.
-            if owner == nil, out.last?.role == .caption, EditSubtitleStyle.parse("자막 " + item.text) != nil { owner = .caption }
+            let c = EditAgentIntent.compact(EditAgentIntent.unquoted(item.text))
+            let inks = owner == .look && EditSubtitleStyle.ink(c) != nil && !EditAgentIntent.has(c, "화면|영상|장면|전체|클립|배경|톤|필터|스티커|제목|글자|도형|화살표")
+            if owner == nil || inks, out.last?.role == .caption, EditSubtitleStyle.parse("자막 " + item.text) != nil { owner = .caption }
             out.append(.init(id: id, role: owner, text: item.text, ranges: item.area ?? [], forbids: forbids, needs: needs))
             if made, remakes == nil { remakes = id }
         }

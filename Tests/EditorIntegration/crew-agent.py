@@ -13,7 +13,7 @@ APP = PRODUCTS / "VAutoLang.app/Contents/MacOS"
 MIXED = "화면은 세로로 바꾸고 자막은 노란색으로"
 GOOD = {
     "화면·그래픽": dict(tool="set_aspect_ratio", args=dict(preset="shortForm9x16")),
-    "자막·번역": dict(tool="style_subtitle", args=dict(color="yellow")),
+    "자막·번역": dict(tool="style_subtitle", args=dict(color="노랑")),
     "소리": dict(tool="set_volume", args=dict(target="배경음악", percent=50)),
 }
 
