@@ -149,19 +149,24 @@ extension VideoEditorModel {
                 var picks: [StagedStoryEditor.Pick] = []
                 var failedChunks = 0
                 var lastChunkError: String?
-                for (i, chunk) in chunks.enumerated() {
-                    try Task.checkCancellation()
-                    self.aiEditStatusMessage = "1/3 고르기 · 묶음 \(i + 1)/\(chunks.count) · \(llm.displayLabel)"
+                self.aiEditStatusMessage = "1/3 고르기 · 묶음 1/\(chunks.count) · \(llm.displayLabel)"
+                let answers = try await EditLLMPool.shared.map(Array(chunks.enumerated()), client: client, continues: true, onProgress: { [weak self] done, count in
+                    self?.aiEditStatusMessage = "1/3 고르기 · 묶음 \(min(done + 1, count))/\(count) · \(llm.displayLabel)"
+                }) { part, client, remote in
+                    let (i, chunk) = (part.offset, part.element)
                     let prompt = StagedStoryEditor.pickPrompt(cards: chunk, brief: brief, targetSeconds: target, totalSeconds: total,
                                                               part: i + 1, parts: chunks.count)
-                    do {
-                        let user = try await llm.fittedPrompt(system: prompt.system, user: prompt.user)
-                        let raw = try await client.complete(instructions: prompt.system, prompt: user,
-                                                            maximumTokens: min(2000, llm.maxOutputTokens), schema: StagedStoryEditor.pickSchema)
-                        picks += StagedStoryEditor.parsePicks(raw, valid: Set(chunk.map(\.id)))
-                    } catch is CancellationError {
-                        throw CancellationError()
-                    } catch {
+                    let user = try await llm.fittedPrompt(system: prompt.system, user: prompt.user)
+                    let raw = try await client.complete(instructions: prompt.system, prompt: user,
+                                                        maximumTokens: min(2000, llm.maxOutputTokens), schema: StagedStoryEditor.pickSchema)
+                    let found = StagedStoryEditor.parsePicks(raw, valid: Set(chunk.map(\.id)))
+                    if remote, found.isEmpty { throw EditLLMPool.BadAnswer() }
+                    return found
+                }
+                for answer in answers {
+                    switch answer {
+                    case .success(let found): picks += found
+                    case .failure(let error):
                         failedChunks += 1
                         lastChunkError = error.localizedDescription
                     }

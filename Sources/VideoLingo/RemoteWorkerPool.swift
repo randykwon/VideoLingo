@@ -369,6 +369,14 @@ final class RemoteWorkerPool {
         }
     }
 
+    /// 연결된 서버는 그대로 두고 나머지만 확인합니다. 진행 중인 배정이 끊기지 않습니다.
+    func refreshUnavailable() async {
+        for worker in workers where worker.isEnabled {
+            if case .available = states[worker.id] { continue }
+            await refresh(worker.id)
+        }
+    }
+
     func refresh(_ id: UUID) async {
         guard let worker = workers.first(where: { $0.id == id }), worker.isEnabled else { return }
         states[id] = .checking

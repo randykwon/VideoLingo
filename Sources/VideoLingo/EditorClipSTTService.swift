@@ -339,16 +339,10 @@ actor EditorClipSTTService {
         {"translations":[{"i":0,"t":"..."}]}
         """
 
-        var output: [EditableSubtitleCue] = []
-        output.reserveCapacity(cues.count)
-        let totalBatches = max(1, Int(ceil(Double(cues.count) / Double(batchSize))))
-
-        for batchIndex in 0..<totalBatches {
-            try Task.checkCancellation()
-            let start = batchIndex * batchSize
-            let end = min(cues.count, start + batchSize)
-            let slice = Array(cues[start..<end])
-
+        let batches = stride(from: 0, to: cues.count, by: batchSize).map { Array(cues[$0..<min(cues.count, $0 + batchSize)]) }
+        let parts = try await EditLLMPool.shared.map(batches, client: client, onProgress: { done, total in
+            onBatchProgress(Double(done) / Double(total))
+        }) { slice, client, remote in
             let userPrompt = slice.enumerated()
                 .map { "\($0.offset): \($0.element.text)" }
                 .joined(separator: "\n")
@@ -360,7 +354,7 @@ actor EditorClipSTTService {
                 maximumTokens: min(llm.maxOutputTokens, 2048)
             )
 
-            let cleaned = extractJSONObject(from: raw)
+            let cleaned = Self.extractJSONObject(from: raw)
             var map: [Int: String] = [:]
             if let data = cleaned.data(using: .utf8),
                let decoded = try? JSONDecoder().decode(BatchPayload.self, from: data) {
@@ -369,23 +363,17 @@ actor EditorClipSTTService {
                     if !trimmed.isEmpty { map[item.i] = trimmed }
                 }
             }
+            // 다른 컴퓨터가 빠뜨린 줄이 있으면 이 Mac이 그 묶음을 다시 합니다.
+            if remote, !slice.indices.allSatisfy({ map[$0] != nil }) { throw EditLLMPool.BadAnswer() }
 
-            for (offset, cue) in slice.enumerated() {
-                let text = map[offset] ?? cue.text
-                output.append(EditableSubtitleCue(
-                    startTime: cue.startTime,
-                    endTime: cue.endTime,
-                    text: text,
-                    speaker: cue.speaker
-                ))
+            return slice.enumerated().map { offset, cue in
+                EditableSubtitleCue(startTime: cue.startTime, endTime: cue.endTime, text: map[offset] ?? cue.text, speaker: cue.speaker)
             }
-            onBatchProgress(Double(batchIndex + 1) / Double(totalBatches))
         }
-
-        return output
+        return try parts.flatMap { try $0.get() }
     }
 
-    private func extractJSONObject(from raw: String) -> String {
+    private nonisolated static func extractJSONObject(from raw: String) -> String {
         var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if let open = text.firstIndex(of: "{"), let close = text.lastIndex(of: "}"), open < close {
             text = String(text[open...close])

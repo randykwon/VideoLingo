@@ -83,13 +83,15 @@ enum EditAgentService {
 
     /// 번역이나 말투처럼 자막 전체를 다시 쓰는 일은 줄이 많아도 빠지지 않게 나눠서 묻습니다.
     static func rewritten(_ instruction: String, project: VideoEditProject, client: ExternalLLMClient, hint: String = "",
-                          onProgress: @MainActor (String) -> Void) async throws -> (action: EditAgentAction, note: String?) {
+                          onProgress: @escaping @MainActor (String) -> Void) async throws -> (action: EditAgentAction, note: String?) {
         let source = SubtitleRewrite.source(project)
-        var out: [SubtitleRewrite] = []
-        for start in stride(from: 0, to: source.count, by: 12) {
-            var left = source[start..<min(start + 12, source.count)]
+        let batches = stride(from: 0, to: source.count, by: 12).map { source[$0..<min($0 + 12, source.count)] }
+        onProgress("자막 \(min(12, source.count))/\(source.count)줄")
+        let parts = try await EditLLMPool.shared.map(batches, client: client, onProgress: { done, total in
+            if done < total { onProgress("자막 \(min((done + 1) * 12, source.count))/\(source.count)줄") }
+        }) { batch, client, remote in
+            var left = batch, out: [SubtitleRewrite] = []
             for _ in 0..<2 where !left.isEmpty {
-                onProgress("자막 \(min(start + 12, source.count))/\(source.count)줄")
                 let answer = try await client.complete(instructions: SubtitleRewrite.instructions, prompt: hint + "\n" + SubtitleRewrite.prompt(left, instruction: instruction),
                                                        maximumTokens: min(2048, max(400, left.reduce(0) { $0 + $1.text.count } * 3)), schema: SubtitleRewrite.schema)
                 try Task.checkCancellation()
@@ -100,7 +102,11 @@ enum EditAgentService {
                 let done = Set(good.map(\.id))
                 left = left.filter { !done.contains($0.id) }[...]
             }
+            // 다른 컴퓨터가 빠뜨린 줄이 있으면 이 Mac이 그 묶음을 다시 합니다.
+            if remote, !left.isEmpty { throw EditLLMPool.BadAnswer() }
+            return out
         }
+        let out = try parts.flatMap { try $0.get() }
         return (.init(kind: .rewriteSubtitles(instruction: instruction, lines: out)), out.count < source.count ? "자막 \(source.count - out.count)줄은 다시 쓰지 못해 그대로 두었습니다." : nil)
     }
 

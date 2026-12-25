@@ -5913,6 +5913,12 @@ private struct EditingLLMControls: View {
                 .disabled(busy)
             }
 
+            // 직접 고른 외부 모델은 나누지 않습니다.
+            if editor.aiEditPreference.mode != .customEndpoint {
+                Divider()
+                EditLLMWorkerSection()
+            }
+
             if let error = EditingLLMSettings.shared.saveError {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.red).font(.caption)
