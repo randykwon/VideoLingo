@@ -30,6 +30,8 @@ final class TranslationServerSetup {
 
     private(set) var states: [UUID: State] = [:]
     var pollInterval: Duration = .seconds(3)
+    /// 고른 모델입니다. 실패한 뒤 다시 시도할 때 같은 모델로 합니다.
+    @ObservationIgnored private var models: [UUID: STTServerModel] = [:]
     @ObservationIgnored private var tasks: [UUID: Task<Void, Never>] = [:]
     private var deploy: WorkerDeployServer { .shared }
     private var pool: RemoteWorkerPool { .shared }
@@ -45,7 +47,19 @@ final class TranslationServerSetup {
         deploy.pairedWorkers.first { $0.platform != .windowsX64 && $0.address == server.baseURL.host() }
     }
 
-    func start(_ node: PairedWorkerNode) {
+    /// 이 컴퓨터가 이미 대량번역 서버로 등록돼 있는지입니다. 모델을 바꾸는 동안에도 쓰던 서버는 계속 돕니다.
+    func isRegistered(_ node: PairedWorkerNode) -> Bool { pool.workers.contains { $0.baseURL.host() == node.address } }
+
+    /// Qwen 4를 올릴 수 있는 컴퓨터인지입니다.
+    func canRunQwen4(_ node: PairedWorkerNode) -> Bool {
+        node.platform == .macosArm64 && node.ramGB >= STTServerModel.qwen4MinimumRAM
+    }
+
+    /// 실패 안내를 지웁니다. 쓰던 서버는 그대로 둡니다.
+    func dismiss(_ node: PairedWorkerNode) { if tasks[node.id] == nil { states[node.id] = nil } }
+
+    func start(_ node: PairedWorkerNode, model: STTServerModel? = nil) {
+        if let model { models[node.id] = model }
         run(node, first: String(localized: "준비하는 중")) { try await self.install(on: node) }
     }
 
@@ -105,7 +119,7 @@ final class TranslationServerSetup {
         guard deploy.sttPackage != nil, !deploy.sttPackageIsOutdated else {
             throw Failure(deploy.lastError ?? String(localized: "서버 파일을 받지 못했습니다."))
         }
-        try await post("/v1/translation/setup", body: ["url": deploy.sttInstallURL], to: node, timeout: 15)
+        try await post("/v1/translation/setup", body: ["url": deploy.sttInstallURL(model: models[node.id])], to: node, timeout: 15)
         try await waitUntilReady(node)
     }
 

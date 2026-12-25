@@ -4457,6 +4457,7 @@ struct BatchRemoteServerSection: View {
                             .buttonStyle(.borderless)
                             .controlSize(.small)
                             if let node = TranslationServerSetup.shared.pairedNode(for: worker) {
+                                WorkerModelMenu(node: node, worker: worker)
                                 Button("서버 끄기") { Task { await TranslationServerSetup.shared.stop(node) } }
                                     .buttonStyle(.borderless)
                                     .controlSize(.small)
@@ -4722,10 +4723,46 @@ private struct BatchConnectedComputers: View {
             Button("설치 안내…") { openWindow(id: "worker-deploy-center") }
         } else if case .working = setup.states[node.id] {
             ProgressView().controlSize(.small)
-            Button("중단") { Task { await setup.stop(node) } }
+            // 등록된 서버의 모델을 바꾸는 중에 멈추면 쓰던 서버까지 꺼집니다.
+            if !setup.isRegistered(node) { Button("중단") { Task { await setup.stop(node) } } }
         } else {
+            if setup.isRegistered(node) { Button("닫기") { setup.dismiss(node) } }
             Button(setup.states[node.id] == nil ? "번역 서버 켜기" : "다시 시도") { setup.start(node) }
                 .help("그 컴퓨터에 번역 서버와 모델(몇 GB)을 설치하고 항상 켜 둡니다. 배포 웹서비스도 함께 켜집니다")
+        }
+    }
+}
+
+/// 원격 서버가 번역과 편집에 쓸 모델을 바꿉니다.
+private struct WorkerModelMenu: View {
+    let node: PairedWorkerNode
+    let worker: RemoteWorkerConfiguration
+    @State private var setup = TranslationServerSetup.shared
+    @State private var pool = RemoteWorkerPool.shared
+    @State private var asksQwen4 = false
+
+    private var usesQwen4: Bool { pool.usesQwen4(worker.id) }
+    private var isWorking: Bool { if case .working = setup.states[node.id] { true } else { false } }
+
+    var body: some View {
+        if usesQwen4 || setup.canRunQwen4(node) {
+            Menu(usesQwen4 ? "Qwen 4" : "모델") {
+                if usesQwen4 {
+                    Button("기본 모델로 되돌리기") { setup.start(node, model: .automatic) }
+                } else {
+                    Button("Qwen 4 설치…") { asksQwen4 = true }
+                }
+            }
+            .menuStyle(.borderlessButton)
+            .controlSize(.small)
+            .fixedSize()
+            .disabled(isWorking)
+            .help("그 컴퓨터가 번역과 편집에 쓸 모델을 고릅니다")
+            .confirmationDialog("\(node.name)에 Qwen 4를 설치할까요?", isPresented: $asksQwen4) {
+                Button("설치") { setup.start(node, model: .qwen4) }
+            } message: {
+                Text("그 컴퓨터가 인터넷에서 29GB를 받습니다. 시험 번역이 잘 되면 그때 바꾸고, 안 되면 쓰던 모델을 그대로 둡니다. 쓰는 동안 메모리를 20GB쯤 차지합니다.")
+            }
         }
     }
 }

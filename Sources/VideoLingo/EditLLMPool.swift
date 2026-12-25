@@ -150,6 +150,18 @@ final class EditLLMPool {
         }
     }
 
+    /// Qwen 4를 켜 둔 서버 가운데 지금 응답하는 것입니다. 편집 판단까지 맡길 때 씁니다.
+    static func qwen4Server() async -> (configuration: ExternalLLMClient.Configuration, name: String)? {
+        let pool = RemoteWorkerPool.shared
+        await pool.refreshUnavailable()
+        for worker in pool.workers where worker.isEnabled && pool.usesQwen4(worker.id) {
+            if await answers(worker), let configuration = ExternalLLMClient.Configuration(
+                endpoint: worker.baseURL.appending(path: "v1").absoluteString, model: STTServerModel.qwen4ID, apiKey: worker.authenticationToken
+            ) { return (configuration, worker.displayName) }
+        }
+        return nil
+    }
+
     private static func client(for worker: RemoteWorkerConfiguration, model state: RemoteWorkerConnectionState?) -> ExternalLLMClient? {
         guard case let .available(status) = state,
               let model = status.capabilities.translationModels.first,
@@ -157,7 +169,8 @@ final class EditLLMPool {
                 endpoint: worker.baseURL.appending(path: "v1").absoluteString, model: model, apiKey: worker.authenticationToken
               ) else { return nil }
         var client = ExternalLLMClient(configuration: configuration, timeout: 120, maxAttempts: 1)
-        client.writesSchemaInPrompt = true
+        // Qwen 4 서버는 답 형식을 강제할 수 있어 지시문에 적지 않아도 됩니다.
+        client.writesSchemaInPrompt = model != STTServerModel.qwen4ID
         return client
     }
 
@@ -183,7 +196,7 @@ struct EditLLMWorkerSection: View {
         let ids = workers.workers.map(\.id)
         VStack(alignment: .leading, spacing: 8) {
             Text("다른 컴퓨터와 나누기").font(.subheadline.weight(.semibold))
-            Text("자막 번역·다시 쓰기와 긴 영상의 장면 고르기를 나눠서 합니다. 어떤 편집을 할지 정하고 검토하는 일은 이 Mac이 합니다.")
+            Text("자막 번역·다시 쓰기와 긴 영상의 장면 고르기를 나눠서 합니다. 어떤 편집을 할지 정하고 검토하는 일은 위에서 고른 모델이 합니다.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if workers.workers.isEmpty {
                 Text("등록된 서버가 없습니다. 대량 번역의 ‘처리 설정’에서 서버를 추가하면 여기서도 쓸 수 있습니다.")
@@ -229,5 +242,30 @@ struct EditLLMWorkerSection: View {
         case .checking, .unchecked: return "확인 중…"
         case .unavailable: return "연결 안 됨"
         }
+    }
+}
+
+/// 편집을 원격 서버의 Qwen 4에 맡길 때, 지금 쓸 수 있는지 알려 줍니다.
+struct EditRemoteModelStatus: View {
+    @State private var workers = RemoteWorkerPool.shared
+
+    var body: some View {
+        let ready = workers.workers.filter { $0.isEnabled && workers.usesQwen4($0.id) }
+        VStack(alignment: .leading, spacing: 6) {
+            if ready.isEmpty {
+                Label("Qwen 4가 켜진 서버가 없습니다. 지금은 이 Mac의 자체 모델로 편집합니다.", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+                Text("대량 번역의 ‘처리 설정’에서 서버 옆의 ‘모델’을 눌러 Qwen 4를 설치하세요. 메모리 32GB 이상인 Apple Silicon Mac에 설치할 수 있습니다.")
+                    .foregroundStyle(.secondary)
+            } else {
+                Label("\(ready.map(\.displayName).joined(separator: ", ")) 연결됨", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+                Text("번역에 쓰는 모델을 함께 씁니다. 대량 번역 중에는 답이 늦어질 수 있습니다. 장면 이미지는 이 Mac의 모델이 봅니다.")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .font(.caption)
+        .fixedSize(horizontal: false, vertical: true)
+        .task { await workers.refreshUnavailable() }
     }
 }

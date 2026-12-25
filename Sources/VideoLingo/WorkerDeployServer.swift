@@ -100,7 +100,9 @@ final class WorkerDeployServer {
         "curl -fsSL \"\(masterBaseURL)/stt/install.sh?token=\(bootstrapToken.token)\" | bash"
     }
 
-    var sttInstallURL: String { "\(masterBaseURL)/stt/install.sh?token=\(bootstrapToken.token)" }
+    func sttInstallURL(model: STTServerModel? = nil) -> String {
+        "\(masterBaseURL)/stt/install.sh?token=\(bootstrapToken.token)" + (model.map { "&model=\($0.rawValue)" } ?? "")
+    }
 
     /// 설치 스크립트가 앱에 들어 있어, 앱을 바꾸면 예전에 만든 묶음은 낡은 것입니다.
     var sttPackageIsOutdated: Bool {
@@ -648,7 +650,8 @@ final class WorkerDeployServer {
             let token = bootstrapToken.token
             switch path {
             case "/stt/install.sh":
-                let script = STTServerInstallScript.unix(masterBaseURL: requestBaseURL, token: token, install: beginSTTInstall(), sha256: sttPackage.sha256)
+                let script = STTServerInstallScript.unix(masterBaseURL: requestBaseURL, token: token, install: beginSTTInstall(), sha256: sttPackage.sha256,
+                                                         model: query["model"].flatMap(STTServerModel.init))
                 await sendHTTP(conn, status: "200 OK", contentType: text, body: Data(script.utf8))
             case "/stt/install.ps1":
                 let script = STTServerInstallScript.windows(masterBaseURL: requestBaseURL, token: token, install: beginSTTInstall(), sha256: sttPackage.sha256)

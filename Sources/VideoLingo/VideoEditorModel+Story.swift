@@ -8,9 +8,16 @@ extension VideoEditorModel {
     var footageIndexIsCurrent: Bool { project.footageIndex?.covers(project) ?? false }
 
     /// 비전 LLM을 쓸 클라이언트(설정에서 끄거나 편집 LLM이 없으면 nil).
+    /// 원격 Qwen 4 서버는 글만 받으므로 장면 이미지는 이 Mac의 모델이 봅니다.
+    private var visionPreference: AIEditLLMPreference {
+        var preference = aiEditPreference
+        if preference.mode == .remoteWorker { preference.mode = .managedLocal }
+        return preference
+    }
+
     private func resolveVision(appModel: AppModel) async -> (client: ExternalLLMClient, label: String)? {
         guard aiUseVisionLLM else { return nil }
-        let llm = try? await AIEditPlannerService.resolveLLM(preference: aiEditPreference, appModel: appModel)
+        let llm = try? await AIEditPlannerService.resolveLLM(preference: visionPreference, appModel: appModel)
         return FootageIndexService.visionClient(for: llm, modelOverride: aiVisionModel)
     }
 
@@ -337,7 +344,7 @@ extension VideoEditorModel {
     private func resolveVisionForCritique(appModel: AppModel) async -> (client: ExternalLLMClient, label: String)? {
         // 색인할 때 비전 LLM이 이미지를 못 읽었으면 컷 화면은 보내지 않습니다.
         guard aiUseVisionLLM, project.footageIndex?.usesVisionLLM == true else { return nil }
-        let llm = try? await AIEditPlannerService.resolveLLM(preference: aiEditPreference, appModel: appModel)
+        let llm = try? await AIEditPlannerService.resolveLLM(preference: visionPreference, appModel: appModel)
         return FootageIndexService.visionClient(for: llm, modelOverride: aiVisionModel)
     }
 

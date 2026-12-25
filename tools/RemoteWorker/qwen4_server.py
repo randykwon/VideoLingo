@@ -22,7 +22,7 @@ import urllib.request
 ROOT = pathlib.Path(__file__).resolve().parent / "qwen4"
 MODEL_ID = "qwen4-35b-a3b"
 SLOTS = 3
-CONTEXT = 12288
+CONTEXT = 16384
 RESIDENT_GB = 19.0
 # 모델 파일 28.7GB 중 11.5GB는 찾아보기 표라서 메모리에 올리지 않고 디스크에서 필요한 줄만 읽습니다.
 ARGS = ["-ngl", "all", "-c", str(SLOTS * CONTEXT), "-np", str(SLOTS), "--lazy-mode", "on",
@@ -105,15 +105,35 @@ def check():
         raise RuntimeError("Qwen 4의 시험 번역 결과가 올바르지 않아 지금 모델을 계속 씁니다.")
     slowest = float(os.environ.get("QWEN4_MIN_SPEED", "8"))
     if speed < slowest:
-        raise RuntimeError(f"Qwen 4가 이 Mac에서는 너무 느려(초당 {speed:.1f}토큰) 지금 모델을 계속 씁니다.")
+        raise RuntimeError(f"Qwen 4가 이 Mac에서는 너무 느려(초당 {speed:.1f}토큰) 지금 모델을 계속 씁니다. 다른 작업이 없을 때 다시 시도해 보세요.")
     print(f"==> Qwen 4 준비됨 (초당 {speed:.0f}토큰)", flush=True)
 
 
 def serve():
+    from sttlmm.api import schemas
+
+    class ChatRequest(schemas.ChatCompletionRequest):
+        # VAutoLang의 편집 모델은 정해진 형식(JSON 스키마)으로만 답을 받습니다.
+        response_format: dict | None = None
+
+    # 주소를 만들기 전에 바꿔야 서버가 이 형식을 받습니다.
+    schemas.ChatCompletionRequest = ChatRequest
+    from sttlmm.api.routes import openai_chat
     from sttlmm.cli import _manager, main
-    from sttlmm.llm.base import GenerationResult, GenerationUsage, LLMBackend, StreamChunk
+    from sttlmm.llm.base import GenerationOptions, GenerationResult, GenerationUsage, LLMBackend, StreamChunk
     from sttlmm.models.registry import ModelKind, ModelSpec, Tier
     from sttlmm.runtime import pool
+
+    class Options(GenerationOptions):
+        response_format = None
+
+    def build_options(body, settings, build=openai_chat._build_options):
+        plain = build(body, settings)
+        options = Options(**{name: getattr(plain, name) for name in GenerationOptions.__dataclass_fields__})
+        options.response_format = body.response_format
+        return options
+
+    openai_chat._build_options = build_options
 
     class Qwen4Backend(LLMBackend):
         name = "llama_server"
@@ -134,6 +154,8 @@ def serve():
                 body["stop"] = options.stop
             if options.seed is not None:
                 body["seed"] = options.seed
+            if getattr(options, "response_format", None):
+                body["response_format"] = options.response_format
             return body
 
         def revive(self):

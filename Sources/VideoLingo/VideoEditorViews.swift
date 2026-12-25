@@ -4728,6 +4728,8 @@ private struct AIEditAssistantSidebarView: View {
                     return "앱 공유 · \(model.externalServerModel)"
                 }
                 return "앱 공유 · 자체 LLM / Ollama 자동"
+            case .remoteWorker:
+                return "원격 서버 · Qwen 4"
             case .customEndpoint:
                 let name = editor.aiEditPreference.customModel.trimmingCharacters(in: .whitespacesAndNewlines)
                 return "외부 LLM · \(name.isEmpty ? "미지정" : name)"
@@ -5903,6 +5905,9 @@ private struct EditingLLMControls: View {
 
                 }
 
+            case .remoteWorker:
+                EditRemoteModelStatus()
+
             case .customEndpoint:
                 VStack(alignment: .leading, spacing: 6) {
                     Text(editor.aiEditPreference.customEndpoint).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
@@ -5914,7 +5919,7 @@ private struct EditingLLMControls: View {
             }
 
             // 직접 고른 외부 모델은 나누지 않습니다.
-            if editor.aiEditPreference.mode != .customEndpoint {
+            if editor.aiEditPreference.mode != .customEndpoint, editor.aiEditPreference.mode != .remoteWorker {
                 Divider()
                 EditLLMWorkerSection()
             }

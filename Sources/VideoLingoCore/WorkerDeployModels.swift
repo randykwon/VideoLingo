@@ -556,9 +556,20 @@ public struct STTServerReady: Codable, Sendable, Equatable {
     }
 }
 
+/// 원격 서버가 번역과 편집에 쓸 모델입니다.
+public enum STTServerModel: String, Sendable, CaseIterable {
+    /// 그 컴퓨터의 메모리에 맞춰 서버가 고릅니다.
+    case automatic = "auto"
+    case qwen4
+
+    /// 서버가 알려 주는 Qwen 4의 이름입니다(tools/RemoteWorker/qwen4_server.py의 MODEL_ID).
+    public static let qwen4ID = "qwen4-35b-a3b"
+    public static let qwen4MinimumRAM = 32
+}
+
 public enum STTServerInstallScript {
-    /// Mac·Linux: 내려받기 → 설치 → 자동 시작 등록 → VAutoLang에 등록까지 합니다.
-    public static func unix(masterBaseURL: String, token: String, install: STTServerInstall, sha256: String) -> String {
+    /// Mac·Linux: 내려받기 → 설치 → 자동 시작 등록 → VAutoLang에 등록까지 합니다. `model`이 없으면 쓰던 모델을 그대로 둡니다.
+    public static func unix(masterBaseURL: String, token: String, install: STTServerInstall, sha256: String, model: STTServerModel? = nil) -> String {
         let base = masterBaseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         return #"""
         #!/usr/bin/env bash
@@ -567,6 +578,7 @@ public enum STTServerInstallScript {
         main() {
           MASTER_URL="\#(base)"
           API_KEY="\#(install.apiKey)"
+          MODEL="\#(model?.rawValue ?? "")"
           DIR="${VAUTOLANG_STT_DIR:-$HOME/.vautolang-stt-server}"
           echo "==> [VAutoLang] 대량번역 서버를 설치합니다: $DIR"
           mkdir -p "$DIR"; chmod 700 "$DIR"; cd "$DIR"
@@ -574,8 +586,11 @@ public enum STTServerInstallScript {
           curl -fsSL "$MASTER_URL/stt/package.tar.gz?token=\#(token)" -o package.tar.gz
           if command -v shasum >/dev/null; then SUM="$(shasum -a 256 package.tar.gz)"; else SUM="$(sha256sum package.tar.gz)"; fi
           if [ "${SUM%% *}" != "\#(sha256)" ]; then echo "✗ 내려받은 파일이 손상되었습니다. 다시 실행하세요." >&2; exit 1; fi
-          [ ! -f service.sh ] || ./service.sh stop >/dev/null 2>&1 || true
           tar -xzf package.tar.gz; rm -f package.tar.gz
+          # Qwen 4는 다 받아 시험 번역까지 되는지 본 뒤에 바꿉니다. 그동안 쓰던 서버는 켜 둡니다.
+          [ -n "$MODEL" ] || MODEL="$(sed -n 's/^VAUTOLANG_LLM=//p' .env 2>/dev/null | tail -1)"
+          if [ "$MODEL" = qwen4 ]; then ./qwen4.sh; fi
+          ./service.sh stop >/dev/null 2>&1 || true
 
           # 8848을 VAutoLang 등 다른 프로그램이 쓰고 있으면 다음 번호를 씁니다.
           PORT="${VAUTOLANG_STT_PORT:-8848}"
@@ -584,7 +599,8 @@ public enum STTServerInstallScript {
           done
           [ -f .env ] || (umask 077; cp .env.example .env)
           chmod 600 .env
-          sed -e "s|^STTLMM_API_KEY=.*|STTLMM_API_KEY=$API_KEY|" -e "s|^STTLMM_PORT=.*|STTLMM_PORT=$PORT|" .env > .env.new
+          sed -e "s|^STTLMM_API_KEY=.*|STTLMM_API_KEY=$API_KEY|" -e "s|^STTLMM_PORT=.*|STTLMM_PORT=$PORT|" -e '/^VAUTOLANG_LLM=/d' .env > .env.new
+          if [ "$MODEL" = qwen4 ]; then echo "VAUTOLANG_LLM=qwen4" >> .env.new; fi
           chmod 600 .env.new; mv .env.new .env
 
           ./install.sh

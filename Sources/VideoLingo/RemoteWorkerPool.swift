@@ -348,6 +348,12 @@ final class RemoteWorkerPool {
         persist()
     }
 
+    /// 서버가 Qwen 4로 돌고 있는지입니다. 이 서버는 편집용 답 형식도 지킵니다.
+    func usesQwen4(_ id: UUID) -> Bool {
+        guard case let .available(status) = states[id] else { return false }
+        return status.capabilities.translationModels.first == STTServerModel.qwen4ID
+    }
+
     func setEnabled(_ enabled: Bool, for id: UUID) {
         guard let index = workers.firstIndex(where: { $0.id == id }) else { return }
         workers[index].isEnabled = enabled

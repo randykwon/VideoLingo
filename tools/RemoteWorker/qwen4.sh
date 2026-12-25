@@ -62,6 +62,8 @@ while read -r name size sum <&3; do
   done_bytes=$((done_bytes + size))
 done 3<<< "$files"
 
+# 이미 Qwen 4로 도는 서버가 있으면 메모리에 두 번 올리지 않습니다.
+if grep -q '^VAUTOLANG_LLM=qwen4' .env 2>/dev/null; then exit 0; fi
 echo "==> Qwen 4 시험 번역 중"
 python=.venv/bin/python; [[ -x "$python" ]] || python=python3
 "$python" qwen4_server.py --check
