@@ -59,7 +59,7 @@ def test():
                         os.uname().machine + "-apple-macos26.0", "-I", PRODUCTS, "-F", PRODUCTS,
                         "-Xlinker", "-rpath", "-Xlinker", PRODUCTS, "-Xlinker", "-rpath", "-Xlinker", APP,
                         "-framework", "VideoLingoCore", APP / "VAutoLang.debug.dylib", "AgentRequests.swift",
-                        "AgentPhrases.swift", "-o", binary], cwd=Path(__file__).parent, check=True)
+                        "AgentPhrases.swift", "AgentCompound.swift", "-o", binary], cwd=Path(__file__).parent, check=True)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             cases = [("speed", "전체를 1.5배속", v) for v in [["ok"], ["ask"], [], ["ok", "ok"]]]

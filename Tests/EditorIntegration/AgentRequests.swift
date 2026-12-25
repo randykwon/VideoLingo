@@ -107,7 +107,8 @@ import VideoLingoCore
       let messages = Array(chat.messages.dropFirst(seen + 1))
       let reply = messages.map(\.text).joined(separator: " / ").replacingOccurrences(of: "\n", with: " / ")
       // 서버가 고장 난 것을 '멈춤'으로 세면 점수가 거짓이 됩니다.
-      if reply.contains("호출 실패") { print("서버 오류: \(item.text)\n      \(reply.prefix(300))"); exit(2) }
+      // 서버는 답했는데 형식이 어긋나 앱이 보류한 것은 실제 결과이므로 그대로 셉니다.
+      if reply.contains("호출 실패"), !reply.contains("실행을 보류했습니다") { print("서버 오류: \(item.text)\n      \(reply.prefix(300))"); exit(2) }
       let did = chat.pendingAgent.map { ["검토 대기"] + $0.actions.map(\.summary) } ?? messages.flatMap(\.steps).map { ($0.succeeded ? "" : "✗") + $0.summary }
       var result = Result(kinds: (chat.pendingAgent?.actions.map(\.kind) ?? []).filter { if case .seek = $0 { false } else { true } }, after: editor.project, reply: reply,
                           steps: messages.flatMap(\.steps).filter(\.succeeded).map(\.summary), before: before, done: editor.project)
