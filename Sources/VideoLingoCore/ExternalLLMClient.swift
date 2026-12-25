@@ -114,6 +114,12 @@ public struct ExternalLLMClient: Sendable {
         !Self.schemaUnsupported.withLock { $0.contains(schemaKey) }
     }
 
+    #if DEBUG
+    private static let sent = Mutex(0)
+    /// 지금까지 서버에 보낸 요청 수. 채점할 때 요청 하나에 모델을 몇 번 부르는지 셉니다.
+    public static var sentRequests: Int { sent.withLock { $0 } }
+    #endif
+
     private var schemaKey: String { configuration.endpoint.absoluteString + "|" + configuration.model }
 
     private func sendChatRequest(messages: [[String: Any]], maximumTokens: Int, schema: LLMResponseSchema?) async throws -> String {
@@ -175,6 +181,9 @@ public struct ExternalLLMClient: Sendable {
             body["max_completion_tokens"] = tokenBudget
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        #if DEBUG
+        Self.sent.withLock { $0 += 1 }
+        #endif
 
         var lastError: Error?
         for attempt in 0..<maxAttempts {
