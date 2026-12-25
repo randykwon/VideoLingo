@@ -164,11 +164,16 @@ public enum EditAgentCrew {
 
     /// 요청을 작업표로 나눕니다. 모델 없이 정할 수 없는 담당은 비워 둡니다.
     public static func tickets(for plan: EditRequestPlan) -> [EditAgentTicket] {
-        let forbids = plan.forbids.map(\.text)
+        // "음악은 그대로 두고"·"전환은 필요 없고"는 할 일이 아니라 건드리지 말라는 말입니다.
+        func leaves(_ item: EditRequestPlan.Item) -> Bool {
+            EditAgentIntent.has(EditAgentIntent.compact(EditAgentIntent.unquoted(item.text)), "그대로(?:두|둔|둬|놔|유지|남)|필요없")
+        }
+        let tasks = whole(plan.tasks.filter { !leaves($0) })
+        let forbids = (plan.forbids + plan.tasks.filter(leaves)).map(\.text)
         var out: [EditAgentTicket] = []
         // 근거가 아직 없는 조건(인물 색인 전 등)은 자료 조사가 먼저 채웁니다.
         var research: Int?
-        let unknown = plan.tasks.flatMap { $0.found?.unknown.map(\.title) ?? [] }
+        let unknown = tasks.flatMap { $0.found?.unknown.map(\.title) ?? [] }
         if !unknown.isEmpty {
             research = 1
             var seen = Set<String>()
@@ -176,7 +181,7 @@ public enum EditAgentCrew {
         }
         var remakes: Int?
         let first = out.count
-        for (i, item) in Self.whole(plan.tasks).enumerated() {
+        for (i, item) in tasks.enumerated() {
             let id = first + i + 1
             let made = item.tools.contains("random_cut")
             var needs: [Int] = []

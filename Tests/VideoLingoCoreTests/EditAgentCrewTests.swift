@@ -45,6 +45,9 @@ private let ding = EditAgentAction.Kind.insertSFX(sfxID: "sfx-ding", title: "딩
     let made = tickets("색은 건드리지 말고 자막은 크게 하고 음악은 줄여줘")
     #expect(made.map(\.role) == [.caption, .sound])
     #expect(made.allSatisfy { $0.forbids.count == 1 && $0.forbids[0].contains("색") })
+    let kept = tickets("소리는 그대로 두고 화면만 1.5배 빠르게")
+    #expect(kept.map(\.role) == [.cut] && kept[0].forbids.contains { $0.contains("소리는 그대로") })
+    #expect(tickets("전환은 필요 없고 자막만 노란색으로 해줘").map(\.role) == [.caption])
     // 대상이 둘이면 짐작하지 않고 총괄이 묻게 비워 둡니다.
     #expect(tickets("자막이랑 음악을 정리하고 화면은 세로로 해줘").first?.role == nil)
 }
