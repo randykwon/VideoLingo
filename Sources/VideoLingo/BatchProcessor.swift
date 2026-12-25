@@ -4430,9 +4430,17 @@ struct BatchRemoteServerSection: View {
                             Spacer()
                             if case let .available(status) = pool.states[worker.id] {
                                 // 서버마다 자리 수가 달라, 여유가 많은 쪽으로 더 많이 배분됩니다.
-                                Text("STT \(status.capabilities.sttSlots) · 번역 \(status.capabilities.translationSlots) · 사용 \(pool.activeLeaseCount(for: worker.id))")
+                                let translates = pool.handlesTranslation(worker, status: status)
+                                Text("STT \(status.capabilities.sttSlots) · 번역 \(translates ? status.capabilities.translationSlots : 0) · 사용 \(pool.activeLeaseCount(for: worker.id))")
                                     .font(.caption2.monospacedDigit())
                                     .foregroundStyle(.secondary)
+                                Toggle("번역도 맡기기", isOn: Binding(
+                                    get: { translates },
+                                    set: { pool.setTranslates($0, for: worker.id) }
+                                ))
+                                .toggleStyle(.checkbox)
+                                .controlSize(.small)
+                                .help("끄면 이 서버에는 받아쓰기만 맡깁니다. 그래픽카드가 없는 컴퓨터는 번역이 아주 느립니다")
                             } else if worker.isEnabled, pool.states[worker.id] == .checking {
                                 ProgressView().controlSize(.mini)
                             } else {

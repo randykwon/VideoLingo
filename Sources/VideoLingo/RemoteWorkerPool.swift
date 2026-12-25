@@ -10,6 +10,8 @@ struct RemoteWorkerConfiguration: Codable, Identifiable, Equatable {
     var authenticationToken: String
     var usesAuthentication: Bool
     var isEnabled: Bool
+    /// 번역을 맡길지 직접 고른 값입니다. 고르지 않았으면 nil이고, 그래픽카드가 있는 서버에만 맡깁니다.
+    var translates: Bool?
 
     init(id: UUID = UUID(), name: String, baseURL: URL, authenticationToken: String, usesAuthentication: Bool = true, isEnabled: Bool = true) {
         self.id = id
@@ -24,7 +26,7 @@ struct RemoteWorkerConfiguration: Codable, Identifiable, Equatable {
     var displayName: String { name.isEmpty ? (baseURL.host() ?? baseURL.absoluteString) : name }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, baseURL, authenticationToken, usesAuthentication, isEnabled
+        case id, name, baseURL, authenticationToken, usesAuthentication, isEnabled, translates
     }
 
     init(from decoder: Decoder) throws {
@@ -36,6 +38,7 @@ struct RemoteWorkerConfiguration: Codable, Identifiable, Equatable {
         // 기존 설정은 이전과 동일하게 인증을 사용하도록 마이그레이션합니다.
         usesAuthentication = try container.decodeIfPresent(Bool.self, forKey: .usesAuthentication) ?? true
         isEnabled = try container.decode(Bool.self, forKey: .isEnabled)
+        translates = try container.decodeIfPresent(Bool.self, forKey: .translates)
     }
 }
 
@@ -134,7 +137,23 @@ final class RemoteWorkerPool {
     }
 
     func translationSlots(in selection: WorkerSelection) -> Int {
-        availableWorkers(in: selection).reduce(0) { $0 + $1.1.capabilities.translationSlots }
+        availableWorkers(in: selection).reduce(0) { $0 + slots(for: .translation, worker: $1.0, status: $1.1) }
+    }
+
+    /// CPU만 쓰는 서버는 번역이 수십 배 느려(실측) 따로 켜지 않으면 받아쓰기만 맡깁니다.
+    func handlesTranslation(_ worker: RemoteWorkerConfiguration, status: RemoteWorkerStatus) -> Bool {
+        worker.translates ?? !status.version.lowercased().hasSuffix("cpu")
+    }
+
+    func setTranslates(_ translates: Bool, for id: UUID) {
+        guard let index = workers.firstIndex(where: { $0.id == id }) else { return }
+        workers[index].translates = translates
+        persist()
+    }
+
+    private func slots(for purpose: Purpose, worker: RemoteWorkerConfiguration, status: RemoteWorkerStatus) -> Int {
+        if purpose == .translation, !handlesTranslation(worker, status: status) { return 0 }
+        return purpose.slots(in: status.capabilities)
     }
 
     /// 임대 용도입니다. STT와 번역은 서버에서 쓰는 자원과 동시 처리 수가 다르므로 따로 셉니다.
@@ -161,7 +180,7 @@ final class RemoteWorkerPool {
         let candidates = available.map { worker, status in
             WorkerDispatch.Candidate(
                 id: worker.id,
-                slots: purpose.slots(in: status.capabilities),
+                slots: slots(for: purpose, worker: worker, status: status),
                 leases: activeLeases[Lease(worker: worker.id, purpose: purpose), default: 0],
                 totalLeases: totalLeases(for: worker.id)
             )
@@ -191,7 +210,7 @@ final class RemoteWorkerPool {
             let hasEligibleWorker = availableWorkers(in: selection).contains { worker, status in
                 !excluded.contains(worker.id)
                     && cooldownUntil[worker.id, default: .distantPast] <= .now
-                    && purpose.slots(in: status.capabilities) > 0
+                    && slots(for: purpose, worker: worker, status: status) > 0
             }
             guard hasEligibleWorker, clock.now < deadline else { return nil }
             try? await Task.sleep(for: .milliseconds(250))

@@ -10,13 +10,14 @@ import VideoLingoCore
   static let script = """
   import http.server, json, sys
   name, log = sys.argv[1], sys.argv[2]
+  accelerator = "cpu" if name == "CPU" else "metal"
   class H(http.server.BaseHTTPRequestHandler):
       def log_message(self, *a): pass
       def reply(self, body):
           data = json.dumps(body).encode()
           self.send_response(200); self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
       def do_GET(self):
-          if self.path == "/health": self.reply({"status": "ok", "version": "test", "accelerator": "metal"})
+          if self.path == "/health": self.reply({"status": "ok", "version": "test", "accelerator": accelerator})
           else: self.reply({"effective_performance": {"stt_concurrency": 1, "llm_concurrency": 2}})
       def do_POST(self):
           body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -63,6 +64,23 @@ import VideoLingoCore
     try await pool.connectAndAdd(name: "거실", address: serve("B"), token: "", usesAuthentication: false)
     let a = pool.workers[0].id, b = pool.workers[1].id
     check(batch.workerSelectionStatus == .ready(count: 2, unavailable: []), "두 서버 연결됨")
+
+    // 그래픽카드가 없는 서버는 받아쓰기만 맡고, 직접 켜면 번역도 맡습니다.
+    try await pool.connectAndAdd(name: "윈도우", address: serve("CPU"), token: "", usesAuthentication: false)
+    let c = pool.workers[2].id, onlyC = WorkerSelection(mode: .selected, workerIDs: [c])
+    check(pool.sttSlots(in: onlyC) == 1 && pool.translationSlots(in: onlyC) == 0 && pool.acquire(for: .translation, selection: onlyC) == nil, "CPU 서버에는 번역을 맡기지 않음")
+    let waitStart = ContinuousClock.now
+    check(await pool.acquireWaiting(for: .translation, selection: { onlyC }) == nil && ContinuousClock.now - waitStart < .seconds(1), "번역을 기다리지 않고 다른 곳으로 넘어감")
+    check(pool.acquire(for: .stt, selection: onlyC)?.id == c, "CPU 서버도 받아쓰기는 맡음")
+    pool.release(c, purpose: .stt)
+    pool.setTranslates(true, for: c)
+    let kept = UserDefaults.standard.data(forKey: "remoteWorkerConfigurations.v1").flatMap { try? JSONDecoder().decode([RemoteWorkerConfiguration].self, from: $0) }
+    check(pool.translationSlots(in: onlyC) == 2 && kept?.last?.translates == true, "직접 켜면 번역도 맡고 저장됨")
+    pool.setTranslates(false, for: a)
+    check(pool.translationSlots(in: WorkerSelection(mode: .selected, workerIDs: [a])) == 0, "빠른 서버도 받아쓰기만 맡길 수 있음")
+    pool.setTranslates(true, for: a)
+    if let out = ProcessInfo.processInfo.environment["SHOTS"] { pool.setTranslates(false, for: c); try await shoot("roles", to: out) }
+    pool.remove(c)
 
     batch.usesWorker(a).wrappedValue = false
     check(batch.workerSelection == WorkerSelection(mode: .selected, workerIDs: [b]), "체크를 끄면 그 서버만 빠짐")
