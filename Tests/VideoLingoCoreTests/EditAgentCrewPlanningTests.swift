@@ -187,7 +187,7 @@ private func answer(_ actions: String) -> String { #"{"reply":"","actions":[\#(a
 
 @Test func insertedSoundIsNotAVolumeChange() throws {
     let sound = try job("30초에 딩동 소리만 넣고 화면은 밝게 해줘", .sound)
-    let raw = answer(#"{"tool":"insert_sfx","args":{"sfxID":"sfx-ding","time":30}},{"tool":"set_volume","args":{"target":"전체","percent":80}}"#)
+    let raw = answer(#"{"tool":"insert_sfx","args":{"sfxId":"sfx-ding","time":30}},{"tool":"set_volume","args":{"target":"전체","percent":80}}"#)
     let made = EditAgentCrew.review(raw, job: sound, project: trip, playhead: 0)
     #expect(made.problems.isEmpty && made.proposal.actions.count == 1)
 }
