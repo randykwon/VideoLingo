@@ -25,6 +25,8 @@ public struct ChatTurn: Codable, Sendable, Equatable, Identifiable {
     public var chats: [UUID]
     /// nil for older turns whose input source was not recorded.
     public var voiceInput: Bool?
+    /// 이 말이 알린 편집을 되돌렸는지.
+    public var isUndone: Bool?
 
     public init(id: UUID = UUID(), user: Bool, text: String, date: Date = .now, steps: [Step] = [], options: [String] = [], people: [UUID] = [], chats: [UUID] = []) {
         self.id = id
@@ -54,6 +56,8 @@ public struct ChatRecord: Codable, Sendable, Equatable, Identifiable {
     public var summarized = 0
     /// 기억으로 남길 것이 있는지 이미 살펴본 마디 수.
     public var memorized = 0
+    /// 이 영상에서 정한 것이 있는지 이미 살펴본 마디 수.
+    public var decided: Int?
 
     public init(id: UUID = UUID(), projectID: UUID, sourcePath: String? = nil, date: Date = .now) {
         self.id = id
@@ -94,6 +98,8 @@ public struct ChatMemoryItem: Codable, Sendable, Equatable, Identifiable {
     /// 앱이 대화에서 알아서 만든 기억이면 그 대화. 직접 알려 준 기억은 nil입니다.
     public var chatID: UUID?
     public var date: Date
+    /// 있으면 이 영상에서 정한 중기 기억, 없으면 장기 기억입니다.
+    public var decision: ChatDecision?
 
     public init(id: UUID = UUID(), text: String, projectID: UUID? = nil, sourcePath: String? = nil, chatID: UUID? = nil, date: Date = .now) {
         self.id = id
@@ -133,11 +139,13 @@ public struct ChatMemory: Codable, Sendable, Equatable {
         } else if forgotten.contains(where: { ChatRecall.isSame($0, item.text) }) {
             return false
         }
-        if items.contains(where: { ($0.projectID == nil || $0.projectID == item.projectID) && ChatRecall.isSame($0.text, item.text) }) { return false }
+        // 이 영상에서 정한 것을 직접 기억해 달라고 하면 장기로 옮깁니다.
+        items.removeAll { $0.isMidTerm && ($0.projectID == item.projectID || item.projectID == nil) && ChatRecall.isSame($0.text, item.text) }
+        if items.contains(where: { !$0.isMidTerm && ($0.projectID == nil || $0.projectID == item.projectID) && ChatRecall.isSame($0.text, item.text) }) { return false }
         if let old { items.removeAll { $0.id == old } }
         items.append(item)
         // 넘치면 앱이 만든 오래된 것부터 뺍니다. 직접 알려 준 기억은 지우지 않습니다.
-        while items.count > Self.maxItems, let n = items.firstIndex(where: { $0.chatID != nil }) { items.remove(at: n) }
+        while items.count(where: { !$0.isMidTerm }) > Self.maxItems, let n = items.firstIndex(where: { $0.chatID != nil && !$0.isMidTerm }) { items.remove(at: n) }
         return true
     }
 
@@ -282,7 +290,7 @@ public enum ChatRecall {
     /// 물음에 답만 할 때의 지시. 편집 도구를 주지 않으므로 타임라인이 바뀌지 않습니다.
     public static let answerInstructions = """
     /no_think
-    당신은 영상 편집 앱의 도우미입니다. 아래 기억·지난 대화·지금까지의 대화·프로젝트 상태만 근거로 사용자의 물음에 한국어로 짧게 답하세요. 편집은 하지 않습니다. 어긋나는 내용이 있으면 가장 최근 것을 따르세요. 근거가 없으면 모른다고 하세요.
+    당신은 영상 편집 앱의 도우미입니다. 아래 기억·이 영상에서 정한 것·지난 대화·지금까지의 대화·프로젝트 상태만 근거로 사용자의 물음에 한국어로 짧게 답하세요. 편집은 하지 않습니다. 어긋나는 내용이 있으면 가장 최근 것을 따르세요. 근거가 없으면 모른다고 하세요.
     JSON으로만 답하세요: {"reply":"…"}
     """
     public static let answerSchema = LLMResponseSchema(name: "chat_answer", schemaJSON: #"{"type":"object","additionalProperties":false,"required":["reply"],"properties":{"reply":{"type":"string"}}}"#)
@@ -366,9 +374,14 @@ public enum ChatRecall {
     /// 모델에 넘길 기억과 지난 대화.
     public static func block(memories: [ChatMemoryItem], hits: [Hit], now: Date = .now) -> String? {
         var lines: [String] = []
+        let decisions = memories.filter(\.isMidTerm), memories = memories.filter { !$0.isMidTerm }
         if !memories.isEmpty {
             lines.append("## 기억 (사용자가 전에 알려 준 취향과 사실. 이번 요청과 관련 있는 것만 따르고, 기억 때문에 요청에 없는 편집을 더하지 마세요. 지금 요청이 기억과 다르면 지금 요청이 우선)")
             lines += memories.suffix(40).map { "- \($0.projectID == nil ? "" : "(이 영상) ")\($0.text)" }
+        }
+        if !decisions.isEmpty {
+            lines.append("## 이 영상에서 정한 것 (이미 실행한 요청. 뒤에 적힌 것이 최신이고 위의 기억보다 우선. 다시 실행하지 말고, 이번 요청에 필요한 색·위치·크기만 여기에 맞추세요)")
+            lines += decisions.suffix(ChatDecision.limit).map { "- \($0.text.prefix(120))" }
         }
         if !hits.isEmpty {
             lines.append("## 지난 대화에서 찾은 내용 (다른 대화의 말. 시각과 클립 번호는 지금과 다를 수 있음)")

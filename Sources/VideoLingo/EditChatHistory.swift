@@ -161,8 +161,11 @@ struct EditChatMemorySheet: View {
     var body: some View {
         @Bindable var store = chat.store
         let everywhere = store.memory.items.filter { $0.projectID == nil }
-        let here = store.memory.items.filter { chat.isThisVideo($0) }
-        let elsewhere = store.memory.items.count - everywhere.count - here.count
+        let mine = store.memory.items.filter { chat.isThisVideo($0) }
+        let here = mine.filter { !$0.isMidTerm }, decided = mine.filter(\.isMidTerm)
+        let elsewhere = store.memory.items.count - everywhere.count - mine.count
+        let recent = ChatRecall.history(chat.record, request: "", budget: EditAgentService.historyBudget(editor))
+        let turns = chat.record.turns.count
         VStack(spacing: 0) {
             Form {
                 Section {
@@ -172,11 +175,33 @@ struct EditChatMemorySheet: View {
                     Text("“앞으로 자막은 노란색으로 해줘”처럼 앞으로도 쓸 취향을 말하면 새 채팅에서도 기억합니다. 대화와 기억은 이 Mac에 저장되며, 요청을 처리할 때 설정한 AI 모델에 함께 전달됩니다.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                Section("모든 영상에 쓰는 기억") {
+                Section {
+                    LabeledContent("그대로 기억하는 말", value: "\(max(0, turns - recent.omitted))마디")
+                    if recent.omitted > 0 {
+                        LabeledContent("요약으로 기억하는 앞부분", value: "\(recent.omitted)마디")
+                        if !chat.record.summary.isEmpty {
+                            Text(chat.record.summary).font(.caption).foregroundStyle(.secondary).textSelection(.enabled).lineLimit(6)
+                        }
+                    }
+                } header: {
+                    Text("단기 · 이 대화")
+                } footer: {
+                    Text("최근 말은 그대로, 길어진 앞부분은 요약해서 씁니다.").font(.caption).foregroundStyle(.secondary)
+                }
+                Section {
+                    if decided.isEmpty { Text("아직 없습니다. ‘자막 노란색으로 바꿔줘’처럼 정한 것이 여기에 남습니다.").foregroundStyle(.secondary) }
+                    ForEach(decided) { row($0) }
+                } header: {
+                    Text("중기 · 이 영상에서 정한 것")
+                } footer: {
+                    Text("새 채팅방에서도 이어집니다. 다시 정하면 바뀌고, 되돌리면 지워지며, 30일 동안 쓰지 않으면 사라집니다. 세 영상에서 똑같이 정하면 장기로 올라갑니다.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Section("장기 · 모든 영상") {
                     if everywhere.isEmpty { Text("아직 없습니다.").foregroundStyle(.secondary) }
                     ForEach(everywhere) { row($0) }
                 }
-                Section("이 영상에만 쓰는 기억") {
+                Section("장기 · 이 영상") {
                     if here.isEmpty { Text("아직 없습니다.").foregroundStyle(.secondary) }
                     ForEach(here) { row($0) }
                     if elsewhere > 0 { Text("다른 영상의 기억 \(elsewhere)개는 그 영상을 열면 보입니다.").font(.caption).foregroundStyle(.secondary) }
@@ -201,7 +226,7 @@ struct EditChatMemorySheet: View {
             }
             .padding(12)
         }
-        .frame(width: 520, height: 600)
+        .frame(width: 520, height: 680)
         .confirmationDialog("기억 \(store.memory.items.count)개를 모두 지울까요?", isPresented: $clearsAll) {
             Button("모두 지우기", role: .destructive) { store.memory.forget(Set(store.memory.items.map(\.id))) }
             Button("취소", role: .cancel) {}
@@ -216,6 +241,9 @@ struct EditChatMemorySheet: View {
             // 고친 기억은 직접 알려 준 것으로 봅니다. 대화를 지워도 남습니다.
             chat.store.memory.items[n].text = String(text.prefix(300))
             chat.store.memory.items[n].chatID = nil
+            chat.store.memory.items[n].decision = nil
+        } keep: { everywhere in
+            chat.store.memory.keep(item.id, everywhere: everywhere)
         } forget: {
             chat.store.memory.forget([item.id])
         }
@@ -224,6 +252,7 @@ struct EditChatMemorySheet: View {
     private struct MemoryRow: View {
         let item: ChatMemoryItem
         let save: (String) -> Void
+        let keep: (Bool) -> Void
         let forget: () -> Void
         @State private var text = ""
         @FocusState private var isFocused: Bool
@@ -234,8 +263,16 @@ struct EditChatMemorySheet: View {
                     TextField("기억", text: $text, axis: .vertical).labelsHidden().textFieldStyle(.plain).lineLimit(1...4)
                         .focused($isFocused)
                         .onSubmit(commit)
-                    Text((item.chatID == nil ? "직접 알려 줌" : "대화에서 기억함") + " · " + item.date.formatted(date: .abbreviated, time: .omitted))
+                    Text((item.decision.map { "\($0.daysLeft())일 뒤 사라짐" } ?? (item.chatID == nil ? "직접 알려 줌" : "대화에서 기억함")) + " · " + item.date.formatted(date: .abbreviated, time: .omitted))
                         .font(.caption).foregroundStyle(.secondary)
+                }
+                if item.isMidTerm {
+                    Menu("계속 기억") {
+                        Button("이 영상에서 계속") { keep(false) }
+                        Button("모든 영상에서 계속") { keep(true) }
+                    }
+                    .controlSize(.small).fixedSize()
+                    .help("사라지지 않게 장기 기억으로 옮깁니다.")
                 }
                 Button("지우기", systemImage: "trash", action: forget).labelStyle(.iconOnly).buttonStyle(.borderless).help("이 기억을 지웁니다.")
             }

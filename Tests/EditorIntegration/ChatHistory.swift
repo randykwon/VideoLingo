@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import VideoLingoCore
 
 @testable import VAutoLang
@@ -114,6 +115,27 @@ import VideoLingoCore
     chat.showsChats = false
     try await ask("영상 정보")
     check(24, chat.messages.last?.text.contains("표본 화면") == true)
+    // 이 영상에서 정한 것은 새 채팅방에서도 이어지고, 시크릿 채팅에는 쓰지 않습니다.
+    chat.createRoom(editor, app: app)
+    chat.say("자막 노란색으로 바꿔줘", user: true)
+    chat.say("완료", steps: [.init(summary: "자막 색", succeeded: true)])
+    check(25, chat.memories.filter(\.isMidTerm).map(\.text) == ["자막 노란색으로 바꿔줘"])
+    chat.createRoom(editor, app: app)
+    try await ask("뭘 기억하고 있어?")
+    check(26, chat.messages.last?.text.contains("이 영상에서 정한 것\n• 자막 노란색으로 바꿔줘") == true)
+    store.flush()
+    check(27, EditChatStore(directory: directory).memory.items.contains(where: \.isMidTerm))
+    if let out = ProcessInfo.processInfo.environment["SHOTS"] {
+      let view = NSHostingView(rootView: EditChatMemorySheet(editor: editor).environment(app).background(.background))
+      let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 680), styleMask: [.titled], backing: .buffered, defer: false)
+      window.contentView = view
+      try await Task.sleep(for: .milliseconds(600))
+      let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+      view.cacheDisplay(in: view.bounds, to: rep)
+      try rep.representation(using: .png, properties: [:])!.write(to: URL(filePath: out).appending(path: "memory.png"))
+    }
+    chat.startNewChat(editor, app: app, isPrivate: true)
+    check(28, chat.memories.isEmpty)
     print("voice transcript, text history and sampled video evidence ok")
     print("multi-room tabs, drafts, proposals, private mode and restore ok")
     try? FileManager.default.removeItem(at: folder)

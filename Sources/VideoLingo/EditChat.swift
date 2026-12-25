@@ -179,6 +179,7 @@ import VideoLingoCore
         if let request = learned.removeValue(forKey: id) {
             examples = EditAgentExampleBank.removing(request: request, from: examples)
         }
+        if !isPrivate { store.memory.undo(id, in: &record) }
         say("해당 요청으로 바뀐 내용을 복원했습니다.")
     }
     enum HistoryMode: String, CaseIterable { case rooms = "채팅방", all = "전체 대화", voice = "음성 대화" }
@@ -322,6 +323,7 @@ import VideoLingoCore
         turn.voiceInput = message.voiceInput
         record.append(turn)
         if !isPrivate {
+            if !user, store.memory.isOn { store.memory.digest(&record) }
             store.save(record)
             if user { trackRoom() }
         }
@@ -569,7 +571,9 @@ import VideoLingoCore
         case .show:
             let mine = store.memory.items.filter { $0.projectID == nil || isThisVideo($0) }
             let disabled = state.choices.keys.filter { (state.choices[$0] ?? 0) < 0 }.sorted()
-            var lines = mine.map { "• \($0.text)\($0.projectID == nil ? "" : " (이 영상)")" }
+            let kept = mine.filter { !$0.isMidTerm }, decided = mine.filter(\.isMidTerm)
+            var lines = kept.map { "• \($0.text)\($0.projectID == nil ? "" : " (이 영상)")" }
+            if !decided.isEmpty { lines += ["이 영상에서 정한 것"] + decided.map { "• \($0.text)" } }
             if lines.isEmpty { lines = ["아직 기억한 것이 없습니다. ‘자막은 노란색으로 기억해 줘’처럼 말씀하시거나, 편하게 대화하면 취향을 알아서 기억합니다."] }
             if !disabled.isEmpty { lines.append("기본 선택 해제 · " + disabled.joined(separator: ", ")) }
             if !state.recent.isEmpty { lines.append("최근 확정 변경 · " + state.recent.joined(separator: ", ")) }
@@ -594,6 +598,10 @@ import VideoLingoCore
             self.isUpdatingMemory = true
             defer { self.isUpdatingMemory = false }
             if self.store.memory.isOn {
+                // 나중에 정한 것이 이기도록 오래된 대화부터 봅니다.
+                for chat in self.store.chats.prefix(20).reversed() where (chat.decided ?? 0) < chat.turns.count {
+                    self.updateChat(chat.id) { self.store.memory.digest(&$0) }
+                }
                 for chat in self.store.chats.prefix(20) where chat.memorized < chat.turns.count {
                     guard !Task.isCancelled else { return }
                     await self.memorize(chat, editor: editor, app: app)
@@ -610,7 +618,7 @@ import VideoLingoCore
         func done() { updateChat(chat.id) { $0.memorized = max($0.memorized, end) } }
         guard !fresh.isEmpty else { done(); return }
         let says = fresh.map(\.text)
-        let known = store.memory.items.filter { Self.applies($0, to: chat.projectID, sourcePath: chat.sourcePath) }.suffix(30).map { $0 }
+        let known = store.memory.items.filter { !$0.isMidTerm && Self.applies($0, to: chat.projectID, sourcePath: chat.sourcePath) }.suffix(30).map { $0 }
         let raw = try? await EditAgentService.complete(instructions: ChatRecall.memoryInstructions, prompt: ChatRecall.memoryPrompt(says: says, known: known),
                                                        schema: ChatRecall.memorySchema, editor: editor, app: app)
         // 멈췄거나 모델을 쓸 수 없으면 다음에 다시 봅니다. 그 사이 대화가 지워졌을 수도 있습니다.
@@ -1118,7 +1126,9 @@ import VideoLingoCore
         if let answer = EditAgentIntent.smallTalk(text) ?? EditAgentIntent.whereAnswer(text, project: e.project) { say(answer); return }
         if followUp(text, editor: e, app: app, target: target) { return }
         let asksPast = ChatRecall.refersToPast(text)
-        if asksPast || (ChatRecall.isQuestion(text) && !memories.isEmpty && !ChatRecall.relevant(memories, to: text).isEmpty && PersonIndex.mentioned(in: text, entries: known).isEmpty) {
+        // 지금 상태를 묻는 말("자막이 몇 개야?")까지 결정으로 답하지 않도록, 중기는 정한 것을 물을 때만 봅니다.
+        let answers = ChatRecall.asksDecision(text) ? memories : memories.filter { !$0.isMidTerm }
+        if asksPast || (ChatRecall.isQuestion(text) && !answers.isEmpty && !ChatRecall.relevant(answers, to: text).isEmpty && PersonIndex.mentioned(in: text, entries: known).isEmpty) {
             askModel(text, editor: e, app: app, target: target, state: state, recalls: true, answersOnly: ChatRecall.isQuestion(text)); return
         }
         // 취향만 말했으면 편집하지 않고 새겨 둡니다.
@@ -1337,7 +1347,9 @@ import VideoLingoCore
         let id = UUID()
         let learnedBlock = isPrivate ? nil : EditAgentExampleBank.promptBlock(EditAgentExampleBank.relevant(to: text, in: examples))
         let hits = recalls && !isPrivate && store.memory.searchesPast ? ChatRecall.search(store.chats, query: text, excluding: record.id) : []
-        let recalled = ChatRecall.block(memories: ChatRecall.relevant(memories, to: text), hits: hits)
+        let used = ChatRecall.recall(memories, for: text, in: record, budget: EditAgentService.historyBudget(e))
+        store.memory.touch(Set(used.map(\.id)))
+        let recalled = ChatRecall.block(memories: used, hits: hits)
         let conversation = record
         if answersOnly, recalled == nil, conversation.turns.count <= 1 {
             say(isPrivate ? "시크릿 채팅에서는 기억과 지난 대화를 쓰지 않습니다. 새 채팅에서 물어봐 주세요." : "그 내용은 기억이나 지난 대화에서 찾지 못했습니다. 알려 주시면 기억하겠습니다."); return

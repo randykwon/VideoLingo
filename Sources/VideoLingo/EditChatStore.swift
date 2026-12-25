@@ -73,6 +73,7 @@ import VideoLingoCore
             }
         }
         let list = (try? files.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        memory.expire()
         chats = list.filter { $0.pathExtension == "json" }
             .compactMap { try? JSONDecoder().decode(ChatRecord.self, from: Data(contentsOf: $0)) }
             .sorted { $0.updated > $1.updated }
