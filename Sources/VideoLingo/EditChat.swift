@@ -1337,6 +1337,11 @@ import VideoLingoCore
             say("무엇을 말씀하시는지 아직 알 수 없습니다. 색감, 자막, 효과음처럼 바꿀 것을 함께 말해 주세요."); return
         }
 
+        // 이 채팅에서 실제로 한 편집이 없으면 "똑같이"가 무엇인지 짐작하지 않습니다.
+        if EditAgentIntent.repeatsPrevious(text), !messages.contains(where: { $0.steps.contains(where: \.succeeded) }) {
+            say("앞서 실행한 편집이 없어 무엇을 똑같이 할지 알 수 없습니다. 바꿀 것을 함께 말해 주세요."); return
+        }
+
         // 3) 복합/창의적 자연어 요청 -> LLM Tool-Calling 에이전트 호출
         askModel(text, editor: e, app: app, target: target, state: state)
     }

@@ -7,6 +7,9 @@ import Foundation
 public struct EditChange: Sendable, Equatable {
     public let done: Bool
     public let detail: String
+    /// 바꿀 것 없이 이미 부탁한 대로인지. 함께 부탁한 다른 일까지 막을 이유가 아닙니다.
+    public var satisfied = false
+    static func already(_ detail: String) -> EditChange { .init(done: false, detail: detail, satisfied: true) }
     static func ok(_ detail: String) -> EditChange { .init(done: true, detail: detail) }
     static func no(_ detail: String) -> EditChange { .init(done: false, detail: detail) }
 }
@@ -134,7 +137,7 @@ public struct EditSubtitleStyle: Sendable, Equatable {
         guard !all.isEmpty else { return .no("자막이 없습니다.") }
         if let visible {
             let changed = all.filter { project.subtitleTracks[$0].isVisible != visible }
-            guard !changed.isEmpty else { return .no(visible ? "자막이 이미 보이고 있습니다." : "자막이 이미 숨겨져 있습니다.") }
+            guard !changed.isEmpty else { return .already(visible ? "자막이 이미 보이고 있습니다." : "자막이 이미 숨겨져 있습니다.") }
             for i in changed { project.subtitleTracks[i].isVisible = visible }
             if EditSubtitleStyle(visible: visible) == self { return .ok("자막 트랙 \(changed.count)개") }
         }
@@ -170,7 +173,7 @@ public struct EditSubtitleStyle: Sendable, Equatable {
         }
         guard shown.map({ project.subtitleTracks[$0] }) != before else {
             if let size { return .no(size > 1 ? "이미 가장 큰 크기(64)입니다." : "이미 가장 작은 크기(12)입니다.") }
-            return .no("이미 그렇게 되어 있습니다.")
+            return .already("이미 그렇게 되어 있습니다.")
         }
         var facts: [String] = []
         let old = before[shown.firstIndex(of: main)!].style, new = project.subtitleTracks[main].style
@@ -320,7 +323,7 @@ public struct EditSoundCommand: Sendable, Equatable {
         guard project != before else {
             if Set(old) == ["꺼짐"] { return .no("\(target.rawValue)가 꺼져 있습니다. ‘\(target.rawValue) 켜줘’라고 먼저 말해 주세요.") }
             if target != .music, target != .effects, Set(old) == ["100%"], case .scale = change { return .no("원본 소리는 이미 100%입니다. 배경음악을 줄이거나 음성 보정을 써 보세요.") }
-            return .no("이미 그렇게 되어 있습니다.")
+            return .already("이미 그렇게 되어 있습니다.")
         }
         let same = Set(old).count == 1 && Set(new).count == 1
         return .ok((same ? "\(old[0]) → \(new[0])" : "소리 \(count)개를 함께 바꿨습니다") )

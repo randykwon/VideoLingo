@@ -113,3 +113,58 @@ private func answer(_ actions: String) -> String { #"{"reply":"","actions":[\#(a
     let noise = try job("화면은 세로로 하고 잡음도 없애줘", .sound)
     #expect(EditAgentCrew.review(answer(#"{"tool":"configure_voice","args":{"noiseReduction":true}}"#), job: noise, project: trip, playhead: 0).problems.isEmpty)
 }
+
+@Test func clausesSplitBeforeSpeechWordsAndKeepSayingTogether() {
+    #expect(EditAgentIntent.clauseCount("화면은 가로로 바꾸고 말소리 키워줘") == 2)
+    #expect(EditAgentIntent.clauseCount("맛있다고 말할 때 스티커 붙여줘") == 1)
+}
+
+@Test func leavingSomethingAloneIsNotAMissingTask() {
+    let text = "속도는 그대로 두고 20초에 하트 스티커 붙이고 음악은 줄여줘"
+    let plan = EditRequestPlan.read(text, project: trip, people: [])
+    let actions: [EditAgentAction] = [.init(kind: .addSticker(id: "heart", time: 20, duration: 2, position: "center")), .init(kind: .setVolume(.init(.music, .scale(0.5))))]
+    #expect(plan.problems(actions).isEmpty)
+}
+
+@Test func cutsThatJoinThemselvesAndLaterStartsAreNotSplit() {
+    for text in ["15초부터 25초까지 들어내고 앞뒤를 이어줘", "인사하는 데는 빼고 맛있다는 얘기부터 시작하게 해줘"] {
+        let plan = EditRequestPlan.read(text, project: trip, people: [])
+        #expect(!EditAgentCrew.isCompound(text, plan: plan, project: trip), "\(text)")
+    }
+}
+
+@Test func endingOnAStillFrameHoldsTheLastFrame() {
+    let made = EditAgentIntent.corrected([.init(kind: .insertFreezeFrame(duration: 3, time: 57))], request: "영상 끝을 3초 동안 멈춘 화면으로 끝내줘", project: trip)
+    guard case .insertFreezeFrame(3, let time?) = made.first?.kind else { Issue.record("멈춤이 없습니다"); return }
+    #expect(time > trip.totalDuration - 0.1)
+    let spoken = EditAgentIntent.corrected([.init(kind: .insertFreezeFrame(duration: 2, time: 20))], request: "20초에 화면 2초 멈춰줘", project: trip)
+    #expect(spoken.first?.kind == .insertFreezeFrame(duration: 2, time: 20))
+}
+
+@Test func questionsAboutWhatTheAppAlreadyReadAreAskedAgain() throws {
+    let raw = answer(#"{"tool":"ask_user","args":{"question":"얼마나 줄일까요?","options":["조금","많이"]}}"#)
+    let known = try job("20초에 하트 스티커 붙이고 음악은 반으로 줄여줘", .sound)
+    let asked = EditAgentCrew.review(raw, job: known, project: trip, playhead: 0)
+    #expect(asked.proposal.question != nil && !asked.problems.isEmpty)
+}
+
+@Test func thatSceneFollowsThePlaceThePreviousAgentUsed() throws {
+    let text = "빨간 우산이 보이는 장면에 ‘도착’ 자막 넣고 그 장면만 밝게 해줘"
+    var jobs = try #require(EditAgentCrew.jobs(EditAgentCrew.tickets(for: .read(text, project: trip, people: [])), project: trip, playhead: 0))
+    try #require(jobs.count == 2 && jobs[1].parts[0].time == nil)
+    EditAgentCrew.inherit(from: jobs[0], actions: [.init(kind: .addSubtitleAt(time: 20, text: "도착"))], to: &jobs, project: trip, playhead: 0)
+    #expect(jobs[1].parts[0].time == 20 && jobs[1].parts[0].ticket.ranges.first?.lowerBound == 20)
+}
+
+@Test func askingWhetherSomethingWasDoneIsNotAClaim() {
+    #expect(!EditAgentIntent.claimsWork("사용자가 직접 추가했는지 확인이 필요합니다."))
+    #expect(EditAgentIntent.claimsWork("스티커를 추가했습니다."))
+    #expect(EditAgentIntent.repeatsPrevious("시장 장면도 똑같이 해줘") && !EditAgentIntent.repeatsPrevious("시장 장면도 밝게 해줘"))
+}
+
+@Test func alreadyBoldSubtitlesAreSatisfied() {
+    var project = trip
+    for i in project.subtitleTracks.indices { project.subtitleTracks[i].style.isBold = true }
+    let made = EditSubtitleStyle.parse("자막 굵게 해줘")?.apply(to: &project)
+    #expect(made?.done == false && made?.satisfied == true)
+}

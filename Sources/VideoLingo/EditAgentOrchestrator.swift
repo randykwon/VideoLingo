@@ -13,7 +13,7 @@ enum EditAgentOrchestrator {
 
     static func handles(_ request: String, editor: VideoEditorModel) -> Bool {
         guard isOn, !editor.project.clips.isEmpty, ProductionTheme.detect(request) == nil else { return false }
-        return EditAgentCrew.isCompound(request, plan: read(request, project: editor.project, people: editor.recognizedPeople))
+        return EditAgentCrew.isCompound(request, plan: read(request, project: editor.project, people: editor.recognizedPeople), project: editor.project)
     }
 
     private static func read(_ request: String, project: VideoEditProject, people: [RecognizedPerson]) -> EditRequestPlan {
@@ -49,7 +49,7 @@ enum EditAgentOrchestrator {
                                     tokens: 160, schema: EditAgentCrew.assignmentSchema(count: open.count))
             if let why = EditAgentCrew.assign(raw, to: &tickets) { return stop(why) }
         }
-        guard let jobs = EditAgentCrew.jobs(tickets, project: project, playhead: target.time), !jobs.isEmpty else {
+        guard var jobs = EditAgentCrew.jobs(tickets, project: project, playhead: target.time), !jobs.isEmpty else {
             return stop("할 일을 담당에게 나누지 못해 아무것도 바꾸지 않았습니다.")
         }
 
@@ -64,11 +64,14 @@ enum EditAgentOrchestrator {
             proposals[job.id] = result.proposal
             return result.problems
         }
-        for (i, job) in jobs.enumerated() {
+        for i in jobs.indices {
+            let job = jobs[i]
             var problems = try await run(job)
             // 남은 담당이 한 번씩은 일할 수 있을 때만 다시 묻습니다.
             if !problems.isEmpty, calls + jobs.count - i - 1 < maxCalls { problems = try await run(job, fixing: problems) }
-            if !problems.isEmpty { proposals[job.id]?.unable = problems[0] }
+            if problems.isEmpty {
+                EditAgentCrew.inherit(from: job, actions: proposals[job.id]?.actions ?? [], to: &jobs, project: project, playhead: target.time)
+            } else if proposals[job.id]?.question == nil { proposals[job.id]?.unable = problems[0] }
         }
 
         onStage("담당별 편집안을 합치고 검사하는 중…")

@@ -802,6 +802,11 @@ public struct EditRequestPlan: Sendable, Equatable {
         /// 영상 자체(자르기·속도)를 건드리지 말라는 금지인지.
         public var guardsFootage: Bool
 
+        /// "음악은 그대로 두고"·"전환은 필요 없고"는 할 일이 아니라 건드리지 말라는 말입니다.
+        public var leaves: Bool {
+            EditAgentIntent.has(EditAgentIntent.compact(EditAgentIntent.unquoted(text)), "그대로(?:두|둔|둬|놔|유지|남)|필요없")
+        }
+
         /// 이 절이 가리키는 타임라인 구간. 조건을 다 따지지 못했으면 nil.
         public var area: [Range<Double>]? {
             if let found { return found.isComplete ? found.ranges : nil }
@@ -841,6 +846,9 @@ public struct EditRequestPlan: Sendable, Equatable {
         let all = EditAgentIntent.clauses(listed)
         for (n, clause) in all.enumerated() {
             let plain = EditAgentIntent.compact(clause.replacingOccurrences(of: #"⟦[0-9]+⟧"#, with: "‘’", options: .regularExpression))
+            // "20초부터 40초까지 들어내고 앞뒤를 이어줘": 자르면 저절로 이어집니다.
+            if n > 0, EditAgentIntent.has(plain, "^(?:앞뒤|나머지|남은(?:거|것|부분))[^0-9]*(?:이어|붙여|연결)"),
+               EditAgentIntent.has(EditAgentIntent.compact(all[n - 1]), "들어내|잘라|자르|지우|지워|빼|삭제|없애|날리") { continue }
             let role: Role = EditAgentIntent.has(plain, EditAgentIntent.prohibition) ? .forbid : .task
             var tools = Set(EditAgentRelevance.evidence.filter { EditAgentIntent.has(plain, $0.value) }.map(\.key))
             if RandomTrackCut.read(restore(clause)) != nil { tools.insert("random_cut") }
@@ -952,7 +960,7 @@ public struct EditRequestPlan: Sendable, Equatable {
         guard !on.isEmpty, used.allSatisfy({ $0 != nil }) else { return [] }
         let have = Set(used.compactMap { $0 })
         return tasks.filter { item in
-            guard !item.tools.isEmpty else { return false }
+            guard !item.tools.isEmpty, !item.leaves else { return false }
             // 조건으로 남기거나 지우는 일은 자르는 도구로만 할 수 있습니다.
             if item.found != nil, item.onlyThese || item.removes { return !have.contains("cut_range") }
             return have.isDisjoint(with: item.tools)

@@ -444,6 +444,8 @@ enum EditAgentService {
         guard !enabled.isEmpty else { return [] }
 
         var steps: [EditAgentExecutionStep] = []
+        // 바꿀 것 없이 이미 부탁한 대로인 단계.
+        var satisfied = Set<Int>()
         let target = target ?? EditRequestTarget(editor)
         let originalProject = target.project
         guard editor.project == originalProject, !Task.isCancelled else {
@@ -548,6 +550,7 @@ enum EditAgentService {
             case .styleSubtitles(let style):
                 let made = style.apply(to: &draft)
                 didMutateDraft = didMutateDraft || made.done
+                if made.satisfied { satisfied.insert(steps.count) }
                 steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: made.done, detail: made.detail.isEmpty ? nil : made.detail))
 
             case .removeSubtitles(let start, let end):
@@ -578,6 +581,7 @@ enum EditAgentService {
             case .setVolume(let command):
                 let made = command.apply(to: &draft)
                 if made.done { didMutateDraft = true; needsRebuild = true }
+                if made.satisfied { satisfied.insert(steps.count) }
                 steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: made.done, detail: made.detail))
 
             case .configureVoiceEnhancement(let nr, let vr, let dr, let strength, let reset):
@@ -601,6 +605,11 @@ enum EditAgentService {
                         succeeded: false,
                         detail: "전환 효과를 적용하려면 클립이 2개 이상 필요합니다."
                     ))
+                    continue
+                }
+                if type == .none, !draft.clips.contains(where: \.transitionIn.isActive) {
+                    satisfied.insert(steps.count)
+                    steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: false, detail: "전환 효과가 이미 없습니다."))
                     continue
                 }
                 for idx in 1..<draft.clips.count {
@@ -815,6 +824,10 @@ enum EditAgentService {
 
         guard !Task.isCancelled, editor.project == originalProject else {
             return [.init(summary: "작업이 취소되었거나 타임라인이 변경되었습니다.", succeeded: false)]
+        }
+        // 이미 부탁한 대로인 일은 함께 부탁한 다른 일을 막지 않습니다.
+        if satisfied.count < enabled.count {
+            for i in satisfied { steps[i] = .init(id: steps[i].id, summary: steps[i].summary, succeeded: true, detail: steps[i].detail) }
         }
         if enabled.count > 1 && steps.contains(where: { !$0.succeeded }) {
             return [.init(summary: "일부 작업을 적용할 수 없어 일괄 편집을 중단했습니다.", succeeded: false,

@@ -59,6 +59,7 @@ import VideoLingoCore
     if sets.contains("complex") { asks += complex }
     if sets.contains("compound") { asks += compound }
     if sets.contains("mixed") { asks += mixed }
+    if sets.contains("mixed2") { asks += mixed2 }
     if let only { asks = asks.filter { ask in only.contains { ask.text.contains($0) } } }
 
     let split = [10.0, 30].reduce(base) { EditTimelineEngine.splitClip(in: $0, at: $1).project }

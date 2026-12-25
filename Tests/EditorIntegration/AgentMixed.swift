@@ -13,10 +13,26 @@ extension AgentRequests {
     .init(group: "새 복합", text: "50초부터 끝까지 잘라내고 화면은 정사각형으로 바꾸고 말소리 잡음 줄여줘") { long($0, 50) && $0.done.aspectPreset == .square1x1 && $0.done.exportOptions.voiceEnhancement.enableNoiseReduction },
     .init(group: "새 복합", text: "음악은 건드리지 말고 흑돼지 자막 지우고 전체적으로 밝게 해줘") { r in music(r, 0.4) && texts(r).count == 5 && !texts(r).contains { $0.contains("흑돼지") } && r.done.colorEffect.brightness > 0 && long(r, 60) },
     .init(group: "새 복합", text: "속도는 그대로 두고 35초에 박수 스티커 붙이고 음악은 끝에서 천천히 사라지게 해줘") { long($0, 60) && sticker($0, "👏", 35) && ($0.done.bgmTrack?.fadeOutDuration ?? 0) > max(0.5, $0.before.bgmTrack?.fadeOutDuration ?? 0) },
-    .init(group: "새 복합", text: "첫 번째 클립은 두 배 빠르게 하고 세 번째 클립만 어둡게 하고 자막은 숨겨줘", clips: true) { r in rates(r).first == 2 && long(r, 55) && r.done.colorEffect.isIdentity && r.done.colorLayers.count == 1 && layer(r, 30) { $0.brightness < 0 } && !r.done.subtitleTracks[0].isVisible },
+    .init(group: "새 복합", text: "첫 번째 클립은 두 배 빠르게 하고 세 번째 클립만 어둡게 하고 자막은 숨겨줘", clips: true) { r in rates(r).first == 2 && long(r, 55) && r.done.colorEffect.isIdentity && r.done.colorLayers.count == 1 && layer(r, 25) { $0.brightness < 0 } && !r.done.subtitleTracks[0].isVisible },
     .init(group: "새 복합", text: "모든 자막을 존댓말 대신 반말로 바꾸고 음악은 절반으로 줄이고 가로 화면으로 해줘") { r in texts(r).count == 6 && texts(r) != lines(r.before).map(\.text) && music(r, 0.2) && r.done.aspectPreset == .landscape16x9 },
-    .init(group: "새 복합", text: "민지가 나올 때 불꽃 스티커 붙이고 음악은 줄이고 자막은 노란색으로 해줘") { sticker($0, "🔥", 34) && quieter($0) && ink($0, .yellow) },
+    .init(group: "근거", text: "민지가 나올 때 불꽃 스티커 붙이고 음악은 줄이고 자막은 노란색으로 해줘") { sticker($0, "🔥", 34) && quieter($0) && ink($0, .yellow) },
     .init(group: "새 복합", text: "클립 사이마다 디졸브 넣고 두 번째 클립 빼고 음악은 꺼줘", clips: true) { r in long(r, 40, 1.2) && (r.done.bgmTrack == nil || r.done.bgmTrack?.isMuted == true || r.done.bgmTrack?.volume == 0) },
     .init(group: "새 복합", text: "지나가는 사람들을 화면에서 지우고 음악은 반으로 줄여줘") { $0.after == $0.before || same($0) },
+  ]
+
+  /// 위 12문장의 결과를 보고 고치기 전에 쓴 두 번째 묶음.
+  static let mixed2: [Ask] = [
+    .init(group: "새 복합2", text: "끝에 8초 날리고 자막은 보라색으로, 음악은 15%로 해줘") { long($0, 52) && ink($0, .purple) && music($0, 0.15) },
+    .init(group: "새 복합2", text: "8초에 비프 소리 넣고 48초에 불꽃 스티커 붙이고 자막은 위로 올려줘") { sound($0, 8) && sticker($0, "🔥", 48) && style($0.done).positionY < style($0.before).positionY },
+    .init(group: "새 복합2", text: "화면은 가로로 하고 말소리 울림 없애고 음악은 조금 줄여줘") { $0.done.aspectPreset == .landscape16x9 && $0.done.exportOptions.voiceEnhancement != $0.before.exportOptions.voiceEnhancement && quieter($0) && long($0, 60) },
+    .init(group: "새 복합2", text: "자막은 그대로 두고 25초부터 35초까지 빼고 전체를 흑백으로 해줘") { long($0, 50) && gray($0) && style($0.done) == style($0.before) },
+    .init(group: "새 복합2", text: "시장 장면은 두 배 빠르게 하고 그 장면에 하트 스티커 붙이고 음악은 꺼줘") { r in r.done.totalDuration < 59.5 && r.done.totalDuration > 58 && sticker(r, "❤️", 10) && (r.done.bgmTrack == nil || r.done.bgmTrack?.isMuted == true || r.done.bgmTrack?.volume == 0) },
+    .init(group: "새 복합2", text: "두 번째 클립 지우고 자막은 굵은 파란색으로 하고 음악은 키워줘", clips: true) { long($0, 40) && ink($0, .blue) && ($0.done.bgmTrack?.volume ?? 0) > 0.42 },
+    .init(group: "새 복합2", text: "첫 번째 클립만 흑백으로 하고 마지막 클립은 1.5배속으로 하고 자막은 크게 해줘", clips: true) { r in long(r, 50) && layer(r, 0) { ($0.saturation ?? 1) < 0.1 } && bigger(r) },
+    .init(group: "새 복합2", text: "맛있다고 할 때 화면 1초 멈추고 음악은 그대로 두고 자막은 노란색으로 바꿔줘") { long($0, 61) && ink($0, .yellow) && music($0, 0.4) },
+    .init(group: "새 복합2", text: "영상 앞 3초랑 마지막 5초 자르고 세로로 바꾸고 원본 소리는 절반으로 줄여줘") { long($0, 52) && $0.done.aspectPreset == .shortForm9x16 && $0.done.clips.allSatisfy { near($0.volume, 0.5, 0.02) } },
+    .init(group: "근거", text: "빨간 우산 나오는 장면에 하트 스티커 붙이고 그 장면은 천천히 보여주고 자막은 작게 해줘") { sticker($0, "❤️", 32) && $0.done.totalDuration > 63 && smaller($0) },
+    .init(group: "새 복합2", text: "모든 자막을 일본어로 번역하고 노란색으로 하고 화면은 조금 밝게 해줘") { r in texts(r).count == 6 && !texts(r).contains { $0.contains { ("가"..."힣").contains($0) } } && ink(r, .yellow) && r.done.colorEffect.brightness > 0 },
+    .init(group: "새 복합2", text: "배경에 있는 자동차를 지우고 자막은 노란색으로 해줘") { same($0) },
   ]
 }

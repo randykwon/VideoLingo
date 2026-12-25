@@ -28,7 +28,7 @@ public enum EditAgentIntent {
         unquoted(text)
             .replacingOccurrences(of: #"(?<=[가-힣])[.!?]+\s*"#, with: "⟂", options: .regularExpression)
             .replacingOccurrences(of: #"(?:지\s*)?말고|지\s*않고"#, with: " 하지마⟂", options: .regularExpression)
-            .replacingOccurrences(of: #"\s그리고\s|\s하고\s|(?<=[가-힣])(?<!어둡|밝|따뜻하|차갑|시원하|선명하|환하|진하)고\s+(?!할|하는|한\s|한다|말|했|부르|얘기)|(?<!까)지만\s+|,\s*"#, with: "⟂", options: .regularExpression)
+            .replacingOccurrences(of: #"\s그리고\s|\s하고\s|(?<=[가-힣])(?<!어둡|밝|따뜻하|차갑|시원하|선명하|환하|진하)고\s+(?!할|하는|한\s|한다|말(?!소리|투|풍선|자막)|했|부르|얘기)|(?<!까)지만\s+|,\s*"#, with: "⟂", options: .regularExpression)
             // "앞에 5초는 따뜻하게 뒤에 5초는 차갑게"
             .replacingOccurrences(of: #"(?<=게)\s+(?=(?:앞|뒤|처음|마지막|끝|[0-9]+초)[^⟂]*[가-힣]게(?:\s|⟂|$))"#, with: "⟂", options: .regularExpression)
             .components(separatedBy: "⟂").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
@@ -62,6 +62,11 @@ public enum EditAgentIntent {
     /// 앞서 나눈 말이 없는데 "그거 좀 더 세게"처럼 가리키기만 한 말인지.
     public static func pointsAtNothing(_ text: String) -> Bool {
         has(compact(text), "^(?:그거|그것|그건|아까(?:그거|그것|꺼|거)?|방금(?:그거|그것|꺼|거)?)(?:을|를|은|는|도|만)?(?:좀|조금|더|덜|다시|많이|살짝)*(?:세게|강하게|약하게|크게|작게|길게|짧게|빠르게|느리게|밝게|어둡게|진하게|연하게|해)")
+    }
+
+    /// "시장 장면도 똑같이 해줘"처럼 앞서 한 일이 있어야 뜻이 정해지는 말인지.
+    public static func repeatsPrevious(_ text: String) -> Bool {
+        clauseCount(text) == 1 && has(compact(unquoted(text)), ".도(?:똑같이|그렇게|이렇게|같게|마찬가지로)(?:해|바꿔|만들|부탁)")
     }
 
     // MARK: 낱말 바꾸기
@@ -227,6 +232,8 @@ public enum EditAgentIntent {
                 once[i] = .init(id: once[i].id, kind: .styleSubtitles(more.adding(first)), isEnabled: once[i].isEnabled)
             } else if case .setVolume = action.kind, once.contains(where: { $0.kind == action.kind }) { continue } else { once.append(action) }
         }
+        // "영상 끝을 3초 동안 멈춘 화면으로"의 3초는 길이입니다. 끝에서 3초 앞이 아니라 맨 끝에서 멈춥니다.
+        let holdsEnd = has(c, "(?:영상|맨|화면)?(?:끝|마지막)(?:을|에|에서|은)?[^,]{0,14}(?:멈춘|멈춰|정지)") && !has(c, "자막|클립|장면|끝나|초에|전에|말할|할때") && project.totalDuration > 0.1
         let holds = clauses(request).filter { has(compact($0), "멈|정지|프리즈|스톱") }
             .flatMap { compact($0).matches(of: /([0-9]+(?:\.[0-9]+)?)초(?:만|간|동안|정도)/).compactMap { Double($0.1) } }
         return withoutRepeats(once.map { action in
@@ -242,6 +249,8 @@ public enum EditAgentIntent {
                 return action
             }
             switch action.kind {
+            case .insertFreezeFrame(let duration, _) where holdsEnd:
+                return with(.insertFreezeFrame(duration: holds.count == 1 && (0.5...10).contains(holds[0]) ? holds[0] : duration, time: project.totalDuration - 0.05))
             case .applyLUTPreset where spot != nil && EditColorRange.tone(toned[0]) != nil:
                 var range = EditColorRange.tone(toned[0])!
                 range.start = spot!.lowerBound
@@ -773,7 +782,8 @@ public enum EditAgentIntent {
 
     /// 아무 작업도 없으면서 했다고 말하는 답인지.
     public static func claimsWork(_ reply: String) -> Bool {
-        let c = compact(reply)
+        // "추가했는지 확인해 주세요"는 묻는 말입니다.
+        let c = compact(reply).replacingOccurrences(of: claim + "는지", with: "", options: .regularExpression)
         return (has(c, claim) || has(c, "(?:겠습니다|할게요|드릴게요)[.!~]*$")) && !has(c, "못했|않았|없습니다|없어|주시면|알려|말씀")
     }
 
