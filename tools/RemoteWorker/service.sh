@@ -21,6 +21,8 @@ stop() {
     systemctl --user disable --now "$label" 2>/dev/null || true
     rm -f "$unit"
   fi
+  # 서버가 강제로 꺼졌으면 Qwen 4 엔진이 메모리를 쥔 채 남을 수 있습니다.
+  if (( mac )); then pkill -f "^$dir/qwen4/engine/llama-server " 2>/dev/null || true; fi
   if [[ -f server.pid ]]; then
     pid="$(cat server.pid)"; rm -f server.pid
     if ps -o args= -p "$pid" 2>/dev/null | grep -q sttlmm; then kill "$pid" || true; fi

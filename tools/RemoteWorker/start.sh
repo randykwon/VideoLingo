@@ -16,4 +16,11 @@ if [[ -t 1 ]]; then
   echo "VAutoLang에 등록할 주소: http://이-컴퓨터의-IP:${STTLMM_PORT:-8848}"
   echo "API 키: $STTLMM_API_KEY"
 fi
-exec .venv/bin/python -m sttlmm serve --host 0.0.0.0 --port "${STTLMM_PORT:-8848}" --profile "${STTLMM_PROFILE:-balanced}"
+program=(-m sttlmm)
+if [[ "${VAUTOLANG_LLM:-}" == qwen4 ]]; then
+  program=(qwen4_server.py)
+  export STTLMM_MODELS__DEFAULT_LLM_MODEL=qwen4-35b-a3b
+  # 받아쓰기 모델과 번갈아 내렸다 올리지 않도록 둘 다 들어갈 만큼 잡습니다.
+  export STTLMM_PERFORMANCE__MODEL_MEMORY_BUDGET_GB="${STTLMM_PERFORMANCE__MODEL_MEMORY_BUDGET_GB:-24}"
+fi
+exec .venv/bin/python "${program[@]}" serve --host 0.0.0.0 --port "${STTLMM_PORT:-8848}" --profile "${STTLMM_PROFILE:-balanced}"
