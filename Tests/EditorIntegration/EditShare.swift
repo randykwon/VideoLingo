@@ -20,7 +20,7 @@ import VideoLingoCore
       def do_POST(self):
           b = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
           system, user = b["messages"][0]["content"], b["messages"][1]["content"]
-          time.sleep(0.3)
+          time.sleep(2.5 if name == "slow" else 0.3)
           if name == "broken": return self.reply({"error": "x"}, 500)
           if name == "away":
               ok = "response_format" not in b and "conforming to this schema" in system and "/no_think" in system
@@ -120,6 +120,28 @@ import VideoLingoCore
     var cancelled = false
     do { _ = try await task.value } catch { cancelled = error is CancellationError }
     check(cancelled, "취소하면 바로 멈춤")
+
+    // 응답 속도에 맞춰 나누기: 여덟 배 느린 서버는 한 번 재 본 뒤로는 끝을 붙잡지 않습니다.
+    pool.remove(pool.workers[0].id)
+    try await pool.connectAndAdd(name: "느린 방", address: serve("slow"), token: "", usesAuthentication: false)
+    let measuring = try await rewrite()
+    check(whole(measuring.lines) && count("느린 방") >= 1, "처음에는 느린 서버도 한 번 써 봄")
+    let paced = try await rewrite()
+    print("   처음 \(measuring.seconds)초 → 속도를 안 뒤 \(paced.seconds)초", share.lastSplit)
+    check(whole(paced.lines) && count("느린 방") <= 1 && paced.seconds < measuring.seconds + 0.3, "느린 서버를 덜 부름")
+    pool.remove(pool.workers[0].id)
+    try await pool.connectAndAdd(name: "빠른 방", address: serve("away"), token: "", usesAuthentication: false)
+    let slowHere = try serve("slow")
+    let slowClient = ExternalLLMClient(configuration: .init(endpoint: slowHere, model: "slow-local", apiKey: nil)!, timeout: 20, maxAttempts: 1)
+    share.isOwnModel = { $0.absoluteString.hasPrefix(slowHere) }
+    for round in 1...2 {
+      let start = ContinuousClock.now
+      _ = try await EditAgentService.rewritten("짧게", project: project, client: slowClient) { _ in }
+      let took = start.duration(to: .now)
+      print("   이 Mac이 느릴 때 \(round)번째 \(took)", share.lastSplit)
+      check(count("빠른 방") >= 6 && took < .seconds(4), "이 Mac이 느리면 빠른 서버가 더 많이 함")
+    }
+    share.isOwnModel = { $0.absoluteString.hasPrefix(here) }
 
     // 편집 판단까지 원격 Qwen 4에 맡기기
     let app = AppModel(autoloadLastVideo: false)

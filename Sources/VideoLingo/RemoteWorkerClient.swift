@@ -446,6 +446,13 @@ struct RemoteWorkerClient: Sendable {
                     uploadedBytes: Int64(finalizedRequest.httpBody?.count ?? 0),
                     translatedTexts: decoded.translations.count
                 )
+                // 짧은 묶음은 준비 시간이 대부분이라 속도로 치지 않습니다.
+                let letters = batch.reduce(0) { $0 + $1.count }
+                if letters >= 200 {
+                    await RemoteWorkerPool.shared.recordSpeed(
+                        worker.id, kind: LLMSpeedBoard.bulk, units: Double(letters), seconds: Date.now.timeIntervalSince(started)
+                    )
+                }
                 results += decoded.translations.map(\.text)
                 await onProgress(results.count)
             } catch {

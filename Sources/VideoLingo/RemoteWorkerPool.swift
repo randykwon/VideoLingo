@@ -174,7 +174,8 @@ final class RemoteWorkerPool {
     func acquire(
         for purpose: Purpose,
         excluding excluded: Set<UUID> = [],
-        selection: WorkerSelection = .all
+        selection: WorkerSelection = .all,
+        kind: String = LLMSpeedBoard.bulk
     ) -> RemoteWorkerConfiguration? {
         let available = availableWorkers
         let candidates = available.filter { slots(for: purpose, worker: $0.0, status: $0.1) > 0 }.map { worker, status in
@@ -182,7 +183,8 @@ final class RemoteWorkerPool {
                 id: worker.id,
                 slots: slots(for: purpose, worker: worker, status: status),
                 leases: activeLeases[Lease(worker: worker.id, purpose: purpose), default: 0],
-                totalLeases: totalLeases(for: worker.id)
+                totalLeases: totalLeases(for: worker.id),
+                seconds: purpose == .translation ? secondsPerUnit(worker.id, kind: kind) : nil
             )
         }
         guard let id = WorkerDispatch.pick(from: candidates, selection: selection, excluding: excluded),
@@ -216,6 +218,30 @@ final class RemoteWorkerPool {
             try? await Task.sleep(for: .milliseconds(250))
         }
         return nil
+    }
+
+    /// 이 서버가 지금 쓰는 모델로 일 하나에 걸린 시간입니다. 재지 않았으면 nil입니다.
+    func secondsPerUnit(_ id: UUID, kind: String) -> Double? {
+        translationModel(id).flatMap { LLMSpeedBoard.shared.seconds(kind, worker: id, model: $0) }
+    }
+
+    func recordSpeed(_ id: UUID, kind: String, units: Double, seconds: Double) {
+        guard let model = translationModel(id) else { return }
+        LLMSpeedBoard.shared.record(kind, worker: id, model: model, units: units, seconds: seconds)
+    }
+
+    private func translationModel(_ id: UUID) -> String? {
+        guard case let .available(status) = states[id] else { return nil }
+        return status.capabilities.translationModels.first ?? ""
+    }
+
+    /// 지금 번역을 맡을 수 있는 서버와, 그 자리 수·빈 자리 수입니다.
+    func translationSeats(in selection: WorkerSelection, excluding excluded: Set<UUID>) -> [(id: UUID, slots: Int, free: Int)] {
+        availableWorkers(in: selection).compactMap { worker, status in
+            let count = slots(for: .translation, worker: worker, status: status)
+            guard count > 0, !excluded.contains(worker.id) else { return nil }
+            return (worker.id, count, max(0, count - activeLeases[Lease(worker: worker.id, purpose: .translation), default: 0]))
+        }
     }
 
     func release(_ id: UUID, purpose: Purpose) {

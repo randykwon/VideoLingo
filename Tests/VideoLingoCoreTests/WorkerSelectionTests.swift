@@ -90,3 +90,62 @@ private func worker(_ id: UUID, _ name: String, _ connection: WorkerSelectionSta
     #expect(LocalSTTEstimate.realtimeFactor(newAudio: 0, elapsed: 2) == nil)
     #expect(LocalSTTEstimate.realtimeFactor(newAudio: -30, elapsed: 2) == nil)
 }
+
+@Test func fasterWorkersAreCalledMoreOften() {
+    func timed(_ id: UUID, _ seconds: Double?, slots: Int = 2, leases: Int = 0) -> WorkerDispatch.Candidate {
+        .init(id: id, slots: slots, leases: leases, totalLeases: leases, seconds: seconds)
+    }
+    // 빠른 서버가 한 자리 차도 세 배 느린 빈 서버보다 먼저입니다. 속도가 비슷하면 빈 쪽입니다.
+    #expect(WorkerDispatch.pick(from: [timed(a, 3), timed(b, 1, leases: 1)], selection: .all) == b)
+    #expect(WorkerDispatch.pick(from: [timed(a, 1.1), timed(b, 1, leases: 1)], selection: .all) == a)
+    #expect(WorkerDispatch.pick(from: [timed(a, 3), timed(b, 1, leases: 2)], selection: .all) == a)
+    // 재지 않은 서버도 한 번 써 봅니다.
+    #expect(WorkerDispatch.pick(from: [timed(a, 1, leases: 1), timed(b, nil)], selection: .all) == b)
+}
+
+@Test func speedsFollowRecentAnswersAndExpire() throws {
+    var speeds = LLMSpeeds()
+    let now = Date.now
+    #expect(speeds.seconds("x", at: now) == nil)
+    speeds.record("x", units: 10, seconds: 20, at: now)
+    #expect(speeds.seconds("x", at: now) == 2)
+    speeds.record("x", units: 1, seconds: 4, at: now)
+    #expect(abs(try #require(speeds.seconds("x", at: now)) - 2.8) < 0.001)
+    speeds.record("x", units: 0, seconds: 4, at: now)
+    #expect(speeds.seconds("y", at: now) == nil && speeds.seconds("x", at: now.addingTimeInterval(LLMSpeeds.lifetime)) == nil)
+}
+
+/// 정한 규칙으로 일을 나눠 실제로 언제 끝나는지 흉내 냅니다.
+private func finish(_ speeds: [Double], jobs: Int, rule: Bool) -> (time: Double, counts: [Int]) {
+    var busy = [Double?](repeating: nil, count: speeds.count), counts = speeds.map { _ in 0 }, left = jobs, now = 0.0, last = 0.0
+    while left > 0 || busy.contains(where: { $0 != nil }) {
+        for i in speeds.indices where left > 0 && busy[i] == nil {
+            let others = speeds.indices.filter { $0 != i }.map { LLMShare.Other(freeIn: max(0, (busy[$0] ?? now) - now), each: speeds[$0]) }
+            if !rule || LLMShare.takes(each: speeds[i], pending: left, others: others) {
+                busy[i] = now + speeds[i]; counts[i] += 1; left -= 1
+            }
+        }
+        guard let next = busy.compactMap({ $0 }).min() else { return (.infinity, counts) }
+        now = next; last = max(last, now)
+        for i in busy.indices where busy[i] == next { busy[i] = nil }
+    }
+    return (last, counts)
+}
+
+@Test func slowPlacesDoNotHoldTheLastJob() {
+    #expect(LLMShare.takes(each: nil, pending: 1, others: [.init(each: 1)]) && LLMShare.takes(each: 99, pending: 1, others: []))
+    #expect(!LLMShare.takes(each: 10, pending: 1, others: [.init(freeIn: 1, each: 1)]))
+    #expect(LLMShare.takes(each: 10, pending: 12, others: [.init(each: 1)]))
+    // 답이 없는 쪽은 갈수록 오래 걸린다고 보아, 결국 느린 쪽이 가져갑니다.
+    #expect(LLMShare.remaining(each: 2, elapsed: 0.5) == 1.5)
+    #expect(LLMShare.takes(each: 10, pending: 1, others: [.init(freeIn: LLMShare.remaining(each: 2, elapsed: 9), each: 2)]))
+    // 어떤 속도 조합이든 멈추지 않고, 규칙이 없을 때보다 늦지 않습니다.
+    for speeds in [[1.0, 10], [10, 1], [1, 1], [3, 1, 1], [1, 4, 20], [30, 2, 2, 2]] {
+        for jobs in 1...30 {
+            let ruled = finish(speeds, jobs: jobs, rule: true), plain = finish(speeds, jobs: jobs, rule: false)
+            #expect(ruled.time <= plain.time * 1.11 + 0.001 && ruled.counts.reduce(0, +) == jobs, "\(speeds) \(jobs) \(ruled) \(plain)")
+        }
+    }
+    let shared = finish([1, 10], jobs: 5, rule: true)
+    #expect(shared.counts == [5, 0] && shared.time == 5)
+}

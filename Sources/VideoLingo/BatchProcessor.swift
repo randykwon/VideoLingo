@@ -331,6 +331,8 @@ final class BatchProcessor {
     /// 이 Mac에서 받아쓰기로 정한 영상 수입니다. 자리를 기다리는 영상도 셉니다.
     private var localSTTQueueCount = 0
     private var activeLocalTranslationJobs = 0
+    /// 어디서 번역할지 정하는 중인 영상 수입니다.
+    private var routingTranslations = 0
     private var localServiceCPUSample: (uptime: TimeInterval, cpuNanoseconds: UInt64)?
     // 예전 값에는 저장된 결과를 건너뛴 작업이 섞여 있어 새로 잽니다.
     private static let localSTTFactorKey = "batchLocalSTTRealtimeFactor.v2"
@@ -1936,6 +1938,7 @@ final class BatchProcessor {
             var sttDecision: STTRoutingDecision?
             var localSTTStartedAt: Date?
             var savedSTTChunks = 0
+            var translationLettersLeft = (all: 0, missing: 0)
             var countsAsLocalSTT = false
             defer { if countsAsLocalSTT { localSTTQueueCount -= 1 } }
             let paths = try AppPaths()
@@ -1991,7 +1994,9 @@ final class BatchProcessor {
                 }
             case .translation:
                 var triedWorkers: Set<UUID> = []
-                while let worker = await acquireRemoteWorker(for: .translation, excluding: triedWorkers) {
+                translationLettersLeft = translationLetters(jobID: jobID, database: paths.database)
+                while try await !translatesFasterHere(itemID: itemID, letters: translationLettersLeft, excluding: triedWorkers),
+                      let worker = await acquireRemoteWorker(for: .translation, excluding: triedWorkers) {
                     triedWorkers.insert(worker.id)
                     defer { RemoteWorkerPool.shared.release(worker.id, purpose: .translation) }
                     do {
@@ -2054,6 +2059,7 @@ final class BatchProcessor {
             items[queuedIndex].status = .queued
             items[queuedIndex].message = String(localized: "AI 서비스에 작업 전달 중")
 
+            let sentAt = Date.now
             var service = try await sendWithRecovery(payload: payload, itemID: itemID)
             var consecutiveMissingSnapshots = 0
             var recoveryAttempts = 0
@@ -2178,6 +2184,13 @@ final class BatchProcessor {
                     }
                     break
                 }
+                // 끊겨서 다시 보냈거나 남은 글이 적으면 속도를 제대로 잴 수 없습니다.
+                if [.refining, .completed].contains(snapshot.status), recoveryAttempts == 0, translationLettersLeft.missing >= 500 {
+                    LLMSpeedBoard.shared.record(
+                        LLMSpeedBoard.bulk, worker: nil, model: options.translationModel,
+                        units: Double(translationLettersLeft.missing), seconds: Date.now.timeIntervalSince(sentAt)
+                    )
+                }
                 if snapshot.status == .refining {
                     // 품질 개선 단계는 결과가 이미 나온 상태이므로 배치에서는 완료로 간주하고 다음 파일로 넘어갑니다.
                     items[index].status = .completed
@@ -2222,6 +2235,64 @@ final class BatchProcessor {
                 }
             }
         }
+    }
+
+    /// 이 Mac에서 번역할 때 한 글자에 걸린 시간입니다. 재지 않았으면 nil입니다.
+    var localTranslationSecondsPerLetter: Double? {
+        LLMSpeedBoard.shared.seconds(LLMSpeedBoard.bulk, worker: nil, model: options.translationModel)
+    }
+
+    /// 저장된 받아쓰기의 글자 수와, 그 가운데 아직 번역하지 않은 글자 수입니다.
+    private func translationLetters(jobID: UUID, database: URL) -> (all: Int, missing: Int) {
+        guard let store = try? JobStore(url: database), let lines = try? store.transcript(jobID: jobID) else { return (0, 0) }
+        var all = 0, missing = 0
+        for language in options.targetLanguages {
+            let done = (try? store.translations(jobID: jobID, language: language)) ?? [:]
+            all += lines.reduce(0) { $0 + $1.text.count }
+            missing += lines.reduce(0) { $0 + (done[$1.id] == nil ? $1.text.count : 0) }
+        }
+        return (all, missing)
+    }
+
+    /// 재 둔 응답 속도로 이 Mac에서 하는 편이 나은지 정합니다. 훨씬 빠른 쪽이 곧 비면 잠시 기다립니다.
+    /// 거짓이면 지금까지처럼 서버에 먼저 맡깁니다. 이 Mac이나 서버의 속도를 아직 모를 때도 그렇습니다.
+    private func translatesFasterHere(itemID: UUID, letters: (all: Int, missing: Int), excluding excluded: Set<UUID>) async throws -> Bool {
+        // 집중 모드는 연결된 서버를 먼저 쓰기로 한 설정입니다.
+        guard !focusedTranslationMode, letters.missing > 0 else { return false }
+        routingTranslations += 1
+        defer { routingTranslations -= 1 }
+        let pool = RemoteWorkerPool.shared, deadline = Date.now.addingTimeInterval(600)
+        while Date.now < deadline {
+            try Task.checkCancellation()
+            guard !pausedItemIDs.contains(itemID), let index = items.firstIndex(where: { $0.id == itemID }) else { throw CancellationError() }
+            guard let localRate = localTranslationSecondsPerLetter else { return false }
+            let here = localRate * Double(letters.missing)
+            let seats = pool.translationSeats(in: workerSelection, excluding: excluded).map { seat in
+                (each: pool.secondsPerUnit(seat.id, kind: LLMSpeedBoard.bulk).map { $0 * Double(letters.all) }, slots: seat.slots, free: seat.free)
+            }
+            // 재지 않은 서버에 빈자리가 있으면 한 번 맡겨 봅니다.
+            if !seats.contains(where: { $0.each != nil }) || seats.contains(where: { $0.each == nil && $0.free > 0 }) { return false }
+            // 하는 중인 영상은 절반쯤 남았다고 봅니다.
+            let remote = seats.flatMap { seat -> [LLMShare.Other] in
+                guard let each = seat.each else { return [] }
+                return (0..<seat.slots).map { .init(freeIn: $0 < seat.free ? 0 : each / 2, each: each) }
+            }
+            let pending = routingTranslations + items.count {
+                scheduledItemIDs.contains($0.id) && $0.sttCompleted && !$0.isFinished && !$0.isProcessing
+            }
+            let hereIsFree = activeLocalSTTJobs + activeLocalTranslationJobs < localConcurrencyLimit
+                && measuredLocalServiceCPUUsage() < Double(localCPUUsageLimit)
+            if let best = remote.indices.filter({ remote[$0].freeIn == 0 }).min(by: { remote[$0].each < remote[$1].each }) {
+                var others = remote
+                others.remove(at: best)
+                others.append(.init(freeIn: hereIsFree ? 0 : here / 2, each: here))
+                if LLMShare.takes(each: remote[best].each, pending: pending, others: others) { return false }
+            }
+            if hereIsFree, LLMShare.takes(each: here, pending: pending, others: remote) { return true }
+            items[index].message = String(localized: "더 빨리 끝낼 컴퓨터를 기다리는 중")
+            try await Task.sleep(for: .seconds(1))
+        }
+        return false
     }
 
     private func acquireRemoteWorker(
@@ -4434,6 +4505,13 @@ struct BatchRemoteServerSection: View {
                                 Text("STT \(status.capabilities.sttSlots) · 번역 \(translates ? status.capabilities.translationSlots : 0) · 사용 \(pool.activeLeaseCount(for: worker.id))")
                                     .font(.caption2.monospacedDigit())
                                     .foregroundStyle(.secondary)
+                                if translates, let here = processor.localTranslationSecondsPerLetter,
+                                   let there = pool.secondsPerUnit(worker.id, kind: LLMSpeedBoard.bulk), there > 0 {
+                                    Text("이 Mac의 \((here / there).formatted(.number.precision(.fractionLength(1))))배 속도")
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                        .help("최근 번역에서 잰 속도입니다. 빠른 쪽에 더 많이 맡깁니다")
+                                }
                                 Toggle("번역도 맡기기", isOn: Binding(
                                     get: { translates },
                                     set: { pool.setTranslates($0, for: worker.id) }

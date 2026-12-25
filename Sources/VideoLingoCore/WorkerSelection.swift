@@ -112,8 +112,11 @@ public enum WorkerDispatch {
         public let slots: Int
         public let leases: Int
         public let totalLeases: Int
+        /// 일 하나에 걸린 시간입니다. 아직 재지 않았으면 nil입니다.
+        public let seconds: Double?
 
-        public init(id: UUID, slots: Int, leases: Int, totalLeases: Int) {
+        public init(id: UUID, slots: Int, leases: Int, totalLeases: Int, seconds: Double? = nil) {
+            self.seconds = seconds
             self.id = id
             self.slots = max(1, slots)
             self.leases = max(0, leases)
@@ -124,20 +127,83 @@ public enum WorkerDispatch {
     /// 단순 임대 건수로 비교하면 4슬롯 서버와 1슬롯 서버가 같은 비율로 선택되어
     /// 느린 서버에 대기열이 몰립니다. 용도별 사용률을 비교해 서버가 알린 처리 용량에
     /// 비례하도록 분산하고, 동률일 때만 전체 임대 수를 보조 기준으로 사용합니다.
+    /// 응답 속도를 재 둔 서버끼리는 빠른 쪽에 더 자주 맡깁니다. 재지 않은 서버는 한 번 써 보도록 가장 빠른 서버로 칩니다.
     public static func pick(
         from candidates: [Candidate],
         selection: WorkerSelection,
         excluding excluded: Set<UUID> = []
     ) -> UUID? {
-        candidates
-            .filter { selection.allows($0.id) && !excluded.contains($0.id) && $0.leases < $0.slots }
+        let open = candidates.filter { selection.allows($0.id) && !excluded.contains($0.id) && $0.leases < $0.slots }
+        let fastest = open.compactMap(\.seconds).min() ?? 1
+        func cost(_ candidate: Candidate) -> Double {
+            (1 + Double(candidate.leases) / Double(candidate.slots)) * (candidate.seconds ?? fastest) / max(fastest, 0.000_001)
+        }
+        return open
             .min { lhs, rhs in
-                let left = Double(lhs.leases) / Double(lhs.slots)
-                let right = Double(rhs.leases) / Double(rhs.slots)
+                let left = cost(lhs)
+                let right = cost(rhs)
                 if left != right { return left < right }
                 if lhs.leases != rhs.leases { return lhs.leases < rhs.leases }
                 return lhs.totalLeases < rhs.totalLeases
             }?.id
+    }
+}
+
+/// 이 Mac과 서버가 언어 모델 요청에 답한 속도입니다. 최근 결과를 더 많이 반영합니다.
+public struct LLMSpeeds: Sendable, Equatable {
+    /// 이보다 오래된 값은 버립니다. 느려서 쉬게 한 서버도 가끔 다시 써 보게 됩니다.
+    public static let lifetime: TimeInterval = 3600
+    private struct Entry: Sendable, Equatable { var seconds: Double; var at: Date }
+    private var entries: [String: Entry] = [:]
+
+    public init() {}
+
+    /// `units`는 일의 양(글자 수나 묶음 수)입니다.
+    public mutating func record(_ key: String, units: Double, seconds: Double, at now: Date = .now) {
+        guard units > 0, seconds > 0, seconds.isFinite else { return }
+        let measured = seconds / units
+        let updated = self.seconds(key, at: now).map { $0 * 0.6 + measured * 0.4 } ?? measured
+        entries[key] = Entry(seconds: updated, at: now)
+    }
+
+    /// 일 하나에 걸리는 시간(초)입니다. 재지 않았으면 nil입니다.
+    public func seconds(_ key: String, at now: Date = .now) -> Double? {
+        guard let entry = entries[key], now.timeIntervalSince(entry.at) < Self.lifetime else { return nil }
+        return entry.seconds
+    }
+}
+
+/// 느린 컴퓨터가 마지막 일을 쥐고 있어 모두가 기다리는 일을 막습니다.
+public enum LLMShare {
+    /// 일을 나눠 하는 다른 자리입니다. `freeIn`초 뒤에 비고, 일 하나에 `each`초가 걸립니다.
+    public struct Other: Sendable, Equatable {
+        public let freeIn: Double
+        public let each: Double
+
+        public init(freeIn: Double = 0, each: Double) {
+            self.freeIn = max(0, freeIn)
+            self.each = max(0.000_001, each)
+        }
+    }
+
+    /// 지금 하는 일이 끝날 때까지 남은 시간입니다. 예상을 넘겼으면 멈췄을 수 있어, 걸린 만큼 더 걸린다고 봅니다.
+    public static func remaining(each: Double, elapsed: Double) -> Double {
+        elapsed < each ? each - elapsed : elapsed
+    }
+
+    /// 일 하나에 `each`초가 걸리는 자리가 지금 일을 가져가도 되는지입니다.
+    /// 나머지 자리가 남은 일을 다 끝낼 때까지 이 자리도 끝낼 수 있으면 가져갑니다. 그래서 느릴수록 덜 자주 맡고, 끝에는 빠른 쪽만 합니다.
+    public static func takes(each: Double?, pending: Int, others: [Other]) -> Bool {
+        guard let each, !others.isEmpty else { return true }
+        var free = others.map(\.freeIn)
+        var last = 0.0
+        for _ in 0..<max(1, pending) {
+            let next = free.indices.min { free[$0] + others[$0].each < free[$1] + others[$1].each }!
+            free[next] += others[next].each
+            last = max(last, free[next])
+            if each <= last * 1.1 { return true }
+        }
+        return false
     }
 }
 

@@ -4,6 +4,7 @@ import VideoLingoCore
 /// 편집용 모델의 글 작업(자막 번역·다시 쓰기, 장면 고르기)을 이 Mac과 분산 서버가 나눠 합니다.
 ///
 /// 도구를 고르거나 편집을 검토하는 판단은 나누지 않습니다. 분산 서버는 JSON 형식을 강제하지 못해 엉뚱한 답이 나올 수 있습니다.
+/// 응답 속도를 재서 빠른 쪽이 더 자주 맡고, 끝에 남은 묶음은 더 빨리 끝낼 쪽만 합니다.
 /// 서버의 답이 틀렸거나 연결이 끊기면 그 묶음만 이 Mac이 다시 합니다.
 @MainActor
 @Observable
@@ -18,7 +19,7 @@ final class EditLLMPool {
         didSet { selection.save(to: .standard, key: Self.key) }
     }
     /// 마지막으로 나눈 작업에서 누가 몇 묶음을 했는지입니다.
-    private(set) var lastSplit: [(name: String, count: Int)] = []
+    private(set) var lastSplit: [(name: String, count: Int, seconds: Double)] = []
 
     /// 이 Mac의 자체 모델을 쓸 때만 나눕니다. 직접 고른 외부 모델을 다른 모델로 바꾸지 않습니다.
     @ObservationIgnored var isOwnModel: (URL) -> Bool = { url in
@@ -36,6 +37,26 @@ final class EditLLMPool {
         var excluded: Set<UUID> = []
         var answering: Set<UUID> = []
         var counts: [String: Int] = [:]
+        var spent: [String: Double] = [:]
+        /// 지금 하는 묶음입니다. `worker`가 nil이면 이 Mac입니다.
+        var working: [Int: (worker: UUID?, started: Date)] = [:]
+        /// 속도를 따로 재는 작업 종류와, 이 Mac이 쓰는 모델입니다.
+        let kind: String
+        let model: String
+        /// 서버에 맡길 수 있는 남은 묶음 수입니다.
+        var shareable: Int { pending.count { !localOnly.contains($0) } }
+
+        @MainActor mutating func finish(_ index: Int, name: String) {
+            guard let work = working[index] else { return }
+            let seconds = Date.now.timeIntervalSince(work.started)
+            counts[name, default: 0] += 1
+            spent[name, default: 0] += seconds
+            if let worker = work.worker {
+                RemoteWorkerPool.shared.recordSpeed(worker, kind: kind, units: 1, seconds: seconds)
+            } else {
+                LLMSpeedBoard.shared.record(kind, worker: nil, model: model, units: 1, seconds: seconds)
+            }
+        }
         var done: Int { results.count { $0 != nil } }
     }
 
@@ -45,10 +66,11 @@ final class EditLLMPool {
         _ items: [Item],
         client: ExternalLLMClient,
         continues: Bool = false,
+        kind: String = #function,
         onProgress: @escaping @MainActor (_ done: Int, _ total: Int) -> Void = { _, _ in },
         work: @escaping @MainActor (_ item: Item, _ client: ExternalLLMClient, _ remote: Bool) async throws -> Output
     ) async throws -> [Result<Output, Error>] {
-        let run = Box(Run<Output>(pending: Array(items.indices), results: Array(repeating: nil, count: items.count)))
+        let run = Box(Run<Output>(pending: Array(items.indices), results: Array(repeating: nil, count: items.count), kind: kind, model: client.configuration.model))
         let pool = RemoteWorkerPool.shared
         let shares = items.count > 1 && isOwnModel(client.configuration.endpoint)
             && pool.workers.contains { $0.isEnabled && selection.allows($0.id) }
@@ -74,8 +96,31 @@ final class EditLLMPool {
             }
             try await group.waitForAll()
         }
-        lastSplit = run.value.counts.sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
+        lastSplit = run.value.counts.sorted { $0.key < $1.key }.map { ($0.key, $0.value, run.value.spent[$0.key, default: 0] / Double(max(1, $0.value))) }
         return run.value.results.compactMap { $0 }
+    }
+
+    /// 속도를 견줘 이 자리가 지금 한 묶음을 더 맡아도 되는지 봅니다. `worker`가 nil이면 이 Mac입니다.
+    /// 아직 재지 않은 자리는 견줄 수 없어 빼고 봅니다. 그래서 처음에는 모두 바로 시작합니다.
+    private func takes<Output>(_ run: Run<Output>, worker: UUID?) -> Bool {
+        let pool = RemoteWorkerPool.shared
+        func speed(_ id: UUID?) -> Double? {
+            if let id { return pool.secondsPerUnit(id, kind: run.kind) }
+            return LLMSpeedBoard.shared.seconds(run.kind, worker: nil, model: run.model)
+        }
+        var others = run.working.values.compactMap { work in
+            speed(work.worker).map {
+                LLMShare.Other(freeIn: LLMShare.remaining(each: $0, elapsed: Date.now.timeIntervalSince(work.started)), each: $0)
+            }
+        }
+        if worker != nil, !run.working.values.contains(where: { $0.worker == nil }), let here = speed(nil) {
+            others.append(.init(each: here))
+        }
+        for seat in pool.translationSeats(in: selection, excluding: run.excluded) where run.answering.contains(seat.id) {
+            guard let each = speed(seat.id) else { continue }
+            others += Array(repeating: LLMShare.Other(each: each), count: seat.free)
+        }
+        return LLMShare.takes(each: speed(worker), pending: run.shareable, others: others)
     }
 
     /// 이 Mac의 몫입니다. 서버가 실패한 묶음도 여기로 돌아옵니다.
@@ -86,15 +131,18 @@ final class EditLLMPool {
     ) async throws {
         while run.value.done < items.count {
             try Task.checkCancellation()
-            guard let index = run.value.pending.first else {
-                // 남은 묶음은 서버가 하는 중입니다.
+            guard let index = run.value.pending.first,
+                  run.value.localOnly.contains(index) || takes(run.value, worker: nil) else {
+                // 남은 묶음은 서버가 하는 중이거나, 서버가 더 빨리 끝냅니다.
                 try await Task.sleep(for: .milliseconds(100))
                 continue
             }
             run.value.pending.removeFirst()
+            run.value.working[index] = (nil, .now)
+            defer { run.value.working[index] = nil }
             do {
                 run.value.results[index] = .success(try await work(items[index], client, false))
-                run.value.counts["이 Mac", default: 0] += 1
+                run.value.finish(index, name: "이 Mac")
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
@@ -115,7 +163,7 @@ final class EditLLMPool {
         while run.value.done < items.count {
             try Task.checkCancellation()
             guard run.value.pending.contains(where: { !run.value.localOnly.contains($0) }),
-                  let worker = pool.acquire(for: .translation, excluding: run.value.excluded, selection: selection) else {
+                  let worker = pool.acquire(for: .translation, excluding: run.value.excluded, selection: selection, kind: run.value.kind) else {
                 try await Task.sleep(for: .milliseconds(200))
                 continue
             }
@@ -131,14 +179,17 @@ final class EditLLMPool {
                 run.value.answering.insert(worker.id)
             }
             guard let slot = run.value.pending.firstIndex(where: { !run.value.localOnly.contains($0) }),
+                  takes(run.value, worker: worker.id),
                   let client = Self.client(for: worker, model: pool.states[worker.id]) else {
                 try await Task.sleep(for: .milliseconds(200))
                 continue
             }
             let index = run.value.pending.remove(at: slot)
+            run.value.working[index] = (worker.id, .now)
+            defer { run.value.working[index] = nil }
             do {
                 run.value.results[index] = .success(try await work(items[index], client, true))
-                run.value.counts[worker.displayName, default: 0] += 1
+                run.value.finish(index, name: worker.displayName)
                 onProgress(run.value.done, items.count)
             } catch {
                 run.value.localOnly.insert(index)
@@ -196,7 +247,7 @@ struct EditLLMWorkerSection: View {
         let ids = workers.workers.map(\.id)
         VStack(alignment: .leading, spacing: 8) {
             Text("다른 컴퓨터와 나누기").font(.subheadline.weight(.semibold))
-            Text("자막 번역·다시 쓰기와 긴 영상의 장면 고르기를 나눠서 합니다. 어떤 편집을 할지 정하고 검토하는 일은 위에서 고른 모델이 합니다.")
+            Text("자막 번역·다시 쓰기와 긴 영상의 장면 고르기를 나눠서 합니다. 응답이 빠른 컴퓨터가 더 많이 맡습니다. 어떤 편집을 할지 정하고 검토하는 일은 위에서 고른 모델이 합니다.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if workers.workers.isEmpty {
                 Text("등록된 서버가 없습니다. 대량 번역의 ‘처리 설정’에서 서버를 추가하면 여기서도 쓸 수 있습니다.")
@@ -226,7 +277,7 @@ struct EditLLMWorkerSection: View {
                     }
                 }
                 if !pool.lastSplit.isEmpty {
-                    Text("지난 작업: " + pool.lastSplit.map { "\($0.name) \($0.count)묶음" }.joined(separator: " · "))
+                    Text("지난 작업: " + pool.lastSplit.map { "\($0.name) \($0.count)묶음(평균 \($0.seconds.formatted(.number.precision(.fractionLength(1))))초)" }.joined(separator: " · "))
                         .font(.caption).foregroundStyle(.secondary).monospacedDigit()
                 }
             }

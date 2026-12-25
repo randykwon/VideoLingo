@@ -1,5 +1,31 @@
 import Foundation
 import Observation
+import VideoLingoCore
+
+/// 이 Mac과 서버의 언어 모델 응답 속도입니다. 대량 번역과 편집이 어디에 얼마나 맡길지 정할 때 씁니다.
+/// 모델을 바꾸면 이름이 달라져 새로 잽니다.
+@MainActor
+@Observable
+final class LLMSpeedBoard {
+    static let shared = LLMSpeedBoard()
+    static let bulk = "bulk"
+
+    private var speeds = LLMSpeeds()
+
+    private init() {}
+
+    func record(_ kind: String, worker: UUID?, model: String, units: Double, seconds: Double) {
+        speeds.record(key(kind, worker, model), units: units, seconds: seconds)
+    }
+
+    func seconds(_ kind: String, worker: UUID?, model: String) -> Double? {
+        speeds.seconds(key(kind, worker, model))
+    }
+
+    private func key(_ kind: String, _ worker: UUID?, _ model: String) -> String {
+        "\(kind)|\(worker?.uuidString ?? "here")|\(model)"
+    }
+}
 
 /// 외부 STTLMMServer로 오간 요청의 성능을 서버별로 모아 둡니다.
 /// 대량 번역 중 어느 서버가 느린지, 실제로 분산되고 있는지 화면에서 확인하는 용도입니다.
