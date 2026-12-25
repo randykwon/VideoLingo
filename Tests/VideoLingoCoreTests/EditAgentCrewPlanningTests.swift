@@ -127,9 +127,11 @@ private func answer(_ actions: String) -> String { #"{"reply":"","actions":[\#(a
 }
 
 @Test func cutsThatJoinThemselvesAndLaterStartsAreNotSplit() {
-    for text in ["15초부터 25초까지 들어내고 앞뒤를 이어줘", "인사하는 데는 빼고 맛있다는 얘기부터 시작하게 해줘"] {
-        let plan = EditRequestPlan.read(text, project: trip, people: [])
-        #expect(!EditAgentCrew.isCompound(text, plan: plan, project: trip), "\(text)")
+    var greeted = trip
+    greeted.subtitleTracks[0].cues.insert(.init(startTime: 2, endTime: 4, text: "안녕하세요"), at: 0)
+    for text in ["15초부터 25초까지 들어내고 앞뒤를 이어줘", "인사하는 데는 빼고 시장 얘기부터 시작하게 해줘"] {
+        let plan = EditRequestPlan.read(text, project: greeted, people: [])
+        #expect(!EditAgentCrew.isCompound(text, plan: plan, project: greeted), "\(text)")
     }
 }
 
@@ -152,8 +154,8 @@ private func answer(_ actions: String) -> String { #"{"reply":"","actions":[\#(a
     let text = "빨간 우산이 보이는 장면에 ‘도착’ 자막 넣고 그 장면만 밝게 해줘"
     var jobs = try #require(EditAgentCrew.jobs(EditAgentCrew.tickets(for: .read(text, project: trip, people: [])), project: trip, playhead: 0))
     try #require(jobs.count == 2 && jobs[1].parts[0].time == nil)
-    EditAgentCrew.inherit(from: jobs[0], actions: [.init(kind: .addSubtitleAt(time: 20, text: "도착"))], to: &jobs, project: trip, playhead: 0)
-    #expect(jobs[1].parts[0].time == 20 && jobs[1].parts[0].ticket.ranges.first?.lowerBound == 20)
+    EditAgentCrew.inherit(from: jobs[0], actions: [.init(kind: .addSubtitleAt(time: 30, text: "도착"))], to: &jobs, project: trip, playhead: 0)
+    #expect(jobs[1].parts[0].time == 30 && jobs[1].parts[0].ticket.ranges.first?.lowerBound == 30)
 }
 
 @Test func askingWhetherSomethingWasDoneIsNotAClaim() {
