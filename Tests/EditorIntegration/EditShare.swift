@@ -7,7 +7,7 @@ import VideoLingoCore
 /// 편집용 글 작업 나누기: 가짜 서버로 실제로 나뉘는지, 틀린 답·끊긴 서버의 몫을 이 Mac이 다시 하는지 봅니다.
 @main struct EditShare {
   static let script = """
-  import http.server, json, sys, time
+  import http.server, json, re, sys, time
   name = sys.argv[1]
   class H(http.server.BaseHTTPRequestHandler):
       def log_message(self, *a): pass
@@ -25,8 +25,9 @@ import VideoLingoCore
           if name == "away":
               ok = "response_format" not in b and "conforming to this schema" in system and "/no_think" in system
               if not ok: return self.reply({"error": "schema"}, 400)
-          n = user.split("[자막 ")[1].split("줄]")[0]
-          lines = [{"n": i + 1, "text": name + l.split(". ", 1)[1]} for i, l in enumerate(user.split("줄]\\n")[1].splitlines())]
+          # 한글은 실행 인자로 넘어오며 자모로 풀리므로, 번호로만 줄을 찾습니다.
+          rows = re.findall(r"^(\\d+)\\. (.*)$", user, re.M)
+          lines = [{"n": int(i), "text": name + t} for i, t in rows]
           if name == "partial": lines = lines[:-1]
           self.reply({"choices": [{"message": {"content": json.dumps({"lines": lines})}}]})
   s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
@@ -34,9 +35,15 @@ import VideoLingoCore
   s.serve_forever()
   """
 
-  @MainActor static func main() async throws {
-    var servers: [Process] = []
-    func finish(_ code: Int32) -> Never { servers.forEach { $0.terminate() }; exit(code) }
+  @MainActor static var servers: [Process] = []
+  @MainActor static func finish(_ code: Int32) -> Never { servers.forEach { $0.terminate() }; exit(code) }
+
+  @MainActor static func main() async {
+    // 오류로 끝나도 가짜 서버를 남기지 않습니다.
+    do { try await run() } catch { print("FAIL", error); finish(1) }
+  }
+
+  @MainActor static func run() async throws {
     func check(_ ok: Bool, _ what: String) { print(ok ? "OK" : "FAIL", what); if !ok { finish(1) } }
     guard Bundle.main.bundleIdentifier == nil,
       ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"].map(URL.applicationSupportDirectory.path.hasPrefix) == true
