@@ -279,7 +279,7 @@ public enum EditAgentCatalog {
         }.joined(separator: ",")
         return LLMResponseSchema(name: allowReads ? "edit_agent" : "edit_agent_final", schemaJSON: #"""
             {"type":"object","additionalProperties":false,"required":["reply","actions"],"properties":{"reply":{"type":"string"},"actions":{"type":"array","maxItems":12,"items":{"anyOf":[\#(variants)]}}}}
-            """#)
+            """#, ordered: true)
     }
 
     /// 요청에 어울리는 도구만 고릅니다. 작은 모델은 보기가 적을수록 덜 헷갈립니다.

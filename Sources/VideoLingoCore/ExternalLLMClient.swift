@@ -9,9 +9,13 @@ public struct LLMResponseSchema: Sendable, Equatable {
     /// JSON Schema 본문(JSON 문자열).
     public var schemaJSON: String
 
-    public init(name: String, schemaJSON: String) {
+    /// 적은 순서 그대로 보낼지. 서버는 받은 순서대로 답을 쓰게 하므로, 도구를 고르기 전에 인자부터 쓰면 엉뚱한 도구를 고릅니다.
+    public var ordered: Bool
+
+    public init(name: String, schemaJSON: String, ordered: Bool = false) {
         self.name = name
         self.schemaJSON = schemaJSON
+        self.ordered = ordered
     }
 
     var schemaObject: Any? {
@@ -131,7 +135,7 @@ public struct ExternalLLMClient: Sendable {
             "json_schema": ["name": schema.name, "strict": false, "schema": object]
         ]
         do {
-            return try await sendChatRequest(messages: messages, maximumTokens: maximumTokens, responseFormat: format)
+            return try await sendChatRequest(messages: messages, maximumTokens: maximumTokens, responseFormat: format, orderedSchema: schema.ordered ? schema.schemaJSON : nil)
         } catch let error as SchemaRejected {
             // 스키마를 모르는 서버: 기억해 두고 스키마 없이 다시 보냅니다(파서·복구 단계가 받아 줍니다).
             _ = error
@@ -140,9 +144,23 @@ public struct ExternalLLMClient: Sendable {
         }
     }
 
+    /// 딕셔너리는 순서를 잃으므로, 순서가 중요한 스키마는 원문을 그 자리에 끼웁니다.
+    static func encoded(_ body: [String: Any], orderedSchema: String?) throws -> Data {
+        guard let orderedSchema, var format = body["response_format"] as? [String: Any], var inner = format["json_schema"] as? [String: Any] else {
+            return try JSONSerialization.data(withJSONObject: body)
+        }
+        var body = body
+        let mark = "ordered-schema-" + UUID().uuidString
+        inner["schema"] = mark
+        format["json_schema"] = inner
+        body["response_format"] = format
+        let text = String(decoding: try JSONSerialization.data(withJSONObject: body), as: UTF8.self)
+        return Data(text.replacingOccurrences(of: "\"" + mark + "\"", with: orderedSchema).utf8)
+    }
+
     private struct SchemaRejected: Error {}
 
-    private func sendChatRequest(messages: [[String: Any]], maximumTokens: Int, responseFormat: [String: Any]?) async throws -> String {
+    private func sendChatRequest(messages: [[String: Any]], maximumTokens: Int, responseFormat: [String: Any]?, orderedSchema: String? = nil) async throws -> String {
         var request = URLRequest(url: configuration.endpoint)
         request.httpMethod = "POST"
         request.timeoutInterval = timeout
@@ -180,7 +198,7 @@ public struct ExternalLLMClient: Sendable {
             body.removeValue(forKey: "max_tokens")
             body["max_completion_tokens"] = tokenBudget
         }
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        request.httpBody = try Self.encoded(body, orderedSchema: orderedSchema)
         #if DEBUG
         Self.sent.withLock { $0 += 1 }
         #endif

@@ -94,3 +94,22 @@ private func answer(_ actions: String) -> String { #"{"reply":"","actions":[\#(a
     let said = EditAgentCrew.shortfall(merged, jobs: made)
     #expect(said.contains("아무것도 바꾸지 않았습니다") && said.contains("✗ 소리") && said.contains("○ 컷·구성"))
 }
+
+@Test func toolSchemaKeepsTheToolNameBeforeItsArguments() throws {
+    let schema = EditAgentCatalog.responseSchema(allowReads: false)
+    #expect(schema.ordered)
+    let body: [String: Any] = ["messages": [["role": "user", "content": "“따옴표”와 \"schema\""]],
+                               "response_format": ["type": "json_schema", "json_schema": ["name": schema.name, "schema": [String: Any]()]]]
+    let data = try ExternalLLMClient.encoded(body, orderedSchema: schema.schemaJSON)
+    #expect(try JSONSerialization.jsonObject(with: data) is [String: Any])
+    #expect(String(decoding: data, as: UTF8.self).contains(#""properties":{"tool":{"const":"add_sticker"},"args":"#))
+}
+
+@Test func crewDropsDecorationNobodyAskedForAndDoesNotMistakeNoiseForCuts() throws {
+    let look = try job("20초에 하트 스티커 붙이고 음악은 줄여줘", .look)
+    let raw = answer(#"{"tool":"add_sticker","args":{"sticker":"heart","time":20}},{"tool":"apply_lut","args":{"preset":"none"}}"#)
+    let kept = EditAgentCrew.review(raw, job: look, project: trip, playhead: 0)
+    #expect(kept.problems.isEmpty && kept.proposal.actions.count == 1)
+    let noise = try job("화면은 세로로 하고 잡음도 없애줘", .sound)
+    #expect(EditAgentCrew.review(answer(#"{"tool":"configure_voice","args":{"noiseReduction":true}}"#), job: noise, project: trip, playhead: 0).problems.isEmpty)
+}

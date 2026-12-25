@@ -1,6 +1,6 @@
 #!/bin/bash
 # 실제 모델로 편집 요청을 채점합니다. 사용법: agent-requests.sh 모델.gguf [llama-server 경로] [포트]
-# SET=base,practice,fresh,complex,compound로 문장 묶음을, ONLY="자막|흑백"으로 문장을 고릅니다. fresh와 compound는 고치는 동안 보지 않는 문장입니다.
+# SET=base,practice,fresh,complex,compound,mixed로 문장 묶음을, ONLY="자막|흑백"으로 문장을 고릅니다. fresh와 compound와 mixed는 고치는 동안 보지 않는 문장입니다.
 # PARTS=1이면 한 번에 하나씩 보내 실제 앱과 같은 시간을 잽니다(기본 2는 둘씩 보내 빨리 끝나지만 문장당 시간은 길게 나옵니다).
 # CREW=YES면 총괄·담당 구조(EditAgentOrchestrator)로 채점합니다. 기본은 지금 구조입니다.
 # 시험용 서버를 따로 켜고 끝나면 끕니다. 틀림이 MAX_WRONG(기본 2)보다 많으면 실패합니다. 메모리가 모자라 서버 오류가 나면 CTX=20480처럼 줄이세요.
@@ -16,7 +16,7 @@ if curl -s "http://127.0.0.1:$port/health" > /dev/null; then echo "포트 $port�
 ffmpeg -v error -f lavfi -i testsrc2=duration=60:size=320x180:rate=24 -f lavfi -i sine=frequency=440:duration=60 -c:v libx264 -preset ultrafast -c:a aac "$scratch/trip.mp4"
 swiftc -parse-as-library -swift-version 6 -target "$(uname -m)-apple-macos26.0" -I "$d" -F "$d" \
     -Xlinker -rpath -Xlinker "$d" -Xlinker -rpath -Xlinker "$app" \
-    -framework VideoLingoCore "$app/VAutoLang.debug.dylib" AgentRequests.swift AgentPhrases.swift AgentCompound.swift -o "$scratch/AgentRequests"
+    -framework VideoLingoCore "$app/VAutoLang.debug.dylib" AgentRequests.swift AgentPhrases.swift AgentCompound.swift AgentMixed.swift -o "$scratch/AgentRequests"
 # 느린 외장 드라이브의 큰 모델은 처음 읽는 데 몇 분 걸립니다.
 for _ in $(seq 800); do
     curl -s "http://127.0.0.1:$port/health" | grep -q '"ok"' && break

@@ -54,7 +54,7 @@ extension EditAgentCrew {
     private static let endings: [(String, String)] = [
         ("잘라내", "잘라내줘"), ("맞추", "맞춰줘"), ("멈추", "멈춰줘"), ("낮추", "낮춰줘"), ("바꾸", "바꿔줘"), ("줄이", "줄여줘"), ("붙이", "붙여줘"), ("높이", "높여줘"),
         ("올리", "올려줘"), ("내리", "내려줘"), ("옮기", "옮겨줘"), ("남기", "남겨줘"), ("키우", "키워줘"), ("지우", "지워줘"), ("띄우", "띄워줘"), ("자르", "잘라줘"),
-        ("만들", "만들어줘"), ("없애", "없애줘"), ("넣", "넣어줘"), ("빼", "빼줘"), ("끄", "꺼줘"), ("켜", "켜줘"), ("하", "해줘"), ("로", "로 해줘"), ("게", "게 해줘"),
+        ("만들", "만들어줘"), ("없애", "없애줘"), ("넣", "넣어줘"), ("빼", "빼줘"), ("끄", "꺼줘"), ("켜", "켜줘"), ("하", "해줘"), ("보여주", "보여줘"), ("로", "로 해줘"), ("게", "게 해줘"),
     ]
 
     /// "음악은 반으로 줄이" → "음악은 반으로 줄여줘". 규칙은 끝맺은 말만 풀 수 있습니다.
@@ -77,7 +77,7 @@ extension EditAgentCrew {
 
     /// 작업표를 담당별로 모으고, 시각과 자료와 앱의 풀이를 붙입니다. 담당이 비어 있으면 nil.
     public static func jobs(_ tickets: [EditAgentTicket], project: VideoEditProject, playhead: Double) -> [Job]? {
-        var jobs: [Job] = [], last: Double?
+        var jobs: [Job] = [], last: Double?, before = ""
         let total = project.totalDuration
         for ticket in tickets where ticket.role != .research {
             guard let role = ticket.role else { return nil }
@@ -93,10 +93,11 @@ extension EditAgentCrew {
             if let own { last = own }
             let lost = part.time == nil && (points || EditAgentIntent.pointsElsewhere(part.spoken))
             if lost {
-                part.evidence = ["find_shots", "search_transcript"].map { String(EditAgentGrounding.runRead(tool: $0, args: ["query": ticket.text], project: project).prefix(500)) }
+                part.evidence = ["find_shots", "search_transcript"].map { String(EditAgentGrounding.runRead(tool: $0, args: ["query": points && !before.isEmpty ? before : ticket.text], project: project).prefix(500)) }
             } else {
                 part.hint = hint(part, role: role, project: project, playhead: playhead)
             }
+            before = ticket.text
             if let i = jobs.firstIndex(where: { $0.role == role }) { jobs[i].parts.append(part) } else { jobs.append(.init(role: role, parts: [part])) }
         }
         return jobs
@@ -206,6 +207,9 @@ extension EditAgentCrew {
         let single = job.parts.count == 1 ? job.parts[0].time : nil
         var actions = single.flatMap { EditAgentIntent.placing(answer.actions, at: $0) } ?? answer.actions
         actions = EditAgentIntent.corrected(actions, request: request, project: project)
+        // 요청에 근거가 없는 꾸미기는 다시 묻지 않고 뺍니다(지금 구조의 실행 전 거르기와 같은 기준).
+        let extra = Set(EditAgentRelevance.unrequested(tools: actions.compactMap(EditAgentRelevance.tool(of:)), request: request))
+        actions.removeAll { action in EditAgentRelevance.tool(of: action).map(extra.contains) ?? false }
         var problems: [String] = []
         // 앱과 담당이 같은 도구를 골랐으면 값은 앱이 읽은 것을 씁니다. 다르면 한 번 더 묻습니다.
         let hints = job.parts.flatMap(\.hint)
@@ -219,6 +223,8 @@ extension EditAgentCrew {
             }
         }
         problems += EditAgentRepair.problems(in: raw, duration: total, playhead: playhead, allowReads: false, request: request)
+            // 거르기는 위에서 했고, "잡음 없애줘"는 자르라는 말이 아닙니다.
+            .filter { !$0.contains("은 요청에 없는 작업입니다") && (job.role == .cut || !$0.hasPrefix("요청은 자르기인데")) }
         problems += EditAgentIntent.problems(actions, request: request, project: project, playhead: playhead).map(\.message)
         problems += EditAgentIntent.missed(actions, request: request).map { "맡은 일 ‘\($0)’을 하는 작업이 빠졌습니다." }
         problems += actions.filter { EditAgentRole.owner(of: $0) != job.role }.map { "‘\($0.summary)’는 맡은 일이 아닙니다. 빼세요." }

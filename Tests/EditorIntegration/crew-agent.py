@@ -58,7 +58,7 @@ def test():
                         os.uname().machine + "-apple-macos26.0", "-I", PRODUCTS, "-F", PRODUCTS,
                         "-Xlinker", "-rpath", "-Xlinker", PRODUCTS, "-Xlinker", "-rpath", "-Xlinker", APP,
                         "-framework", "VideoLingoCore", APP / "VAutoLang.debug.dylib", "AgentRequests.swift",
-                        "AgentPhrases.swift", "AgentCompound.swift", "-o", binary], cwd=Path(__file__).parent, check=True)
+                        "AgentPhrases.swift", "AgentCompound.swift", "AgentMixed.swift", "-o", binary], cwd=Path(__file__).parent, check=True)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         look, caption, sound = GOOD
         review = ["edit_direction", "edit_task_review"]
