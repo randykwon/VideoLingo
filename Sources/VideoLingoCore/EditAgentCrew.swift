@@ -186,7 +186,10 @@ public enum EditAgentCrew {
             let made = item.tools.contains("random_cut")
             var needs: [Int] = []
             if let research, item.found?.isComplete == false { needs.append(research) }
-            out.append(.init(id: id, role: made ? .cut : role(for: item), text: item.text, ranges: item.area ?? [], forbids: forbids, needs: needs))
+            var owner = made ? .cut : role(for: item)
+            // "자막 크게 하고 노란색으로 해줘"의 뒤 절은 앞에서 말한 자막의 일입니다.
+            if owner == nil, out.last?.role == .caption, EditSubtitleStyle.parse("자막 " + item.text) != nil { owner = .caption }
+            out.append(.init(id: id, role: owner, text: item.text, ranges: item.area ?? [], forbids: forbids, needs: needs))
             if made, remakes == nil { remakes = id }
         }
         // 새로 만든 영상은 다른 편집의 바탕이므로 나머지가 모두 기다립니다.

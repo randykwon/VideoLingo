@@ -82,6 +82,7 @@ extension EditAgentCrew {
         for ticket in tickets where ticket.role != .research {
             guard let role = ticket.role else { return nil }
             var part = Part(ticket: ticket, spoken: finished(ticket.text))
+            if role == .caption, !EditAgentIntent.has(part.spoken, "자막|글씨|글자|캡션|대사|바꿔") { part.spoken = "자막 " + part.spoken }
             let c = EditAgentIntent.compact(EditAgentIntent.unquoted(part.spoken))
             let own = EditAgentIntent.spokenTime(part.spoken, total: total) ?? ticket.ranges.first?.lowerBound
                 ?? screenTime(part.spoken, project: project) ?? EditAgentIntent.place(part.spoken, project: project)
