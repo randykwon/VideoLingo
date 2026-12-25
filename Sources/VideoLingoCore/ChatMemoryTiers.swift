@@ -42,6 +42,18 @@ public struct ChatDecision: Codable, Sendable, Equatable {
         ("분위기", "재즈|잔잔|신나|경쾌|차분|웅장|밝은|어두운|클래식|힙합|로파이")
     ]
 
+    /// 이 요청이 같은 대상을 다루는지.
+    func concerns(_ request: String) -> Bool {
+        let c = request.lowercased().filter { !$0.isWhitespace }
+        return keys.contains { key in
+            switch key {
+            case "화면|비율": c.range(of: "비율|세로|가로|쇼츠|릴스|정사각|[0-9]:[0-9]", options: .regularExpression) != nil
+            case "화면|길이": c.range(of: "길이|짧게|길게|(?:분|초)(?:짜리|이내|안으로|정도)", options: .regularExpression) != nil
+            default: Self.subjects.contains { key.hasPrefix($0.0 + "|") && c.range(of: $0.0 == "화면" ? "화면색|색감|색보정|톤" : $0.1, options: .regularExpression) != nil }
+            }
+        }
+    }
+
     static func subject(_ compact: String) -> String? {
         subjects.first { compact.range(of: $0.1, options: .regularExpression) != nil }?.0
     }

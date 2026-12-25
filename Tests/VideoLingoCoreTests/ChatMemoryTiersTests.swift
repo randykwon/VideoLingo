@@ -102,6 +102,8 @@ private func room(_ says: [String], project: UUID = UUID(), path: String, done: 
     let other = ChatRecord(projectID: UUID(), sourcePath: "/a.mp4")
     #expect(ChatRecall.recall(memory.items, for: "자막 넣어줘", in: other, budget: 6000).count == 2, "새 채팅방에서도 이어짐")
     #expect(ChatRecall.recall(memory.items, for: "클립 순서 바꿔줘", in: other, budget: 6000).isEmpty)
+    #expect(ChatRecall.recall(memory.items, for: "로고 노란색으로 바꿔줘", in: other, budget: 6000).isEmpty)
+    #expect(ChatRecall.recall(memory.items, for: "알아서 편집해줘", in: other, budget: 6000).count == 2)
     #expect(ChatRecall.asksDecision("로고 어디에 두기로 했지?") && !ChatRecall.asksDecision("자막이 몇 개야?"))
 }
 

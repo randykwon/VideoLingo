@@ -278,19 +278,26 @@ public enum ChatRecall {
 
     /// 이번 요청에 쓸 기억. 관련 없는 취향까지 넘기면 작은 모델이 시키지 않은 편집을 더합니다.
     public static func relevant(_ items: [ChatMemoryItem], to request: String) -> [ChatMemoryItem] {
-        let c = request.filter { !$0.isWhitespace }
-        if c.range(of: "편집해|편집하|편집을|만들|다듬|꾸며|알아서|하던|평소|취향|좋아하|싫어하|선호|스타일|느낌|추천|기억하", options: .regularExpression) != nil { return items }
+        if isOpenEnded(request) { return items }
         let asked = words(request)
         return items.filter { item in
+            // 정한 것은 "바꿔줘" 같은 명령문이라 낱말로 견주면 아무 요청에나 걸립니다. 대상이 같은지 봅니다.
+            if let decision = item.decision { return decision.concerns(request) }
             let body = compact(item.text), mine = words(item.text)
             return asked.contains { body.contains($0) } || mine.contains { compact(request).contains($0) }
         }
     }
 
+    /// 취향 전체가 필요한 말인지("알아서 편집해줘").
+    static func isOpenEnded(_ request: String) -> Bool {
+        let c = request.filter { !$0.isWhitespace }
+        return c.range(of: "편집해|편집하|편집을|만들|다듬|꾸며|알아서|하던|평소|취향|좋아하|싫어하|선호|스타일|느낌|추천|기억하", options: .regularExpression) != nil
+    }
+
     /// 물음에 답만 할 때의 지시. 편집 도구를 주지 않으므로 타임라인이 바뀌지 않습니다.
     public static let answerInstructions = """
     /no_think
-    당신은 영상 편집 앱의 도우미입니다. 아래 기억·이 영상에서 정한 것·지난 대화·지금까지의 대화·프로젝트 상태만 근거로 사용자의 물음에 한국어로 짧게 답하세요. 편집은 하지 않습니다. 어긋나는 내용이 있으면 가장 최근 것을 따르세요. 근거가 없으면 모른다고 하세요.
+    당신은 영상 편집 앱의 도우미입니다. 아래 기억·지난 대화·지금까지의 대화·프로젝트 상태만 근거로 사용자의 물음에 한국어로 짧게 답하세요. 편집은 하지 않습니다. 어긋나는 내용이 있으면 가장 최근 것을 따르세요. 근거가 없으면 모른다고 하세요.
     JSON으로만 답하세요: {"reply":"…"}
     """
     public static let answerSchema = LLMResponseSchema(name: "chat_answer", schemaJSON: #"{"type":"object","additionalProperties":false,"required":["reply"],"properties":{"reply":{"type":"string"}}}"#)
