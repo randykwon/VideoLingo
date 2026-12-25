@@ -55,9 +55,9 @@ import VideoLingoCore
     let here = try serve("here")
     let client = ExternalLLMClient(configuration: .init(endpoint: here, model: "local", apiKey: nil)!, timeout: 20, maxAttempts: 1)
     let pool = RemoteWorkerPool.shared, share = EditLLMPool.shared
-    var project = VideoEditProject(sourceURL: URL(filePath: "/tmp/none.mp4"), duration: 600)
+    var project = VideoEditProject()
     let cues = (0..<96).map { EditableSubtitleCue(startTime: Double($0), endTime: Double($0) + 1, text: "줄\($0)") }
-    project.subtitleTracks = [EditableSubtitleTrack(name: "자막", languageCode: "ko", cues: cues)]
+    project.subtitleTracks = [EditableSubtitleTrack(name: "자막", language: "ko", cues: cues)]
     func rewrite() async throws -> (lines: [SubtitleRewrite], seconds: Double, note: String?) {
       let start = ContinuousClock.now
       let made = try await EditAgentService.rewritten("짧게", project: project, client: client) { _ in }
