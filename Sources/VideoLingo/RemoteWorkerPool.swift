@@ -177,7 +177,7 @@ final class RemoteWorkerPool {
         selection: WorkerSelection = .all
     ) -> RemoteWorkerConfiguration? {
         let available = availableWorkers
-        let candidates = available.map { worker, status in
+        let candidates = available.filter { slots(for: purpose, worker: $0.0, status: $0.1) > 0 }.map { worker, status in
             WorkerDispatch.Candidate(
                 id: worker.id,
                 slots: slots(for: purpose, worker: worker, status: status),
