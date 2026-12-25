@@ -2256,7 +2256,7 @@ final class BatchProcessor {
 
     /// 재 둔 응답 속도로 이 Mac에서 하는 편이 나은지 정합니다. 훨씬 빠른 쪽이 곧 비면 잠시 기다립니다.
     /// 거짓이면 지금까지처럼 서버에 먼저 맡깁니다. 이 Mac이나 서버의 속도를 아직 모를 때도 그렇습니다.
-    private func translatesFasterHere(itemID: UUID, letters: (all: Int, missing: Int), excluding excluded: Set<UUID>) async throws -> Bool {
+    func translatesFasterHere(itemID: UUID, letters: (all: Int, missing: Int), excluding excluded: Set<UUID>) async throws -> Bool {
         // 집중 모드는 연결된 서버를 먼저 쓰기로 한 설정입니다.
         guard !focusedTranslationMode, letters.missing > 0 else { return false }
         routingTranslations += 1

@@ -107,7 +107,52 @@ import VideoLingoCore
     check(batch.workerSelectionStatus == .localOnly && batch.effectiveConcurrentJobs >= 1, "이 Mac만 써도 처리 자리는 남음")
     pool.release(b, purpose: .translation); pool.release(b, purpose: .translation)
 
+    // 재 둔 응답 속도로 이 Mac과 서버 가운데 어디서 번역할지 정합니다. (서버 자리 2 × 2대, 글자 1000)
+    batch.workerSelection.setMode(.all, registered: [a, b])
+    let clip = FileManager.default.temporaryDirectory.appending(path: "speed-\(UUID().uuidString).mp4")
+    try Data().write(to: clip)
+    defer { try? FileManager.default.removeItem(at: clip) }
+    _ = batch.add([clip])
+    for _ in 0..<50 where batch.items.isEmpty { try await Task.sleep(for: .milliseconds(100)) }
+    guard let item = batch.items.first?.id else { check(false, "영상 추가"); return }
+    var options = ProcessingOptions()
+    options.targetLanguages = ["ko"]
+    batch.configure(options: options)
+    let model = options.translationModel
+    func here(_ excluded: Set<UUID> = []) async throws -> Bool {
+      try await batch.translatesFasterHere(itemID: item, letters: (all: 1000, missing: 1000), excluding: excluded)
+    }
+    func set(_ worker: UUID?, _ seconds: Double) {
+      // 최근 값에 섞이므로 여러 번 넣어 맞춥니다.
+      for _ in 0..<30 {
+        if let worker { pool.recordSpeed(worker, kind: LLMSpeedBoard.bulk, units: 1, seconds: seconds) }
+        else { LLMSpeedBoard.shared.record(LLMSpeedBoard.bulk, worker: nil, model: model, units: 1, seconds: seconds) }
+      }
+    }
+    check(try await !here(), "속도를 모르면 예전처럼 서버에 먼저 맡김")
+    set(nil, 0.01); set(a, 0.05)
+    check(try await !here(), "재지 않은 서버는 한 번 써 봄")
+    set(b, 0.05)
+    check(try await here(), "서버가 다섯 배 느리면 이 Mac이 함")
+    set(a, 0.002)
+    check(try await !here() && pool.acquire(for: .translation)?.id == a, "빠른 서버를 골라 맡김")
+    check(pool.acquire(for: .translation)?.id == a, "빠른 서버의 남은 자리를 느린 서버보다 먼저 씀")
+    started = clock.now
+    Task { try? await Task.sleep(for: .milliseconds(1500)); pool.release(a, purpose: .translation) }
+    check(try await !here() && clock.now - started > .seconds(1) && clock.now - started < .seconds(5), "훨씬 빠른 서버가 꽉 차면 빌 때까지 기다림")
+    let waiting = Task { try await here() }
+    _ = pool.acquire(for: .translation)
+    waiting.cancel()
+    var stopped = false
+    do { _ = try await waiting.value } catch { stopped = error is CancellationError }
+    check(stopped, "기다리는 중에도 바로 중단됨")
+    check(try await here([a]), "실패한 빠른 서버는 빼고 다시 정함")
+    pool.release(a, purpose: .translation); pool.release(a, purpose: .translation)
+    batch.workerSelection.setMode(.localOnly, registered: [a, b])
+    check(try await !here(), "‘이 Mac만’이면 기다리지 않음")
+
     batch.workerSelection.setMode(.selected, registered: [a, b])
+    batch.workerSelection.set(a, used: false, registered: [a, b])
     if let out = ProcessInfo.processInfo.environment["SHOTS"] { try await shoot("ready", to: out) }
     servers[1].terminate(); servers[1].waitUntilExit()
     await pool.refresh(b)
