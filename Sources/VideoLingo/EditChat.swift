@@ -1494,7 +1494,7 @@ import VideoLingoCore
         }
         let vetted = Self.vet(response, target: target, request: request, recalled: recalled)
         response = vetted.response
-        let target = vetted.target
+        target = vetted.target
         guard !response.actions.isEmpty else { say(response.reply); return }
         if response.actions.contains(where: \.mutatesProject) {
             planningStages.append("preview")
