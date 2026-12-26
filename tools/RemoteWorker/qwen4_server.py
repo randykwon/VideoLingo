@@ -27,6 +27,12 @@ RESIDENT_GB = 19.0
 # 모델 파일 28.7GB 중 11.5GB는 찾아보기 표라서 메모리에 올리지 않고 디스크에서 필요한 줄만 읽습니다.
 ARGS = ["-ngl", "all", "-c", str(SLOTS * CONTEXT), "-np", str(SLOTS), "--lazy-mode", "on",
         "--reasoning", "off", "--cache-ram", "0", "--ctx-checkpoints", "2"]
+# 최신 칩의 전용 가속에서 엉뚱한 답이 나오면 이 파일을 만들어 가속을 끄고 씁니다.
+SAFE_MODE = ROOT / "safe-mode"
+
+
+class WrongAnswer(RuntimeError):
+    pass
 
 
 class Engine:
@@ -42,10 +48,13 @@ class Engine:
         logs.mkdir(exist_ok=True)
         self.log = logs / "qwen4.log"
         model = sorted((ROOT / "model").glob("*.gguf"))[0]
+        env = {**os.environ, "LLAMA_API_KEY": self.key}
+        if SAFE_MODE.exists():
+            env["GGML_METAL_TENSOR_DISABLE"] = "1"
         with open(self.log, "wb") as out:
             self.proc = subprocess.Popen(
                 [str(ROOT / "engine/llama-server"), "-m", str(model), "--host", "127.0.0.1", "--port", str(port), *ARGS],
-                stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env={**os.environ, "LLAMA_API_KEY": self.key})
+                stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env)
         atexit.register(self.close)
         deadline = time.monotonic() + load_timeout
         while True:
@@ -81,6 +90,22 @@ class Engine:
 
 
 def check():
+    """시험 번역을 합니다. 답이 엉뚱하면 칩 전용 가속을 끄고 한 번 더 해 봅니다."""
+    SAFE_MODE.unlink(missing_ok=True)
+    try:
+        trial()
+    except WrongAnswer as error:
+        print(f"    {error}")
+        print("==> Qwen 4 가속을 끄고 다시 시험하는 중", flush=True)
+        SAFE_MODE.touch()
+        try:
+            trial()
+        except RuntimeError:
+            SAFE_MODE.unlink(missing_ok=True)
+            raise
+
+
+def trial():
     """영화 대사 여섯 줄을 번역해 보고, 되지 않거나 너무 느리면 이유를 알리고 실패합니다."""
     lines = ["おはようございます。今日はどこへ行きますか？", "駅の前で待っているから、早く来てね。", "え、本当に？信じられない。",
              "昨日の会議のことなんだけど、少し話せる？", "雨が降りそうだから、傘を持って行ったほうがいいよ。", "ありがとう。君のおかげで助かった。"]
@@ -101,8 +126,10 @@ def check():
     texts = [(a["choices"][0]["message"].get("content") or "").strip() for a in answers]
     for line, text in zip(lines, texts):
         print(f"    {line} → {text}")
-    if not all(any("가" <= c <= "힣" for c in text) for text in texts):
-        raise RuntimeError("Qwen 4의 시험 번역 결과가 올바르지 않아 지금 모델을 계속 씁니다.")
+    wrong = [text for text in texts if not any("가" <= c <= "힣" for c in text)]
+    if wrong:
+        shown = " ".join(wrong[0].split())[:40] or "빈 답"
+        raise WrongAnswer(f"Qwen 4의 시험 번역 {len(texts)}개 중 {len(wrong)}개가 올바르지 않아 지금 모델을 계속 씁니다. (받은 답: {shown})")
     slowest = float(os.environ.get("QWEN4_MIN_SPEED", "8"))
     if speed < slowest:
         raise RuntimeError(f"Qwen 4가 이 Mac에서는 너무 느려(초당 {speed:.1f}토큰) 지금 모델을 계속 씁니다. 다른 작업이 없을 때 다시 시도해 보세요.")
