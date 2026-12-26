@@ -6,8 +6,8 @@ import VideoLingoCore
 @MainActor
 enum EditAgentOrchestrator {
     static let key = "editChat.orchestrator"
-    /// 채점 기준을 넘기 전까지 꺼 둡니다. 개발할 때 `-editChat.orchestrator YES`나 defaults로 켭니다.
-    static var isOn: Bool { UserDefaults.standard.bool(forKey: key) }
+    /// 채점 기준을 넘어 기본으로 켭니다. 이전 방식으로 되돌리려면 `-editChat.orchestrator NO`나 defaults로 끕니다.
+    static var isOn: Bool { UserDefaults.standard.object(forKey: key) == nil || UserDefaults.standard.bool(forKey: key) }
     /// 요청 하나에 모델을 부르는 횟수. 자막 전체 다시 쓰기는 줄 수에 따라 늘어나므로 따로 셉니다.
     static let maxCalls = 6
 
