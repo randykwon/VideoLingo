@@ -149,3 +149,17 @@ private func finish(_ speeds: [Double], jobs: Int, rule: Bool) -> (time: Double,
     let shared = finish([1, 10], jobs: 5, rule: true)
     #expect(shared.counts == [5, 0] && shared.time == 5)
 }
+
+@Test("번역 모델이 화자 표시의 괄호를 틀려도 이름으로 되돌린다", arguments: [
+    ("⟦S0⟧ 네\n⟦S1⟧ 정말요?", "[화자 1] 네\n[화자 2] 정말요?"),
+    ("⟦S1⟦ 정말요?", "[화자 2] 정말요?"),
+    ("⟦S1] 정말요?", "[화자 2] 정말요?"),
+    ("⟦S1 정말요?", "[화자 2] 정말요?"),
+    ("⟦S1⟧⟦S0⟧ 네", "[화자 2][화자 1] 네"),
+    ("⟦S10⟧ 네", "[진행자] 네"),
+    ("⟦S7⟧ 모르는 표시", "⟦S7⟧ 모르는 표시"),
+    ("표시 없음 [음악]", "표시 없음 [음악]"),
+])
+func speakerMarkersSurviveBrokenBrackets(translated: String, expected: String) {
+    #expect(SpeakerMarkers.restore(in: translated, using: ["⟦S0⟧": "화자 1", "⟦S1⟧": "화자 2", "⟦S10⟧": "진행자"]) == expected)
+}

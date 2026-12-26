@@ -398,9 +398,7 @@ struct RemoteWorkerClient: Sendable {
     }
 
     private static func restoreSpeakerLabels(in text: String, using labels: [String: String]) -> String {
-        labels.reduce(text) { partial, entry in
-            partial.replacingOccurrences(of: entry.key, with: "[\(entry.value)]")
-        }
+        SpeakerMarkers.restore(in: text, using: labels)
     }
 
     /// 서버는 묶음 하나가 끝나야 답하므로, 진행률이 움직이고 시간 초과에 걸리지 않게 작게 나눕니다.

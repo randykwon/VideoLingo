@@ -220,3 +220,13 @@ public enum LocalSTTEstimate {
         return min(50, max(0.25, newAudio / elapsed))
     }
 }
+
+/// 번역을 맡길 때 화자 이름 대신 넣는 표시(`⟦S0⟧`)입니다.
+public enum SpeakerMarkers {
+    /// 표시를 `[화자 1]`로 되돌립니다. 번역 모델은 닫는 괄호를 `⟦S1⟦`처럼 잘못 쓰거나 빠뜨리기도 합니다.
+    public static func restore(in text: String, using labels: [String: String]) -> String {
+        text.replacing(/⟦\s*[Ss]\s*([0-9]+)(?:\s*[⟧⟦\]])?/) { match in
+            labels["⟦S\(match.1)⟧"].map { "[\($0)]" } ?? String(match.0)
+        }
+    }
+}
