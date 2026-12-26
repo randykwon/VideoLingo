@@ -250,7 +250,8 @@ final class FaceFinderModel {
     }
 
     /// CoreML 얼굴 모델은 다른 사람과의 거리가 크고, Vision 특징은 모두 가깝습니다.
-    static func baseDistance(_ backend: String) -> Float { backend.hasPrefix("CoreML") ? 0.45 : 0.12 }
+    /// 0.52는 `Tests/FaceIndexScore`의 개선용 세트에서 점수가 고르게 높던 범위(0.49–0.60) 안의 값입니다.
+    static func baseDistance(_ backend: String) -> Float { backend.hasPrefix("CoreML") ? 0.52 : 0.12 }
 
     /// 타임라인에 없는 구간을 V1 끝에 붙입니다.
     func append(_ segment: FaceFinder.Segment, of video: FaceFinder.Video, to editor: VideoEditorModel) {

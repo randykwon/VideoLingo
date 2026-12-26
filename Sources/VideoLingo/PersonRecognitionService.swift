@@ -289,7 +289,8 @@ actor PersonRecognitionService {
         sourcePath: String,
         sourceDuration: TimeInterval,
         timestamp: TimeInterval,
-        coreMLModel: VNCoreMLModel?, useSFace: Bool
+        coreMLModel: VNCoreMLModel?, useSFace: Bool,
+        chosenByUser: Bool = false
     ) -> [FaceSample] {
         let landmarksReq = VNDetectFaceLandmarksRequest()
         let qualityReq = VNDetectFaceCaptureQualityRequest()
@@ -314,10 +315,10 @@ actor PersonRecognitionService {
 
             // 포즈(Yaw) 및 캡처 품질 필터링: 심한 측면(45° 초과)이나 극저화질 블러 얼굴은 클러스터 오염을 막기 위해 제외
             let yawRad = face.yaw?.doubleValue ?? 0
-            if abs(yawRad) > 0.80 { continue }
+            if !chosenByUser, abs(yawRad) > 0.80 { continue }
 
             let quality = matchedCaptureQuality(for: box, in: qualityObservations)
-            if quality < 0.14 { continue }
+            if !chosenByUser, quality < 0.14 { continue }
 
             // 1) UI 아바타용 자연스러운 여백(22%) 썸네일 크롭
             let thumbCG = cropNaturalThumbnail(from: cgImage, box: box)
@@ -629,8 +630,13 @@ extension PersonRecognitionService {
             throw VideoLingoError.modelUnavailable("사진을 열 수 없습니다. JPG, PNG 또는 HEIC 파일을 선택해 주세요.")
         }
         let backend = activeBackendName()
-        let samples = Self.extractFaces(from: image, sourcePath: "", sourceDuration: 1,
-                                        timestamp: 0, coreMLModel: cachedCoreMLModel, useSFace: cachedCoreMLModelName == "SFace")
+        func faces(chosenByUser: Bool) -> [FaceSample] {
+            Self.extractFaces(from: image, sourcePath: "", sourceDuration: 1, timestamp: 0, coreMLModel: cachedCoreMLModel,
+                              useSFace: cachedCoreMLModelName == "SFace", chosenByUser: chosenByUser)
+        }
+        // 화질·각도 기준은 색인이 흐려지는 것을 막으려는 것입니다. 직접 고른 얼굴이 그 기준에만 걸리면 그대로 씁니다.
+        var samples = faces(chosenByUser: false)
+        if samples.isEmpty { samples = faces(chosenByUser: true) }
         guard !samples.isEmpty else {
             throw VideoLingoError.modelUnavailable("얼굴이 선명하게 보이지 않습니다. 얼굴이 크게 나온 정면 사진을 사용해 주세요.")
         }

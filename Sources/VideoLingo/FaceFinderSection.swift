@@ -10,6 +10,7 @@ struct FaceFinderSection: View {
 
     private static let firstTimes = 6
     private var finder: FaceFinderModel { editor.faceFinder }
+    private var models: FaceModelManager { .shared }
     private var blocked: Bool { finder.running || editor.isScanningPeople || editor.isExporting }
 
     var body: some View {
@@ -42,6 +43,8 @@ struct FaceFinderSection: View {
                     .toggleStyle(.checkbox).font(.caption).disabled(finder.running)
             }
 
+            if !models.hasInstalledCoreMLModel { modelNotice }
+
             if !finder.choices.isEmpty { choices }
             if finder.running {
                 HStack {
@@ -69,6 +72,25 @@ struct FaceFinderSection: View {
             finder.pickPhoto(url, editor)
             return true
         } isTargeted: { isDropTarget = $0 }
+    }
+
+    /// 얼굴 전용 모델이 없으면 같은 사람을 많이 놓칩니다.
+    private var modelNotice: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label("얼굴 전용 모델이 없어 많은 영상을 놓칠 수 있습니다.", systemImage: "info.circle")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if models.isInstalling {
+                ProgressView(value: models.installProgress)
+                Text(models.installStatus).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+            } else if let model = FaceModelManager.catalog.first(where: { $0.id == "SFace" }) {
+                Button("얼굴 모델 설치 (\(model.sizeNote))") { models.downloadAndInstallCatalogModel(model) }
+                    .disabled(blocked)
+                    .help("\(model.displayName)를 내려받아 이 Mac에 맞게 변환합니다. 변환에 필요한 도구를 처음 한 번 더 내려받습니다.")
+            }
+            if let error = models.lastError {
+                Text(error).font(.caption2).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 
     private var choices: some View {
