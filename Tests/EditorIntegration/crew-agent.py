@@ -63,6 +63,8 @@ def test():
         look, caption, sound = GOOD
         review = ["edit_direction", "edit_task_review"]
         cases = [("good", MIXED, "YES", [look, caption, sound], "SCORE 1 0 0"),
+                 # 따로 정하지 않으면 새 구조를 씁니다.
+                 ("default", MIXED, None, [look, caption, sound], "SCORE 1 0 0"),
                  ("repair", MIXED, "YES", [look, caption, sound, sound], "SCORE 1 0 0"),
                  # 한 담당이 끝내 틀리면 나머지도 적용하지 않습니다.
                  ("reject", MIXED, "YES", [look, caption, sound, sound], "SCORE 0 1 0"),
@@ -73,7 +75,7 @@ def test():
             for server.mode, question, switch, calls, expected in cases:
                 server.calls = []
                 out = subprocess.run([binary, fixture, f"http://127.0.0.1:{server.server_port}/v1", "0", "1",
-                                      "-editChat.speakReplies", "NO", "-editChat.orchestrator", switch], check=True, timeout=40, text=True,
+                                      "-editChat.speakReplies", "NO", *(["-editChat.orchestrator", switch] if switch else [])], check=True, timeout=40, text=True,
                                      env=dict(os.environ, SET="practice,compound", ONLY=question), stdout=subprocess.PIPE).stdout
                 assert server.calls == calls, (server.mode, server.calls, out)
                 assert expected in out, (server.mode, out)
