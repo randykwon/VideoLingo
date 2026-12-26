@@ -2787,10 +2787,9 @@ struct BatchTranslationView: View {
     @State private var showingSameNameTrashConfirmation = false
     @State private var isTrashingSameNameDuplicates = false
     @State private var sameNameTrashResult = ""
-    @State private var showingStartConfirmation = false
     @State private var showingSettings = false
     @State private var pendingRedo: BatchRedo?
-    @State private var pendingStartIDs: Set<UUID> = []
+    @State private var pendingStart: BatchStartRequest?
     @State private var workspaceTab: BatchWorkspaceTab = .files
     @State private var monitoringIsReady = false
     @AppStorage("batchListFilter") private var listFilter: BatchListFilter = .active
@@ -2855,11 +2854,10 @@ struct BatchTranslationView: View {
             DuplicateBatchCleanupView()
                 .environment(processor)
         }
-        .sheet(isPresented: $showingStartConfirmation) {
-            BatchStartConfirmationView(itemIDs: pendingStartIDs) {
-                let ids = pendingStartIDs
-                pendingStartIDs.removeAll()
-                processor.start(ids: ids)
+        // 고른 영상을 창에 직접 넘깁니다. 따로 두면 창이 바뀌기 전의 빈 목록을 받아 시작 버튼이 눌리지 않습니다.
+        .sheet(item: $pendingStart) { request in
+            BatchStartConfirmationView(itemIDs: request.itemIDs) {
+                processor.start(ids: request.itemIDs)
             }
             .environment(processor)
         }
@@ -3391,10 +3389,14 @@ struct BatchTranslationView: View {
         if processor.isRunning || !processor.batchSourceLanguage.isEmpty {
             processor.start(ids: availableIDs)
         } else {
-            pendingStartIDs = availableIDs
-            showingStartConfirmation = true
+            pendingStart = BatchStartRequest(itemIDs: availableIDs)
         }
     }
+}
+
+private struct BatchStartRequest: Identifiable {
+    let id = UUID()
+    let itemIDs: Set<UUID>
 }
 
 private struct BatchRedo: Identifiable {
