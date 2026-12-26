@@ -38,6 +38,8 @@ struct PersonStorySidebarView: View {
 
                 if editor.isScanningPeople {
                     scanningProgressCard
+                } else if editor.isLoadingPersonScans {
+                    ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(.vertical, 12)
                 } else if editor.recognizedPeople.isEmpty {
                     emptyStateView
                 } else {
@@ -120,7 +122,7 @@ struct PersonStorySidebarView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
-                .disabled(editor.isScanningPeople || editor.faceFinder.running || editor.project.clips.isEmpty)
+                .disabled(editor.isScanningPeople || editor.isLoadingPersonScans || editor.faceFinder.running || editor.project.clips.isEmpty)
                 .help(editor.project.clips.isEmpty ? "먼저 타임라인에 영상을 불러오세요." : "선택한 인식 방식(\(editor.personRecognitionMode.title))으로 영상 속 인물을 자동 분류합니다.")
 
                 Button {

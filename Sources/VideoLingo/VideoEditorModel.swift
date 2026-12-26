@@ -481,6 +481,10 @@ final class VideoEditorModel {
     let faceFinder = FaceFinderModel()
     var isScanningPeople = false
     var isReclusteringPeople = false
+    /// 저장된 인물 스캔 기록을 백그라운드에서 읽는 중인지.
+    var isLoadingPersonScans = false
+    @ObservationIgnored var personScanLoadTask: Task<Void, Never>?
+    @ObservationIgnored var personScanLoadRun = 0
     var personScanProgress: Double = 0
     var personScanStatus = ""
     /// 끝까지 마친 스캔 횟수(취소·실패와 구분).
@@ -1089,6 +1093,7 @@ final class VideoEditorModel {
         aiTransitionReport = ""
         lastSignalProfile = nil
         savedVariants = loadSavedVariants()
+        cancelPersonScanLoad()
         if let source {
             loadSavedPersonScanVersions(for: source, autoRestoreLatest: true)
             loadSavedClipStories(for: source)
@@ -1378,6 +1383,7 @@ final class VideoEditorModel {
 
     func teardown() {
         stopBackgroundAnalysis()
+        cancelPersonScanLoad()
         proxyBatchTask?.cancel()
         personAutoFill.cancel(reset: true)
         faceFinder.reset()

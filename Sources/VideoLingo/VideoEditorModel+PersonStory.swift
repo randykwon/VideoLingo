@@ -10,6 +10,10 @@ extension VideoEditorModel {
     /// `timelineOnly`이면 원본 전체 대신 타임라인(V1·V2…)에 쓰인 구간만 촘촘히 살핍니다(편집 도우미의 인물 색인).
     func scanPeopleInProject(includeMediaBin: Bool = false, timelineOnly: Bool = false, faceOnly: Bool = false) {
         guard !isScanningPeople else { return }
+        guard !isLoadingPersonScans else {
+            personScanError = "저장된 인물 기록을 불러오는 중입니다. 잠시 뒤 다시 시도해 주세요."
+            return
+        }
         personAutoFill.cancel(reset: true)
 
         var seenPaths = Set<String>()
@@ -139,6 +143,8 @@ extension VideoEditorModel {
                         transcripts: transcripts, mergeGap: mergeGap
                     )
                 }.value
+                // 스캔 중에 다른 프로젝트를 열었으면 그 기록을 다 읽은 뒤에 결과를 더합니다.
+                await self.waitForPersonScans()
                 // 묶는 동안 중지했거나 새 스캔이 시작됐으면 버립니다.
                 guard self.personScanRun == run else { return }
                 try Task.checkCancellation()
@@ -1018,16 +1024,55 @@ extension VideoEditorModel {
         return dir.appending(path: "person-scan-versions.json")
     }
 
-    /// 영상 사이드카 폴더에서 저장된 인물 스캔 버전 이력을 불러오고, 원하면 마지막 활성 버전을 즉시 복원합니다.
+    /// 영상 사이드카 폴더에서 저장된 인물 스캔 버전 이력을 불러오고, 원하면 마지막 활성 버전을 복원합니다.
+    /// 기록이 100MB를 넘기도 해서 파일은 백그라운드에서 읽습니다. 그동안 `isLoadingPersonScans`가 켜지고 스캔·저장을 막아,
+    /// 아직 읽지 못한 기록을 빈 목록으로 덮어쓰지 않게 합니다.
     func loadSavedPersonScanVersions(for mediaURL: URL, autoRestoreLatest: Bool = true) {
+        cancelPersonScanLoad()
+        personScanVersions = []
+        activePersonScanVersionID = nil
+        personScanNextVersionNumber = 1
         let fileURL = personScanVersionsFileURL(for: mediaURL)
-        guard let data = try? Data(contentsOf: fileURL),
-              let archive = try? PersonScanVersionArchive.decode(data) else {
-            personScanVersions = []
-            activePersonScanVersionID = nil
-            personScanNextVersionNumber = 1
-            return
+        guard FileManager.default.fileExists(atPath: fileURL.path(percentEncoded: false)) else { return }
+
+        // 이전 영상의 인물이 새 영상의 것처럼 보이지 않게 비워 둡니다.
+        personReclusterTask?.cancel()
+        isReclusteringPeople = false
+        applyRecognizedPeople([], preserveSelection: false)
+        personStoryDraft = nil
+        personScanStatus = "저장된 인물 기록을 불러오는 중…"
+        isLoadingPersonScans = true
+        let run = personScanLoadRun
+        let pendingSave = personScanVersionSaveTask
+        personScanLoadTask = Task { [weak self] in
+            // 방금 저장하던 기록이 있으면 다 쓴 뒤에 읽습니다.
+            await pendingSave?.value
+            let archive = await Task.detached(priority: .userInitiated) { () -> PersonScanVersionArchive? in
+                guard let data = try? Data(contentsOf: fileURL) else { return nil }
+                return try? PersonScanVersionArchive.decode(data)
+            }.value
+            guard let self, self.personScanLoadRun == run else { return }
+            self.isLoadingPersonScans = false
+            self.personScanLoadTask = nil
+            self.personScanStatus = ""
+            if let archive { self.showPersonScanArchive(archive, autoRestoreLatest: autoRestoreLatest) }
         }
+    }
+
+    /// 읽던 기록을 버립니다. 늦게 끝나도 지금 프로젝트에 섞이지 않습니다.
+    func cancelPersonScanLoad() {
+        personScanLoadRun += 1
+        personScanLoadTask = nil
+        if isLoadingPersonScans { personScanStatus = "" }
+        isLoadingPersonScans = false
+    }
+
+    /// 저장된 인물 기록을 다 읽을 때까지 기다립니다.
+    func waitForPersonScans() async {
+        while isLoadingPersonScans, let task = personScanLoadTask { await task.value }
+    }
+
+    private func showPersonScanArchive(_ archive: PersonScanVersionArchive, autoRestoreLatest: Bool) {
         personScanVersions = archive.versions
         activePersonScanVersionID = archive.activeVersion?.id
         personScanNextVersionNumber = archive.nextVersionNumber
@@ -1045,6 +1090,7 @@ extension VideoEditorModel {
         isAutoSaved: Bool = false,
         scannedMode: PersonRecognitionMode? = nil
     ) -> PersonScanVersion? {
+        guard !isLoadingPersonScans else { return nil }
         guard !recognizedPeople.isEmpty else {
             if !isAutoSaved {
                 personScanError = "저장할 스캔 결과가 없습니다. 먼저 인물 스캔을 실행하세요."

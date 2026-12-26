@@ -1028,9 +1028,25 @@ import VideoLingoCore
         }
     }
 
+    @ObservationIgnored private var waitsForPeople = false
+
     func submit(_ e: VideoEditorModel, app: AppModel) {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, voice.state == .idle, !busy, !e.isRunningAIEdit, !e.isExporting else { return }
+        // 저장된 인물 기록을 읽는 중이면 다 읽은 뒤에 보냅니다. 먼저 보내면 이미 찾아 둔 인물을 모른 채 답합니다.
+        if e.isLoadingPersonScans {
+            guard !waitsForPeople else { return }
+            waitsForPeople = true
+            let projectID = e.project.id
+            Task { [weak self, weak e, weak app] in
+                await e?.waitForPersonScans()
+                guard let self else { return }
+                self.waitsForPeople = false
+                guard let e, let app, e.project.id == projectID else { return }
+                self.submit(e, app: app)
+            }
+            return
+        }
         planningStages = []
         let spoken = dictatedText == draft
         let photoCommand = text.filter { !$0.isWhitespace && !".!?".contains($0) }
@@ -1805,6 +1821,9 @@ extension EditChat {
         guard !editor.project.clips.isEmpty else { say("먼저 타임라인에 영상을 추가해 주세요."); return }
         guard !editor.isScanningPeople, !editor.isReclusteringPeople else {
             say("인물 분석이 끝난 뒤 다시 시도해 주세요."); return
+        }
+        guard !editor.isLoadingPersonScans else {
+            say("저장된 인물 기록을 불러오는 중입니다. 잠시 뒤 다시 시도해 주세요."); return
         }
         let id = UUID()
         requestID = id
