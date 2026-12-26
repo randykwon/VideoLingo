@@ -225,10 +225,15 @@ actor PersonRecognitionService {
     }
 
     /// 화면 한 장(가로 1280까지). AVFoundation이 못 푸는 영상은 FFmpeg로 읽습니다.
-    static func frame(url: URL, at seconds: TimeInterval) async -> CGImage? {
+    /// `exact`가 아니면 가까운 키프레임을 돌려줄 수 있습니다.
+    static func frame(url: URL, at seconds: TimeInterval, exact: Bool = false) async -> CGImage? {
         let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: 1280, height: 1280)
+        if exact {
+            generator.requestedTimeToleranceBefore = .zero
+            generator.requestedTimeToleranceAfter = .zero
+        }
         if let image = try? await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600)).image { return image }
         return await ffmpegFrames(url: url, times: [(0, seconds)])[0]
     }

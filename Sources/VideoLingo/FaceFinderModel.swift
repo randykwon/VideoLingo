@@ -80,7 +80,7 @@ final class FaceFinderModel {
             var faces: [PersonRecognitionService.Reference] = []
             var read = false
             for shot in shots {
-                guard let image = await PersonRecognitionService.frame(url: URL(filePath: shot.path), at: shot.time) else { continue }
+                guard let image = await PersonRecognitionService.frame(url: URL(filePath: shot.path), at: shot.time, exact: true) else { continue }
                 read = true
                 faces += (try? await PersonRecognitionService.shared.references(.frame(image))) ?? []
             }
@@ -164,6 +164,8 @@ final class FaceFinderModel {
                     running = false
                     status = "얼굴 \(faces.count)개가 보입니다. 찾을 사람을 누르세요."
                 }
+            } catch VideoLingoError.modelUnavailable(let message) {
+                if run == self.run { fail(message) }
             } catch {
                 if run == self.run { fail(error.localizedDescription) }
             }

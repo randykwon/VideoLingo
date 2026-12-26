@@ -20,7 +20,7 @@ ffmpeg -v error -i "$scratch/PreviewPlayback.mp4" -c copy "$scratch/MPVPlayback.
 ffmpeg -v error -f lavfi -i color=black:s=64x36:r=5:d=2 "$scratch/blank-clip.mp4"
 ffmpeg -v error -f lavfi -i color=black:s=320x180 -frames:v 1 "$scratch/blank.png"
 # CHECKS="ChatTools EditProjects" 처럼 일부만 골라 여러 개를 동시에 돌릴 수 있습니다.
-for check in ${CHECKS:-PhotoChat PreviewPlayback MPVPlayback LibraryChanges LibraryBrowsing MultiViewFit FullScreenList SoloPreview RulerScroll ModeSwitch VideoLaneDrag EditHistoryRestart EditProjects SceneCheck RandomCut PersonIndexChat ChatHistory ChatTools AgentReview ModelFolder WorkerSelect AnalysisWorker ReleaseVersions InstallCenter TranslationWorker BatchLocalServer BatchQueue WebDownload EditShare}; do
+for check in ${CHECKS:-PhotoChat FaceFinder PreviewPlayback MPVPlayback LibraryChanges LibraryBrowsing MultiViewFit FullScreenList SoloPreview RulerScroll ModeSwitch VideoLaneDrag EditHistoryRestart EditProjects SceneCheck RandomCut PersonIndexChat ChatHistory ChatTools AgentReview ModelFolder WorkerSelect AnalysisWorker ReleaseVersions InstallCenter TranslationWorker BatchLocalServer BatchQueue WebDownload EditShare}; do
     fixture="$scratch/example.mp4"
     if [[ -f "$scratch/$check.mp4" ]]; then fixture="$scratch/$check.mp4"; fi
     if [[ "$check" == MPVPlayback ]]; then fixture="$scratch/MPVPlayback.mkv"; fi
@@ -101,6 +101,11 @@ for check in ${CHECKS:-PhotoChat PreviewPlayback MPVPlayback LibraryChanges Libr
             fixture="$scratch/speech.mp4"
         fi
         CFFIXED_USER_HOME="$scratch/translation-home" WORKER_APP="$d/VAutoLang.app" WORKER_SCRIPTS="$PWD/../../tools/RemoteWorker" "$scratch/$check" "$fixture"
+        continue
+    fi
+    if [[ "$check" == FaceFinder ]]; then
+        mkdir -p "$scratch/face-home"
+        CFFIXED_USER_HOME="$scratch/face-home" "$scratch/$check"
         continue
     fi
     if [[ "$check" == PhotoChat ]]; then
