@@ -131,7 +131,7 @@ func qwen4ReplacesTheModelOnlyAfterItsTrial(asked: String, before: String, works
     try write("#!/bin/bash\necho install >> steps\n", package.appending(path: "install.sh"))
     try write("#!/bin/bash\nexit \(works ? 0 : 1)\n", package.appending(path: "qwen4.sh"))
     try write("STTLMM_API_KEY=x\nSTTLMM_PORT=8848\n", package.appending(path: ".env.example"))
-    if !before.isEmpty { try write("STTLMM_API_KEY=old\nSTTLMM_PORT=8848\nVAUTOLANG_LLM=\(before)\n", home.appending(path: ".env")) }
+    if !before.isEmpty { try write("STTLMM_API_KEY=old\nSTTLMM_PORT=18849\nVAUTOLANG_LLM=\(before)\n", home.appending(path: ".env")) }
     #expect(try run("/usr/bin/tar", ["-czf", root.appending(path: "package.tar.gz").path, "-C", package.path, "."]) == 0)
     let sum = WorkerDeployCrypto.sha256Hex(of: try Data(contentsOf: root.appending(path: "package.tar.gz")))
     let script = STTServerInstallScript.unix(masterBaseURL: "http://m", token: "t", install: .init(id: "a", apiKey: "new"), sha256: sum,
@@ -144,4 +144,6 @@ func qwen4ReplacesTheModelOnlyAfterItsTrial(asked: String, before: String, works
     let env = (try? String(contentsOf: home.appending(path: ".env"), encoding: .utf8)) ?? ""
     #expect(env.contains("VAUTOLANG_LLM=qwen4") == (after == "qwen4") && env.components(separatedBy: "VAUTOLANG_LLM").count <= 2)
     if works { #expect(env.contains("STTLMM_API_KEY=new")) }
+    // 쓰던 포트를 지켜야 등록된 주소가 그대로 이어집니다.
+    if !before.isEmpty { #expect(env.contains("STTLMM_PORT=18849\n")) }
 }

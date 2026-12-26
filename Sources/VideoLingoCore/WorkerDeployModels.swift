@@ -592,8 +592,11 @@ public enum STTServerInstallScript {
           if [ "$MODEL" = qwen4 ]; then ./qwen4.sh; fi
           ./service.sh stop >/dev/null 2>&1 || true
 
-          # 8848을 VAutoLang 등 다른 프로그램이 쓰고 있으면 다음 번호를 씁니다.
-          PORT="${VAUTOLANG_STT_PORT:-8848}"
+          # 다시 설치할 때는 쓰던 번호를 지켜 VAutoLang에 등록된 주소가 바뀌지 않게 합니다.
+          # 다른 프로그램이 쓰고 있으면 다음 번호를 씁니다.
+          PORT="$(sed -n 's/^STTLMM_PORT=//p' .env 2>/dev/null | tail -1 || true)"
+          case "$PORT" in ''|*[!0-9]*) PORT=8848 ;; esac
+          PORT="${VAUTOLANG_STT_PORT:-$PORT}"
           for _ in 1 2 3 4 5 6 7 8 9 10; do
             if (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null; then PORT=$((PORT + 1)); else break; fi
           done
@@ -645,9 +648,12 @@ public enum STTServerInstallScript {
         if ($LASTEXITCODE -ne 0) { throw '압축을 풀지 못했습니다.' }
         Remove-Item -LiteralPath $Archive
 
-        $Port = 8848
-        while ($Port -lt 8858 -and (Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue)) { $Port++ }
+        # 다시 설치할 때는 쓰던 번호를 지켜 VAutoLang에 등록된 주소가 바뀌지 않게 합니다.
         $EnvFile = Join-Path $Dir '.env'
+        $Port = 8848
+        if ((Test-Path -LiteralPath $EnvFile) -and ((Get-Content -LiteralPath $EnvFile -Raw) -match '(?m)^STTLMM_PORT=(\d+)')) { $Port = [int]$Matches[1] }
+        $LastPort = $Port + 10
+        while ($Port -lt $LastPort -and (Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue)) { $Port++ }
         if (-not (Test-Path -LiteralPath $EnvFile)) { Copy-Item (Join-Path $Dir '.env.example') $EnvFile }
         (Get-Content -LiteralPath $EnvFile) -replace '^STTLMM_API_KEY=.*', "STTLMM_API_KEY=$ApiKey" -replace '^STTLMM_PORT=.*', "STTLMM_PORT=$Port" |
             Set-Content -LiteralPath $EnvFile -Encoding ASCII
