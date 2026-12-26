@@ -11,6 +11,7 @@ enum EditorJob: String, CaseIterable, Identifiable {
     case search = "영상 검색"
     case tracking = "객체 추적"
     case scan = "인물 분석"
+    case faceFind = "얼굴로 영상 찾기"
     case privacy = "모자이크 추적"
     case dubbing = "더빙"
     case audio = "오디오 분리"
@@ -42,6 +43,7 @@ enum EditorJob: String, CaseIterable, Identifiable {
             .init(
                 e.isRunningDynamicTracking, e.dynamicTrackingProgress, e.dynamicTrackingStatus, e.dynamicTrackingError)
         case .scan: .init(e.isScanningPeople, e.personScanProgress, e.personScanStatus, e.personScanError)
+        case .faceFind: .init(e.faceFinder.running, e.faceFinder.progress, e.faceFinder.status, e.faceFinder.error)
         case .privacy: .init(e.isTrackingPrivacy, e.privacyProgress, e.privacyStatusMessage)
         case .dubbing: .init(e.isSynthesizingDubbing, e.dubbingProgress, e.dubbingStatusMessage)
         case .audio: .init(e.detachingClipID != nil, nil, e.detachingClipID == nil ? e.statusMessage : "오디오 분리 중…")
@@ -67,6 +69,7 @@ enum EditorJob: String, CaseIterable, Identifiable {
         case .search: e.cancelVLMSearch()
         case .tracking: e.cancelDynamicTracking()
         case .scan: e.cancelPersonScan()
+        case .faceFind: e.faceFinder.cancel()
         case .privacy: e.cancelPrivacyTracking()
         case .dubbing: e.cancelDubbingSynthesis()
         case .audio: e.cancelAudioSeparation()

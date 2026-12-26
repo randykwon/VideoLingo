@@ -28,6 +28,7 @@ struct PersonStorySidebarView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 headerAndScanControls
+                FaceFinderSection(editor: editor)
 
                 if let err = editor.personScanError {
                     errorBanner(err) {
@@ -119,7 +120,7 @@ struct PersonStorySidebarView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
-                .disabled(editor.isScanningPeople || editor.project.clips.isEmpty)
+                .disabled(editor.isScanningPeople || editor.faceFinder.running || editor.project.clips.isEmpty)
                 .help(editor.project.clips.isEmpty ? "먼저 타임라인에 영상을 불러오세요." : "선택한 인식 방식(\(editor.personRecognitionMode.title))으로 영상 속 인물을 자동 분류합니다.")
 
                 Button {
@@ -493,6 +494,15 @@ struct PersonStorySidebarView: View {
                         profilePerson = person
                     } label: {
                         Label(person.profile == nil ? "인물 정보 찾기·입력…" : "인물 정보 보기·수정…", systemImage: "person.text.rectangle")
+                    }
+
+                    if person.recognitionKind != .voice {
+                        Button {
+                            editor.faceFinder.pick(person, editor)
+                        } label: {
+                            Label("이 얼굴이 나오는 영상 찾기", systemImage: "person.crop.badge.magnifyingglass")
+                        }
+                        .disabled(editor.faceFinder.running || editor.isScanningPeople)
                     }
 
                     let others = editor.recognizedPeople.filter { $0.id != person.id }

@@ -590,6 +590,7 @@ extension PersonRecognitionService {
     enum Photo: Sendable {
         case file(URL)
         case clipboard(Data)
+        case frame(CGImage)
     }
 
     struct Reference: Identifiable, Sendable {
@@ -602,6 +603,8 @@ extension PersonRecognitionService {
     private func decode(_ input: Photo) -> CGImage? {
         let source: CGImageSource?
         switch input {
+        case .frame(let image):
+            return image
         case .file(let url):
             guard url.isFileURL else { return nil }
             source = CGImageSourceCreateWithURL(url as CFURL, nil)

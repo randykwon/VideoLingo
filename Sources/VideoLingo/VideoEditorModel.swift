@@ -53,6 +53,7 @@ final class VideoEditorModel {
                 hoveredVideoRow = nil
                 deskMedia.reset()
                 personAutoFill.cancel(reset: true)
+                faceFinder.reset()
                 editChat.reset()
                 canvasMode = .off
                 sweepMode = false
@@ -477,6 +478,7 @@ final class VideoEditorModel {
     var selectedPersonIDs: Set<UUID> = []
     var personThumbnails: [UUID: NSImage] = [:]
     let personAutoFill = PersonAutoFill()
+    let faceFinder = FaceFinderModel()
     var isScanningPeople = false
     var isReclusteringPeople = false
     var personScanProgress: Double = 0
@@ -1378,6 +1380,7 @@ final class VideoEditorModel {
         stopBackgroundAnalysis()
         proxyBatchTask?.cancel()
         personAutoFill.cancel(reset: true)
+        faceFinder.reset()
         editChat.reset()
         deskMedia.reset()
         skimmer.stop()
