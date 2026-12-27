@@ -133,7 +133,7 @@ public enum CaptionPhrasing {
             guard k > 0, k < n else { return 0 }
             // 바로 옆에 훨씬 좋은 자리가 있으면 한 낱말만 매달리게 끊지 않습니다("…없었지만 우리는 | 창가에").
             let near = min(k > 1 ? raw[k - 1] : 10, k + 1 < n ? raw[k + 1] : 10)
-            let base = raw[k] + max(0, raw[k] - near) * 0.6
+            let base = raw[k] + max(0, raw[k] - near) * 0.6 + (raw[k] >= 7 ? 6 : 0) // 뜻이 깨지는 자리는 자막이 하나 늘더라도 피합니다.
             return marks.isEmpty ? base : marks.contains(k) ? min(base, 1) : base + 3
         }
         func width(_ i: Int, _ j: Int) -> Int { (i..<j).reduce(0) { $0 + tokens[$1].count + ($1 > i && tokens[$1].spaced ? 1 : 0) } }
