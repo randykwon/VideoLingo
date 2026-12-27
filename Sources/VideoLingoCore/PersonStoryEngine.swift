@@ -196,6 +196,8 @@ public struct RecognizedPerson: Codable, Sendable, Equatable, Identifiable {
     public var faceBackend: String?
     /// 누구인지에 대한 공개 정보(찾거나 직접 입력).
     public var profile: PersonProfile?
+    /// 얼굴 뱅크에서 같은 사람으로 본 항목.
+    public var bankID: UUID?
 
     public init(
         id: UUID = UUID(),
@@ -221,7 +223,7 @@ public struct RecognizedPerson: Codable, Sendable, Equatable, Identifiable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, colorHex, recognitionKind, thumbnailJPEGData, appearances, centroidEmbedding, profile, faceBackend
+        case id, name, colorHex, recognitionKind, thumbnailJPEGData, appearances, centroidEmbedding, profile, faceBackend, bankID
     }
 
     public init(from decoder: Decoder) throws {
@@ -235,6 +237,7 @@ public struct RecognizedPerson: Codable, Sendable, Equatable, Identifiable {
         faceBackend = try c.decodeIfPresent(String.self, forKey: .faceBackend)
         centroidEmbedding = try c.decodeIfPresent([Float].self, forKey: .centroidEmbedding) ?? []
         profile = try c.decodeIfPresent(PersonProfile.self, forKey: .profile)
+        bankID = try c.decodeIfPresent(UUID.self, forKey: .bankID)
     }
 
     public var totalScreenTime: TimeInterval {
