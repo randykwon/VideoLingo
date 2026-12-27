@@ -113,6 +113,33 @@ public struct FaceBank: Codable, Sendable, Equatable {
         return .person(best.0, distance: best.1)
     }
 
+    public enum Destination: Sendable, Equatable {
+        case existing(UUID)
+        case new
+        /// 다른 사람과 섞일 수 있어 저장하지 않습니다.
+        case skip
+    }
+
+    /// 얼굴을 누구에게 저장할지. `asked`는 사용자가 직접 저장한 경우로, 애매하면 새 사람으로 둡니다.
+    public func destination(for faces: [[Float]], backend: String, name raw: String = "", asked: Bool) -> Destination {
+        let name = Self.cleanName(raw), unclear: Destination = asked ? .new : .skip
+        switch match(faces, backend: backend) {
+        case .person(let id, _):
+            // 사용자가 다른 이름을 붙인 사람의 얼굴은 닮았어도 섞지 않습니다.
+            guard let known = self[id]?.name, !known.isEmpty, !name.isEmpty, known != name else { return .existing(id) }
+            return unclear
+        case let other:
+            // 이름이 같으면 조금 덜 닮았어도 같은 사람입니다.
+            if !name.isEmpty, let query = Self.center(faces) {
+                let same = people.filter { $0.name == name }.compactMap { p in
+                    p.center(backend).map { (p.id, PersonStoryEngine.cosineDistance(query, $0)) }
+                }.min { $0.1 < $1.1 }
+                if let same, same.1 <= Self.threshold(backend) * 1.6 { return .existing(same.0) }
+            }
+            return other == .unsure ? unclear : .new
+        }
+    }
+
     /// 같은 사람일 수 있어 합칠지 물어볼 사람들.
     public func similar(to id: UUID, backend: String, limit: Int = 3) -> [Person] {
         guard let center = self[id]?.center(backend) else { return [] }

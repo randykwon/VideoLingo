@@ -1283,6 +1283,7 @@ public enum PersonStoryEngine {
             target.thumbnailJPEGData = source.thumbnailJPEGData
         }
         if target.profile == nil { target.profile = source.profile }
+        if target.bankID == nil { target.bankID = source.bankID }
 
         updated[targetIndex] = target
         updated.removeAll { $0.id == sourceID }

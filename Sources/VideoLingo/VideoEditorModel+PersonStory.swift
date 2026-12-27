@@ -155,6 +155,15 @@ extension VideoEditorModel {
                 for i in clustered.indices where clustered[i].recognitionKind != .voice {
                     clustered[i].faceBackend = backend
                 }
+                // 얼굴 뱅크에 있는 사람이면 이름을 붙이고, 처음 보는 얼굴은 뱅크에 저장합니다.
+                if backend != nil {
+                    clustered = await FaceBankManager.shared.identify(clustered)
+                    guard self.personScanRun == run else { return }
+                    try Task.checkCancellation()
+                    clustered = await FaceBankManager.shared.autoSave(clustered, samples: faces)
+                    guard self.personScanRun == run else { return }
+                    try Task.checkCancellation()
+                }
                 self.applyRecognizedPeople(clustered, preserveSelection: false)
                 self.completedPersonScans += 1
                 if !clustered.isEmpty { Task { await ScreenTextReader.shared.warmUp() } }
@@ -250,6 +259,7 @@ extension VideoEditorModel {
         let boundaryMode = faceCaptureBoundaryMode
         let faceSamples = lastFaceSamples
         let voiceSamples = lastVoiceSamples
+        let backend = recognizedPeople.compactMap(\.faceBackend).first
         let transcripts = buildSourceTranscriptMap()
 
         personReclusterTask = Task { [weak self] in
@@ -311,7 +321,12 @@ extension VideoEditorModel {
             if !computed.faces.isEmpty { self.lastFacePeople = computed.faces }
             if !computed.voices.isEmpty { self.lastVoicePeople = computed.voices }
             if mode == .faceAndVoice { self.faceVoiceMappings = computed.mappings }
-            let people = PersonIndex.keepingNames(from: self.recognizedPeople, in: computed.people, maxDistance: sensitivity)
+            var people = PersonIndex.keepingNames(from: self.recognizedPeople, in: computed.people, maxDistance: sensitivity)
+            for i in people.indices where people[i].recognitionKind != .voice { people[i].faceBackend = backend }
+            if backend != nil {
+                people = await FaceBankManager.shared.identify(people)
+                guard !Task.isCancelled else { return }
+            }
             self.applyRecognizedPeople(people, preserveSelection: false)
             self.isReclusteringPeople = false
 
@@ -383,12 +398,42 @@ extension VideoEditorModel {
               let idx = recognizedPeople.firstIndex(where: { $0.id == personID })
         else { return }
         recognizedPeople[idx].name = trimmed
+        if let bankID = recognizedPeople[idx].bankID {
+            Task { [weak self] in
+                // 뱅크에 다른 이름으로 저장된 사람이면 잘못 알아본 것이므로 연결만 끊습니다.
+                guard await !FaceBankManager.shared.learnName(trimmed, for: bankID), let self,
+                      let i = self.recognizedPeople.firstIndex(where: { $0.id == personID && $0.name == trimmed }) else { return }
+                self.recognizedPeople[i].bankID = nil
+            }
+        }
         // 이미 생성된 스토리보드 비트의 인물 이름도 함께 갱신합니다.
         if var draft = personStoryDraft {
             for i in draft.beats.indices where draft.beats[i].personID == personID {
                 draft.beats[i].personName = trimmed
             }
             personStoryDraft = draft
+        }
+    }
+
+    /// 얼굴 뱅크에서 바꾼 이름을 지금 인물 목록에도 옮깁니다.
+    func applyBankName(_ name: String, was old: String, bankID: UUID) {
+        guard !name.isEmpty else { return }
+        for person in recognizedPeople where person.bankID == bankID && person.name != name
+            && (PersonIndex.isAutomaticName(person.name) || person.name == old) {
+            renamePerson(person.id, to: name)
+        }
+    }
+
+    /// 지금 인물 목록의 얼굴을 얼굴 뱅크에 저장합니다. `ids`가 없으면 모두 저장합니다.
+    func savePeopleToFaceBank(_ ids: Set<UUID>? = nil) {
+        let people = recognizedPeople.filter { ids?.contains($0.id) ?? true }
+        let samples = lastFaceSamples
+        Task { [weak self] in
+            let links = await FaceBankManager.shared.save(people, samples: samples)
+            guard let self else { return }
+            for i in self.recognizedPeople.indices {
+                if let link = links[self.recognizedPeople[i].id] { self.recognizedPeople[i].bankID = link }
+            }
         }
     }
 
