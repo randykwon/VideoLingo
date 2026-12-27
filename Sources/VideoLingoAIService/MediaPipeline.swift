@@ -952,6 +952,10 @@ final class MediaPipeline: @unchecked Sendable {
                 onPartialText: onPartialText
             )
 
+        case .cohere:
+            return try await CohereSTTEngine.shared.transcribe(
+                audioURL: audioURL, language: language, modelsURL: modelsURL, onPartialText: onPartialText)
+
         case .managedWhisper:
             let baseURL = options.managedSTTURL.flatMap(URL.init(string:)) ?? ManagedRuntimeRole.stt.baseURL
             let wav = try await AudioWAVConverter.wavData(from: audioURL)

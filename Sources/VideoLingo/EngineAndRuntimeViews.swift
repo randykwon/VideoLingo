@@ -60,6 +60,9 @@ struct EngineSettingsTabView: View {
                     Text("내장 WhisperKit(12종 + 사용자 추가) + SpeakerKit 화자 분리를 사용합니다.")
                         .font(.caption).foregroundStyle(.secondary)
 
+                case .cohere:
+                    CohereSTTStatusView()
+
                 case .managedWhisper:
                     let installedSTT = runtime.models(for: .stt).filter { runtime.installed.contains($0.id) }
                     if !installedSTT.isEmpty {

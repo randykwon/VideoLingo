@@ -159,14 +159,7 @@ actor WhisperSTTEngine {
             diarized = DiarizedOutput(text: "", cues: [])
             qualityNotes.append("화자 분리 생략(Whisper 자막 유지)")
         }
-        let fallbackCues = selection.segments.map { segment in
-            TranscriptCue(
-                startTime: Double(segment.start),
-                endTime: Double(segment.end),
-                text: TranscriptTextSanitizer.cleanWhisperText(segment.text),
-                words: segment.words?.map { SpokenWord($0.word.trimmingCharacters(in: .whitespaces), Double($0.start), Double($0.end)) }
-            )
-        }.filter { !$0.text.isEmpty && $0.endTime > $0.startTime }
+        let fallbackCues = Self.cues(selection.segments)
         let text = diarized.text.isEmpty ? filteredText : diarized.text
         let cues = diarized.cues.isEmpty ? fallbackCues : diarized.cues
         let confidence: Double?
@@ -186,6 +179,37 @@ actor WhisperSTTEngine {
         }
         if confidence.map({ $0 < 0.45 }) == true { qualityNotes.append("검토 권장: 낮은 음성 인식 신뢰도") }
         return Output(text: text, language: results.first?.language, confidence: confidence, cues: cues, retryCount: retryCount, qualityNotes: qualityNotes)
+    }
+
+    /// 다른 모델이 받아쓴 문장에 화자를 붙입니다. 화자 구분에 실패해도 받아쓴 글은 남깁니다.
+    func output(_ segments: [TranscriptionSegment], language: String?, audioURL: URL, modelsURL: URL, notes: [String]) async throws -> Output {
+        let results = [TranscriptionResult(text: segments.map(\.text).joined(separator: " "), segments: segments, language: language ?? "", timings: TranscriptionTimings())]
+        let selection = segmentSelection(results)
+        var notes = notes, cues: [TranscriptCue] = []
+        // 낱말 시각이 없으면 화자를 붙일 수 없습니다.
+        if selection.segments.allSatisfy({ $0.words?.isEmpty == false }) {
+            do {
+                cues = try await diarizedOutput(audioURL: audioURL, results: results, selection: selection, modelsURL: modelsURL).cues
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                notes.append("화자 분리 생략(자막 유지)")
+            }
+        }
+        if cues.isEmpty { cues = Self.cues(selection.segments) }
+        if cues.isEmpty { notes.append(TranscriptCoverage.verifiedSilenceNote) }
+        return Output(text: cues.map(\.text).joined(separator: "\n"), language: language, confidence: nil, cues: cues, retryCount: 0, qualityNotes: notes)
+    }
+
+    private static func cues(_ segments: [TranscriptionSegment]) -> [TranscriptCue] {
+        segments.map { segment in
+            TranscriptCue(
+                startTime: Double(segment.start),
+                endTime: Double(segment.end),
+                text: TranscriptTextSanitizer.cleanWhisperText(segment.text),
+                words: segment.words?.map { SpokenWord($0.word.trimmingCharacters(in: .whitespaces), Double($0.start), Double($0.end)) }
+            )
+        }.filter { !$0.text.isEmpty && $0.endTime > $0.startTime }
     }
 
     private func segmentSelection(_ results: [TranscriptionResult]) -> SegmentSelection {

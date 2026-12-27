@@ -144,6 +144,14 @@ struct SidebarModelQuickCard: View {
             }
         }
 
+        if CohereSTTInstaller.shared.folder.map(CohereSTTModel.isInstalled(at:)) == true {
+            Section("설치된 Cohere") {
+                Button { model.sttEngine = .cohere } label: {
+                    menuCheckLabel(CohereSTTModel.displayName, checked: model.sttEngine == .cohere)
+                }
+            }
+        }
+
         if !downloadedWhisper.isEmpty {
             Section("설치된 WhisperKit") {
                 ForEach(downloadedWhisper, id: \.self) { id in
@@ -569,8 +577,6 @@ struct UnifiedModelManagerSheet: View {
                     Text(kind.displayName).tag(kind)
                 }
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
             .disabled(isLocked)
 
             switch model.sttEngine {
@@ -597,6 +603,11 @@ struct UnifiedModelManagerSheet: View {
                     model.addCustomWhisperKitModel(customModelInput)
                     customModelInput = ""
                 }
+
+            case .cohere:
+                CohereSTTStatusView()
+                    .padding(16)
+                    .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 10))
 
             case .managedWhisper:
                 managedServerCompactBar(role: .stt)

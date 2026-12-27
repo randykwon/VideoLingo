@@ -16,7 +16,7 @@ public enum ModelFolderMove {
         var out: [Item] = []
         for case let url as URL in walk {
             guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]), values.isRegularFile == true,
-                  ["gguf", "bin", "verified"].contains(url.pathExtension.lowercased()) else { continue }
+                  ["gguf", "bin", "verified"].contains(url.pathExtension.lowercased()) || url.deletingLastPathComponent().lastPathComponent == CohereSTTModel.id else { continue }
             let path = url.resolvingSymlinksInPath().pathComponents.dropFirst(base.pathComponents.count).joined(separator: "/")
             out.append(.init(path: path, bytes: Int64(values.fileSize ?? 0)))
         }

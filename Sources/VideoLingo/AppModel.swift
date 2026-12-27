@@ -1173,6 +1173,8 @@ final class AppModel {
         switch sttEngine {
         case .whisperKit:
             ModelCatalog.whisperKitDescriptor(for: sttModel)?.displayName ?? sttModel
+        case .cohere:
+            CohereSTTModel.displayName
         case .managedWhisper:
             ManagedRuntimeManager.shared.selected(.stt)?.name ?? "whisper.cpp"
         case .appleSpeech:
@@ -1220,6 +1222,11 @@ final class AppModel {
         switch sttEngine {
         case .whisperKit, .appleSpeech:
             return nil
+        case .cohere:
+            guard let folder = CohereSTTInstaller.shared.folder, CohereSTTModel.isInstalled(at: folder) else {
+                return "Cohere 음성 인식 모델을 아직 받지 않았거나 모델이 있는 드라이브가 연결되지 않았습니다."
+            }
+            return CohereSTTModel.language(sourceLanguage) == nil ? "Cohere 음성 인식은 고른 원어를 지원하지 않습니다." : nil
         case .managedWhisper:
             let runtime = ManagedRuntimeManager.shared
             if !runtime.hasRuntimeExecutable(for: .stt) {
@@ -3191,6 +3198,7 @@ final class AppModel {
         case .whisperKit: sttModel
         case .managedWhisper: "managed-whisper:\(runtime.selectedSTT)"
         case .appleSpeech: "apple-speech"
+        case .cohere: CohereSTTModel.id
         case .deepgram: "deepgram:\(deepgramModel)"
         }
         return ProcessingOptions(
@@ -3279,6 +3287,7 @@ final class AppModel {
         case .whisperKit: sttModel
         case .managedWhisper: "managed-whisper:\(ManagedRuntimeManager.shared.selectedSTT)"
         case .appleSpeech: "apple-speech"
+        case .cohere: CohereSTTModel.id
         case .deepgram: "deepgram:\(deepgramModel)"
         }
         let identity = [url.path, engineModelKey, sourceLanguage, "speaker-diarization-v1", "speech-timing-v2"].joined(separator: "|")

@@ -297,6 +297,7 @@ final class VideoLingoAIService: NSObject, VideoLingoAIServiceProtocol, @uncheck
             guard stillIdle else { return }
             await FoundationTranslationEngine.shared.releaseIdleModels()
             await WhisperSTTEngine.shared.releaseIdleModels()
+            await CohereSTTEngine.shared.releaseIdleModels()
             await LocalTTSEngine.shared.releaseIdleModels()
             MLXMemoryGuard.clearCache()
         }

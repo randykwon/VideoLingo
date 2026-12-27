@@ -6,6 +6,7 @@ import Security
 /// SpikDoum 방식의 자체 whisper.cpp 서버, Apple 온디바이스 음성 인식, Deepgram Nova-3를 지원합니다.
 public enum STTEngineKind: String, Codable, CaseIterable, Identifiable, Sendable {
     case whisperKit
+    case cohere
     case managedWhisper
     case appleSpeech
     case deepgram
@@ -15,6 +16,7 @@ public enum STTEngineKind: String, Codable, CaseIterable, Identifiable, Sendable
     public var displayName: String {
         switch self {
         case .whisperKit: "WhisperKit · 내장"
+        case .cohere: "Cohere Transcribe 2 · 내장"
         case .managedWhisper: "자체 모델 · whisper.cpp 서버 (Metal GPU)"
         case .appleSpeech: "Apple 음성 인식 · 기기 내"
         case .deepgram: "Deepgram Nova-3 · 클라우드 · 화자 구분"
