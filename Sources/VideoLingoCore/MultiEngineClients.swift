@@ -603,9 +603,16 @@ public struct ManagedWhisperClient: Sendable {
             let text: String?
             let avgLogprob: Double?
             let noSpeechProb: Double?
+            let words: [Word]?
+
+            struct Word: Decodable {
+                let word: String?
+                let start: Double?
+                let end: Double?
+            }
 
             enum CodingKeys: String, CodingKey {
-                case start, end, text
+                case start, end, text, words
                 case avgLogprob = "avg_logprob"
                 case noSpeechProb = "no_speech_prob"
             }
@@ -625,7 +632,11 @@ public struct ManagedWhisperClient: Sendable {
             guard !cleaned.isEmpty,
                   !TranscriptTextSanitizer.isLikelyHallucination(cleaned, noSpeechProb: noSpeech, avgLogprob: logprob) else { continue }
             if let start = segment.start, let end = segment.end, end > start {
-                cues.append(TranscriptCue(startTime: start, endTime: end, text: cleaned))
+                let tokens = (segment.words ?? []).compactMap { w -> SpokenWord? in
+                    guard let word = w.word, let a = w.start, let b = w.end else { return nil }
+                    return SpokenWord(word, a, b)
+                }
+                cues.append(TranscriptCue(startTime: start, endTime: end, text: cleaned, words: SpokenWord.aligned(tokens, to: cleaned)))
             }
             if let lp = segment.avgLogprob {
                 confidences.append(min(1, max(0, exp(lp))))
@@ -739,6 +750,12 @@ public struct DeepgramPreRecordedClient: Sendable {
                     let confidence: Double?
                     let transcript: String
                     let speaker: Int?
+                    let words: [Word]?
+                }
+                struct Word: Decodable {
+                    let word: String
+                    let start: Double
+                    let end: Double
                 }
                 struct Channel: Decodable {
                     struct Alternative: Decodable {
@@ -767,7 +784,8 @@ public struct DeepgramPreRecordedClient: Sendable {
             let cleaned = TranscriptTextSanitizer.cleanWhisperText(utterance.transcript)
             guard !cleaned.isEmpty, utterance.end > utterance.start else { continue }
             let prefix = utterance.speaker.map { "[화자 \($0 + 1)] " } ?? ""
-            cues.append(TranscriptCue(startTime: utterance.start, endTime: utterance.end, text: prefix + cleaned))
+            cues.append(TranscriptCue(startTime: utterance.start, endTime: utterance.end, text: prefix + cleaned,
+                                      words: utterance.words?.map { SpokenWord($0.word, $0.start, $0.end) }))
             if let confidence = utterance.confidence { confidences.append(confidence) }
         }
         if !cues.isEmpty {

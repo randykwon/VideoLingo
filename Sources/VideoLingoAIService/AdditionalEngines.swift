@@ -192,15 +192,17 @@ enum AppleSpeechFileSTTEngine {
         guard !segments.isEmpty else { return [] }
         var cues: [TranscriptCue] = []
         var bufferWords: [String] = []
+        var spoken: [SpokenWord] = []
         var cueStart: TimeInterval = segments[0].timestamp
         var cueEnd: TimeInterval = segments[0].timestamp + max(0.1, segments[0].duration)
 
         func flush() {
             let joined = TranscriptTextSanitizer.cleanWhisperText(bufferWords.joined(separator: " "))
             if !joined.isEmpty, cueEnd > cueStart {
-                cues.append(TranscriptCue(startTime: cueStart, endTime: cueEnd, text: joined))
+                cues.append(TranscriptCue(startTime: cueStart, endTime: cueEnd, text: joined, words: spoken))
             }
             bufferWords = []
+            spoken = []
         }
 
         let sentenceEnders = CharacterSet(charactersIn: ".!?。！？")
@@ -213,6 +215,7 @@ enum AppleSpeechFileSTTEngine {
             }
             if bufferWords.isEmpty { cueStart = start }
             bufferWords.append(segment.substring)
+            spoken.append(SpokenWord(segment.substring, start, end))
             cueEnd = max(cueEnd, end)
             if let lastScalar = segment.substring.unicodeScalars.last, sentenceEnders.contains(lastScalar) {
                 flush()

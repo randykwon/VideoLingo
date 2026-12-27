@@ -1040,7 +1040,7 @@ final class VideoEditorModel {
             let original = appModel.alignedSentences.compactMap { item -> EditableSubtitleCue? in
                 let text = item.originalText.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !text.isEmpty else { return nil }
-                return EditableSubtitleCue(startTime: item.startTime, endTime: max(item.startTime + 0.2, item.endTime), text: text, speaker: item.speaker)
+                return EditableSubtitleCue(startTime: item.startTime, endTime: max(item.startTime + 0.2, item.endTime), text: text, speaker: item.speaker).speaking(item.words)
             }
             primarySourceSubtitleCache = (currentPath, translated, original)
         }
@@ -1244,7 +1244,7 @@ final class VideoEditorModel {
                 endTime: max(item.startTime + 0.2, item.endTime),
                 text: text,
                 speaker: item.speaker
-            )
+            ).speaking(item.words)
         }
 
         var tracks: [EditableSubtitleTrack] = []
@@ -1477,7 +1477,7 @@ final class VideoEditorModel {
                 text: $0.text,
                 speaker: $0.speaker,
                 highlightedKeywords: $0.highlightedKeywords
-            )
+            ).speaking($0.spokenWords)
         }
         let copy = EditableSubtitleTrack(
             name: "\(track.name) 복사본",
@@ -2415,7 +2415,7 @@ final class VideoEditorModel {
                                 endTime: tlEnd,
                                 text: cue.text,
                                 speaker: cue.speaker
-                            )
+                            ).speaking(current.words(of: cue, from: tlStart, to: tlEnd))
                         }
                     }
 
@@ -2571,7 +2571,7 @@ final class VideoEditorModel {
                     endTime: max(item.startTime + 0.2, item.endTime),
                     text: text,
                     speaker: item.speaker
-                )
+                ).speaking(item.words)
             }
             return (translated.isEmpty ? exported(target) : translated, original)
         }

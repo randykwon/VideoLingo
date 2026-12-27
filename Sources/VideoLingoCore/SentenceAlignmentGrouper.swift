@@ -16,6 +16,8 @@ public struct AlignedSentenceItem: Identifiable, Sendable, Equatable {
     public let sttQualityNotes: [String]
     public let translationQualityStatus: SegmentQualityStatus?
     public let translationQualityNotes: [String]
+    /// 원문의 낱말 시각. 음성 인식이 알려 주지 않았으면 비어 있습니다.
+    public let words: [SpokenWord]
 
     public init(
         id: String,
@@ -30,7 +32,8 @@ public struct AlignedSentenceItem: Identifiable, Sendable, Equatable {
         sttQualityStatus: SegmentQualityStatus? = nil,
         sttQualityNotes: [String] = [],
         translationQualityStatus: SegmentQualityStatus? = nil,
-        translationQualityNotes: [String] = []
+        translationQualityNotes: [String] = [],
+        words: [SpokenWord] = []
     ) {
         self.id = id
         self.segmentID = segmentID
@@ -45,6 +48,7 @@ public struct AlignedSentenceItem: Identifiable, Sendable, Equatable {
         self.sttQualityNotes = sttQualityNotes
         self.translationQualityStatus = translationQualityStatus
         self.translationQualityNotes = translationQualityNotes
+        self.words = words
     }
 }
 
@@ -58,6 +62,7 @@ public enum SentenceAlignmentGrouper {
         var originalBody: String
         var translatedBody: String?
         var mergedCount: Int = 1
+        var words: [SpokenWord] = []
     }
 
     /// 전체 전사·번역 결과를 한 문장 단위 목록으로 변환합니다.
@@ -93,7 +98,8 @@ public enum SentenceAlignmentGrouper {
                     sttQualityStatus: segment.qualityStatus,
                     sttQualityNotes: segment.qualityNotes ?? [],
                     translationQualityStatus: translation?.qualityStatus,
-                    translationQualityNotes: translation?.qualityNotes ?? []
+                    translationQualityNotes: translation?.qualityNotes ?? [],
+                    words: pair.words
                 ))
                 globalIndex += 1
             }
@@ -151,7 +157,8 @@ public enum SentenceAlignmentGrouper {
                         startTime: cue.startTime,
                         endTime: cue.endTime,
                         originalText: cue.text,
-                        translatedText: nil
+                        translatedText: nil,
+                        words: cue.words ?? []
                     )
                 }
             }
@@ -162,7 +169,8 @@ public enum SentenceAlignmentGrouper {
                         startTime: cue.startTime,
                         endTime: cue.endTime,
                         originalText: cue.text,
-                        translatedText: trLine
+                        translatedText: trLine,
+                        words: cue.words ?? []
                     )
                 }
             }
@@ -240,7 +248,8 @@ public enum SentenceAlignmentGrouper {
         startTime: TimeInterval,
         endTime: TimeInterval,
         originalText: String,
-        translatedText: String?
+        translatedText: String?,
+        words: [SpokenWord] = []
     ) -> [RawPair] {
         let srcParsed = splitSpeaker(originalText)
         let trParsed = translatedText.map(splitSpeaker)
@@ -254,7 +263,8 @@ public enum SentenceAlignmentGrouper {
                     originals: srcSentences.map { formatWithSpeaker(speaker, body: $0) },
                     translations: trSentences.map { formatWithSpeaker(speaker, body: $0) },
                     startTime: startTime,
-                    endTime: endTime
+                    endTime: endTime,
+                    words: words
                 )
             }
         } else if srcSentences.count > 1 {
@@ -262,7 +272,8 @@ public enum SentenceAlignmentGrouper {
                 originals: srcSentences.map { formatWithSpeaker(speaker, body: $0) },
                 translations: Array(repeating: nil, count: srcSentences.count),
                 startTime: startTime,
-                endTime: endTime
+                endTime: endTime,
+                words: words
             )
         }
 
@@ -271,7 +282,8 @@ public enum SentenceAlignmentGrouper {
             endTime: endTime,
             speaker: speaker,
             originalBody: srcParsed.body,
-            translatedBody: trParsed?.body
+            translatedBody: trParsed?.body,
+            words: words
         )]
     }
 
@@ -298,7 +310,8 @@ public enum SentenceAlignmentGrouper {
                     endTime: last.endTime,
                     speaker: firstParsed.speaker ?? trParsed.speaker,
                     originalBody: combinedSrc,
-                    translatedBody: trParsed.body
+                    translatedBody: trParsed.body,
+                    words: slice.allSatisfy { $0.words != nil } ? slice.flatMap { $0.words ?? [] } : []
                 ))
             }
             return pairs
@@ -319,7 +332,8 @@ public enum SentenceAlignmentGrouper {
                     endTime: cue.endTime,
                     speaker: srcParsed.speaker,
                     originalBody: srcParsed.body,
-                    translatedBody: combinedTr
+                    translatedBody: combinedTr,
+                    words: cue.words ?? []
                 ))
             }
             return pairs
@@ -330,8 +344,13 @@ public enum SentenceAlignmentGrouper {
         originals: [String],
         translations: [String?],
         startTime: TimeInterval,
-        endTime: TimeInterval
+        endTime: TimeInterval,
+        words: [SpokenWord] = []
     ) -> [RawPair] {
+        // 낱말 시각을 알면 글자 수로 짐작하지 않고 실제로 말한 때에 나눕니다.
+        let bodies = originals.map { splitSpeaker($0).body }
+        let clock = words.isEmpty ? nil : CueSpeech.Clock(words, text: bodies.joined(separator: " "))
+        var lettersBefore = 0
         let duration = max(0, endTime - startTime)
         let weights = originals.map { max(1, Double($0.count)) }
         let totalWeight = max(1, weights.reduce(0, +))
@@ -340,7 +359,9 @@ public enum SentenceAlignmentGrouper {
 
         for (index, original) in originals.enumerated() {
             let share = duration * (weights[index] / totalWeight)
-            let itemEnd = (index == originals.count - 1) ? endTime : min(endTime, cursor + share)
+            let lettersAfter = lettersBefore + SpokenWord.letters(bodies[index]).count
+            let guess = clock?.start(lettersAfter) ?? (cursor + share)
+            let itemEnd = (index == originals.count - 1) ? endTime : max(cursor, min(endTime, guess))
             let srcParsed = splitSpeaker(original)
             let trParsed = (index < translations.count ? translations[index] : nil).map(splitSpeaker)
             pairs.append(RawPair(
@@ -348,9 +369,11 @@ public enum SentenceAlignmentGrouper {
                 endTime: max(cursor, itemEnd),
                 speaker: srcParsed.speaker ?? trParsed?.speaker,
                 originalBody: srcParsed.body,
-                translatedBody: trParsed?.body
+                translatedBody: trParsed?.body,
+                words: clock == nil ? [] : words.filter { ($0.start + $0.end) / 2 >= cursor && ($0.start + $0.end) / 2 < itemEnd }
             ))
             cursor = itemEnd
+            lettersBefore = lettersAfter
         }
         return pairs
     }
@@ -385,6 +408,7 @@ public enum SentenceAlignmentGrouper {
                 default:
                     break
                 }
+                last.words = last.words.isEmpty || current.words.isEmpty ? [] : last.words + current.words
                 last.mergedCount += 1
                 merged[merged.count - 1] = last
             } else {

@@ -30,12 +30,13 @@ public struct DirectSTTSegment: Codable, Sendable {
     public let end: Double
     public let text: String
     public let avgLogprob: Double?
-    public init(start: Double, end: Double, text: String, avgLogprob: Double?) {
-        self.start = start; self.end = end; self.text = text; self.avgLogprob = avgLogprob
+    public let words: [SpokenWord]?
+    public init(start: Double, end: Double, text: String, avgLogprob: Double?, words: [SpokenWord]? = nil) {
+        self.start = start; self.end = end; self.text = text; self.avgLogprob = avgLogprob; self.words = words
     }
 
     enum CodingKeys: String, CodingKey {
-        case start, end, text
+        case start, end, text, words
         case avgLogprob = "avg_logprob"
     }
 }

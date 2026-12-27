@@ -48,7 +48,7 @@ public enum SpeakerLabelRewriter {
             language: segment.language,
             confidence: segment.confidence,
             cues: (segment.cues ?? []).map {
-                TranscriptCue(startTime: $0.startTime, endTime: $0.endTime, text: rewrite($0.text, using: mapping))
+                TranscriptCue(startTime: $0.startTime, endTime: $0.endTime, text: rewrite($0.text, using: mapping), words: $0.words)
             },
             qualityStatus: segment.qualityStatus,
             retryCount: segment.retryCount,

@@ -163,7 +163,8 @@ actor WhisperSTTEngine {
             TranscriptCue(
                 startTime: Double(segment.start),
                 endTime: Double(segment.end),
-                text: TranscriptTextSanitizer.cleanWhisperText(segment.text)
+                text: TranscriptTextSanitizer.cleanWhisperText(segment.text),
+                words: segment.words?.map { SpokenWord($0.word.trimmingCharacters(in: .whitespaces), Double($0.start), Double($0.end)) }
             )
         }.filter { !$0.text.isEmpty && $0.endTime > $0.startTime }
         let text = diarized.text.isEmpty ? filteredText : diarized.text
@@ -304,20 +305,22 @@ actor WhisperSTTEngine {
                     && transcription.avgLogprob >= minLogprob
             }
 
-        var turns: [(speaker: String, start: TimeInterval, end: TimeInterval, text: String)] = []
+        var turns: [(speaker: String, start: TimeInterval, end: TimeInterval, text: String, words: [SpokenWord])] = []
         for segment in aligned {
             let speaker = segment.speaker.speakerId.map { "화자 \($0 + 1)" } ?? "화자 미확인"
             let text = TranscriptTextSanitizer.cleanWhisperText(segment.text)
             let start = Double(segment.speakerWords.first?.wordTiming.start ?? segment.startTime)
             let end = Double(segment.speakerWords.last?.wordTiming.end ?? segment.endTime)
+            let words = segment.speakerWords.map { SpokenWord($0.wordTiming.word.trimmingCharacters(in: .whitespaces), Double($0.wordTiming.start), Double($0.wordTiming.end)) }
             let canMerge = turns.last.map {
                 $0.speaker == speaker && start - $0.end <= 0.45 && $0.text.count + text.count <= 84
             } ?? false
             if canMerge {
                 turns[turns.count - 1].end = max(turns[turns.count - 1].end, end)
                 turns[turns.count - 1].text += text.hasPrefix(" ") ? text : " \(text)"
+                turns[turns.count - 1].words += words
             } else {
-                turns.append((speaker, start, end, text))
+                turns.append((speaker, start, end, text, words))
             }
         }
         let cues = turns.compactMap { turn -> TranscriptCue? in
@@ -325,7 +328,8 @@ actor WhisperSTTEngine {
             return TranscriptCue(
                 startTime: turn.start,
                 endTime: turn.end,
-                text: "[\(turn.speaker)] \(turn.text)"
+                text: "[\(turn.speaker)] \(turn.text)",
+                words: turn.words
             )
         }
         return DiarizedOutput(text: cues.map(\.text).joined(separator: "\n"), cues: cues)

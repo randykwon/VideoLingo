@@ -118,7 +118,7 @@ import VideoLingoCore
     }
 
     // 재부팅으로 IP가 바뀐 컴퓨터: 127.0.0.1로 연결해 두고, 이 Mac의 LAN 주소로 신호를 보냅니다. 서버는 새 주소에서만 답합니다.
-    if let lan = server.availableNetworkAddresses.first(where: { $0.address != "127.0.0.1" })?.address {
+    if let lan = server.availableLANAddresses.first(where: { $0.ip.hasPrefix("192.168.") || $0.ip.hasPrefix("10.") })?.ip {
       let sttPort = Int(server.port) + 1
       let fake = Process()
       fake.executableURL = URL(filePath: "/usr/bin/python3")

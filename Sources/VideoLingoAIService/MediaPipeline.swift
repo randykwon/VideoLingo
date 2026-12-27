@@ -748,7 +748,8 @@ final class MediaPipeline: @unchecked Sendable {
                                     TranscriptCue(
                                         startTime: candidate.startTime,
                                         endTime: candidate.endTime,
-                                        text: carryingSpeakerLabels(from: original.text, to: candidate.text) ?? candidate.text
+                                        text: carryingSpeakerLabels(from: original.text, to: candidate.text) ?? candidate.text,
+                                        words: candidate.words
                                     )
                                 }
                             } else {

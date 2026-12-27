@@ -251,7 +251,8 @@ public final class JobStore: @unchecked Sendable {
                     TranscriptCue(
                         startTime: $0.startTime,
                         endTime: $0.endTime,
-                        text: SpeakerLabelRewriter.removingInferenceMarkers(from: $0.text)
+                        text: SpeakerLabelRewriter.removingInferenceMarkers(from: $0.text),
+                        words: $0.words
                     )
                 }
                 result.append(TranscriptSegment(

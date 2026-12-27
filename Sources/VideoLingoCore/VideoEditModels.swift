@@ -734,6 +734,8 @@ public struct EditableSubtitleCue: Codable, Sendable, Equatable, Identifiable, H
     public var wordStarts: [Double]?
     public var ink: GraphicInk?
     public var zone: SubtitleZone?
+    /// 음성 인식이 알려 준 낱말 시각. 긴 자막을 나눌 때만 쓰고 화면에는 보이지 않습니다.
+    public var speech: CueSpeech?
 
     public init(
         id: UUID = UUID(),
@@ -754,7 +756,7 @@ public struct EditableSubtitleCue: Codable, Sendable, Equatable, Identifiable, H
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, startTime, endTime, text, speaker, highlightedKeywords, zone, wordStarts, ink
+        case id, startTime, endTime, text, speaker, highlightedKeywords, zone, wordStarts, ink, speech
     }
 
     public init(from decoder: Decoder) throws {
@@ -770,6 +772,7 @@ public struct EditableSubtitleCue: Codable, Sendable, Equatable, Identifiable, H
         wordStarts = try c.decodeIfPresent([Double].self, forKey: .wordStarts)
         ink = try c.decodeIfPresent(GraphicInk.self, forKey: .ink)
         zone = try c.decodeIfPresent(SubtitleZone.self, forKey: .zone)
+        speech = try? c.decodeIfPresent(CueSpeech.self, forKey: .speech)
     }
 
     public var duration: TimeInterval {

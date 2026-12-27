@@ -421,11 +421,14 @@ public struct TranscriptCue: Codable, Hashable, Sendable {
     public let startTime: TimeInterval
     public let endTime: TimeInterval
     public let text: String
+    /// 낱말마다 말한 시각. 자막과 같은 기준의 초이며, 음성 인식이 알려 주지 않았으면 nil입니다.
+    public let words: [SpokenWord]?
 
-    public init(startTime: TimeInterval, endTime: TimeInterval, text: String) {
+    public init(startTime: TimeInterval, endTime: TimeInterval, text: String, words: [SpokenWord]? = nil) {
         self.startTime = startTime
         self.endTime = endTime
         self.text = text
+        self.words = words?.isEmpty == true ? nil : words
     }
 }
 

@@ -45,7 +45,7 @@ final class VideoLingoAIService: NSObject, VideoLingoAIServiceProtocol, @uncheck
                 let duration = output.cues.map(\.endTime).max() ?? 0
                 let segments = output.cues.map {
                     DirectSTTSegment(start: $0.startTime, end: $0.endTime, text: $0.text,
-                                     avgLogprob: output.confidence.map { log(max(0.0001, $0)) })
+                                     avgLogprob: output.confidence.map { log(max(0.0001, $0)) }, words: $0.words)
                 }
                 reply(try WireCodec.encode(DirectSTTResponse(
                     language: output.language, segments: segments, duration: duration,

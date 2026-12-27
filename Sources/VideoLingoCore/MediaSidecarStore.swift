@@ -318,7 +318,8 @@ public final class MediaSidecarStore: @unchecked Sendable {
                         TranscriptCue(
                             startTime: $0.startTime,
                             endTime: $0.endTime,
-                            text: SpeakerLabelRewriter.removingInferenceMarkers(from: $0.text)
+                            text: SpeakerLabelRewriter.removingInferenceMarkers(from: $0.text),
+                        words: $0.words
                         )
                     },
                     qualityStatus: segment.qualityStatus,

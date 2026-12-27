@@ -64,7 +64,7 @@ public enum TranscriptTextSanitizer {
             let clampedStart = max(chunkStart, min(chunkEnd, absStart))
             let clampedEnd = max(clampedStart, min(chunkEnd, absEnd))
             guard clampedEnd > clampedStart else { return nil }
-            return TranscriptCue(startTime: clampedStart, endTime: clampedEnd, text: cleanedText)
+            return TranscriptCue(startTime: clampedStart, endTime: clampedEnd, text: cleanedText, words: cue.words?.map { $0.moved(by: extractionStart) })
         }
     }
 

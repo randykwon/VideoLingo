@@ -115,7 +115,7 @@ actor EditorClipSTTService {
                             startTime: tlStart,
                             endTime: tlEnd,
                             text: cleaned
-                        ))
+                        ).speaking(cue.words?.map { $0.moved(by: placement.timelineStart + offset / rate, scale: 1 / rate) }))
                     }
                 }
                 try? FileManager.default.removeItem(at: wavURL)
@@ -312,7 +312,7 @@ actor EditorClipSTTService {
                 }
             }
         }
-        let cues = resp.segments.map { TranscriptCue(startTime: $0.start, endTime: $0.end, text: $0.text) }
+        let cues = resp.segments.map { TranscriptCue(startTime: $0.start, endTime: $0.end, text: $0.text, words: $0.words) }
         return (cues, resp.language)
     }
 
