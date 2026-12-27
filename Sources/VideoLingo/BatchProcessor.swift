@@ -357,6 +357,7 @@ final class BatchProcessor {
     private var focusedItemID: UUID?
     private var pausedItemIDs: Set<UUID> = []
     private var pendingLaunchResumePaths: Set<String> = []
+    @ObservationIgnored private(set) var isVerifyingRememberedFiles = false
     @ObservationIgnored private var remoteFailureRetryTask: Task<Void, Never>?
     private var alternateResultDirectoryBookmark: Data?
     var alternateResultDirectoryURL: URL?
@@ -379,30 +380,21 @@ final class BatchProcessor {
         let savedRecentFolders = UserDefaults.standard.stringArray(forKey: Self.recentImportFoldersKey) ?? []
         recentImportFolders = savedRecentFolders
             .map { URL(filePath: $0, directoryHint: .isDirectory).standardizedFileURL }
-            .filter { url in
-                var isDir: ObjCBool = false
-                return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue
-            }
         if automaticallyResumeOnLaunch {
             pendingLaunchResumePaths = Set(UserDefaults.standard.stringArray(forKey: Self.autoResumePathsKey) ?? [])
         } else {
             clearAutoResumeState()
         }
-        let rememberedURLs = rememberedPaths
-            .map { URL(filePath: $0).standardizedFileURL }
-            .filter { FileManager.default.fileExists(atPath: $0.path) && Self.isSupportedVideoURL($0) }
+        // 영상이 외장 디스크에 있으면 파일 확인이 수십 초까지 걸릴 수 있습니다.
+        // 창이 먼저 뜨도록 지난 목록을 그대로 보여 주고, 확인은 백그라운드에서 합니다.
+        let rememberedURLs = rememberedPaths.map { URL(filePath: $0, directoryHint: .notDirectory).standardizedFileURL }
         items = Array(Set(rememberedURLs)).map { Item(url: $0) }.sorted {
             $0.url.path.localizedStandardCompare($1.url.path) == .orderedAscending
         }
-        rememberCurrentVideoList()
-
         if !items.isEmpty {
             folderScanMessage = String(localized: "지난 검색 결과 영상 \(items.count)개를 복원했습니다.")
-            Task { @MainActor [weak self] in
-                await Task.yield()
-                self?.refreshExistingResults()
-            }
         }
+        if !items.isEmpty || !recentImportFolders.isEmpty { verifyRememberedFiles() }
 
         // 원격 요청이 실패해도 사용자가 계속 지켜보며 재시도할 필요가 없도록 합니다.
         // 취소·일시 정지는 사용자의 명시적 선택이므로 실패 상태만 자동으로 재개합니다.
@@ -824,6 +816,37 @@ final class BatchProcessor {
         if isRunning { persistAutoResumeState() }
     }
 
+    /// 지난 목록에서 없어진 영상·폴더를 뺍니다. 디스크를 읽는 일은 모두 메인 스레드 밖에서 합니다.
+    private func verifyRememberedFiles() {
+        isVerifyingRememberedFiles = true
+        let videos = items.map(\.url), folders = recentImportFolders
+        Task { [weak self] in
+            let (missingVideos, missingFolders) = await Task.detached(priority: .userInitiated) {
+                let manager = FileManager.default
+                let missingVideos = videos.filter { !manager.fileExists(atPath: $0.path) || !Self.isSupportedVideoURL($0) }
+                let missingFolders = folders.filter { url in
+                    var isDirectory: ObjCBool = false
+                    return !manager.fileExists(atPath: url.path, isDirectory: &isDirectory) || !isDirectory.boolValue
+                }
+                return (Set(missingVideos), Set(missingFolders))
+            }.value
+            guard let self else { return }
+            isVerifyingRememberedFiles = false
+            recentImportFolders.removeAll { missingFolders.contains($0) }
+            // 확인하는 사이 사용자가 시작한 영상은 건드리지 않습니다.
+            items.removeAll {
+                missingVideos.contains($0.url) && !$0.isProcessing
+                    && !scheduledItemIDs.contains($0.id) && !pendingEnqueueIDs.contains($0.id)
+            }
+            if !missingVideos.isEmpty {
+                rememberCurrentVideoList()
+                if !isScanningFolders { folderScanMessage = items.isEmpty ? "" : String(localized: "지난 검색 결과 영상 \(items.count)개를 복원했습니다.") }
+            }
+            // 이미 번역이 돌고 있으면 결과를 다시 확인하지 않으므로 자동 재개를 여기서 이어 줍니다.
+            if isRunning { resumePreviousRunIfNeeded() } else { refreshExistingResults() }
+        }
+    }
+
     private func persistAutoResumeState() {
         guard automaticallyResumeOnLaunch else { return }
         let paths = items.compactMap { item -> String? in
@@ -842,7 +865,8 @@ final class BatchProcessor {
     }
 
     private func resumePreviousRunIfNeeded() {
-        guard automaticallyResumeOnLaunch, !pendingLaunchResumePaths.isEmpty else { return }
+        // 파일 확인이 끝나면 다시 불립니다. 없어진 영상을 이어서 돌리지 않습니다.
+        guard automaticallyResumeOnLaunch, !isVerifyingRememberedFiles, !pendingLaunchResumePaths.isEmpty else { return }
         let paths = pendingLaunchResumePaths
         pendingLaunchResumePaths.removeAll()
         let ids = Set(items.compactMap { item -> UUID? in
