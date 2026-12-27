@@ -117,6 +117,53 @@ import VideoLingoCore
       await check(!stopped.contains("LEFT") && !stopped.contains(label), "끄면 자동 시작도 해제됨")
     }
 
+    // 재부팅으로 IP가 바뀐 컴퓨터: 127.0.0.1로 연결해 두고, 이 Mac의 LAN 주소로 신호를 보냅니다. 서버는 새 주소에서만 답합니다.
+    if let lan = server.availableNetworkAddresses.first(where: { $0.address != "127.0.0.1" })?.address {
+      let sttPort = Int(server.port) + 1
+      let fake = Process()
+      fake.executableURL = URL(filePath: "/usr/bin/python3")
+      fake.arguments = ["-c", """
+        import http.server, json
+        class H(http.server.BaseHTTPRequestHandler):
+          def log_message(self, *a): pass
+          def do_GET(self):
+            ok = self.path == "/health" or self.headers.get("Authorization") == "Bearer stt-key"
+            self.send_response(200 if ok else 401); self.end_headers(); self.wfile.write(json.dumps({"status": "ok"}).encode())
+        http.server.HTTPServer(("\(lan)", \(sttPort)), H).serve_forever()
+        """]
+      try fake.run()
+      defer { fake.terminate() }
+      func post(_ host: String, _ path: String, _ body: Data, _ key: String = "") async throws -> (Data, Int) {
+        var request = URLRequest(url: URL(string: "http://\(host):\(server.port)\(path)")!)
+        request.httpMethod = "POST"; request.httpBody = body
+        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        return (data, (response as! HTTPURLResponse).statusCode)
+      }
+      let pairing = Data(#"{"bootstrapToken":"\#(token)","name":"옮긴 Mac","platform":"macos-arm64","workerPort":8891,"gpuSummary":"","ramGB":32,"installedVersion":"0.0.0"}"#.utf8)
+      let paired = try JSONDecoder().decode(WorkerPairResponse.self, from: await post("127.0.0.1", "/v1/deploy/pair", pairing).0)
+      func node() -> PairedWorkerNode? { server.pairedWorkers.first { $0.id == paired.workerID } }
+      try pool.add(name: "옮긴 서버", address: "127.0.0.1:\(sttPort)", token: "stt-key")
+      try pool.add(name: "다른 서버", address: "192.0.2.7:8848", token: "other")
+      let moving = pool.workers.first { $0.name == "옮긴 서버" }!.id
+      await pool.refresh(moving)
+      if case .unavailable = pool.states[moving] {} else { await check(false, "옛 주소에서는 연결되지 않아야 함") }
+      let beat = Data(#"{"workerID":"\#(paired.workerID.uuidString)","installedVersion":"1.0.0","buildNumber":1,"activeJobs":0,"gpuSummary":"arm64","ramGB":0,"updateState":"idle","lastError":null}"#.utf8)
+      let denied = try await post(lan, "/v1/deploy/heartbeat", beat, "wrong").1
+      await check(denied == 401 && node()?.address == "127.0.0.1" && pool.workers.contains { $0.id == moving && $0.baseURL.host() == "127.0.0.1" }, "토큰이 틀린 신호로는 주소가 바뀌지 않음")
+      let accepted = try await post(lan, "/v1/deploy/heartbeat", beat, paired.workerToken).1
+      await check(accepted == 200 && node()?.address == lan, "IP가 바뀐 워커가 신호를 보내면 새 주소로 바뀜")
+      await check(pool.workers.contains { $0.id == moving && $0.baseURL.absoluteString == "http://\(lan):\(sttPort)" && $0.authenticationToken == "stt-key" }, "같은 컴퓨터의 번역·편집 서버도 새 주소로 옮김")
+      await check(pool.workers.contains { $0.name == "다른 서버" && $0.baseURL.host() == "192.0.2.7" }, "다른 컴퓨터의 서버는 그대로 둠")
+      func connected() -> Bool { if case .available = pool.states[moving] { true } else { false } }
+      for _ in 0..<50 where !connected() { try await Task.sleep(for: .milliseconds(100)) }
+      await check(connected() && !pool.isRecovering(moving) && pool.availableWorkers.contains { $0.0.id == moving }, "손대지 않아도 바로 다시 연결됨")
+      let stored = String(decoding: UserDefaults.standard.data(forKey: "remoteWorkerConfigurations.v1") ?? Data(), as: UTF8.self)
+      await check(stored.contains(lan), "앱을 다시 켜도 새 주소를 씀")
+      for worker in pool.workers { pool.remove(worker.id) }
+      server.removePairedWorker(id: paired.workerID)
+    } else { print("SKIP LAN 주소가 없어 IP 변경은 보지 못함") }
+
     server.stop()
     try await Task.sleep(for: .milliseconds(500))  // 포트가 닫힐 때까지
     server.start()

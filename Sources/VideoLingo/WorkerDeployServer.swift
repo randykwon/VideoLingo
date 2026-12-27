@@ -769,7 +769,15 @@ final class WorkerDeployServer {
             pairedWorkers[idx].updateState = hb.updateState
             pairedWorkers[idx].lastError = hb.lastError
             pairedWorkers[idx].lastSeenAt = .now
+            // 재부팅하면 공유기가 다른 IP를 줄 수 있습니다. 연결 토큰이 맞는 신호이므로 보낸 주소를 새 주소로 씁니다.
+            let oldAddress = pairedWorkers[idx].address
+            let moved = oldAddress != peerIP && !peerIP.contains(":")
+            if moved {
+                pairedWorkers[idx].address = peerIP
+                statusMessage = "'\(pairedWorkers[idx].name)'의 주소가 바뀌어 다시 연결합니다 (\(oldAddress) → \(peerIP))"
+            }
             savePairedWorkers()
+            if moved { RemoteWorkerPool.shared.move(from: oldAddress, to: peerIP) }
             await sendHTTP(conn, status: "200 OK", contentType: "application/json", body: Data("{\"ok\":true}".utf8))
             return
         }

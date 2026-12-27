@@ -364,6 +364,24 @@ final class RemoteWorkerPool {
         persist()
     }
 
+    /// 컴퓨터의 IP가 바뀌면 그 컴퓨터의 서버 주소도 옮기고 바로 다시 연결합니다. 선택과 API 키는 그대로입니다.
+    func move(from oldHost: String, to newHost: String) {
+        for index in workers.indices where workers[index].baseURL.host() == oldHost {
+            guard var components = URLComponents(url: workers[index].baseURL, resolvingAgainstBaseURL: false) else { continue }
+            components.host = newHost
+            guard let url = components.url, !workers.contains(where: { $0.baseURL == url }) else { continue }
+            workers[index].baseURL = url
+            let id = workers[index].id
+            // 옛 주소에서 실패해 쉬던 시간을 기다리지 않습니다. 서버가 아직 켜지는 중이면 refresh가 30초마다 다시 봅니다.
+            recoveryTasks[id]?.cancel()
+            recoveryTasks[id] = nil
+            recoveringWorkerIDs.remove(id)
+            cooldownUntil[id] = nil
+            Task { await refresh(id) }
+        }
+        persist()
+    }
+
     func remove(_ id: UUID) {
         recoveryTasks[id]?.cancel()
         recoveryTasks[id] = nil
