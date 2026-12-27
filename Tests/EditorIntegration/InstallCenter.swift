@@ -123,16 +123,22 @@ import VideoLingoCore
       let fake = Process()
       fake.executableURL = URL(filePath: "/usr/bin/python3")
       fake.arguments = ["-c", """
-        import http.server, json
+        import http.server, json, socketserver
         class H(http.server.BaseHTTPRequestHandler):
           def log_message(self, *a): pass
           def do_GET(self):
             ok = self.path == "/health" or self.headers.get("Authorization") == "Bearer stt-key"
             self.send_response(200 if ok else 401); self.end_headers(); self.wfile.write(json.dumps({"status": "ok"}).encode())
-        http.server.HTTPServer(("\(lan)", \(sttPort)), H).serve_forever()
+        socketserver.TCPServer(("\(lan)", \(sttPort)), H).serve_forever()
         """]
       try fake.run()
       defer { fake.terminate() }
+      var up = false
+      for _ in 0..<100 where !up {
+        up = (try? await URLSession.shared.data(from: URL(string: "http://\(lan):\(sttPort)/health")!)) != nil
+        if !up { try await Task.sleep(for: .milliseconds(100)) }
+      }
+      await check(up, "시험용 서버가 새 주소에서 켜짐")
       func post(_ host: String, _ path: String, _ body: Data, _ key: String = "") async throws -> (Data, Int) {
         var request = URLRequest(url: URL(string: "http://\(host):\(server.port)\(path)")!)
         request.httpMethod = "POST"; request.httpBody = body
@@ -157,7 +163,7 @@ import VideoLingoCore
       await check(pool.workers.contains { $0.name == "다른 서버" && $0.baseURL.host() == "192.0.2.7" }, "다른 컴퓨터의 서버는 그대로 둠")
       func connected() -> Bool { if case .available = pool.states[moving] { true } else { false } }
       for _ in 0..<50 where !connected() { try await Task.sleep(for: .milliseconds(100)) }
-      await check(connected() && !pool.isRecovering(moving) && pool.availableWorkers.contains { $0.0.id == moving }, "손대지 않아도 바로 다시 연결됨")
+      await check(connected() && !pool.isRecovering(moving) && pool.availableWorkers.contains { $0.0.id == moving }, "손대지 않아도 바로 다시 연결됨 \(String(describing: pool.states[moving]))")
       let stored = String(decoding: UserDefaults.standard.data(forKey: "remoteWorkerConfigurations.v1") ?? Data(), as: UTF8.self)
       await check(stored.contains(lan), "앱을 다시 켜도 새 주소를 씀")
       for worker in pool.workers { pool.remove(worker.id) }

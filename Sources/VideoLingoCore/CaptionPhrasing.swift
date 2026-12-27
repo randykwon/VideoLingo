@@ -289,7 +289,7 @@ public struct CaptionMarks: Sendable, Equatable {
     public static func asks(_ track: EditableSubtitleTrack, maxChars: Int) -> [Ask] {
         track.cues.compactMap { cue in
             let text = cue.text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-            return text.count > maxChars && !text.contains("|") ? .init(id: cue.id, text: text, maxChars: maxChars) : nil
+            return text.count > maxChars && !text.contains("|") && !cue.isDialogue && cue.wordStarts == nil ? .init(id: cue.id, text: text, maxChars: maxChars) : nil
         }
     }
 
@@ -336,6 +336,14 @@ public struct CaptionMarks: Sendable, Equatable {
     }
 }
 
+extension EditableSubtitleCue {
+    /// 두 사람의 말을 줄표로 나눠 적은 자막. 줄을 합치면 안 됩니다.
+    var isDialogue: Bool {
+        let lines = text.split(separator: "\n")
+        return lines.count > 1 && lines.allSatisfy { $0.range(of: #"^\s*[-–—]\s*\S"#, options: .regularExpression) != nil }
+    }
+}
+
 extension VideoEditProject {
     /// 긴 자막을 나눌 트랙: 보이는 자막. 인물 이름표는 뺍니다.
     public var phrasingTracks: [Int] {
@@ -351,8 +359,12 @@ extension VideoEditProject {
             let rules = BroadcastCaptionRules.forLanguage(subtitleTracks[t].language)
             let limits = CaptionPhrasing.Limits(maxChars: maxChars ?? rules.maxCharsPerLine, maxLines: rules.maxLines, minDuration: rules.minDuration)
             subtitleTracks[t].cues = subtitleTracks[t].cues.flatMap { cue -> [EditableSubtitleCue] in
-                guard cue.wordStarts == nil, !cue.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [cue] }
+                let lines = cue.text.split(separator: "\n", omittingEmptySubsequences: false)
+                let fits = lines.count <= limits.maxLines && lines.allSatisfy { $0.count <= limits.maxChars }
+                // 이미 맞는 자막은 손으로 나눈 줄을 지킵니다. 모델이 더 나은 자리를 찾았을 때만 다시 나눕니다.
+                guard cue.wordStarts == nil, !cue.isDialogue, !fits || (table[cue.id] != nil && lines.count > 1) else { return [cue] }
                 let made = CaptionPhrasing.split(cue, limits: limits, marks: table[cue.id] ?? [])
+                guard made.count == 1 || made.allSatisfy({ $0.endTime - $0.startTime >= EditTimelineEngine.minimumCueDuration }) else { return [cue] }
                 if made.count > 1 || made.first?.text != cue.text { changed += 1 }
                 return made
             }

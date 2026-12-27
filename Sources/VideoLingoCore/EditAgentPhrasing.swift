@@ -249,6 +249,14 @@ extension EditAgentIntent {
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// 긴 자막을 읽기 좋게 나누라는 말인지("자막을 의미 단위로 나눠줘"). 한 줄이나 시각을 가리키면 아닙니다.
+    public static func asksToPhrase(_ text: String) -> Bool {
+        let c = compact(text)
+        guard c.count <= 45, c.contains("자막"), !text.contains(where: { "‘“\"'?".contains($0) }),
+              !has(c, prohibition + "|방법|어떻게|[0-9]초|번째|첫자막|마지막|장면|클립|영상을|이자막|지금자막|라는자막|다는자막|하는자막|번역|색|노란|빨간|파란|크게|작게|음악|소리|지워|삭제|숨겨") else { return false }
+        return has(c, "자막.*(?:나눠|나누어|나눌|쪼개|끊어|분할|줄바꿈|줄나눔)|(?:줄바꿈|줄나눔).*자막") && has(c, "줘|주세요|해|해라|할게|부탁|정리|바꿔")
+    }
+
     /// 화면에 띄우는 것의 자리와 길이를 말한 대로 맞춥니다("오른쪽 위에", "처음부터 끝까지").
     static func placedGraphic(_ command: GraphicCommand, _ c: String, request: String, project: VideoEditProject) -> GraphicCommand {
         var g = command

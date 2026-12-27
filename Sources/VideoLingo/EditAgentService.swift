@@ -111,6 +111,39 @@ enum EditAgentService {
         return (.init(kind: .rewriteSubtitles(instruction: instruction, lines: out)), out.count < source.count ? "자막 \(source.count - out.count)줄은 다시 쓰지 못해 그대로 두었습니다." : nil)
     }
 
+    /// 긴 자막을 어디서 끊을지 모델에게 묻습니다. 글자 수와 시간은 앱이 셉니다.
+    /// 한 줄에 들어가지 않는 덩어리나 글이 바뀐 답만 다시 묻고, 끝내 남은 것은 규칙으로 나눕니다.
+    static func phrased(_ project: VideoEditProject, client: ExternalLLMClient,
+                        onProgress: @escaping @MainActor (String) -> Void) async throws -> (marks: [CaptionMarks], note: String?) {
+        let asks = project.phrasingTracks.flatMap { t -> [CaptionMarks.Ask] in
+            let track = project.subtitleTracks[t]
+            return CaptionMarks.asks(track, maxChars: BroadcastCaptionRules.forLanguage(track.language).maxCharsPerLine)
+        }
+        guard !asks.isEmpty else { return ([], nil) }
+        let batches = stride(from: 0, to: asks.count, by: 10).map { Array(asks[$0..<min($0 + 10, asks.count)]) }
+        onProgress("긴 자막 \(min(10, asks.count))/\(asks.count)줄")
+        let parts = try await EditLLMPool.shared.map(batches, client: client, onProgress: { done, total in
+            if done < total { onProgress("긴 자막 \(min((done + 1) * 10, asks.count))/\(asks.count)줄") }
+        }) { batch, client, remote in
+            var left = batch, marks: [CaptionMarks] = []
+            for _ in 0..<3 where !left.isEmpty {
+                let raw = try await client.complete(instructions: CaptionMarks.instructions, prompt: CaptionMarks.prompt(left),
+                                                    maximumTokens: min(2048, max(300, left.reduce(0) { $0 + $1.text.count } * 2)), schema: CaptionMarks.schema)
+                try Task.checkCancellation()
+                let read = CaptionMarks.read(raw, for: left)
+                marks += read.marks
+                // 똑같은 것을 똑같이 물으면 같은 답이 오므로, 나아진 것이 없으면 그만 묻습니다.
+                if read.again == left { break }
+                left = read.again
+            }
+            if remote, marks.isEmpty { throw EditLLMPool.BadAnswer() }
+            return marks
+        }
+        let marks = try parts.flatMap { try $0.get() }
+        let missed = Set(asks.map(\.id)).subtracting(marks.map(\.id)).count
+        return (marks, missed > 0 ? "자막 \(missed)줄은 모델이 끊을 자리를 정하지 못해 앱의 규칙으로 나눴습니다." : nil)
+    }
+
     /// 현재 프로젝트 상태와 최근 대화 이력을 함께 LLM에 전달해 구조화된 편집 도구 호출 목록을 생성합니다.
     static func planWithLLM(
         userRequest: String, target: EditRequestTarget,
@@ -293,6 +326,13 @@ enum EditAgentService {
             guard !SubtitleRewrite.source(target.project).isEmpty else { return .init(reply: "바꿀 자막이 없습니다.", actions: [], source: .llmAgent(llm.displayLabel)) }
             let made = try await rewritten(instruction)
             var response = EditAgentResponse(reply: "", actions: [made.action], source: .llmAgent(llm.displayLabel))
+            response.adjustments = [made.note].compactMap { $0 }
+            return response
+        }
+        if !readOnly, !answersOnly, !featureHelp, !revising, recalled == nil, EditAgentIntent.asksToPhrase(request) {
+            guard !target.project.phrasingTracks.isEmpty else { return .init(reply: "나눌 자막이 없습니다.", actions: [], source: .llmAgent(llm.displayLabel)) }
+            let made = try await phrased(target.project, client: client) { onLookup?([$0]) }
+            var response = EditAgentResponse(reply: "", actions: [.init(kind: .phraseSubtitles(marks: made.marks))], source: .llmAgent(llm.displayLabel))
             response.adjustments = [made.note].compactMap { $0 }
             return response
         }
@@ -563,6 +603,15 @@ enum EditAgentService {
                 let count = draft.retimeSubtitles(at: time, shift: shift, extend: extend)
                 didMutateDraft = didMutateDraft || count > 0
                 steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: count > 0, detail: count > 0 ? "자막 \(count)줄" : "옮길 자막이 없거나 더 늘릴 자리가 없습니다."))
+
+            case .phraseSubtitles(let marks):
+                let before = draft.subtitleTracks.reduce(0) { $0 + $1.cues.count }
+                let count = draft.phraseSubtitles(marks: marks)
+                let after = draft.subtitleTracks.reduce(0) { $0 + $1.cues.count }
+                didMutateDraft = didMutateDraft || count > 0
+                if count == 0 { satisfied.insert(steps.count) }
+                steps.append(EditAgentExecutionStep(summary: action.summary, succeeded: count > 0,
+                                                    detail: count == 0 ? "자막이 이미 화면에 맞게 나뉘어 있습니다." : after > before ? "자막 \(count)줄 고침 · \(before)개 → \(after)개" : "자막 \(count)줄 고침"))
 
             case .rewriteSubtitles(_, let lines):
                 let count = SubtitleRewrite.apply(lines, to: &draft)

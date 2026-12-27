@@ -64,6 +64,7 @@ public enum EditAgentRole: String, Sendable, CaseIterable, Codable {
         case .removeSubtitles: "delete_subtitle"
         case .timeSubtitle: "time_subtitle"
         case .rewriteSubtitles: "rewrite_subtitles"
+        case .phraseSubtitles: "phrase_subtitles"
         case .setVolume: "set_volume"
         case .removeStickers: "remove_sticker"
         case .moveClip: "move_clip"

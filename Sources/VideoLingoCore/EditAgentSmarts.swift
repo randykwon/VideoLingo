@@ -552,6 +552,7 @@ public enum EditAgentRelevance {
         case .removeSubtitles: "delete_subtitle"
         case .timeSubtitle: "time_subtitle"
         case .rewriteSubtitles: "rewrite_subtitles"
+        case .phraseSubtitles: "phrase_subtitles"
         case .moveClip: "move_clip"
         case .removeStickers: "remove_sticker"
         case .setVolume: "set_volume"

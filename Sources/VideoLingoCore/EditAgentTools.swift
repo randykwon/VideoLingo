@@ -46,6 +46,8 @@ public struct EditAgentAction: Sendable, Equatable, Identifiable {
         case timeSubtitle(time: Double?, shift: Double, extend: Double)
         /// 자막 전체를 한 가지 방식으로 다시 쓰기(번역·말투). lines는 실행 전에 앱이 모델에게 나눠 물어 채웁니다.
         case rewriteSubtitles(instruction: String, lines: [SubtitleRewrite])
+        /// 긴 자막을 뜻에 맞게 나누기. marks는 실행 전에 앱이 모델에게 물어 채우고, 비어 있으면 규칙으로만 나눕니다.
+        case phraseSubtitles(marks: [CaptionMarks])
         case removeStickers(id: String?, time: Double?)
         /// 클립 순서. 번호는 1부터.
         case moveClip(from: Int, to: Int, swap: Bool)
@@ -149,6 +151,7 @@ public struct EditAgentAction: Sendable, Equatable, Identifiable {
         case .timeSubtitle(let time, let shift, let extend):
             let what = shift != 0 ? String(format: "%.1f초 %@", abs(shift), shift > 0 ? "늦추기" : "당기기") : String(format: "%.1f초 %@", abs(extend), extend > 0 ? "더 보이기" : "짧게")
             return "\(time.map { formatSec($0) + " 자막" } ?? "모든 자막") \(what)"
+        case .phraseSubtitles: return "긴 자막을 뜻에 맞게 나누기"
         case .rewriteSubtitles(let instruction, let lines): return "자막 \(lines.count)줄 다시 쓰기 (\(instruction.prefix(24)))"
         case .removeStickers(let id, let time):
             return [time.map(formatSec), id.flatMap { id in StickerLibrary.catalog.first { $0.id == id }?.title }].compactMap { $0 }.joined(separator: " ") + (id == nil && time == nil ? "모든 스티커 지우기" : " 스티커 지우기")

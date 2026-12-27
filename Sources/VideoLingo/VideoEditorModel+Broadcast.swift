@@ -44,6 +44,44 @@ extension VideoEditorModel {
         statusMessage = broadcastStatus
     }
 
+    /// 긴 자막을 뜻에 맞게 나눕니다. 편집용 모델이 끊을 자리를 정하고, 모델이 없으면 앱의 규칙으로 나눕니다.
+    func phraseCaptions(appModel: AppModel) {
+        guard captionPhrasingTask == nil else { return }
+        guard !project.phrasingTracks.isEmpty else {
+            broadcastStatus = "보이는 자막이 없습니다."
+            return
+        }
+        broadcastStatus = "긴 자막을 찾는 중…"
+        let snapshot = project, preference = aiEditPreference
+        captionPhrasingTask = Task { [weak self] in
+            var marks: [CaptionMarks] = [], note: String?
+            do {
+                let llm = try await AIEditPlannerService.resolveLLM(preference: preference, appModel: appModel)
+                let client = ExternalLLMClient(configuration: llm.configuration, timeout: 120, maxAttempts: 2)
+                let made = try await EditAgentService.phrased(snapshot, client: client) { [weak self] in self?.broadcastStatus = "끊을 자리 찾는 중 · \($0)" }
+                (marks, note) = (made.marks, made.note)
+            } catch {
+                note = "편집용 모델을 쓸 수 없어 앱의 규칙으로 나눴습니다."
+            }
+            guard let self else { return }
+            self.captionPhrasingTask = nil
+            guard !Task.isCancelled else { self.broadcastStatus = "자막 나누기를 취소했습니다. 바뀐 것은 없습니다."; return }
+            guard self.project.id == snapshot.id, self.project.subtitleTracks == snapshot.subtitleTracks else {
+                self.broadcastStatus = "그사이 자막이 바뀌어 나누지 않았습니다. 다시 눌러 주세요."
+                return
+            }
+            var tracks = snapshot
+            let changed = tracks.phraseSubtitles(marks: marks)
+            guard changed > 0 else {
+                self.broadcastStatus = "자막이 이미 화면에 맞게 나뉘어 있습니다."
+                return
+            }
+            self.mutateProject { $0.subtitleTracks = tracks.subtitleTracks }
+            self.broadcastStatus = (["자막 \(changed)줄을 뜻에 맞게 나눴습니다 (⌘Z로 되돌리기)."] + [note].compactMap { $0 }).joined(separator: " ")
+            self.statusMessage = self.broadcastStatus
+        }
+    }
+
     /// 자막의 화자 이름으로 인물 하단 자막(로어서드) 트랙을 만들거나 바꿉니다.
     func generateLowerThirds() {
         guard let track = BroadcastLowerThirds.generate(from: project.subtitleTracks, rate: broadcastFrameRate) else {

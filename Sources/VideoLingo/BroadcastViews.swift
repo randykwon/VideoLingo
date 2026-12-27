@@ -75,6 +75,14 @@ struct BroadcastToolsSection: View {
                     }
                 }
                 GridRow {
+                    toolButton(editor.captionPhrasingTask == nil ? "긴 자막 뜻에 맞게 나누기" : "나누기 취소",
+                               editor.captionPhrasingTask == nil ? "text.line.first.and.arrowtriangle.forward" : "xmark",
+                               "한 줄에 들어가지 않는 자막을 말뜻이 끊기지 않는 자리에서 나눕니다. 음성 인식이 알려 준 낱말 시각이 있으면 실제로 말한 때에 맞춥니다. 글은 바꾸지 않습니다.") {
+                        if let task = editor.captionPhrasingTask { task.cancel() } else { editor.phraseCaptions(appModel: appModel) }
+                    }
+                    .gridCellColumns(2)
+                }
+                GridRow {
                     toolButton("인물 하단 자막", "person.text.rectangle", "자막의 화자 이름으로 처음 나올 때 이름·직함 자막을 왼쪽 아래에 띄웁니다.") {
                         editor.generateLowerThirds()
                     }
