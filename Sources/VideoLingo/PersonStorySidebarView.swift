@@ -29,6 +29,7 @@ struct PersonStorySidebarView: View {
             VStack(alignment: .leading, spacing: 14) {
                 headerAndScanControls
                 FaceFinderSection(editor: editor)
+                FaceBankSection(editor: editor)
 
                 if let err = editor.personScanError {
                     errorBanner(err) {
@@ -505,6 +506,13 @@ struct PersonStorySidebarView: View {
                             Label("이 얼굴이 나오는 영상 찾기", systemImage: "person.crop.badge.magnifyingglass")
                         }
                         .disabled(editor.faceFinder.running || editor.isScanningPeople)
+
+                        Button {
+                            editor.savePeopleToFaceBank([person.id])
+                        } label: {
+                            Label("얼굴 뱅크에 저장", systemImage: "person.crop.square.filled.and.at.rectangle")
+                        }
+                        .disabled(editor.isScanningPeople)
                     }
 
                     let others = editor.recognizedPeople.filter { $0.id != person.id }
