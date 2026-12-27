@@ -135,7 +135,7 @@ private func spoken(_ text: String, from: Double, each: Double = 0.4, pauses: [I
     for text in ["긴 자막을 의미 단위로 나눠줘", "자막을 자연스럽게 끊어줘", "자막 줄바꿈 정리해줘", "자막이 너무 길어 보기 좋게 나눠 주세요"] {
         #expect(EditAgentIntent.asksToPhrase(text), "\(text)")
     }
-    for text in ["5초 자막을 둘로 나눠줘", "자막 나누지 마", "영상을 자막마다 나눠줘", "자막은 어떻게 나눠?", "자막을 반말로 바꿔줘", "20초에서 나눠줘", "첫 자막 나눠줘"] {
+    for text in ["5초 자막을 둘로 나눠줘", "자막 나누지 마", "영상을 자막마다 나눠줘", "자막은 어떻게 나눠?", "자막을 반말로 바꿔줘", "20초에서 나눠줘", "첫 자막 나눠줘", "긴 자막 나눠주고 화면은 세로로 바꿔줘"] {
         #expect(!EditAgentIntent.asksToPhrase(text), "\(text)")
     }
 }

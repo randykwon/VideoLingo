@@ -120,10 +120,10 @@ enum EditAgentService {
             return CaptionMarks.asks(track, maxChars: BroadcastCaptionRules.forLanguage(track.language).maxCharsPerLine)
         }
         guard !asks.isEmpty else { return ([], nil) }
-        let batches = stride(from: 0, to: asks.count, by: 10).map { Array(asks[$0..<min($0 + 10, asks.count)]) }
-        onProgress("긴 자막 \(min(10, asks.count))/\(asks.count)줄")
+        let batches = stride(from: 0, to: asks.count, by: 6).map { Array(asks[$0..<min($0 + 6, asks.count)]) }
+        onProgress("긴 자막 \(min(6, asks.count))/\(asks.count)줄")
         let parts = try await EditLLMPool.shared.map(batches, client: client, onProgress: { done, total in
-            if done < total { onProgress("긴 자막 \(min((done + 1) * 10, asks.count))/\(asks.count)줄") }
+            if done < total { onProgress("긴 자막 \(min((done + 1) * 6, asks.count))/\(asks.count)줄") }
         }) { batch, client, remote in
             var left = batch, marks: [CaptionMarks] = []
             for _ in 0..<3 where !left.isEmpty {
