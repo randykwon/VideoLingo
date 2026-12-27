@@ -384,17 +384,20 @@ public enum EditTimelineEngine {
             return (cue.startTime + cue.endTime) / 2
         }()
 
-        let (leftText, rightText) = splitTextBalanced(cue.text)
+        // 두 줄로 나눠 둔 자막은 그 줄대로, 아니면 그때까지 말한 데서 나눕니다.
+        let spoken = cue.spokenWords
+        let (leftText, rightText) = (cue.text.contains("\n") && spoken == nil ? nil : CaptionPhrasing.halves(cue, at: splitTime == nil ? nil : targetSplit)) ?? splitTextBalanced(cue.text)
         var left = cue
         left.endTime = targetSplit
         left.text = leftText
+        left = left.speaking(spoken?.filter { ($0.start + $0.end) / 2 < targetSplit })
 
         let right = EditableSubtitleCue(
             startTime: targetSplit,
             endTime: cue.endTime,
             text: rightText,
             speaker: cue.speaker
-        )
+        ).speaking(spoken?.filter { ($0.start + $0.end) / 2 >= targetSplit })
 
         var updated = project
         updated.subtitleTracks[trackIndex].cues.replaceSubrange(cueIndex...cueIndex, with: [left, right])
@@ -424,6 +427,8 @@ public enum EditTimelineEngine {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
             .joined(separator: separator)
+        merged.speech = nil
+        if let a = first.spokenWords, let b = second.spokenWords { merged = merged.speaking(a + b) }
         updated.subtitleTracks[trackIndex].cues.replaceSubrange(cueIndex...(cueIndex + 1), with: [merged])
         updated.updatedAt = .now
         return updated

@@ -692,6 +692,14 @@ extension VideoClipSegment {
         let x = sceneOffset(for:a), y = sceneOffset(for:b)
         return min(x,y)..<max(x,y)
     }
+
+    /// 원본 시각의 자막을 타임라인에 놓을 때 낱말 시각도 옮깁니다. 잘렸거나 거꾸로 도는 클립이면 nil입니다.
+    public func words(of cue: EditableSubtitleCue, from start: Double, to end: Double) -> [SpokenWord]? {
+        guard let words = cue.spokenWords, !isReversed, freezeFrame == nil, speedCurve == nil,
+              cue.startTime >= sourceStart - 0.01, cue.endTime <= sourceEnd + 0.01, playbackRate > 0,
+              abs((end - start) - (cue.endTime - cue.startTime) / playbackRate) < 0.02 else { return nil }
+        return words.map { $0.moved(by: start - cue.startTime / playbackRate, scale: 1 / playbackRate) }
+    }
 }
 
 extension FootageIndexer {

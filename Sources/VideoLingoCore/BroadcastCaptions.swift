@@ -87,69 +87,26 @@ public struct BroadcastCaptionRules: Sendable, Equatable {
 
     // MARK: 자동 맞춤
 
-    /// 줄 길이에 맞춰 단어 경계에서 줄을 나눕니다. 두 줄일 때는 길이를 비슷하게 맞춥니다.
+    /// 줄 길이에 맞춰 뜻이 끊기지 않는 자리에서 줄을 나눕니다. 두 줄일 때는 길이를 비슷하게 맞춥니다.
     public static func wrap(_ text: String, maxChars: Int) -> [String] {
-        let words = text.replacingOccurrences(of: "\n", with: " ").split(separator: " ").map(String.init)
-        guard !words.isEmpty else { return [] }
-        let joined = words.joined(separator: " ")
-        if joined.count <= maxChars { return [joined] }
-        // 탐욕적으로 채운 줄 수를 구한 뒤, 같은 줄 수 안에서 줄 길이가 고르게 되도록 다시 나눕니다.
-        var greedy: [String] = []
-        var current = ""
-        for word in words {
-            var w = word
-            while w.count > maxChars { // 띄어쓰기 없는 긴 낱말은 글자 단위로 자릅니다.
-                if !current.isEmpty { greedy.append(current); current = "" }
-                greedy.append(String(w.prefix(maxChars)))
-                w = String(w.dropFirst(maxChars))
-            }
-            if current.isEmpty { current = w } else if current.count + 1 + w.count <= maxChars { current += " " + w } else { greedy.append(current); current = w }
-        }
-        if !current.isEmpty { greedy.append(current) }
-        guard greedy.count == 2, !words.contains(where: { $0.count > maxChars }) else { return greedy }
-        var best = greedy
-        var bestScore = Int.max
-        for split in 1..<words.count {
-            let a = words[..<split].joined(separator: " "), b = words[split...].joined(separator: " ")
-            guard a.count <= maxChars, b.count <= maxChars else { continue }
-            let score = abs(a.count - b.count) + (a.count > b.count ? 1 : 0) // 아래 줄이 같거나 길게
-            if score < bestScore { bestScore = score; best = [a, b] }
-        }
-        return best
+        let limits = CaptionPhrasing.Limits(maxChars: maxChars)
+        return CaptionPhrasing.pieces(CaptionPhrasing.tokens(text, maxChars: limits.maxChars), limits: limits).flatMap(\.lines)
     }
 
     /// 자막 트랙을 방송 규칙에 맞춥니다: 줄 나눔, 긴 자막 나누기, 최소 표시 시간, 최소 간격, 프레임 정렬.
-    public static func conform(_ track: EditableSubtitleTrack, rate: BroadcastFrameRate) -> (track: EditableSubtitleTrack, changed: Int) {
+    public static func conform(_ track: EditableSubtitleTrack, rate: BroadcastFrameRate, marks: [UUID: Set<Int>] = [:]) -> (track: EditableSubtitleTrack, changed: Int) {
         let rules = forLanguage(track.language)
+        let limits = CaptionPhrasing.Limits(maxChars: rules.maxCharsPerLine, maxLines: rules.maxLines, minDuration: rules.minDuration)
         var out: [EditableSubtitleCue] = []
         var changed = 0
         for cue in track.cues.sorted(by: { $0.startTime < $1.startTime }) {
-            let lines = wrap(cue.text, maxChars: rules.maxCharsPerLine)
-            guard !lines.isEmpty else { continue }
-            if lines.count <= rules.maxLines {
-                var c = cue
-                c.text = lines.joined(separator: "\n")
-                if c.text != cue.text { changed += 1 }
-                out.append(c)
-                continue
-            }
-            // 두 줄씩 묶어 여러 자막으로 나누고, 글자 수 비율로 시간을 나눕니다.
-            changed += 1
-            let groups = stride(from: 0, to: lines.count, by: rules.maxLines).map { Array(lines[$0..<min(lines.count, $0 + rules.maxLines)]) }
-            let total = Double(groups.map { $0.joined().count }.reduce(0, +))
-            var t = cue.startTime
-            for (k, group) in groups.enumerated() {
-                let share = Double(group.joined().count) / max(1, total)
-                let end = k == groups.count - 1 ? cue.endTime : t + (cue.endTime - cue.startTime) * share
-                var piece = cue
-                if k > 0 { piece.id = UUID() }
-                piece.startTime = t
-                piece.endTime = end
-                piece.text = group.joined(separator: "\n")
-                out.append(piece)
-                t = end
-            }
+            guard !cue.text.split(whereSeparator: \.isWhitespace).isEmpty else { continue }
+            let pieces = CaptionPhrasing.split(cue, limits: limits, marks: marks[cue.id] ?? [])
+            if pieces.count > 1 || pieces[0].text != cue.text { changed += 1 }
+            out += pieces
         }
+        // 아래에서 시작과 끝을 조금씩 옮기므로 낱말 시각은 타임라인 기준으로 빼 두었다가 다시 붙입니다.
+        let spoken = out.map(\.spokenWords)
         // 프레임 정렬 → 최소 표시 시간(뒤·앞 간격으로 늘림) → 최소 간격.
         let gap = rate.seconds(ofFrame: rules.minGapFrames)
         for i in out.indices {
@@ -181,7 +138,7 @@ public struct BroadcastCaptionRules: Sendable, Equatable {
             }
         }
         var result = track
-        result.cues = out
+        result.cues = zip(out, spoken).map { $0.speaking($1) }
         if result.style.positionY > rules.maxPositionY {
             result.style.positionY = rules.maxPositionY
             changed += 1

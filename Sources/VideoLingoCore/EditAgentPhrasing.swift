@@ -323,6 +323,13 @@ public struct SubtitleRewrite: Sendable, Equatable {
         return lines.enumerated().compactMap { i, line in texts[i + 1].map { .init(id: line.id, text: $0) } }
     }
 
+    /// 번호 자리마다 답(없으면 nil). 같은 자막이 두 번 들어 있어도 섞이지 않습니다.
+    static func read(_ raw: String, for lines: ArraySlice<SubtitleRewrite>, keyed: Bool) -> [String?] {
+        let numbered = lines.map { SubtitleRewrite(id: UUID(), text: $0.text) }
+        let got = Dictionary(uniqueKeysWithValues: read(raw, for: numbered[...]).map { ($0.id, $0.text) })
+        return numbered.map { got[$0.id] }
+    }
+
     @discardableResult
     public static func apply(_ lines: [SubtitleRewrite], to project: inout VideoEditProject) -> Int {
         let texts = Dictionary(lines.map { ($0.id, $0.text) }, uniquingKeysWith: { a, _ in a })

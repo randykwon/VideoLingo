@@ -1306,66 +1306,9 @@ public enum AIEditPlanExecutor {
         in project: VideoEditProject,
         maxCharsPerLine: Int
     ) -> (project: VideoEditProject, changed: Bool) {
-        let limit = max(10, maxCharsPerLine)
         var updated = project
-        var changed = false
-
-        for trackIdx in updated.subtitleTracks.indices {
-            var nextCues: [EditableSubtitleCue] = []
-            for cue in updated.subtitleTracks[trackIdx].cues {
-                let text = cue.text.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
-                guard text.count > limit * 2, cue.duration >= EditTimelineEngine.minimumCueDuration * 2 else {
-                    if text.count > limit, !cue.text.contains("\n") {
-                        // 단일 자막 내 2줄 줄바꿈으로 가독성 향상
-                        var wrapped = cue
-                        wrapped.text = wrapIntoTwoLines(text)
-                        if wrapped.text != cue.text { changed = true }
-                        nextCues.append(wrapped)
-                    } else {
-                        nextCues.append(cue)
-                    }
-                    continue
-                }
-                // 매우 긴 자막은 시간 비례로 2개 자막으로 분할
-                let parts = splitTextBalanced(text)
-                if parts.count == 2 {
-                    let ratio = Double(parts[0].count) / Double(max(1, parts[0].count + parts[1].count))
-                    let splitTime = cue.startTime + cue.duration * min(0.8, max(0.2, ratio))
-                    nextCues.append(EditableSubtitleCue(startTime: cue.startTime, endTime: splitTime, text: parts[0], speaker: cue.speaker))
-                    nextCues.append(EditableSubtitleCue(startTime: splitTime, endTime: cue.endTime, text: parts[1], speaker: cue.speaker))
-                    changed = true
-                } else {
-                    nextCues.append(cue)
-                }
-            }
-            updated.subtitleTracks[trackIdx].cues = nextCues
-        }
-        return (updated, changed)
-    }
-
-    private static func wrapIntoTwoLines(_ text: String) -> String {
-        let parts = splitTextBalanced(text)
-        return parts.joined(separator: "\n")
-    }
-
-    private static func splitTextBalanced(_ text: String) -> [String] {
-        let words = text.split(separator: " ").map(String.init)
-        guard words.count >= 2 else { return [text] }
-        let target = text.count / 2
-        var bestIdx = 1
-        var bestDiff = Int.max
-        var running = 0
-        for i in 0..<(words.count - 1) {
-            running += words[i].count + (i > 0 ? 1 : 0)
-            let diff = abs(running - target)
-            if diff < bestDiff {
-                bestDiff = diff
-                bestIdx = i + 1
-            }
-        }
-        let left = words[0..<bestIdx].joined(separator: " ")
-        let right = words[bestIdx...].joined(separator: " ")
-        return [left, right]
+        let changed = updated.phraseSubtitles(maxChars: max(10, maxCharsPerLine))
+        return (updated, changed > 0)
     }
 }
 
