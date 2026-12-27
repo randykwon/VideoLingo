@@ -267,7 +267,7 @@ final class FaceBankManager {
             if refs.isEmpty { missed.append(url.lastPathComponent) } else { saved += person == nil ? refs.count : 1 }
             commit(new, photos: photos)
         }
-        status = "얼굴 \(saved)개를 저장했습니다."
+        status = saved > 0 ? "얼굴 \(saved)개를 저장했습니다." : ""
         if !missed.isEmpty { error = "저장할 얼굴을 찾지 못한 사진: " + missed.joined(separator: ", ") }
     }
 
