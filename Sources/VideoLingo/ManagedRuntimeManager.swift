@@ -62,6 +62,10 @@ final class ManagedRuntimeManager {
     private(set) var moving: ManagedRuntimeTransfer?
     private var moveTask: Task<Void, Error>?
     private static let folderKey = "VideoLingo.managedModelsFolder"
+    /// 마지막으로 확인한 설치 모델. 다음 실행에서 디스크를 기다리지 않고 먼저 씁니다.
+    private static let installedKey = "VideoLingo.managedInstalledModels"
+    @ObservationIgnored private var installedScan: Task<Void, Never>?
+    @ObservationIgnored private var installedRevision = 0
     private let defaults: UserDefaults
     private var downloads: [String: ManagedRuntimeModelDownload] = [:]
     private var processes: [ManagedRuntimeRole: Process] = [:]
@@ -94,7 +98,9 @@ final class ManagedRuntimeManager {
             var seen = Set(ManagedRuntimeModelCatalog.all.map(\.sha256))
             hubFiles = files.filter { $0.isValid && seen.insert($0.sha256).inserted }
         }
-        refreshInstalled()
+        // 모델 폴더가 외장 디스크에 있으면 확인이 오래 걸리거나 접근 허가를 기다릴 수 있습니다. 창이 뜨는 것을 막지 않습니다.
+        installed = Set(defaults.stringArray(forKey: Self.installedKey) ?? []).intersection(allModels.map(\.id))
+        scanInstalledInBackground()
         monitor = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(2))
@@ -187,7 +193,25 @@ final class ManagedRuntimeManager {
     }
 
     func refreshInstalled() {
-        installed = Set(allModels.filter { store.installed($0) }.map(\.id))
+        applyInstalled(Set(allModels.filter { store.installed($0) }.map(\.id)))
+    }
+
+    private func scanInstalledInBackground() {
+        let models = allModels, store = store, revision = installedRevision
+        installedScan = Task { [weak self] in
+            let found = await Task.detached(priority: .userInitiated) {
+                Set(models.filter { store.installed($0) }.map(\.id))
+            }.value
+            // 그 사이 다시 확인했으면(다운로드·폴더 이동 등) 그 결과가 더 새것입니다.
+            guard let self, installedRevision == revision else { return }
+            applyInstalled(found)
+        }
+    }
+
+    private func applyInstalled(_ found: Set<String>) {
+        installedRevision += 1
+        installed = found
+        defaults.set(found.sorted(), forKey: Self.installedKey)
         if !installed.contains(selectedEditing), let fallback = selected(.editing) {
             selectedEditing = fallback.id
             defaults.set(fallback.id, forKey: Self.editingKey)
@@ -394,7 +418,10 @@ final class ManagedRuntimeManager {
         }
         let id = UUID()
         startIDs[role] = id
-        let task = Task { try await self.launch(role) }
+        let task = Task {
+            await installedScan?.value
+            try await self.launch(role)
+        }
         starts[role] = task
         defer {
             if startIDs[role] == id {

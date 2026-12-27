@@ -33,6 +33,9 @@ final class MediaReadCache {
         fileprivate(set) var measuring = false
         private(set) var volumePath: String?
         private(set) var isInternalVolume = false
+        /// 목록을 디스크에서 읽었는지. 읽기 전에는 담거나 저장하지 않아 기존 목록을 덮어쓰지 않습니다.
+        private(set) var isLoaded = false
+        @ObservationIgnored private var loadRevision = 0
 
         init(tier: MediaCacheTier, defaultCapacity: Double, defaultFolder: String?) {
             self.tier = tier
@@ -41,7 +44,8 @@ final class MediaReadCache {
             let cap = defaults.double(forKey: "mediaCache.\(tier.rawValue).capacityGB")
             capacityGB = cap > 0 ? cap : defaultCapacity
             folderPath = defaults.string(forKey: "mediaCache.\(tier.rawValue).folder") ?? defaultFolder
-            load()
+            // 외장 디스크는 느리거나 접근 허가를 기다릴 수 있어, 창을 띄운 뒤 loadInBackground로 읽습니다.
+            if tier == .ssd { load() } else { isLoaded = folderPath == nil }
         }
 
         private func save() {
@@ -52,7 +56,7 @@ final class MediaReadCache {
         }
 
         var folderURL: URL? { folderPath.map { URL(fileURLWithPath: $0, isDirectory: true) } }
-        var isReady: Bool { enabled && folderURL != nil }
+        var isReady: Bool { enabled && isLoaded && folderURL != nil }
         var capacityBytes: Int64 { Int64(capacityGB * 1_073_741_824) }
         var usedBytes: Int64 { index.totalBytes }
         var freeBytes: Int64? {
@@ -75,23 +79,47 @@ final class MediaReadCache {
             load()
         }
 
-        func load() {
-            index = MediaReadCacheIndex()
-            volumePath = nil
-            guard let folder = folderURL else { return }
+        private struct Contents: Sendable {
+            var index = MediaReadCacheIndex()
+            var volumePath: String?
+            var isInternalVolume = false
+        }
+
+        func load() { apply(folderURL.map(Self.read)) }
+
+        /// 메인 스레드를 막지 않고 읽습니다. 그 사이 폴더가 바뀌었으면 false.
+        func loadInBackground() async -> Bool {
+            guard let folder = folderURL else { return false }
+            let revision = loadRevision
+            let contents = await Task.detached(priority: .userInitiated) { Self.read(folder) }.value
+            guard revision == loadRevision else { return false }
+            apply(contents)
+            return true
+        }
+
+        private func apply(_ contents: Contents?) {
+            loadRevision += 1
+            index = contents?.index ?? MediaReadCacheIndex()
+            volumePath = contents?.volumePath
+            isInternalVolume = contents?.isInternalVolume ?? false
+            isLoaded = true
+        }
+
+        nonisolated private static func read(_ folder: URL) -> Contents {
+            var contents = Contents()
             let fm = FileManager.default
             try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
             let values = try? folder.resourceValues(forKeys: [.volumeURLKey, .volumeIsInternalKey])
-            volumePath = values?.volume?.standardizedFileURL.path
-            isInternalVolume = values?.volumeIsInternal ?? false
+            contents.volumePath = values?.volume?.standardizedFileURL.path
+            contents.isInternalVolume = values?.volumeIsInternal ?? false
             if let data = try? Data(contentsOf: folder.appendingPathComponent("index.json")),
                let loaded = try? JSONDecoder().decode(MediaReadCacheIndex.self, from: data) {
-                index = loaded
+                contents.index = loaded
             }
             // 파일이 사라졌거나 크기가 맞지 않는 항목은 버립니다.
-            for entry in index.entries.values {
+            for entry in contents.index.entries.values {
                 let size = (try? fm.attributesOfItem(atPath: folder.appendingPathComponent(entry.fileName).path)[.size] as? Int64) ?? -1
-                if size != entry.sourceSize { index.entries[entry.key] = nil }
+                if size != entry.sourceSize { contents.index.entries[entry.key] = nil }
             }
             // 끊긴 복사의 조각 파일을 치웁니다(우리가 만든 이름만).
             if let names = try? fm.contentsOfDirectory(atPath: folder.path) {
@@ -99,12 +127,18 @@ final class MediaReadCache {
                     try? fm.removeItem(at: folder.appendingPathComponent(name))
                 }
             }
-            persist()
+            write(contents.index, to: folder)
+            return contents
+        }
+
+        nonisolated private static func write(_ index: MediaReadCacheIndex, to folder: URL) {
+            guard let data = try? JSONEncoder().encode(index) else { return }
+            try? data.write(to: folder.appendingPathComponent("index.json"), options: .atomic)
         }
 
         func persist() {
-            guard let folder = folderURL, let data = try? JSONEncoder().encode(index) else { return }
-            try? data.write(to: folder.appendingPathComponent("index.json"), options: .atomic)
+            guard isLoaded, let folder = folderURL else { return }
+            Self.write(index, to: folder)
         }
 
         func insert(_ entry: MediaReadCacheEntry) {
@@ -238,7 +272,19 @@ final class MediaReadCache {
         ssd = DiskTier(tier: .ssd, defaultCapacity: 40, defaultFolder: Self.defaultSSDFolder().path)
         usb = DiskTier(tier: .usb, defaultCapacity: 200, defaultFolder: nil)
         publishLookup()
-        measureTierSpeed(usb)
+        if usb.folderURL != nil {
+            Task { [weak self] in
+                guard let self, await usb.loadInBackground() else { return }
+                // 목록을 읽는 사이 원본을 이미 살펴봤으면 낡은 사본을 지금 버립니다.
+                for (path, probe) in probes { usb.removeStale(path: path, currentKey: probe.key) }
+                publishLookup()
+                measureTierSpeed(usb)
+                // 원본으로 먼저 연 미리보기는 USB 사본으로 바꿔 끼웁니다.
+                let faster = Self.lookup.withLock { map in Set(map.filter { $0.value.ssd == nil }.keys) }
+                if editor != nil { requestSwap(for: faster) }
+                kick()
+            }
+        }
     }
 
     static func defaultSSDFolder() -> URL {
