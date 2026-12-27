@@ -72,11 +72,11 @@ public enum CaptionPhrasing {
 
     // MARK: 끊기 좋은 정도
 
-    private static let determiner = "^(?:그|이|저|이런|그런|저런|어떤|모든|각|한|두|세|네|몇|첫|첫번째|새|더|가장|제일|아주|매우|너무|정말|진짜|안|못|잘|제|내|우리|및|또는|약|총|단)$"
+    private static let determiner = "^(?:그|이|저|이런|그런|저런|어떤|모든|각|한|두|세|네|몇|첫|첫번째|새|더|가장|제일|아주|매우|너무|정말|진짜|안|못|잘|제|내|우리|및|또는|약|총|단|지난|바로|직접|함께|다시|어떻게|이렇게|그렇게)$"
     private static let boundNoun = #"^(?:것|거|게|걸|건|수|때|때문|뿐|만큼|채|줄|적|듯|데|바|중|정도|대로|동안|번|개|명|년|월|일|분|초|시간|원)(?:은|는|이|가|을|를|도|만|에|의|로|에는|에도|이다|이에요|예요|입니다|이고|인데|부터|까지)?[\p{P}]*$"#
     private static let auxiliary = "^(?:있|없|않|싶|못하|못했|말|주세|주시|줘|줬|드리|드릴|드렸|버리|버렸|봤|보세|보시|보겠|볼게|볼까|나가|놓|두었|했|하겠|할게|합니|해요)"
-    private static let connective = "(?:하고|되고|이고|있고|없고|했고|됐고|며|면서|는데|은데|인데|지만|니까|어서|아서|해서|여서|려서|으면|하면|되면|이면|다면|라면|도록|려고|다가|거나|든지|자마자|는지|때문에|통해|위해|대해)$"
-    private static let adnominal = "(?:하는|되는|있는|없는|않는|같은|라는|다는|했던|하던|이던|한|된|할|될|인|의|온|간|본|낸|난|갈|볼|올)$"
+    private static let connective = "(?:하고|되고|이고|있고|없고|했고|됐고|며|면서|는데|은데|인데|지만|니까|(?<!에)서|으면|하면|되면|이면|다면|라면|도록|려고|다가|거나|든지|자마자|는지|때문에|통해|위해|대해)$"
+    private static let adnominal = "(?:하는|되는|있는|없는|않는|같은|라는|다는|했던|하던|이던|한|된|할|될|인|의|온|간|본|낸|난|갈|볼|올|[가-힣](?:운|른|던|픈|쁜|린|난)|[가-힣]히)$"
     private static let english = (
         weak: "^(?:a|an|the|of|to|in|on|at|for|with|from|by|my|your|his|her|its|our|their|this|that|these|those|is|are|was|were|be|been|am|will|would|can|could|should|must|do|does|did|have|has|had|not|very|more|most|and|or|but|so|if|as)$",
         starts: "^(?:and|but|or|so|because|that|which|who|when|where|while|if|although|though|unless|until|than)$",
@@ -96,7 +96,7 @@ public enum CaptionPhrasing {
             cost = 9
         } else if has(b, auxiliary), has(bare, "(?:고|지|어|아|여|해|게|수|도록|와|워|려|져|봐|줘|만)$") {
             cost = 9
-        } else if has(bare, determiner) || has(bare, "^[0-9]+$") {
+        } else if has(bare, determiner) || has(bare, "^[0-9]+$") || (has(bare, "[0-9][년월]$") && has(b, "^[0-9]+[월일]")) {
             cost = 8
         } else if has(bare, "[가-힣]$") {
             if has(bare, connective) { cost = 2 } else if has(bare, adnominal) { cost = 7 } else if has(bare, "(?:을|를)$") { cost = 6 } else if has(bare, "(?:은|는|에서|에는|으로|부터|까지|에게)$") { cost = 3.5 } else if has(bare, "(?:다|요|죠|까|네|군)$") { cost = 1.5 }
@@ -125,9 +125,15 @@ public enum CaptionPhrasing {
     static func pieces(_ tokens: [Token], limits: Limits, marks: Set<Int> = [], times: [(start: Double, end: Double)]? = nil) -> [Piece] {
         let n = tokens.count
         guard n > 0 else { return [] }
-        let gaps: [Double] = (0...n).map { k in
+        let raw: [Double] = (0...n).map { k in
             guard k > 0, k < n else { return 0 }
-            let base = cost(tokens[k - 1], tokens[k], pause: times.map { max(0, $0[k].start - $0[k - 1].end) })
+            return cost(tokens[k - 1], tokens[k], pause: times.map { max(0, $0[k].start - $0[k - 1].end) })
+        }
+        let gaps: [Double] = raw.indices.map { k in
+            guard k > 0, k < n else { return 0 }
+            // 바로 옆에 훨씬 좋은 자리가 있으면 한 낱말만 매달리게 끊지 않습니다("…없었지만 우리는 | 창가에").
+            let near = min(k > 1 ? raw[k - 1] : 10, k + 1 < n ? raw[k + 1] : 10)
+            let base = raw[k] + max(0, raw[k] - near) * 0.6
             return marks.isEmpty ? base : marks.contains(k) ? min(base, 1) : base + 3
         }
         func width(_ i: Int, _ j: Int) -> Int { (i..<j).reduce(0) { $0 + tokens[$1].count + ($1 > i && tokens[$1].spaced ? 1 : 0) } }
@@ -239,7 +245,7 @@ public enum CaptionPhrasing {
         var left = 0, best = (k: 1, cost: Double.infinity)
         for k in 1..<tokens.count {
             left += tokens[k - 1].count
-            let made = cost(tokens[k - 1], tokens[k], pause: nil) + Double(abs(total - 2 * left)) / Double(max(1, total)) * 12
+            let made = cost(tokens[k - 1], tokens[k], pause: nil) + Double(abs(total - 2 * left)) / Double(max(1, total)) * 8
             if made < best.cost { best = (k, made) }
         }
         return (joined(tokens[..<best.k]), joined(tokens[best.k...]))
