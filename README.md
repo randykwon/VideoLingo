@@ -10,6 +10,7 @@ MP4를 재생하면서 별도 XPC 프로세스에서 로컬 STT, 다국어 번�
 - XPC 서비스 기반 비동기 AI 처리
 - 30초 오디오 청크 추출
 - WhisperKit/Core ML 기반 Whisper Large v3 로컬 STT 및 모델 자동 다운로드
+- Cohere Transcribe 2(8비트, MLX) 로컬 STT 선택 가능 — 14개 언어, 낱말 시각, SpeakerKit 화자 구분
 - macOS Foundation Models 기반 온디바이스 번역
 - TTSKit/Qwen3-TTS 기반 번역 음성 및 모델 자동 다운로드
 - 원음 볼륨을 낮추고 번역 음성을 합성한 `dubbed-<language>.mp4` 생성
@@ -178,6 +179,8 @@ V1이 전체 길이를 결정합니다. 추가한 트랙은 내보낼 때 영상
 - 번역에는 Apple Intelligence가 활성화되어 있고 시스템 언어 모델이 사용 가능해야 합니다.
 
 WhisperKit과 TTSKit 모델은 기능을 처음 실행할 때 내려받습니다. 정확도 중심의 `large-v3-v20240930_626MB` STT 모델을 기본값으로 사용하며, 저사양 환경에서는 `small`, `base`, `tiny`로 바꿀 수 있습니다. TTS를 선택하면 약 1GB의 기본 모델을 추가로 내려받습니다. 모델 다운로드 이후에는 오프라인으로 실행할 수 있습니다.
+
+STT 엔진으로 `Cohere Transcribe 2 · 내장`을 고를 수도 있습니다. 설정이나 모델 관리에서 모델(약 2.6GB, Apache 2.0)을 먼저 받아야 하며, 분산 워커로 처리할 때는 그 Mac에도 모델이 있어야 합니다. 지원하지 않는 언어(예: 러시아어)는 WhisperKit을 쓰세요. 모델이 느린 외장 드라이브에 있으면 모델을 여는 데 1~2분 걸립니다. 기본 엔진은 그대로 WhisperKit입니다. 추론 코드는 mlx-audio-swift(MIT)에서 가져왔습니다.
 
 Whisper는 일반적인 텍스트 LLM은 아니지만, 음성을 입력받아 텍스트 토큰을 생성하는 encoder-decoder Transformer 모델입니다. 영상 STT에서는 오디오를 텍스트 LLM에 직접 넣는 방식보다 타임스탬프와 다국어 인식에 적합합니다.
 

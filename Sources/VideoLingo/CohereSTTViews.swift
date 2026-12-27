@@ -130,7 +130,7 @@ struct CohereSTTStatusView: View {
             if case .failed(let message) = installer.state {
                 Label(message, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
             }
-            Text("이 Mac 안에서 받아쓰고, 화자는 SpeakerKit으로 구분합니다. 한국어·영어·일본어·중국어·독일어·프랑스어·스페인어·이탈리아어·포르투갈어·네덜란드어·폴란드어·그리스어·베트남어·아랍어를 지원합니다.")
+            Text("이 Mac 안에서 받아쓰고, 화자는 SpeakerKit으로 구분합니다. 한국어·영어·일본어·중국어·독일어·프랑스어·스페인어·이탈리아어·포르투갈어·네덜란드어·폴란드어·그리스어·베트남어·아랍어를 지원합니다. 모델이 느린 외장 드라이브에 있으면 작업을 시작할 때 모델을 여는 데 1~2분 걸릴 수 있습니다.")
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
