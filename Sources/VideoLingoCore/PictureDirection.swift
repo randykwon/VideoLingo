@@ -311,7 +311,10 @@ public enum PictureDirector {
     static func gauge(_ ask: Ask, _ item: SpokenFigure, label given: String?) -> Pick? {
         let after = String(Array(ask.text)[item.end...].prefix(14))
         guard item.figure.unit == "%", item.figure.value <= 100, !has(after, changeWords) else { return nil }
-        return Pick(id: ask.id, kind: .gauge, figures: [item.figure], text: given ?? label(before: item.start, from: 0, in: ask.text))
+        var name = given ?? label(before: item.start, from: 0, in: ask.text)
+        // "답한 사람 가운데 72%", "예산의 절반"에서 사람과 예산은 전체이지 72%의 이름이 아닙니다.
+        if !name.isEmpty, has(ask.text, NSRegularExpression.escapedPattern(for: name) + "들?(?:의|\\s?가운데|\\s?중)") { name = "" }
+        return Pick(id: ask.id, kind: .gauge, figures: [item.figure], text: name)
     }
 
     static func count(_ ask: Ask, _ item: SpokenFigure, label given: String?) -> Pick {
