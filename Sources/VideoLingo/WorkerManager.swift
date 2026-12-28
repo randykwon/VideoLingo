@@ -84,13 +84,11 @@ final class WorkerManager {
     func isOnline(_ worker: ManagedWorker) -> Bool? { history[worker.id]?.samples.last?.online }
 
     func activity(_ worker: ManagedWorker) -> Activity? {
+        let setup = worker.node.flatMap { TranslationServerSetup.shared.states[$0.id] }
+        if case .working(let text) = setup { return .working(text) }
         if let own = activities[worker.id] { return own }
-        guard let node = worker.node else { return nil }
-        return switch TranslationServerSetup.shared.states[node.id] {
-        case .working(let text): .working(text)
-        case .failed(let text): .failed(text)
-        case nil: nil
-        }
+        if case .failed(let text) = setup { return .failed(text) }
+        return nil
     }
 
     func isWorking(_ worker: ManagedWorker) -> Bool { if case .working = activity(worker) { true } else { false } }
@@ -281,8 +279,7 @@ final class WorkerManager {
             defer { ids.forEach { pool.setPaused(false, for: $0) } }
             ids.forEach { pool.setPaused(true, for: $0) }
             if waits { try await waitUntilIdle(worker) }
-            // 이제부터의 진행 상황은 설치 화면과 같은 상태에 나옵니다.
-            activities[worker.id] = nil
+            activities[worker.id] = .working(String(localized: "서버를 다시 시작하는 중"))
             await TranslationServerSetup.shared.restart(node)
             if case .failed(let reason) = TranslationServerSetup.shared.states[node.id] {
                 TranslationServerSetup.shared.dismiss(node)
@@ -330,7 +327,11 @@ final class WorkerManager {
     func cancel(_ worker: ManagedWorker) { tasks[worker.id]?.cancel() }
 
     /// 취소할 수 있는 일인지입니다.
-    func canCancel(_ worker: ManagedWorker) -> Bool { if case .working = activities[worker.id] { true } else { false } }
+    func canCancel(_ worker: ManagedWorker) -> Bool {
+        if let node = worker.node, case .working = TranslationServerSetup.shared.states[node.id] { return false }
+        if case .working = activities[worker.id] { return true }
+        return false
+    }
 
     // MARK: - 버전
 

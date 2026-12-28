@@ -7,9 +7,8 @@ import Testing
         var history = WorkerHistory()
         let start = Date(timeIntervalSince1970: 1_000_000)
         #expect(history.uptimeFraction == nil)
-        #expect(!history.add(.init(at: start, online: false)))
-        #expect(history.add(.init(at: start + 60, online: true)))
-        #expect(!history.add(.init(at: start + 120, online: true)))
+        let changes = [(0.0, false), (60, true), (120, true)].map { history.add(.init(at: start + $0.0, online: $0.1)) }
+        #expect(changes == [false, true, false])
         #expect(history.uptimeFraction == 2.0 / 3)
         history.add(.init(at: start + 3_661, online: true))
         #expect(history.samples.count == 2 && history.uptimeFraction == 1)
