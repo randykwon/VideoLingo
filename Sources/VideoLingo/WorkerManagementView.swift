@@ -394,11 +394,11 @@ private struct WorkerServerSection: View {
             Text("번역 서버 \(server.baseURL.host() ?? ""):\(String(server.baseURL.port ?? 80))")
         }
         .sheet(isPresented: $addsModel) { WorkerAddModelSheet(worker: worker, server: server) }
-        .confirmationDialog("\(toRemove?.displayName ?? "")을(를) 지울까요?",
+        .confirmationDialog("\(toRemove?.title ?? "")을(를) 지울까요?",
                             isPresented: Binding(get: { toRemove != nil }, set: { if !$0 { toRemove = nil } }), presenting: toRemove) { model in
             Button("지우기", role: .destructive) { manager.removeModel(model, from: server.id, on: worker) }
         } message: { model in
-            Text("\(worker.name)에서 \(Self.size(model.sizeGb))를 비웁니다. 다시 쓰려면 새로 내려받아야 합니다.")
+            Text("\(worker.name)에서 \(Self.size(model.sizeGb))를 비웁니다. \(model.isFromCentral ? String(localized: "이 Mac의 원본은 그대로 있습니다.") : String(localized: "다시 쓰려면 새로 내려받아야 합니다."))")
         }
     }
 
@@ -407,18 +407,18 @@ private struct WorkerServerSection: View {
     private func modelRow(_ model: STTServerModelEntry, _ report: STTServerReport) -> some View {
         let isDefault = [report.defaults?.sttModel, report.defaults?.llmModel].contains(model.id)
         let loaded = report.isLoaded(model.id), problem = WorkerManagementRules.deletionProblem(model, in: report)
-        // Qwen 4는 따로 띄운 엔진으로 돌아, 바꾸려면 서버를 다시 설치해야 합니다.
-        let switchesEngine = !model.isSTT && (usesQwen4 || model.id == STTServerModel.qwen4ID)
         return LabeledContent {
             HStack(spacing: 8) {
                 if isDefault { Label("사용 중", systemImage: "checkmark.circle.fill").foregroundStyle(.green) }
-                else if !switchesEngine { Button("사용") { manager.useModel(model, on: server.id, worker) }.disabled(isWorking) }
-                else if let node = worker.node {
-                    Button("사용") {
-                        TranslationServerSetup.shared.start(node, model: model.id == STTServerModel.qwen4ID ? .qwen4 : .automatic)
+                else if model.id == STTServerModel.qwen4ID {
+                    if let node = worker.node {
+                        Button("사용") { TranslationServerSetup.shared.start(node, model: .qwen4) }
+                            .disabled(isWorking).help("시험 번역을 해 본 뒤 Qwen 4로 바꿉니다")
                     }
-                    .disabled(isWorking)
-                    .help(usesQwen4 ? "Qwen 4를 끄고 그 컴퓨터의 기본 모델로 되돌립니다. 그다음 다른 모델을 고를 수 있습니다" : "시험 번역을 해 본 뒤 Qwen 4로 바꿉니다")
+                }
+                else if model.isSTT || !usesQwen4 || worker.node != nil {
+                    Button("사용") { manager.useModel(model, on: server.id, worker) }.disabled(isWorking)
+                        .help(!model.isSTT && usesQwen4 ? "하던 일이 끝나면 Qwen 4를 끄고 이 모델로 바꿉니다" : "새 작업부터 이 모델을 씁니다")
                 }
                 Menu("모델 작업", systemImage: "ellipsis.circle") {
                     Button("메모리에서 내리기") { manager.unloadModel(model, on: server.id, worker) }.disabled(!loaded)
@@ -428,8 +428,8 @@ private struct WorkerServerSection: View {
                 .labelStyle(.iconOnly).menuStyle(.borderlessButton).fixedSize().disabled(isWorking)
             }
         } label: {
-            Text(model.displayName)
-            Text("\(model.isSTT ? "받아쓰기" : "번역") · \(Self.size(model.sizeGb))\(loaded ? " · 메모리에 올라와 있음" : "")")
+            Text(model.title)
+            Text("\(model.isSTT ? "받아쓰기" : "번역")\(model.isFromCentral ? " · 이 Mac에서 보냄" : "") · \(Self.size(model.sizeGb))\(loaded ? " · 메모리에 올라와 있음" : "")")
         }
     }
 }
@@ -440,27 +440,43 @@ private struct WorkerAddModelSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var manager = WorkerManager.shared
     @State private var chosen: String?
-    @State private var isSTT = true
+    @State private var source = Source.stt
     @State private var uses = true
+    /// 이 Mac에 있는 모델입니다. 아직 찾는 중이면 nil입니다.
+    @State private var central: [CentralModel]?
+
+    private enum Source { case stt, llm, central }
+    private var isSTT: Bool { source == .stt }
 
     private var state: WorkerManager.ServerState { manager.servers[server.id] ?? .init() }
     private var models: [STTServerModelEntry] {
-        state.models.filter { !$0.installed && $0.isUsable && $0.isSTT == isSTT && $0.id != STTServerModel.qwen4ID }.sorted { $0.sizeGb < $1.sizeGb }
+        source == .central ? [] : state.models.filter { !$0.installed && $0.isUsable && $0.isSTT == isSTT && $0.id != STTServerModel.qwen4ID }.sorted { $0.sizeGb < $1.sizeGb }
     }
     private var model: STTServerModelEntry? { models.first { $0.id == chosen } }
-    /// Qwen 4로 도는 동안에는 다른 번역 모델로 바로 바꿀 수 없습니다.
-    private var canUse: Bool { isSTT || state.report?.defaults?.llmModel != STTServerModel.qwen4ID }
+    private var toSend: CentralModel? { source == .central ? central?.first { $0.id == chosen && canSend($0) } : nil }
+    private var usesQwen4: Bool { state.report?.defaults?.llmModel == STTServerModel.qwen4ID }
+    /// Qwen 4를 다른 번역 모델로 바꾸는 일은 배포 센터에 연결된 컴퓨터에서만 됩니다.
+    private var canUse: Bool { isSTT || !usesQwen4 || worker.node != nil }
+    private func fit(_ model: CentralModel) -> CentralModelFit {
+        .of(model, models: state.models, platform: worker.node?.platform, ramGB: worker.node?.ramGB ?? 0)
+    }
+    private func canSend(_ model: CentralModel) -> Bool { [.ready, .needsServerUpdate].contains(fit(model)) }
     private var offersQwen4: Bool {
-        guard !isSTT, let node = worker.node else { return false }
+        guard source == .llm, let node = worker.node else { return false }
         return TranslationServerSetup.shared.canRunQwen4(node) && !state.models.contains { $0.id == STTServerModel.qwen4ID && $0.installed }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("\(worker.name)에 모델 추가").font(.headline)
-            Picker("종류", selection: $isSTT) { Text("받아쓰기").tag(true); Text("번역").tag(false) }
+            Picker("종류", selection: $source) {
+                Text("받아쓰기").tag(Source.stt); Text("번역").tag(Source.llm); Text("이 Mac의 모델").tag(Source.central)
+            }
                 .pickerStyle(.segmented).labelsHidden()
             List(selection: $chosen) {
+                if source == .central {
+                    ForEach(central ?? []) { model in centralRow(model).tag(model.id).selectionDisabled(!canSend(model)) }
+                }
                 if offersQwen4 {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
@@ -475,7 +491,7 @@ private struct WorkerAddModelSheet: View {
                 ForEach(models) { model in
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(model.displayName)
+                            Text(model.title)
                             Text("메모리 \(WorkerServerSection.size(model.minRamGb)) 이상").font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
@@ -485,26 +501,59 @@ private struct WorkerAddModelSheet: View {
                 }
             }
             .frame(height: 260)
-            .overlay { if models.isEmpty && !offersQwen4 { ContentUnavailableView("더 설치할 수 있는 모델이 없습니다", systemImage: "checkmark.circle") } }
-            Toggle("다 받으면 이 모델을 기본으로 사용", isOn: $uses).disabled(!canUse || chosen == STTServerModel.qwen4ID)
-            Text(canUse ? "이 컴퓨터에서 돌릴 수 있는 모델만 나옵니다. 그 컴퓨터가 인터넷에서 직접 받습니다."
-                : "지금은 Qwen 4를 쓰고 있어 받아 두기만 합니다. 쓰려면 먼저 기본 모델로 되돌리세요.")
-                .font(.caption).foregroundStyle(.secondary)
+            .overlay {
+                if source == .central {
+                    if central == nil { ProgressView("이 Mac의 모델을 찾는 중").controlSize(.small) }
+                    else if central?.isEmpty == true {
+                        ContentUnavailableView("보낼 수 있는 모델이 없습니다", systemImage: "internaldrive", description: Text("설정에서 이 Mac에 번역 모델(GGUF, MLX)을 먼저 받으세요."))
+                    }
+                } else if models.isEmpty && !offersQwen4 { ContentUnavailableView("더 설치할 수 있는 모델이 없습니다", systemImage: "checkmark.circle") }
+            }
+            Toggle(source == .central ? "시험 번역이 잘 되면 이 모델을 기본으로 사용" : "다 받으면 이 모델을 기본으로 사용", isOn: $uses).disabled(!canUse || chosen == STTServerModel.qwen4ID)
+            Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
                 Button("취소", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("설치") {
-                    if chosen == STTServerModel.qwen4ID, let node = worker.node { TranslationServerSetup.shared.start(node, model: .qwen4) }
+                Button(source == .central ? "보내기" : "설치") {
+                    if let toSend { manager.sendModel(toSend, to: server.id, on: worker, use: uses && canUse) }
+                    else if chosen == STTServerModel.qwen4ID, let node = worker.node { TranslationServerSetup.shared.start(node, model: .qwen4) }
                     else if let model { manager.deployModel(model, to: server.id, on: worker, use: uses && canUse) }
                     dismiss()
                 }
                 .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
-                .disabled(model == nil && !(offersQwen4 && chosen == STTServerModel.qwen4ID))
+                .disabled(model == nil && toSend == nil && !(offersQwen4 && chosen == STTServerModel.qwen4ID))
             }
         }
         .padding(20)
         .frame(width: 480)
-        .onChange(of: isSTT) { chosen = nil }
+        .onChange(of: source) { chosen = nil }
+        .task { central = await manager.centralModels() }
+    }
+
+    private var note: LocalizedStringKey {
+        if !canUse { return "지금은 Qwen 4를 쓰고 있어 받아 두기만 합니다. 쓰려면 먼저 기본 모델로 되돌리세요." }
+        guard source == .central else { return "이 컴퓨터에서 돌릴 수 있는 모델만 나옵니다. 그 컴퓨터가 인터넷에서 직접 받습니다." }
+        if let toSend, fit(toSend) == .needsServerUpdate {
+            return "처음 한 번은 하던 일이 끝난 뒤 그 컴퓨터의 서버를 새로 설치하고 보냅니다. 보내는 동안 이 앱을 켜 두세요."
+        }
+        return "인터넷에서 다시 받지 않고 이 Mac에서 바로 보냅니다. 연결이 끊기면 이어서 보냅니다. 보내는 동안 이 앱을 켜 두세요."
+    }
+
+    private func centralRow(_ model: CentralModel) -> some View {
+        let status: String = switch fit(model) {
+        case .ready: String(localized: "메모리 약 \(WorkerServerSection.size(model.memoryGB))")
+        case .needsServerUpdate: String(localized: "메모리 약 \(WorkerServerSection.size(model.memoryGB)) · 서버를 한 번 새로 설치합니다")
+        case .installed: String(localized: "이미 그 컴퓨터에 있습니다")
+        case .unavailable(let reason): reason
+        }
+        return HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(model.name).foregroundStyle(canSend(model) ? .primary : .secondary)
+                Text("\(model.format == .gguf ? "GGUF" : "MLX") · \(status)").font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Text(model.bytes.formatted(.byteCount(style: .file))).foregroundStyle(.secondary).monospacedDigit()
+        }
     }
 }
 
@@ -609,6 +658,7 @@ private struct WorkerLogSheet: View {
                 Picker("기록 종류", selection: $name) {
                     Text("번역 서버").tag("server")
                     Text("Qwen 4 엔진").tag("qwen4")
+                    Text("GGUF 엔진").tag("gguf")
                     Text("관리 프로그램").tag("agent")
                 }
                 .labelsHidden().fixedSize()

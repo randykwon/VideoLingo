@@ -222,7 +222,10 @@ final class WorkerManager {
             if job.state == "cancelled" { return }
             guard job.state == "completed" else { throw Failure(job.error ?? String(localized: "모델을 받지 못했습니다")) }
             log(worker, .action, String(localized: "\(model.title) 설치함"))
-            if use { try await setDefault(model, on: serverID, worker) }
+            if use {
+                if !model.isSTT { try await leaveQwen4(serverID, worker) }
+                try await setDefault(model, on: serverID, worker)
+            }
             await refresh(worker, detail: true)
         }
     }
@@ -246,12 +249,10 @@ final class WorkerManager {
     /// 이 Mac에 받아 둔 번역 모델입니다. 외장 디스크를 읽을 수 있어 화면을 막지 않게 따로 찾습니다.
     func centralModels() async -> [CentralModel] {
         let runtime = ManagedRuntimeManager.shared
-        runtime.refreshInstalled()
-        let store = runtime.store
-        let ggufs = runtime.models(for: .translation).filter { runtime.installed.contains($0.id) }.map { ($0.name, store.file($0), $0.repository) }
+        let store = runtime.store, ggufs = runtime.models(for: .translation)
         let folder = (try? AppPaths().models)?.appending(path: "models", directoryHint: .isDirectory)
         return await Task.detached(priority: .userInitiated) {
-            ggufs.compactMap { CentralModel.gguf(name: $0.0, at: $0.1, repository: $0.2) } + (folder.map(CentralModel.mlxModels(in:)) ?? [])
+            ggufs.filter(store.installed).compactMap { CentralModel.gguf(name: $0.name, at: store.file($0), repository: $0.repository) } + (folder.map(CentralModel.mlxModels(in:)) ?? [])
         }.value.sorted { $0.bytes < $1.bytes }
     }
 

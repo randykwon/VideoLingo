@@ -135,13 +135,14 @@ public struct CentralModelUpload: Decodable, Sendable, Equatable {
 public struct CentralModelSender: Sendable {
     public struct Problem: LocalizedError, Equatable {
         public var status: Int
+        public var code = ""
         public var message: String
         public var errorDescription: String? { message }
 
-        /// 다시 보내도 소용없는 거절인지입니다. 조각이 어긋난 400은 받은 자리를 다시 물어 몇 번 더 해 봅니다.
+        /// 다시 보내도 소용없는 거절인지입니다. 조각이 어긋났으면 받은 자리를 다시 물어 몇 번 더 해 봅니다.
         func isFinal(resuming: Bool, failures: Int) -> Bool {
             if status == 507 { return true }
-            if status == 400, resuming, failures < 3 { return false }
+            if code == "chunk_rejected", resuming, failures < 3 { return false }
             return (400..<500).contains(status)
         }
     }
@@ -167,21 +168,27 @@ public struct CentralModelSender: Sendable {
     public func send(_ model: CentralModel, id: String, progress: @Sendable (_ sent: Int64, _ total: Int64) async -> Void) async throws {
         defer { session.finishTasksAndInvalidate() }
         var upload: CentralModelUpload?
+        var failures = 0, restarts = 0, finishing = false
         do {
-            var failures = 0, restarts = 0
             while true {
                 try Task.checkCancellation()
                 do {
-                    let now = try await upload == nil ? open(model, id: id) : status(upload!.uploadId)
+                    let now = if let upload { try await status(upload.uploadId) } else { try await open(model, id: id) }
                     upload = now
                     try await transfer(model, to: now, progress: progress) { failures = 0 }
+                    finishing = true
                     _ = try await request("POST", "/v1/models/local/uploads/\(now.uploadId)/complete", body: Data("{}".utf8), timeout: 300)
+                    return
+                } catch let problem as Problem where finishing && problem.code == "model_id_taken" {
+                    // 등록은 됐는데 그 답만 받지 못했습니다.
                     return
                 } catch let problem as Problem where problem.status == 404 && upload != nil && restarts < 3 {
                     // 서버가 다시 켜지면 받던 자리가 사라집니다. 처음부터 다시 보냅니다.
                     upload = nil
                     restarts += 1
                 } catch let problem as Problem where problem.isFinal(resuming: upload != nil, failures: failures) {
+                    // 서버가 받지 않는 모델입니다. 받아 둔 파일이 자리를 차지하지 않게 지웁니다.
+                    if let id = upload?.uploadId { discard(id) }
                     throw problem
                 } catch is CentralFileChanged {
                     throw Problem(status: 0, message: String(localized: "이 Mac에서 모델 파일을 읽지 못했습니다. 모델이 있는 디스크가 연결되어 있는지 확인하세요."))
@@ -195,11 +202,9 @@ public struct CentralModelSender: Sendable {
                 }
             }
         } catch {
-            if Task.isCancelled {
-                if let id = upload?.uploadId { discard(id) }
-                throw CancellationError()
-            }
-            throw error
+            guard Task.isCancelled else { throw error }
+            if let id = upload?.uploadId { discard(id) }
+            throw CancellationError()
         }
     }
 
@@ -274,8 +279,9 @@ public struct CentralModelSender: Sendable {
         let (data, response) = if let body { try await session.upload(for: request, from: body) } else { try await session.data(for: request) }
         let status = (response as? HTTPURLResponse)?.statusCode ?? -1
         guard (200...299).contains(status) else {
-            struct Reply: Decodable { struct Detail: Decodable { var message: String }; var error: Detail }
-            throw Problem(status: status, message: (try? JSONDecoder().decode(Reply.self, from: data))?.error.message ?? "HTTP \(status)")
+            struct Reply: Decodable { struct Detail: Decodable { var message: String; var code: String? }; var error: Detail }
+            let detail = (try? JSONDecoder().decode(Reply.self, from: data))?.error
+            throw Problem(status: status, code: detail?.code ?? "", message: detail?.message ?? "HTTP \(status)")
         }
         return data
     }

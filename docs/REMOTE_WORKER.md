@@ -37,11 +37,16 @@ VideoLingo의 원격 STT·LLM 처리는 [randykwon/STTLMMServer](https://github.
 `분산 워커 · 배포 센터…`(⌥⇧⌘W)의 `워커 관리`에서 컴퓨터를 고른다.
 
 - **모델**: `모델 추가…`로 그 컴퓨터가 돌릴 수 있는 모델을 받고, `사용`으로 기본 모델을 바꾸고, `…` 메뉴에서 메모리에서 내리거나 지운다. 쓰고 있는 모델은 지울 수 없다. STTLMMServer의 관리 API(`/v1/models/*`, `/v1/admin/defaults`)를 쓰므로 Windows도 된다.
+- **이 Mac의 모델 보내기**: `모델 추가… > 이 Mac의 모델`에서 이 Mac에 받아 둔 번역 모델을 골라 보낸다. 그 컴퓨터는 인터넷에서 다시 받지 않는다.
+  - 보낼 수 있는 것은 파일 하나짜리 GGUF와 MLX 번역 모델이다. MLX는 Apple Silicon Mac에서만 돈다. 받아쓰기 모델(WhisperKit, Cohere)과 Qwen 4는 보내지 않는다.
+  - 연결이 끊기면 서버가 받은 곳부터 잇는다. 앱을 껐어도 6시간 안에 같은 모델을 다시 보내면 이어진다. 그 서버가 다시 켜졌으면 처음부터 보낸다. 취소하면 받다 만 파일도 지운다.
+  - 기본으로 쓰게 고르면 시험 번역이 될 때만 바꾸고, 안 되면 쓰던 모델을 그대로 둔다.
+  - Mac에서 GGUF는 `gguf_engine.sh`가 준비한 `llama-server`로 돈다. 예전에 설치한 Mac은 처음 보낼 때 서버 파일을 한 번 새로 깐다(엔진 18MB만 인터넷에서 받는다). 엔진 기록은 `logs/gguf.log`에 남는다.
 - **다시 시작**: 번역 서버를 껐다 켠다. 작업 중이면 새 작업을 그만 맡기고 끝난 뒤 다시 시작할 수 있다. 관리 프로그램만 다시 시작할 수도 있다. 관리 프로그램이 있는 Mac·Linux만 된다.
 - **버전**: 배포 중인 버전으로 업데이트하거나 `받을 버전`에서 한 버전에 고정한다. 예전 버전에 고정하면 되돌리기가 되고, 다시 켜도 지킨다. 고정한 배포본은 지울 수 없다.
 - **살펴보기**: CPU·메모리·디스크, 처리 중인 작업, 최근 오류, 서버 기록을 본다. 앱이 켜져 있는 동안 1분마다(화면을 열면 5초마다) 확인하고, 끊김과 바꾼 내용은 `기록`에 300건까지 남는다.
 
-관리 프로그램 API(연결 토큰 필요): `GET /v1/admin/machine`, `GET /v1/admin/logs/{server|qwen4|agent}`, `POST /v1/admin/restart`, `POST /v1/translation/restart`, `POST /v1/translation/remove-qwen4`. 예전 버전에는 없으므로 새 앱을 배포하고 그 컴퓨터를 한 번 업데이트해야 한다.
+관리 프로그램 API(연결 토큰 필요): `GET /v1/admin/machine`, `GET /v1/admin/logs/{server|qwen4|gguf|agent}`, `POST /v1/admin/restart`, `POST /v1/translation/restart`, `POST /v1/translation/remove-qwen4`. 예전 버전에는 없으므로 새 앱을 배포하고 그 컴퓨터를 한 번 업데이트해야 한다.
 
 ## Qwen 4 쓰기
 
