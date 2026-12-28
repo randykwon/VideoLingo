@@ -43,7 +43,11 @@ public enum GraphicKind: String, Codable, Sendable, CaseIterable {
     case ticker = "흐르는 자막"
     case particles = "파티클"
     case pulse = "비트 강조"
-    public var usesText: Bool { [Self.title, .pop, .bubble, .callout, .behind, .lower, .news, .ticker].contains(self) }
+    case gauge = "비율 그래프"
+    case bars = "비교 막대"
+    case count = "숫자 세기"
+    case place = "장소 핀"
+    public var usesText: Bool { [Self.title, .pop, .bubble, .callout, .behind, .lower, .news, .ticker].contains(self) || isPicture }
     public var usesPerson: Bool { [Self.behind, .mono, .blur, .person].contains(self) }
     public var filter: Bool { usesPerson || self == .adjust || self == .lens }
     public var category: String {
@@ -51,6 +55,7 @@ public enum GraphicKind: String, Codable, Sendable, CaseIterable {
         case .title, .pop, .bubble: "자막"
         case .callout, .arrow, .box, .circle, .pen, .lens, .spot: "강조"
         case .adjust, .behind, .mono, .blur, .person: "보정·인물"
+        case .gauge, .bars, .count, .place: "그림"
         default: "방송·음악"
         }
     }
@@ -71,6 +76,9 @@ public struct GraphicLayer: Codable, Sendable, Equatable, Identifiable {
     public var path: [MotionTrackPoint] = []
     public var tracking: [MotionTrackPoint] = []
     public var beats: [Double] = []
+    /// 그림에 넣는 값과, 숫자가 늘었는지(1) 줄었는지(-1). 이전 프로젝트에는 없습니다.
+    public var figures: [GraphicFigure]?
+    public var trend: Int?
     public init(_ kind: GraphicKind, start: Double, duration: Double, text: String = "") {
         self.kind = kind
         self.start = start
@@ -165,11 +173,15 @@ extension VideoEditProject {
         return times.sorted()
     }
     public func recommendations(profile: VideoEditSignalProfile?, laughsOnly: Bool = false) -> [GraphicLayer] {
-        var result: [GraphicLayer] = []
+        // 숫자·비교·장소를 말하는 대사는 글자 대신 그림으로 보여 줍니다.
+        var result: [GraphicLayer] = laughsOnly ? [] : PictureDirector.plan(self).compactMap {
+            if case .graphic(let g) = $0.content { g } else { nil }
+        }
         let cues = subtitleTracks.filter(\.isVisible).flatMap(\.cues).sorted { $0.startTime < $1.startTime }
         for cue in cues {
             let laugh = ["ㅋㅋ", "하하", "웃음", "🤣", "ㅎㅎ"].contains(where: cue.text.contains)
-            guard laugh || (!laughsOnly && !cue.highlightedKeywords.isEmpty) else { continue }
+            guard laugh || (!laughsOnly && !cue.highlightedKeywords.isEmpty),
+                !result.contains(where: { $0.kind.isPicture && $0.start < cue.endTime && $0.end > cue.startTime }) else { continue }
             var g = GraphicLayer(
                 laugh ? .pop : .bubble, start: cue.startTime, duration: min(2, cue.duration),
                 text: laugh ? "ㅋㅋㅋ" : cue.highlightedKeywords.joined(separator: " "))

@@ -90,6 +90,8 @@ enum GraphicPaint {
                 c.setAlpha(g.opacity * (1 - phase))
                 c.setLineWidth(u * 0.23 * (1 - phase))
                 c.strokeEllipse(in: hole.insetBy(dx: -phase * u * 3, dy: -phase * u * 3))
+            case .gauge, .bars, .count, .place:
+                PicturePaint.draw(g, in: c, unit: u, elapsed: elapsed, ink: ink)
             default:
                 if g.kind == .pop {
                     let bounce = 1 + sin(min(1, elapsed / 0.32) * .pi) * 0.27
@@ -183,7 +185,7 @@ struct GraphicCanvas: View {
                     if !visible.isEmpty {
                         let animated = visible.contains {
                             !$0.tracking.isEmpty
-                                || [.particles, .pulse, .ticker, .news, .lower, .pop].contains($0.kind)
+                                || [.particles, .pulse, .ticker, .news, .lower, .pop].contains($0.kind) || $0.kind.isPicture
                         }
                         GraphicBitmap(
                             layers: visible, size: pixel, time: animated ? t : visible.map(\.start).max() ?? t

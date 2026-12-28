@@ -11,6 +11,7 @@ public struct GraphicCommand: Sendable, Equatable {
         case keywords = "핵심어 강조"
         case laugh = "웃음 연출"
         case news = "방송 연출"
+        case picture = "그림 연출"
     }
     public var mode: Mode
     public var kind: GraphicKind?
@@ -46,6 +47,11 @@ public struct GraphicCommand: Sendable, Equatable {
         if s.hasPrefix("자막추가") || s.hasPrefix("여기에자막추가") { return nil }
         if any("중요한단어", "핵심단어", "핵심어", "키워드") && any("강조", "튀어", "노란", "크게") {
             return .graphic(.init(.keywords))
+        }
+        if any("그림", "도형", "그래프", "인포그래픽"), any("숫자", "수치", "장소", "비교", "말에맞", "대사에맞", "내용에맞", "글자대신", "자막대신"),
+            any("넣", "보여", "추천", "표시", "연출", "바꿔", "만들"), !any("삭제", "지워", "빼", "비교막대", "숫자세기", "장소핀")
+        {
+            return .graphic(.init(.picture))
         }
         if any("효과음", "전환효과", "효과전환", "실행취소") { return nil }
         if any("화자별", "사람마다", "화자마다", "화자별로") && any("색", "자막") { return .graphic(.init(.speakers)) }
@@ -144,7 +150,13 @@ public struct GraphicCommand: Sendable, Equatable {
                 capture(#"(?:말풍선|가격표|제목|이름표|자막)\s*(?:추가|넣어줘)\s+(.+)$"#)
                 ?? capture(#"(?:인물|사람)\s*뒤에\s*(.+?)\s*(?:라는|이란)\s*제목"#)
         }
-        if c.mode == .add && kind?.usesText == true && c.text == nil {
+        // "찬성 70% 비율 그래프 넣어줘"처럼 그림 이름 앞에 값을 말합니다.
+        if c.mode == .add, let kind, kind.isPicture, c.text == nil, let range = raw.range(of: String(kind.rawValue.prefix(2))) {
+            let before = raw[..<range.lowerBound].replacingOccurrences(of: #"^\s*\d+(?:\.\d+)?\s*초\s*(?:에|부터|지점)\s*"#, with: "", options: .regularExpression)
+                .trimmingCharacters(in: .whitespaces)
+            c.text = before.isEmpty ? nil : before
+        }
+        if c.mode == .add && kind?.usesText == true && kind?.isPicture == false && c.text == nil {
             c.text = capture(#"(?:제목|말풍선|가격표|이름표|설명선|자막)(?:에|으로)?\s+(?:추가\s+)?(.+?)(?:을|를)?\s*(?:넣어|추가|띄워)"#)
         }
         if c.mode == .edit && c.x == nil && c.y == nil && c.scale == nil && c.ink == nil && c.duration == nil
@@ -206,6 +218,16 @@ public struct GraphicCommand: Sendable, Equatable {
             guard !items.isEmpty else { return "새로 연출할 장면이나 웃음 자막이 없습니다." }
             project.graphicLayers += items
             selected = items.last?.id
+        case .picture:
+            let items = PictureDirector.plan(project)
+            guard !items.isEmpty else { return "숫자나 비교, 장소를 말하는 자막이 없거나 이미 그림이 있습니다." }
+            for item in items {
+                switch item.content {
+                case .graphic(let g): project.graphicLayers.append(g)
+                case .bRoll(let clip): project.overlayClips.append(clip)
+                }
+            }
+            selected = project.graphicLayers.last?.id
         case .news:
             let g = GraphicLayer(.news, start: 0, duration: total, text: text ?? project.title)
             project.graphicLayers.append(g)
@@ -217,6 +239,12 @@ public struct GraphicCommand: Sendable, Equatable {
                 guard let kind, kind != .pen, t >= 0, t < total else { return "위치와 효과 종류를 확인하세요." }
                 i = nil
                 g = GraphicLayer(kind, start: t, duration: min(total - t, kind == .pulse ? total : 3), text: text ?? "")
+                if kind.isPicture {
+                    let said = PictureDirector.cues(project).first { $0.startTime <= t && t < $0.endTime }?.text ?? ""
+                    guard g.fill(from: text ?? "") || g.fill(from: said) else {
+                        return kind == .place ? "장소 이름을 알려 주세요." : "그래프에 넣을 숫자를 알려 주세요. 예: 찬성 70%"
+                    }
+                }
                 if kind == .pulse {
                     g.beats = project.graphicSignals(profile, beats: true).filter { $0 >= t }.map { $0 - t }
                     guard !g.beats.isEmpty else { return "현재 원본 음원에서 뚜렷한 박자를 찾지 못했습니다." }
@@ -238,7 +266,9 @@ public struct GraphicCommand: Sendable, Equatable {
                 }
             }
             if let ink { g.ink = ink }
-            if let text, g.kind.usesText { g.text = String(text.prefix(500)) }
+            if let text, g.kind.isPicture, mode == .edit {
+                if !g.fill(from: text) { g.text = String(text.prefix(40)) }
+            } else if let text, g.kind.usesText, !g.kind.isPicture { g.text = String(text.prefix(500)) }
             if let duration { g.duration = min(total - g.start, max(0.1, duration)) }
             if let x { g.x = min(1, max(0, x)) }
             if let y { g.y = min(1, max(0, y)) }

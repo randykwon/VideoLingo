@@ -132,7 +132,7 @@ public enum EditAgentCatalog {
         // 연출
         .init("auto_zoom", .edit, "자막 강조 지점(느낌표·강조어·웃음)에 줌인, 화자 전환 컷에 줌아웃을 넣습니다.",
               args: [.init("style", .oneOf(["punch", "smooth", "variety"]))], example: #"{"style":"punch"}"#),
-        .init("graphic", .edit, "그래픽 추가·수정·삭제, 기존 자막 색상, 장면 연출. 수정은 현재 시각 선택 그래픽 우선. 좌상단 원점. track은 객체 추적.",
+        .init("graphic", .edit, "그래픽 추가·수정·삭제, 기존 자막 색상, 장면 연출. 그림 연출은 숫자·비교·장소를 말하는 대사 전부에 그래프와 핀을 넣음. 그래프 하나만 넣을 때는 text에 "찬성 70%"처럼 값을 적음. 수정은 현재 시각 선택 그래픽 우선. 좌상단 원점. track은 객체 추적.",
               args: [.init("mode", .oneOf(GraphicCommand.Mode.allCases.map(\.rawValue))),
                      .init("kind", .oneOf(GraphicKind.allCases.filter{$0 != .pen}.map(\.rawValue)), required: false),
                      .init("color", .oneOf(GraphicInk.allCases.map(\.rawValue)), required: false),
