@@ -562,6 +562,15 @@ private struct WorkerEventsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var manager = WorkerManager.shared
 
+    private static func icon(_ kind: WorkerEvent.Kind) -> String {
+        switch kind {
+        case .connected: "link"
+        case .disconnected: "xmark.circle"
+        case .action: "gearshape"
+        case .failure: "exclamationmark.triangle"
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("워커 기록").font(.headline)
@@ -569,12 +578,7 @@ private struct WorkerEventsSheet: View {
                 TableColumn("시각") { Text($0.at.formatted(date: .abbreviated, time: .shortened)).monospacedDigit() }.width(min: 130, ideal: 150)
                 TableColumn("컴퓨터") { Text($0.machine) }.width(min: 110, ideal: 150)
                 TableColumn("내용") { event in
-                    Label(event.text, systemImage: switch event.kind {
-                    case .connected: "link"
-                    case .disconnected: "xmark.circle"
-                    case .action: "gearshape"
-                    case .failure: "exclamationmark.triangle"
-                    }).help(event.text)
+                    Label(event.text, systemImage: Self.icon(event.kind)).help(event.text)
                 }
             }
             .overlay { if manager.events.isEmpty { ContentUnavailableView("아직 기록이 없습니다", systemImage: "clock") } }
