@@ -7,6 +7,7 @@
 #   scripts/update_app.sh test [검사이름 ...]    # 테스트만. 이름을 주면 Tests/EditorIntegration 검사도 돌림
 #   scripts/update_app.sh build                 # 테스트와 빌드만(앱은 그대로)
 #   scripts/update_app.sh install               # 이미 빌드한 앱으로 교체만
+#   scripts/update_app.sh restart               # 교체 없이 앱만 껐다 켜기(스트리밍 서버는 그대로)
 #   scripts/update_app.sh check                 # 앱이 작업 중인지 보기만
 #   scripts/update_app.sh rollback              # 직전 앱으로 되돌리기
 #   scripts/update_app.sh clean                 # 빌드 캐시 지우기(내려받은 라이브러리는 남김)
@@ -168,6 +169,13 @@ run_rollback() {
   replace_app "$TEMP/VAutoLang.app"
 }
 
+run_restart() {
+  [[ -d "$DEST" ]] || fail "설치된 앱이 없습니다: $DEST"
+  require_idle
+  quit_app
+  open_app
+}
+
 run_clean() {
   [[ -d "$DERIVED" ]] || { say "지울 빌드 캐시 없음"; return 0; }
   say "빌드 캐시 $(du -sh "$DERIVED" | cut -f1) 중 라이브러리를 뺀 나머지를 지움"
@@ -196,6 +204,7 @@ case "$COMMAND" in
   build) run_tests; run_build ;;
   install) run_install ;;
   check) reasons="$(busy_reasons)"; if [[ -n "$reasons" ]]; then print -- "$reasons"; exit 3; fi; say "앱이 쉬는 중이거나 꺼져 있음" ;;
+  restart) run_restart ;;
   rollback) run_rollback ;;
   clean) run_clean ;;
   *) fail "모르는 명령: $COMMAND  (--help로 사용법 보기)" ;;
