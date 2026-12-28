@@ -204,7 +204,7 @@ private struct PlayerWindow: View {
             .id(localization.language)
             .focusedSceneValue(\.appModel, model)
             .onAppear {
-                BatchProcessor.shared.configureIfNeeded(options: model.currentProcessingOptions())
+                BatchProcessor.shared.configureIfNeeded(options: model.currentProcessingOptions(forNewVideos: true))
                 WebTranslationReceiver.shared.start()
             }
             .onReceive(NotificationCenter.default.publisher(for: .vautolangOpenDownloadedVideo)) { note in
@@ -238,7 +238,7 @@ private struct VideoLingoCommands: Commands {
             }
             .keyboardShortcut("y", modifiers: [.command, .shift])
             Button("대량 번역…") {
-                if let model { batchProcessor.configure(options: model.currentProcessingOptions()) }
+                if let model { batchProcessor.configure(options: model.currentProcessingOptions(forNewVideos: true)) }
                 openWindow(id: "batch")
             }
             .keyboardShortcut("b", modifiers: [.command, .shift])
@@ -381,7 +381,7 @@ private struct VideoLingoCommands: Commands {
         }
         CommandMenu("STT·번역") {
             Button("대량 번역…") {
-                if let model { batchProcessor.configure(options: model.currentProcessingOptions()) }
+                if let model { batchProcessor.configure(options: model.currentProcessingOptions(forNewVideos: true)) }
                 openWindow(id: "batch")
             }
             .keyboardShortcut("b", modifiers: [.command, .shift])

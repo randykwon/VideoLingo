@@ -715,7 +715,7 @@ struct PlayerMediaLibraryView: View {
     }
 
     private func startBackgroundTranslation(for item: MediaLibraryItem) {
-        batch.enqueue(item.videoURL, options: model.currentProcessingOptions())
+        batch.enqueue(item.videoURL, options: model.currentProcessingOptions(forNewVideos: true))
     }
 
     private func deleteItem(_ item: MediaLibraryItem, mode: MediaLibrary.VideoDeleteMode) {

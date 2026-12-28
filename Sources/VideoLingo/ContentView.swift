@@ -77,7 +77,7 @@ struct ContentView: View {
                         Menu {
                             Button("웹 영상 받기…", systemImage: "arrow.down.circle") { openWindow(id: "youtube-download") }
                             Button("대량 번역…", systemImage: "rectangle.stack.badge.play") {
-                                BatchProcessor.shared.configure(options: model.currentProcessingOptions())
+                                BatchProcessor.shared.configure(options: model.currentProcessingOptions(forNewVideos: true))
                                 openWindow(id: "batch")
                             }
                             if FeatureVisibility.showDemosaicFeature {

@@ -201,9 +201,28 @@ final class AppModel {
     }
     var sttEngine: STTEngineKind = STTEngineKind(rawValue: UserDefaults.standard.string(forKey: "sttEngine") ?? "") ?? AppModel.defaultSTTEngine {
         didSet {
+            // 옛 영상을 이어서 처리하려고 되살린 엔진은 이 창에서만 씁니다. 고른 기본 엔진은 바꾸지 않습니다.
+            sttEngineIsFromVideo = isRestoringSTTEngine
+            guard !isRestoringSTTEngine else { return }
             UserDefaults.standard.set(sttEngine.rawValue, forKey: "sttEngine")
-            broadcastSharedPreferences()
+            broadcastSharedPreferences(engineChanged: true)
         }
+    }
+    @ObservationIgnored private var isRestoringSTTEngine = false
+    @ObservationIgnored private var sttEngineIsFromVideo = false
+    /// 사용자가 고른 기본 엔진입니다. 새 영상과 대량 번역은 이 엔진을 씁니다.
+    static var preferredSTTEngine: STTEngineKind {
+        STTEngineKind(rawValue: UserDefaults.standard.string(forKey: "sttEngine") ?? "") ?? defaultSTTEngine
+    }
+
+    /// 영상을 열 때 부릅니다. 그 영상을 처리한 엔진이 없으면 고른 기본 엔진으로 돌아갑니다.
+    func useSTTEngine(ofVideo stored: STTEngineKind?) {
+        guard stored != nil || sttEngineIsFromVideo else { return }
+        let preferred = Self.preferredSTTEngine
+        isRestoringSTTEngine = true
+        sttEngine = stored ?? preferred
+        isRestoringSTTEngine = false
+        sttEngineIsFromVideo = sttEngine != preferred
     }
     var sttModel = UserDefaults.standard.string(forKey: "sttModel") ?? "large-v3-v20240930_626MB" {
         didSet {
@@ -876,7 +895,7 @@ final class AppModel {
     }
 
     /// 설정 창(⌘,)이나 다른 플레이어 창에서 바꾼 STT·번역·품질 설정을 열려 있는 모든 창에 즉시 동기화합니다.
-    private func broadcastSharedPreferences() {
+    private func broadcastSharedPreferences(engineChanged: Bool = false) {
         guard !isSyncingSharedPreferences else { return }
         Self.liveModels.removeAll { $0.model == nil }
         for box in Self.liveModels {
@@ -884,7 +903,7 @@ final class AppModel {
             other.isSyncingSharedPreferences = true
             defer { other.isSyncingSharedPreferences = false }
             let translationChanged = other.translationEngine != translationEngine || other.translationModel != translationModel
-            if other.sttEngine != sttEngine { other.sttEngine = sttEngine }
+            if engineChanged || !(sttEngineIsFromVideo || other.sttEngineIsFromVideo), other.sttEngine != sttEngine { other.sttEngine = sttEngine }
             if other.sttModel != sttModel { other.sttModel = sttModel }
             if other.deepgramModel != deepgramModel { other.deepgramModel = deepgramModel }
             if other.customWhisperKitModels != customWhisperKitModels { other.customWhisperKitModels = customWhisperKitModels }
@@ -3064,6 +3083,7 @@ final class AppModel {
                 if let stt = loaded.discoveredSTTModel { self.sttModel = stt }
                 if let src = loaded.discoveredSourceLanguage { self.sourceLanguage = src }
                 if let tm = loaded.discoveredTranslationModel { self.translationModel = tm }
+                self.useSTTEngine(ofVideo: loaded.storedOptions?.sttEngine)
                 if let storedOptions = loaded.storedOptions {
                     self.applyProcessingOptions(storedOptions)
                 }
@@ -3196,7 +3216,9 @@ final class AppModel {
         return id
     }
 
-    func currentProcessingOptions() -> ProcessingOptions {
+    /// `forNewVideos`이면 열린 영상에서 되살린 엔진 대신 고른 기본 엔진을 씁니다.
+    func currentProcessingOptions(forNewVideos: Bool = false) -> ProcessingOptions {
+        let sttEngine = forNewVideos ? Self.preferredSTTEngine : sttEngine
         let runtime = ManagedRuntimeManager.shared
         let effectiveOpenAIKey = translationEngine == .externalOpenAI ? Self.translationKey(externalServerEndpoint) : nil
         let effectiveSTTModel: String = switch sttEngine {
@@ -3271,7 +3293,6 @@ final class AppModel {
         if !targetLanguages.contains(selectedLanguage) {
             selectedLanguage = targetLanguages[0]
         }
-        if let engine = options.sttEngine { sttEngine = engine }
         if options.effectiveSTTEngine == .whisperKit {
             sttModel = options.sttModel
         }
