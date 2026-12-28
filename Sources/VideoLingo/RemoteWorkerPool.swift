@@ -63,6 +63,8 @@ final class RemoteWorkerPool {
     private(set) var recoveringWorkerIDs: Set<UUID> = []
     @ObservationIgnored private var recoveryTasks: [UUID: Task<Void, Never>] = [:]
     private(set) var hasDefaultAuthenticationToken = false
+    /// 다시 시작하기 전에 하던 일만 마치게 한 서버입니다. 새 작업을 맡기지 않습니다. 앱을 다시 켜면 풀립니다.
+    private(set) var pausedWorkerIDs: Set<UUID> = []
 
     private init() {
         hasDefaultAuthenticationToken = credentialStore.hasToken
@@ -75,7 +77,7 @@ final class RemoteWorkerPool {
         workers.compactMap { worker in
             guard worker.isEnabled, case let .available(status) = states[worker.id] else { return nil }
             guard cooldownUntil[worker.id, default: .distantPast] <= .now,
-                  !recoveringWorkerIDs.contains(worker.id) else { return nil }
+                  !recoveringWorkerIDs.contains(worker.id), !pausedWorkerIDs.contains(worker.id) else { return nil }
             // 서버 자체 대기열이 모든 STT·번역 슬롯을 차지한 경우 새 요청을 보내지 않습니다.
             let combinedSlots = max(1, status.capabilities.sttSlots + status.capabilities.translationSlots)
             guard status.activeJobs < combinedSlots else { return nil }
@@ -278,6 +280,15 @@ final class RemoteWorkerPool {
             self?.recoveringWorkerIDs.remove(id)
             self?.recoveryTasks[id] = nil
         }
+    }
+
+    func setPaused(_ paused: Bool, for id: UUID) {
+        if paused { pausedWorkerIDs.insert(id) } else { pausedWorkerIDs.remove(id) }
+    }
+
+    /// 관리 요청에 쓸 주소와 키입니다.
+    func authorized(_ id: UUID) -> RemoteWorkerConfiguration? {
+        workers.first { $0.id == id }.map(workerUsingDefaultTokenIfNeeded)
     }
 
     func cooldownRemaining(for id: UUID) -> TimeInterval {

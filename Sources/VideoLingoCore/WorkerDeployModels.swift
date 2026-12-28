@@ -281,6 +281,8 @@ public struct PairedWorkerNode: Codable, Sendable, Equatable, Identifiable {
     public var lastError: String?
     public var pairedAt: Date
     public var lastSeenAt: Date
+    /// 이 컴퓨터에만 따로 정해 둔 배포본(`WorkerReleaseManifest.id`)입니다. 없으면 배포 중인 버전을 따릅니다.
+    public var pinnedRelease: String?
 
     public init(
         id: UUID = UUID(),
@@ -569,7 +571,8 @@ public enum STTServerModel: String, Sendable, CaseIterable {
 
 public enum STTServerInstallScript {
     /// Mac·Linux: 내려받기 → 설치 → 자동 시작 등록 → VAutoLang에 등록까지 합니다. `model`이 없으면 쓰던 모델을 그대로 둡니다.
-    public static func unix(masterBaseURL: String, token: String, install: STTServerInstall, sha256: String, model: STTServerModel? = nil) -> String {
+    public static func unix(masterBaseURL: String, token: String, install: STTServerInstall, sha256: String, model: STTServerModel? = nil,
+                            revision: String = "") -> String {
         let base = masterBaseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         return #"""
         #!/usr/bin/env bash
@@ -607,6 +610,8 @@ public enum STTServerInstallScript {
           chmod 600 .env.new; mv .env.new .env
 
           ./install.sh
+          # 워커 관리 화면이 새 서버 파일이 있는지 알 수 있게 합니다.
+          echo "\#(revision.filter { $0.isASCII && ($0.isLetter || $0.isNumber) })" > package-revision
           ./service.sh start
 
           NAME="$( (scutil --get ComputerName 2>/dev/null || hostname) | tr -d '"\\' )"

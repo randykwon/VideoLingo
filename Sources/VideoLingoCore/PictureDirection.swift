@@ -19,8 +19,10 @@ public struct GraphicFigure: Codable, Sendable, Equatable {
             v.formatted(.number.precision(.fractionLength(0...digits)).locale(Locale(identifier: "en_US")))
         }
         // 큰 수는 말한 대로 만·억으로 씁니다. 125,000,000 → 1.25억
-        for (scale, name) in [(1e12, "조"), (1e8, "억"), (1e4, "만")] where value >= scale && Self.isKorean(unit) {
-            let digits = (value / scale).rounded() == value / scale ? 0 : 2
+        // 딱 떨어지지 않으면 반올림한 값이 되므로 줄이지 않습니다. 15,900원은 그대로 씁니다.
+        for (scale, name, digits) in [(1e12, "조", 2), (1e8, "억", 2), (1e4, "만", 1)] where value >= scale && Self.isKorean(unit) {
+            let parts = value / scale * pow(10, Double(digits))
+            guard abs(parts - parts.rounded()) < 1e-6 else { continue }
             return text(progress >= 1 ? value / scale : (now / scale * 10).rounded() / 10, digits) + name + unit
         }
         return text(progress >= 1 ? value : (whole ? now.rounded() : now), whole ? 0 : 2) + unit
@@ -47,7 +49,7 @@ public enum FigureReader {
     private static let units = "%|퍼센트|프로(?!그램|젝트|듀서|필|야구|축구|선수|덕트)|percent|배(?!송|경|우|달|터|려|포|추|치|열)|명|원(?!래|인|형|칙|작|료|고)|달러|개(?!월|발|인|국|선|최|봉|념|편|척)|대(?!학|표|회|신|략|부분|로|한|형|비|전|구|출|통령)|곳|마리|잔|도(?!시|로|움|착|전|서|구)|톤|킬로그램|킬로미터|킬로|kg|km|미터|건(?!물|강|설|축|너)|점(?!심|점|차|수|포|원|검)|표(?!정|현|시|지|면)|평(?!균|가|일|소|생|범|화)"
     private static let pattern = try! NSRegularExpression(pattern:
         "(?<![0-9.,A-Za-z])(\\d[\\d,]*(?:\\.\\d+)?(?:\\s?(?:조|억|천만|백만|십만|만|천|백)(?:\\s?\\d[\\d,]*(?=\\s?(?:억|천만|백만|만|천|백)))?)*)\\s?(\(units))?"
-        + "|(?<![가-힣])((?:[일이삼사오육칠팔구]?[십백천만억]|[일이삼사오육칠팔구])+)\\s?(퍼센트|프로(?!그램|젝트|듀서|필|야구|축구|선수|덕트)|배(?!송|경|우|달|터|려|포|추|치|열)|명|원(?!래|인|형|칙|작|료|고)|달러|톤|킬로|점(?!심|점|차|수|포|원|검))"
+        + "|(?<![가-힣])((?:(?:(?<=[만억천])\\s)?(?:[일이삼사오육칠팔구]?[십백천만억]|[일이삼사오육칠팔구]))+)\\s?(퍼센트|프로(?!그램|젝트|듀서|필|야구|축구|선수|덕트)|배(?!송|경|우|달|터|려|포|추|치|열)|명|원(?!래|인|형|칙|작|료|고)|달러|톤|킬로|점(?!심|점|차|수|포|원|검))"
         + "|(?<![가-힣])(두|세|네|다섯|여섯|일곱|여덟|아홉|열|스무|서른|마흔|쉰)\\s?(배(?!송|경|우|달|터|려|포|추|치|열)|명|개(?!월|발|인|국|선)|곳|마리|대(?!학|표|회|신|략|부분|로))"
         + "|(?<![가-힣])(절반)(?=이|은|을|만|가|에|정도|\\s|$)", options: [.caseInsensitive])
 
@@ -236,6 +238,15 @@ public enum PictureDirector {
         return label(part[...])
     }
 
+    /// '은/는'이 붙은 마지막 낱말("작년에는 가입자가" → "작년").
+    private static func topic(_ part: String) -> String {
+        for word in part.split(whereSeparator: \.isWhitespace).reversed() where has(String(word), "[가-힣]{2,}(?:은|는)$") {
+            let name = label(Substring(word))
+            if !name.isEmpty { return name }
+        }
+        return ""
+    }
+
     private static func label(_ part: Substring) -> String {
         for word in part.split(whereSeparator: \.isWhitespace).reversed().prefix(3) {
             var w = String(word)
@@ -275,10 +286,13 @@ public enum PictureDirector {
         let change = used.count == 2 && has(between, "^\\s?(?:에서|부터)")
         // "30%에서 20% 늘었다"의 20%는 결과가 아니라 바뀐 양입니다. 막대로 그리면 거짓 그림이 됩니다.
         if change, !has(String(letters[used[1].end...].prefix(4)), "^\\s?(?:으로|로|까지)") { return nil }
+        // "작년에는 가입자가 30만 명, 올해는 50만 명"은 값마다 '는'이 붙은 말끼리 견줍니다.
+        let topics = used.enumerated().map { i, item in topic(String(letters[(i == 0 ? 0 : used[i - 1].end)..<max(i == 0 ? 0 : used[i - 1].end, item.start)])) }
+        let byTopic = topics.allSatisfy { !$0.isEmpty }
         var figures: [GraphicFigure] = []
         for (i, item) in used.enumerated() {
             var f = item.figure
-            let own = label(before: item.start, from: i == 0 ? 0 : used[i - 1].end, in: ask.text)
+            let own = byTopic ? topics[i] : label(before: item.start, from: i == 0 ? 0 : used[i - 1].end, in: ask.text)
             f.label = labels.indices.contains(i) && !labels[i].isEmpty ? labels[i] : change ? ["이전", "이후"][i] : own
             figures.append(f)
         }

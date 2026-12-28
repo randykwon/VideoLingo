@@ -63,6 +63,15 @@ final class TranslationServerSetup {
         run(node, first: String(localized: "준비하는 중")) { try await self.install(on: node) }
     }
 
+    /// 설치된 서버를 껐다 켭니다. 모델과 설정은 그대로입니다.
+    func restart(_ node: PairedWorkerNode) async {
+        run(node, first: String(localized: "서버를 다시 시작하는 중")) {
+            try await self.post("/v1/translation/restart", to: node, timeout: 15)
+            try await self.waitUntilReady(node)
+        }
+        await tasks[node.id]?.value
+    }
+
     /// 앱을 다시 켰을 때 다른 컴퓨터에서 계속되던 설치를 이어서 보여 줍니다.
     func resume() async {
         for node in candidates where node.platform != .windowsX64 && tasks[node.id] == nil {
@@ -192,7 +201,7 @@ final class TranslationServerSetup {
         return try JSONDecoder().decode(Health.self, from: data)
     }
 
-    private func post(_ path: String, body: [String: String] = [:], to node: PairedWorkerNode, timeout: TimeInterval) async throws {
+    func post(_ path: String, body: [String: String] = [:], to node: PairedWorkerNode, timeout: TimeInterval) async throws {
         guard let url = URL(string: node.adminBaseURL + path) else { throw URLError(.badURL) }
         var request = URLRequest(url: url, timeoutInterval: timeout)
         request.httpMethod = "POST"
@@ -204,6 +213,7 @@ final class TranslationServerSetup {
         guard (200...299).contains(code) else {
             if code == 409 { throw Failure(String(localized: "업데이트나 설치가 이미 진행 중입니다. 잠시 뒤 다시 누르세요.")) }
             let detail = (try? JSONDecoder().decode([String: String].self, from: data))?["error"] ?? ""
+            if code == 404, detail == "not_found" { throw Failure(String(localized: "그 컴퓨터의 관리 프로그램이 예전 버전입니다. 먼저 업데이트하세요.")) }
             throw Failure(String(localized: "그 컴퓨터가 요청을 거절했습니다 (HTTP \(code)) \(detail)"))
         }
     }

@@ -115,7 +115,21 @@ final class WorkerDeployServer {
     }
 
     var outdatedOnlineWorkers: [PairedWorkerNode] {
-        pairedWorkers.filter { $0.isOnline() && $0.needsUpdate(comparedTo: manifest) }
+        pairedWorkers.filter { $0.isOnline() && $0.needsUpdate(comparedTo: release(for: $0)) }
+    }
+
+    /// 이 워커가 받을 버전입니다. 따로 고정하지 않았으면 배포 중인 버전입니다.
+    func release(for worker: PairedWorkerNode) -> WorkerReleaseManifest? {
+        worker.pinnedRelease.flatMap { id in releases.first { $0.id == id } } ?? manifest
+    }
+
+    /// 이 워커만 다른 버전에 고정하거나(nil이면 해제) 그 버전으로 바로 바꿉니다. 다시 켜져도 고정한 버전을 지킵니다.
+    func pinRelease(_ id: String?, for workerID: UUID) {
+        guard let index = pairedWorkers.firstIndex(where: { $0.id == workerID }),
+              id == nil || releases.contains(where: { $0.id == id }) else { return }
+        pairedWorkers[index].pinnedRelease = id
+        savePairedWorkers()
+        if pairedWorkers[index].needsUpdate(comparedTo: release(for: pairedWorkers[index])) { pushUpdate(to: workerID) }
     }
 
     private init() {
@@ -359,6 +373,10 @@ final class WorkerDeployServer {
 
     func deleteRelease(_ id: String) {
         guard let release = releases.first(where: { $0.id == id }), release.id != manifest?.id else { return }
+        if let user = pairedWorkers.first(where: { $0.pinnedRelease == id }) {
+            lastError = "'\(user.name)'이(가) v\(release.releaseVersion)에 고정되어 있어 지울 수 없습니다. 워커 관리에서 고정을 먼저 해제하세요."
+            return
+        }
         do {
             try FileManager.default.removeItem(at: releasesDirectory.appending(path: release.id))
             releases.removeAll { $0.id == id }
@@ -476,11 +494,11 @@ final class WorkerDeployServer {
     // MARK: - 중앙 마스터 푸시 & 롤링 OTA 업데이트 오케스트레이터
 
     func pushUpdate(to workerID: UUID) {
-        guard let manifest else {
+        guard let idx = pairedWorkers.firstIndex(where: { $0.id == workerID }) else { return }
+        guard let manifest = release(for: pairedWorkers[idx]) else {
             lastError = "먼저 배포 센터에서 앱을 새 버전으로 배포해 주세요."
             return
         }
-        guard let idx = pairedWorkers.firstIndex(where: { $0.id == workerID }) else { return }
         let worker = pairedWorkers[idx]
         pairedWorkers[idx].updateState = .downloading
         pairedWorkers[idx].lastError = nil
@@ -516,21 +534,18 @@ final class WorkerDeployServer {
             statusMessage = "업데이트가 필요한 온라인 워커가 없습니다."
             return
         }
-        guard let manifest else { return }
+        guard manifest != nil else { return }
         isRollingUpdating = true
         lastError = nil
         let manifestURL = "\(masterBaseURL)/v1/deploy/manifest.json"
-        let cmd = WorkerAdminUpdateCommand(
-            targetVersion: manifest.releaseVersion,
-            buildNumber: manifest.buildNumber,
-            manifestURL: manifestURL,
-            drainTimeoutSeconds: 60
-        )
 
         Task { [weak self] in
             guard let self else { return }
             var okCount = 0
             for (idx, worker) in targets.enumerated() {
+                guard let release = self.release(for: worker) else { continue }
+                let cmd = WorkerAdminUpdateCommand(targetVersion: release.releaseVersion, buildNumber: release.buildNumber,
+                                                   manifestURL: manifestURL, drainTimeoutSeconds: 60)
                 self.statusMessage = "롤링 업데이트 진행 중 (\(idx + 1)/\(targets.count)): '\(worker.name)'…"
                 if let i = self.pairedWorkers.firstIndex(where: { $0.id == worker.id }) {
                     self.pairedWorkers[i].updateState = .downloading
@@ -651,7 +666,7 @@ final class WorkerDeployServer {
             switch path {
             case "/stt/install.sh":
                 let script = STTServerInstallScript.unix(masterBaseURL: requestBaseURL, token: token, install: beginSTTInstall(), sha256: sttPackage.sha256,
-                                                         model: query["model"].flatMap(STTServerModel.init))
+                                                         model: query["model"].flatMap(STTServerModel.init), revision: sttPackage.revision)
                 await sendHTTP(conn, status: "200 OK", contentType: text, body: Data(script.utf8))
             case "/stt/install.ps1":
                 let script = STTServerInstallScript.windows(masterBaseURL: requestBaseURL, token: token, install: beginSTTInstall(), sha256: sttPackage.sha256)
@@ -686,7 +701,10 @@ final class WorkerDeployServer {
         }
 
         if method == "GET" && path == "/v1/deploy/manifest.json" {
-            guard let manifest, let data = try? Self.isoEncoder.encode(manifest) else {
+            // 예전 관리 프로그램은 번호를 보내지 않아 주소로 알아봅니다.
+            let worker = pairedWorkers.first { $0.id.uuidString == headers["x-worker-id"]?.uppercased() }
+                ?? (headers["x-worker-id"] == nil ? pairedWorkers.first { $0.address == peerIP } : nil)
+            guard let served = worker.flatMap({ release(for: $0) }) ?? manifest, let data = try? Self.isoEncoder.encode(served) else {
                 await sendHTTP(conn, status: "404 Not Found", contentType: "application/json", body: Data("{\"error\":\"no_manifest\"}".utf8))
                 return
             }
@@ -719,9 +737,10 @@ final class WorkerDeployServer {
                 return
             }
             // 같은 기기를 다시 설치하면 번호를 이어 써서 워커 선택이 풀리지 않게 합니다.
-            let newWorkerID = pairedWorkers.first { $0.address == peerIP && $0.name == req.name }?.id ?? UUID()
+            let known = pairedWorkers.first { $0.address == peerIP && $0.name == req.name }
+            let newWorkerID = known?.id ?? UUID()
             let newToken = WorkerDeployCrypto.randomHexToken(byteCount: 24)
-            let node = PairedWorkerNode(
+            var node = PairedWorkerNode(
                 id: newWorkerID,
                 name: req.name.isEmpty ? "워커 (\(peerIP))" : req.name,
                 platform: req.platform,
@@ -735,6 +754,7 @@ final class WorkerDeployServer {
                 activeJobs: 0,
                 updateState: .idle
             )
+            node.pinnedRelease = known?.pinnedRelease
             pairedWorkers.removeAll { $0.address == peerIP && $0.name == node.name }
             pairedWorkers.append(node)
             savePairedWorkers()

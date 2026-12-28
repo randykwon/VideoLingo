@@ -27,6 +27,9 @@ ANALYSIS = {"protocol": 1, "ready": False, "checking": True, "ffmpeg": False, "f
 STT_DIR = os.environ.get("VAUTOLANG_STT_DIR") or os.path.expanduser("~/.vautolang-stt-server")
 TRANSLATION = {"state": "none", "message": ""}
 SETUP = {"proc": None, "stopped": False}
+STARTED = time.time()
+LOG_FILES = {"server": os.path.join(STT_DIR, "logs", "server.log"), "qwen4": os.path.join(STT_DIR, "logs", "qwen4.log"),
+             "agent": os.path.join(BASE_DIR, "logs", "watchdog.err.log")}
 LOCK = threading.Lock()
 RUN_SLOT = threading.Semaphore(1)
 JOBS = {}
@@ -137,7 +140,8 @@ def apply_update(manifest_url=None, drain_seconds=60, only_if_new=False):
     target_dir = None
     try:
         url = manifest_url or PAIR["manifestURL"]
-        with urllib.request.urlopen(url, timeout=15) as r:
+        # 마스터가 이 컴퓨터에만 정해 둔 버전이 있으면 그 버전을 받습니다.
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"X-Worker-ID": WORKER_ID}), timeout=15) as r:
             manifest = json.loads(r.read().decode("utf-8"))
         platform_key = "macos-arm64" if sys.platform == "darwin" else "linux-x64"
         art = manifest.get("artifacts", {}).get(platform_key)
@@ -282,6 +286,114 @@ def stop_translation():
     TRANSLATION.update(state="none", message="")
 
 
+def translation_busy():
+    return TRANSLATION["state"] == "installing" or STATE["updateState"] in ("downloading", "draining", "restarting")
+
+
+def restart_translation():
+    """설치된 서버를 껐다 켭니다. 모델과 설정은 그대로입니다."""
+    try:
+        done = subprocess.run(["/bin/bash", os.path.join(STT_DIR, "service.sh"), "start"], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=240)
+        if done.returncode != 0:
+            raise RuntimeError(done.stdout.decode("utf-8", "replace").strip()[-300:] or "서버가 다시 켜지지 않았습니다")
+        TRANSLATION.update(state="ready", message="")
+    except Exception as e:
+        TRANSLATION.update(state="failed", message=str(e))
+
+
+def server_env(key):
+    try:
+        with open(os.path.join(STT_DIR, ".env"), "r", encoding="utf-8") as f:
+            values = [line.strip().split("=", 1)[1] for line in f if line.startswith(key + "=")]
+        return values[-1] if values else ""
+    except OSError:
+        return ""
+
+
+# ---- 상태 보고 ----
+
+def folder_bytes(path):
+    total = 0
+    for root, _, names in os.walk(path):
+        for name in names:
+            try:
+                total += os.lstat(os.path.join(root, name)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def output_of(*args):
+    try:
+        return subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5).stdout.decode("utf-8", "replace")
+    except Exception:
+        return ""
+
+
+def memory():
+    """(전체, 사용 중) 바이트입니다. 파일 캐시처럼 바로 비울 수 있는 부분은 빼고 셉니다."""
+    if sys.platform == "darwin":
+        text = output_of("/usr/bin/vm_stat")
+        page = re.search(r"page size of (\d+)", text)
+        pages = {k.strip(): int(v) for k, v in re.findall(r"^(.+?):\s+(\d+)\.$", text, re.M)}
+        used = sum(pages.get(k, 0) for k in ("Anonymous pages", "Pages wired down", "Pages occupied by compressor")) - pages.get("Pages purgeable", 0)
+        return int(output_of("/usr/sbin/sysctl", "-n", "hw.memsize").strip() or 0), max(0, used) * int(page.group(1) if page else 16384)
+    try:
+        with open("/proc/meminfo", "r", encoding="utf-8") as f:
+            info = {line.split(":")[0]: int(line.split()[1]) * 1024 for line in f}
+        return info["MemTotal"], info["MemTotal"] - info["MemAvailable"]
+    except Exception:
+        return 0, 0
+
+
+def boot_seconds():
+    if sys.platform == "darwin":
+        found = re.search(r"sec = (\d+)", output_of("/usr/sbin/sysctl", "-n", "kern.boottime"))
+        return max(0, time.time() - int(found.group(1))) if found else 0
+    try:
+        with open("/proc/uptime", "r", encoding="utf-8") as f:
+            return float(f.read().split()[0])
+    except Exception:
+        return 0
+
+
+def machine_report():
+    total, used = memory()
+    disk = shutil.disk_usage(BASE_DIR)
+    revision = ""
+    try:
+        with open(os.path.join(STT_DIR, "package-revision"), "r", encoding="utf-8") as f:
+            revision = f.read().strip()
+    except OSError:
+        pass
+    return {
+        "cpuLoad": round(os.getloadavg()[0] / max(1, os.cpu_count() or 1), 3), "cores": os.cpu_count() or 0,
+        "memoryTotal": total, "memoryUsed": used, "diskTotal": disk.total, "diskFree": disk.free,
+        "bootSeconds": boot_seconds(), "agentSeconds": time.time() - STARTED,
+        "serverInstalled": os.path.exists(os.path.join(STT_DIR, "service.sh")), "serverRevision": revision,
+        "serverUsesQwen4": server_env("VAUTOLANG_LLM") == "qwen4", "qwen4Bytes": folder_bytes(os.path.join(STT_DIR, "qwen4")),
+    }
+
+
+def read_log(name):
+    try:
+        with open(LOG_FILES[name], "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - 60000))
+            return "\n".join(f.read().decode("utf-8", "replace").splitlines()[-300:])
+    except OSError:
+        return ""
+
+
+def restart_agent():
+    time.sleep(0.5)  # 답을 보낸 뒤에 다시 시작합니다.
+    for job in list(JOBS.values()):
+        cancel_job(job)
+    me = os.path.abspath(__file__)
+    os.execv(sys.executable, [sys.executable, me])
+
+
 # ---- 영상 분석 작업 ----
 
 def media_room(size):
@@ -405,9 +517,19 @@ class AdminHandler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/health":
-            self.reply(200, {"ok": True, **STATE, "analysis": ANALYSIS, "translation": TRANSLATION})
+            self.reply(200, {"ok": True, **STATE, "analysis": ANALYSIS, "manage": 1, "translation": TRANSLATION})
             return
         if not self.authorized():
+            return
+        if self.path == "/v1/admin/machine":
+            self.reply(200, machine_report())
+            return
+        if self.path.startswith("/v1/admin/logs/"):
+            name = self.path.rsplit("/", 1)[-1]
+            if name in LOG_FILES:
+                self.reply(200, {"text": read_log(name)})
+            else:
+                self.reply(404, {"error": "not_found"})
             return
         job, part = self.job()
         if not job:
@@ -480,7 +602,7 @@ class AdminHandler(http.server.BaseHTTPRequestHandler):
                 self.reply(400, {"error": "bad_request"})
                 return
             with LOCK:
-                busy = TRANSLATION["state"] == "installing" or STATE["updateState"] in ("downloading", "draining", "restarting")
+                busy = translation_busy()
                 if not busy:
                     TRANSLATION.update(state="installing", message="설치 준비 중")
                     SETUP["stopped"] = False
@@ -489,6 +611,37 @@ class AdminHandler(http.server.BaseHTTPRequestHandler):
                 return
             threading.Thread(target=setup_translation, args=(url,), daemon=True).start()
             self.reply(202, {"accepted": True})
+        elif self.path == "/v1/translation/restart":
+            if not os.path.exists(os.path.join(STT_DIR, "service.sh")):
+                self.reply(404, {"error": "서버가 설치되어 있지 않습니다"})
+                return
+            with LOCK:
+                busy = translation_busy()
+                if not busy:
+                    TRANSLATION.update(state="installing", message="서버를 다시 시작하는 중")
+            if busy:
+                self.reply(409, {"error": "busy"})
+                return
+            threading.Thread(target=restart_translation, daemon=True).start()
+            self.reply(202, {"accepted": True})
+        elif self.path == "/v1/translation/remove-qwen4":
+            with LOCK:
+                busy = translation_busy()
+                used = server_env("VAUTOLANG_LLM") == "qwen4"
+                if not busy and not used:
+                    shutil.rmtree(os.path.join(STT_DIR, "qwen4"), ignore_errors=True)
+            if busy or used:
+                self.reply(409, {"error": "busy" if busy else "in_use"})
+            else:
+                self.reply(200, {"ok": True})
+        elif self.path == "/v1/admin/restart":
+            with LOCK:
+                busy = translation_busy()
+            if busy or (STATE["activeJobs"] and not body.get("force")):
+                self.reply(409, {"error": "busy"})
+                return
+            self.reply(202, {"accepted": True})
+            threading.Thread(target=restart_agent, daemon=True).start()
         elif self.path == "/v1/translation/stop":
             try:
                 stop_translation()
