@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// 사용자의 파일을 잃지 않게 쓰고 읽습니다.
@@ -29,8 +30,10 @@ public enum SafeFile {
         guard let data = try? Data(contentsOf: file) else { return nil }
         if let value = try? decoder.decode(type, from: data) { return value }
         guard !data.isEmpty else { return nil }
-        let name = file.deletingPathExtension().lastPathComponent + "-unreadable-\(Int(Date.now.timeIntervalSince1970))"
-        try? data.write(to: file.deletingLastPathComponent().appending(path: name).appendingPathExtension(file.pathExtension))
+        // 이름을 내용으로 정해, 같은 파일을 여러 번 읽어도 사본은 하나만 남습니다.
+        let mark = SHA256.hash(data: data).prefix(4).map { String(format: "%02x", $0) }.joined()
+        let name = file.deletingPathExtension().lastPathComponent + "-unreadable-" + mark
+        try? FileManager.default.copyItem(at: file, to: file.deletingLastPathComponent().appending(path: name).appendingPathExtension(file.pathExtension))
         return nil
     }
 }

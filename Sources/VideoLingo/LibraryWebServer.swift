@@ -506,10 +506,7 @@ private actor WebProgressStore {
 
     init(fileURL: URL) {
         self.fileURL = fileURL
-        if let data = try? Data(contentsOf: fileURL),
-           let decoded = try? JSONDecoder().decode([String: PlaybackWatchProgress].self, from: data) {
-            self.entries = decoded
-        }
+        entries = SafeFile.load([String: PlaybackWatchProgress].self, from: fileURL) ?? [:]
     }
 
     func snapshotJSON() -> Data {

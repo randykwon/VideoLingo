@@ -501,6 +501,8 @@ private struct LibraryCatalog: Codable, Sendable {
                 FSEventStreamRelease(stream)
             }
         }
+        var aliases: [(physical: String, root: String)] = []
+        var aliasedRoots: [URL]?
         var first = true
         var iterator = changes.channel.stream.makeAsyncIterator()
         while !Task.isCancelled {
@@ -530,9 +532,14 @@ private struct LibraryCatalog: Codable, Sendable {
             }
             let active = roots.filter { !missing.contains(path($0)) }
             var changed = false
+            // 느린 외장 디스크에서는 실제 경로를 묻는 데만 몇 초씩 걸려, 폴더가 그대로면 다시 묻지 않습니다.
+            if needsScan || aliasedRoots != active {
+                aliases = Self.aliases(of: active + [managed])
+                aliasedRoots = active
+            }
             if needsScan || !batch.paths.isEmpty {
                 let base = needsScan ? FSEventsGetCurrentEventId() : batch.cursor
-                let updated = try reconcile(catalog.items, roots: active, managed: managed,
+                let updated = try reconcile(catalog.items, roots: active, managed: managed, aliases: aliases,
                                             changes: needsScan ? nil : batch.paths)
                 changed = updated != catalog.items
                 catalog.items = updated
@@ -555,7 +562,18 @@ private struct LibraryCatalog: Codable, Sendable {
         }
     }
 
+    // FSEvents reports physical paths even after a file has vanished. Resolve the
+    // registered ancestor, not the deleted child (e.g. /private/tmp vs /tmp).
+    private static func aliases(of roots: [URL]) -> [(physical: String, root: String)] {
+        roots.compactMap { root in
+            guard let physical = realpath(root.path, nil) else { return nil }
+            defer { free(physical) }
+            return (String(cString: physical), path(root))
+        }
+    }
+
     private static func reconcile(_ previous: [MediaLibraryItem], roots: [URL], managed: URL,
+                                  aliases: [(physical: String, root: String)],
                                   changes: Set<String>?) throws -> [MediaLibraryItem] {
         let fm = FileManager.default
         var result: [String:MediaLibraryItem] = [:]
@@ -564,17 +582,10 @@ private struct LibraryCatalog: Codable, Sendable {
         var resultNames = Set<String>()
         var nearby = Set<String>()
         if let changes {
-            // FSEvents reports physical paths even after a file has vanished. Resolve the
-            // registered ancestor, not the deleted child (e.g. /private/tmp vs /tmp).
-            let aliases = (roots + [managed]).compactMap { root -> (String,String)? in
-                guard let physical = realpath(root.path, nil) else { return nil }
-                defer { free(physical) }
-                return (String(cString: physical), path(root))
-            }
             for event in changes {
                 var name = event
-                if let alias = aliases.first(where: { inside(event, $0.0) }) {
-                    name = alias.1 + event.dropFirst(alias.0.count)
+                if let alias = aliases.first(where: { inside(event, $0.physical) }) {
+                    name = alias.root + event.dropFirst(alias.physical.count)
                 }
                 let url = URL(filePath: name, directoryHint: .notDirectory)
                 let parts = url.pathComponents
