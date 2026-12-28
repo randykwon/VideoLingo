@@ -77,6 +77,7 @@
 		2F0B77BF85026020A6282769 /* VideoEditorViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51647EF08C0AC89FBA7FFC71 /* VideoEditorViews.swift */; };
 		2FCBE5EC766797589C3B1BF7 /* SpeakerLabelRewriter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62775C242691BCD4B3C8EDBD /* SpeakerLabelRewriter.swift */; };
 		330022C7F9EF6FC2C18BA1C8 /* BroadcastDelivery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F56D60E4610156B9432EF71 /* BroadcastDelivery.swift */; };
+		3500366DDF9CC42D68FB2C41 /* WorkerManagementTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02B0B8E39457521E5F6D42C4 /* WorkerManagementTests.swift */; };
 		3513E6D9E4D52EFFA377E5B7 /* VoiceRecognitionService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78859F38E5C189F2C5E2B5F3 /* VoiceRecognitionService.swift */; };
 		3631C71027B7F629AD4B3C84 /* EditAgentIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF242FF9054CA78E36AA68E5 /* EditAgentIntent.swift */; };
 		36CD4058B1D2A97C02658AEB /* MobileContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E62F296B7BDF8CB730EE7572 /* MobileContentView.swift */; };
@@ -413,6 +414,7 @@
 		0009001C81B0F958274CB26F /* PlayerAudioGate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerAudioGate.swift; sourceTree = "<group>"; };
 		00E982581C456AC1B34C2068 /* MediaLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaLibrary.swift; sourceTree = "<group>"; };
 		0185723CAD109424B462A9A6 /* UnifiedModelManagerViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UnifiedModelManagerViews.swift; sourceTree = "<group>"; };
+		02B0B8E39457521E5F6D42C4 /* WorkerManagementTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkerManagementTests.swift; sourceTree = "<group>"; };
 		030837DF8066B9905C335525 /* MediaPipeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaPipeline.swift; sourceTree = "<group>"; };
 		035614FDC96E1C02E6607D5C /* MobileVideoLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileVideoLibrary.swift; sourceTree = "<group>"; };
 		035E596BAE60D7ACCBEE11AF /* VideoEditorModel+ProEditing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "VideoEditorModel+ProEditing.swift"; sourceTree = "<group>"; };
@@ -1208,6 +1210,7 @@
 				2487691E3A520CDD89C03160 /* VideoLingoCoreTests.swift */,
 				2DDC3B459C2C48043D794788 /* VideoMergePlannerTests.swift */,
 				DC5CB42DC8C0EF8F86098DFB /* WorkerAnalysisTests.swift */,
+				02B0B8E39457521E5F6D42C4 /* WorkerManagementTests.swift */,
 				396806AFA632033674A04C66 /* WorkerSelectionTests.swift */,
 			);
 			path = VideoLingoCoreTests;
@@ -1456,6 +1459,7 @@
 				E2BCBBE7D201D4443F063E55 /* VideoLingoCoreTests.swift in Sources */,
 				16A2B305A70FC47090F005CE /* VideoMergePlannerTests.swift in Sources */,
 				70DCC9762BB7C245A91947DA /* WorkerAnalysisTests.swift in Sources */,
+				3500366DDF9CC42D68FB2C41 /* WorkerManagementTests.swift in Sources */,
 				394B45A91C80F8F2EB9E98BC /* WorkerSelectionTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

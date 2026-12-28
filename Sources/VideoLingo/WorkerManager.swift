@@ -309,14 +309,15 @@ final class WorkerManager {
         guard let node = worker.node else { return }
         run(worker, String(localized: "관리 프로그램을 다시 시작하는 중")) { [self] in
             struct Body: Encodable { var force = true }
+            let asked = Date.now
             let (_, status) = try await send("POST", node.adminBaseURL + "/v1/admin/restart", token: node.workerToken, body: Body(), timeout: 10)
             if status == 404 { throw Failure(String(localized: "그 컴퓨터의 관리 프로그램이 예전 버전입니다. 먼저 업데이트하세요.")) }
             guard status == 202 else { throw Failure(String(localized: "업데이트나 설치가 이미 진행 중입니다. 잠시 뒤 다시 누르세요.")) }
             for _ in 0..<30 {
                 try await Task.sleep(for: pollInterval)
                 await refreshAgent(node)
-                // 다시 켜졌으면 켜진 시간이 새로 셉니다.
-                if let report = agents[node.id]?.report, report.agentSeconds < 60 {
+                // 부탁한 뒤에 켜진 프로그램이 답해야 다시 시작된 것입니다.
+                if let report = agents[node.id]?.report, Date.now.addingTimeInterval(-report.agentSeconds) > asked {
                     log(worker, .action, String(localized: "관리 프로그램을 다시 시작함"))
                     return
                 }
