@@ -168,7 +168,7 @@ public struct PictureProposal: Identifiable, Sendable, Equatable {
     public var title: String {
         switch content {
         case .graphic(let g):
-            ([g.kind.rawValue] + (g.figures ?? []).prefix(4).map { ($0.label.isEmpty ? "" : $0.label + " ") + $0.shown() } + (g.kind == .place ? [g.text] : []))
+            ([g.kind.rawValue] + (g.kind == .place || g.text.isEmpty ? [] : [g.text]) + (g.figures ?? []).prefix(4).map { ($0.label.isEmpty ? "" : $0.label + " ") + $0.shown() } + (g.kind == .place ? [g.text] : []))
                 .joined(separator: " · ")
         case .bRoll(let clip): "B-Roll · " + (clip.displayName as NSString).deletingPathExtension
         }
@@ -196,6 +196,8 @@ public enum PictureDirector {
 
     static let rises = "늘어|늘었|늘고|늘면|증가|올랐|올라|오른|오르|상승|성장|인상|급증|높아"
     static let falls = "줄어|줄었|줄고|줄면|감소|내렸|내려|하락|떨어|급감|낮아|할인|절감"
+    static let shareWords = "가운데|중에|중 |전체|절반|나머지|차지"
+    static let partOfWords = "(?:명|개|곳|대|마리|건)\\s?(?:중|가운데)\\s?(?:에\\s?)?(?:\\d|한|두|세|네|다섯|여섯|일곱|여덟|아홉)"
     static let changeWords = "\(rises)|\(falls)"
     static let compareWords = "보다|반면|비해|비교|각각|대비|차이|에서.*(?:으로|로)|(?:은|는).*(?:은|는)"
 
@@ -265,6 +267,8 @@ public enum PictureDirector {
     /// 모델 없이 고릅니다. 모델이 답하지 않거나 틀린 답을 낸 줄도 이것으로 정합니다.
     public static func rule(_ ask: Ask) -> Pick {
         let text = ask.text
+        // "열 명 중 세 명"에서 숫자 하나만 크게 띄우면 뜻이 달라집니다.
+        if has(text, partOfWords) { return Pick(id: ask.id, kind: nil) }
         if let pick = comparison(ask, using: Array(ask.figures.indices), labels: []) { return pick }
         if let f = ask.figures.first {
             if let pick = gauge(ask, f, label: nil) { return pick }
@@ -278,9 +282,11 @@ public enum PictureDirector {
 
     /// 같은 단위의 값이 둘 이상이고 견주는 말일 때만 막대로 그립니다.
     static func comparison(_ ask: Ask, using indices: [Int], labels: [String]) -> Pick? {
+        // 모델이 값마다 대사에 있는 이름을 붙였으면 견주는 말이 없어도 됩니다.
+        let named = labels.count >= indices.count && labels.allSatisfy { !$0.isEmpty }
         let used = indices.filter(ask.figures.indices.contains).map { ask.figures[$0] }
         guard used.count >= 2, used.count <= 4, Set(used.map(\.figure.unit)).count == 1, used[0].figure.unit != "배",
-              has(ask.text, compareWords), Set(used.map(\.figure.value)).count > 1 else { return nil }
+              named || has(ask.text, compareWords), Set(used.map(\.figure.value)).count > 1 else { return nil }
         let letters = Array(ask.text)
         let between = String(letters[used[0].end..<max(used[0].end, used[1].start)])
         let change = used.count == 2 && has(between, "^\\s?(?:에서|부터)")
@@ -316,12 +322,12 @@ public enum PictureDirector {
 
     public static let instructions = """
         당신은 방송 자막 대신 그림을 고르는 편집자입니다. 대사마다 어떤 그림이 알맞은지 하나만 고르세요.
-        비율: 전체 가운데 몫을 말할 때. numbers에 퍼센트 하나.
-        비교: 같은 단위의 값 둘에서 넷을 견주거나 바뀐 전후를 말할 때. numbers에 그 값들, labels에 값마다 무엇인지.
-        숫자: 놀랄 만한 값 하나를 말하거나, 얼마나 늘고 줄었는지 말할 때. numbers에 하나.
+        비율: "답한 사람 가운데 72%", "예산의 절반"처럼 전체 가운데 몫을 말할 때. numbers에 퍼센트 하나.
+        비교: 같은 단위의 값 둘에서 넷을 견주거나 바뀐 전후를 말할 때. numbers에 견줄 값의 번호를 모두, labels에 값마다 서로 다른 이름. 보기: "사과는 3개, 배는 5개"는 numbers [1,2], labels ["사과","배"].
+        숫자: 놀랄 만한 값 하나를 말하거나, "35% 늘었다"처럼 얼마나 늘고 줄었는지 말할 때. numbers에 하나.
         장소: 숫자보다 어디인지가 중요한 대사일 때. place에 장소 이름.
-        없음: 그림이 도움이 되지 않을 때. 지나가는 말이나 뜻 없는 숫자는 없음입니다.
-        numbers에는 숫자 자체가 아니라 대괄호 안의 번호를 쓰세요. labels와 place는 대사에 나온 낱말만 그대로 쓰고 조사는 빼세요. 비율과 숫자의 labels에는 그 값이 무엇인지 하나만 쓰세요.
+        없음: 그림이 도움이 되지 않을 때. 지나가는 말이나 신경 쓰지 말라는 숫자는 없음입니다.
+        numbers에는 숫자 자체가 아니라 대괄호 안의 번호를 쓰세요. labels와 place는 대사에 나온 낱말만 그대로 쓰고 조사는 빼세요. 비율과 숫자의 labels에는 그 값이 무엇인지 나타내는 이름말 하나만 쓰세요. 보기: "덕분에 매출이 35% 늘었습니다"는 ["매출"].
         모든 줄에 답하세요. JSON만 답하세요.
         """
 
@@ -367,7 +373,16 @@ public enum PictureDirector {
             switch line.kind {
             case "없음": picks.append(Pick(id: ask.id, kind: nil))
             case "비율": picks.append(one.flatMap { gauge(ask, $0, label: label) } ?? rule(ask))
-            case "비교": picks.append(comparison(ask, using: numbers.sorted(), labels: numbers == numbers.sorted() ? labels : []) ?? rule(ask))
+            case "비교":
+                // 모델은 번호를 빠뜨리곤 합니다. 고른 값과 단위가 같은 값을 모두 견줍니다.
+                let unit = (one ?? ask.figures.first)?.figure.unit
+                let same = ask.figures.indices.filter { ask.figures[$0].figure.unit == unit }
+                let sorted = labels.count == same.count && numbers == numbers.sorted() && Set(labels).count == labels.count
+                picks.append(comparison(ask, using: same, labels: sorted ? labels : []) ?? rule(ask))
+            // 전체 가운데 몫이라고 말했으면 숫자보다 비율 그림이 맞습니다.
+            case "숫자" where has(ask.text, shareWords) && one.flatMap({ gauge(ask, $0, label: label) }) != nil:
+                picks.append(one.flatMap { gauge(ask, $0, label: label) } ?? rule(ask))
+            case "숫자" where has(ask.text, partOfWords): picks.append(Pick(id: ask.id, kind: nil))
             case "숫자": picks.append(one.map { count(ask, $0, label: label) } ?? rule(ask))
             case "장소":
                 let name = said(line.place ?? "")

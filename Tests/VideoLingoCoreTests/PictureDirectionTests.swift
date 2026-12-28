@@ -40,6 +40,7 @@ import Testing
         // 단위가 다르면 견주지 않습니다.
         #expect(Self.kinds("작년보다 직원은 50명, 매출은 30% 늘었다").0 != .bars)
         #expect(Self.kinds("저는 지난주에 부산에서 친구를 만났어요") == (.place, [], "부산"))
+        #expect(Self.kinds("학생 열 명 중 세 명은 아침을 먹지 않습니다").0 == nil)
         #expect(Self.kinds("두 명이 왔어요").0 == nil)
     }
 
@@ -54,6 +55,10 @@ import Testing
         #expect(read(#"{"line":2,"kind":"장소","numbers":[],"labels":[],"place":"서울"}"#).first?.kind == .count)
         #expect(read(#"{"line":2,"kind":"장소","numbers":[],"labels":[],"place":"부산"}"#).first?.text == "부산")
         #expect(read(#"{"line":2,"kind":"없음","numbers":[],"labels":[],"place":""}"#).first?.kind == nil)
+        // 전체 가운데 몫이면 숫자라고 답해도 비율로, 대사에 있는 이름을 다 붙였으면 견주는 말이 없어도 막대로 그립니다.
+        let more = PictureDirector.asks(Self.project(["답한 사람 가운데 72퍼센트가 원했습니다", "한국이 367잔, 세계 평균이 161잔입니다"]))
+        let read2 = PictureDirector.read(#"{"lines":[{"line":1,"kind":"숫자","numbers":[1],"labels":[]},{"line":2,"kind":"비교","numbers":[1,2],"labels":["한국","세계 평균"]}]}"#, for: more)
+        #expect(read2.map(\.kind) == [.gauge, .bars])
         #expect(read(#"{"line":7,"kind":"숫자","numbers":[1]}"#).isEmpty)
         #expect(PictureDirector.read("모르겠습니다", for: asks).isEmpty)
     }

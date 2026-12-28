@@ -32,6 +32,17 @@ VideoLingo의 원격 STT·LLM 처리는 [randykwon/STTLMMServer](https://github.
 
 끄고 자동 시작을 해제하려면 설치한 컴퓨터에서 `~/.vautolang-stt-server/service.sh stop`을 실행한다. MP4 처리를 위해 ffmpeg가 필요하다.
 
+## 워커 관리
+
+`분산 워커 · 배포 센터…`(⌥⇧⌘W)의 `워커 관리`에서 컴퓨터를 고른다.
+
+- **모델**: `모델 추가…`로 그 컴퓨터가 돌릴 수 있는 모델을 받고, `사용`으로 기본 모델을 바꾸고, `…` 메뉴에서 메모리에서 내리거나 지운다. 쓰고 있는 모델은 지울 수 없다. STTLMMServer의 관리 API(`/v1/models/*`, `/v1/admin/defaults`)를 쓰므로 Windows도 된다.
+- **다시 시작**: 번역 서버를 껐다 켠다. 작업 중이면 새 작업을 그만 맡기고 끝난 뒤 다시 시작할 수 있다. 관리 프로그램만 다시 시작할 수도 있다. 관리 프로그램이 있는 Mac·Linux만 된다.
+- **버전**: 배포 중인 버전으로 업데이트하거나 `받을 버전`에서 한 버전에 고정한다. 예전 버전에 고정하면 되돌리기가 되고, 다시 켜도 지킨다. 고정한 배포본은 지울 수 없다.
+- **살펴보기**: CPU·메모리·디스크, 처리 중인 작업, 최근 오류, 서버 기록을 본다. 앱이 켜져 있는 동안 1분마다(화면을 열면 5초마다) 확인하고, 끊김과 바꾼 내용은 `기록`에 300건까지 남는다.
+
+관리 프로그램 API(연결 토큰 필요): `GET /v1/admin/machine`, `GET /v1/admin/logs/{server|qwen4|agent}`, `POST /v1/admin/restart`, `POST /v1/translation/restart`, `POST /v1/translation/remove-qwen4`. 예전 버전에는 없으므로 새 앱을 배포하고 그 컴퓨터를 한 번 업데이트해야 한다.
+
 ## Qwen 4 쓰기
 
 메모리 32GB 이상인 Apple Silicon Mac에 설치할 수 있다. 대량번역 `처리 설정`의 서버 목록에서 `모델 > Qwen 4 설치…`를 누른다. 그 컴퓨터가 배포 센터에 연결돼 있어야 한다. 연결하지 않았으면 그 Mac의 터미널에서 설치 명령의 주소 끝에 `&model=qwen4`를 붙여 실행한다.
