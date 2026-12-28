@@ -9,6 +9,7 @@ actor CohereSTTEngine {
 
     private var model: CohereTranscribe2Model?
     private var loadedFolder: URL?
+    private var loading: Task<Void, Error>?
 
     func releaseIdleModels() {
         model = nil
@@ -27,11 +28,16 @@ actor CohereSTTEngine {
         let samples = try AudioProcessor.loadAudioAsFloatArray(fromPath: audioURL.path)
         // 말이 없는 소리에서도 글을 지어낼 수 있어, 소리가 전혀 없으면 묻지 않습니다.
         guard samples.contains(where: { abs($0) > 0.003 }) else { return Self.silence }
-        if model == nil || loadedFolder != folder {
-            model = nil
-            MLXMemoryGuard.applyConservativeLimits()
-            model = try await CohereTranscribe2Model.fromModelDirectory(folder)
-            loadedFolder = folder
+        // 여러 작업이 함께 시작해도 2.6GB 모델은 한 번만 엽니다.
+        while model == nil || loadedFolder != folder {
+            if let loading {
+                try await loading.value
+                continue
+            }
+            let task = Task { try await load(folder) }
+            loading = task
+            defer { loading = nil }
+            try await task.value
         }
         guard let model else { throw VideoLingoError.modelUnavailable("Cohere 음성 인식 모델을 열지 못했습니다.") }
 
@@ -79,6 +85,13 @@ actor CohereSTTEngine {
         guard !segments.isEmpty else { return Self.silence }
         let detected = code == "auto" ? VideoLingoLanguageCatalog.detectLanguage(for: output.text)?.whisperCode : code
         return try await WhisperSTTEngine.shared.output(segments, language: detected, audioURL: audioURL, modelsURL: modelsURL, notes: notes)
+    }
+
+    private func load(_ folder: URL) async throws {
+        model = nil
+        MLXMemoryGuard.applyConservativeLimits()
+        model = try await CohereTranscribe2Model.fromModelDirectory(folder)
+        loadedFolder = folder
     }
 
     private static let silence = WhisperSTTEngine.Output(

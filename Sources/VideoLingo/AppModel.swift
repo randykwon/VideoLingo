@@ -199,7 +199,7 @@ final class AppModel {
     var sourceLanguage = UserDefaults.standard.string(forKey: "sourceLanguage") ?? "" {
         didSet { UserDefaults.standard.set(sourceLanguage, forKey: "sourceLanguage") }
     }
-    var sttEngine: STTEngineKind = STTEngineKind(rawValue: UserDefaults.standard.string(forKey: "sttEngine") ?? "") ?? .whisperKit {
+    var sttEngine: STTEngineKind = STTEngineKind(rawValue: UserDefaults.standard.string(forKey: "sttEngine") ?? "") ?? AppModel.defaultSTTEngine {
         didSet {
             UserDefaults.standard.set(sttEngine.rawValue, forKey: "sttEngine")
             broadcastSharedPreferences()
@@ -3124,6 +3124,11 @@ final class AppModel {
     private func applyRestoredTranslationModel(_ restored: String) {
         if restored == "apple-foundation-models", translationModel != "apple-foundation-models" { return }
         translationModel = restored
+    }
+
+    /// 고른 적이 없으면 Cohere를 씁니다. 모델을 아직 받지 않은 Mac에서는 바로 쓸 수 있는 WhisperKit으로 시작합니다.
+    static var defaultSTTEngine: STTEngineKind {
+        CohereSTTInstaller.shared.folder.map(CohereSTTModel.isInstalled(at:)) == true ? .cohere : .whisperKit
     }
 
     /// 기본 번역 모델입니다. Apple Intelligence는 시스템이 모델 자산을 임의로 회수하면
