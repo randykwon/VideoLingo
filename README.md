@@ -191,6 +191,12 @@ Whisper는 일반적인 텍스트 LLM은 아니지만, 음성을 입력받아 �
 open .build/DerivedData/Build/Products/Release/VideoLingo.app
 ```
 
+기능을 고친 뒤에는 아래 명령 하나로 핵심 테스트, 빌드, 지금 앱 백업, 교체, 다시 켜기까지 합니다. 앱이 번역·재생·스트리밍 중이면 교체하지 않고 이유를 알려 줍니다. 문제가 있으면 `./scripts/update_app.sh rollback`으로 직전 앱을 되살립니다. 다른 명령은 `--help`로 볼 수 있습니다.
+
+```bash
+./scripts/update_app.sh
+```
+
 또는 `VideoLingo.xcodeproj`를 Xcode에서 열고 `VideoLingo` scheme을 실행합니다. `project.yml`을 변경했다면 먼저 `xcodegen generate`를 실행합니다.
 
 ### iPhone 및 iPad

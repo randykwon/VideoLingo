@@ -1,4 +1,5 @@
 #!/bin/zsh
+# 인자는 xcodebuild에 그대로 넘깁니다. 예: scripts/build_app.sh ARCHS=arm64
 set -euo pipefail
 
 cd "${0:A:h}/.."
@@ -12,7 +13,7 @@ xcodebuild \
   CODE_SIGN_IDENTITY=- \
   DEVELOPMENT_TEAM= \
   CODE_SIGN_STYLE=Manual \
-  build
+  "$@" build
 
 echo "Built: $PWD/.build/DerivedData/Build/Products/Release/VAutoLang.app"
 
