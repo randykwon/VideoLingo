@@ -17,7 +17,7 @@ import VideoLingoCore
     func fail(_ n: Int32, _ why: String) -> Never { print("FAIL", n, why); exit(n) }
     func hidden() -> [String] { ((try? fm.contentsOfDirectory(atPath: dir.path)) ?? []).filter { $0.hasPrefix(".") && $0.hasSuffix(".mp4") && !$0.hasPrefix("._") } }
     func project(_ url: URL, _ mode: VideoEditExportMode, length: Double = 2) -> VideoEditProject {
-      var p = VideoEditProject(clips: [VideoClipSegment(sourcePath: url.path, displayName: "a", sourceStart: 0, sourceEnd: length, sourceDuration: 12)])
+      var p = VideoEditProject(clips: [VideoClipSegment(sourcePath: url.path, displayName: "a", sourceDuration: 12, sourceStart: 0, sourceEnd: length)])
       p.exportOptions.mode = mode
       return p
     }
@@ -42,6 +42,17 @@ import VideoLingoCore
       if !hidden().isEmpty { fail(n + 4, "임시 파일이 남음 \(hidden())") }
       print("ok", mode, size)
     }
+    let master = dir.appending(path: "master.mp4")
+    try old.write(to: master)
+    var delivery = project(broken, .burnInMP4)
+    delivery.exportOptions.broadcast.isEnabled = true
+    delivery.exportOptions.broadcast.format = .h264High
+    do { _ = try await VideoEditExporter().export(project: delivery, to: master) { _, _ in }; fail(40, "손상된 영상이 성공함") } catch {}
+    if try Data(contentsOf: master) != old { fail(41, "방송 납품 실패 뒤 기존 파일이 바뀜") }
+    delivery.clips = project(source, .burnInMP4).clips
+    _ = try await VideoEditExporter().export(project: delivery, to: master) { _, _ in }
+    if try Data(contentsOf: master).count < 2000 || !hidden().isEmpty { fail(42, "방송 납품 결과가 이상함 \(hidden())") }
+    print("ok 방송 납품")
     // 원본 위에는 저장하지 않습니다. 이름의 대소문자만 달라도 같은 파일입니다.
     let own = dir.appending(path: "own.mp4")
     try? fm.removeItem(at: own)
