@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import Synchronization
 import VideoLingoCore
 
 /// 관리 화면에 한 줄로 보이는 컴퓨터입니다. 연결된 관리 프로그램과 그 컴퓨터의 번역 서버를 묶습니다.
@@ -197,13 +198,13 @@ final class WorkerManager {
 
     /// 모델을 내려받아 설치하고, `use`면 다 받은 뒤 그 모델을 기본으로 바꿉니다.
     func deployModel(_ model: STTServerModelEntry, to serverID: UUID, on worker: ManagedWorker, use: Bool) {
-        run(worker, String(localized: "\(model.displayName) 설치 준비 중")) { [self] in
+        run(worker, String(localized: "\(model.title) 설치 준비 중")) { [self] in
             struct Reply: Decodable { var job: STTServerDownload }
             var job = try decode(Reply.self, await request("POST", "/v1/models/download", serverID, body: ["model": model.id])).job
             var misses = 0
             while job.isActive {
                 let amount = job.totalGb.map { "\((job.downloadedGb ?? 0).formatted(.number.precision(.fractionLength(1))))/\($0.formatted(.number.precision(.fractionLength(1))))GB" } ?? ""
-                activities[worker.id] = .working(String(localized: "\(model.displayName) 내려받는 중 \(amount)"))
+                activities[worker.id] = .working(String(localized: "\(model.title) 내려받는 중 \(amount)"))
                 do {
                     try await Task.sleep(for: pollInterval)
                     job = try decode(STTServerDownload.self, await request("GET", "/v1/models/downloads/\(job.jobId)", serverID))
@@ -220,7 +221,7 @@ final class WorkerManager {
             }
             if job.state == "cancelled" { return }
             guard job.state == "completed" else { throw Failure(job.error ?? String(localized: "모델을 받지 못했습니다")) }
-            log(worker, .action, String(localized: "\(model.displayName) 설치함"))
+            log(worker, .action, String(localized: "\(model.title) 설치함"))
             if use { try await setDefault(model, on: serverID, worker) }
             await refresh(worker, detail: true)
         }
@@ -233,9 +234,122 @@ final class WorkerManager {
 
     /// 새 작업부터 이 모델을 씁니다. 서버를 다시 켜도 유지됩니다.
     func useModel(_ model: STTServerModelEntry, on serverID: UUID, _ worker: ManagedWorker) {
-        run(worker, String(localized: "\(model.displayName)(으)로 바꾸는 중")) { [self] in
+        run(worker, String(localized: "\(model.title)(으)로 바꾸는 중")) { [self] in
+            if !model.isSTT { try await leaveQwen4(serverID, worker) }
             try await setDefault(model, on: serverID, worker)
             await refresh(worker, detail: true)
+        }
+    }
+
+    // MARK: 중앙 모델 보내기
+
+    /// 이 Mac에 받아 둔 번역 모델입니다. 외장 디스크를 읽을 수 있어 화면을 막지 않게 따로 찾습니다.
+    func centralModels() async -> [CentralModel] {
+        let runtime = ManagedRuntimeManager.shared
+        runtime.refreshInstalled()
+        let store = runtime.store
+        let ggufs = runtime.models(for: .translation).filter { runtime.installed.contains($0.id) }.map { ($0.name, store.file($0), $0.repository) }
+        let folder = (try? AppPaths().models)?.appending(path: "models", directoryHint: .isDirectory)
+        return await Task.detached(priority: .userInitiated) {
+            ggufs.compactMap { CentralModel.gguf(name: $0.0, at: $0.1, repository: $0.2) } + (folder.map(CentralModel.mlxModels(in:)) ?? [])
+        }.value.sorted { $0.bytes < $1.bytes }
+    }
+
+    /// 이 Mac의 모델을 보내 설치합니다. `use`면 시험 번역을 해 보고 잘 될 때만 기본 모델로 바꿉니다.
+    func sendModel(_ model: CentralModel, to serverID: UUID, on worker: ManagedWorker, use: Bool) {
+        run(worker, String(localized: "\(model.name) 보낼 준비를 하는 중")) { [self] in
+            try await prepareEngine(for: model, serverID, worker)
+            let known = servers[serverID]?.models ?? []
+            // 서버의 기본 목록에 같은 이름이 있으면 그 이름으로는 등록할 수 없습니다.
+            let id = known.contains { $0.id == model.remoteID && !$0.isFromCentral } ? "mac-" + model.remoteID : model.remoteID
+            if !known.contains(where: { $0.id == id && $0.installed }) {
+                guard let server = pool.authorized(serverID) else { throw Failure(String(localized: "서버가 목록에서 지워졌습니다")) }
+                let sender = CentralModelSender(base: server.baseURL, token: server.usesAuthentication ? server.authenticationToken : "")
+                let key = worker.id, name = model.name, began = ContinuousClock.now
+                let first = Mutex<Int64?>(nil)
+                try await sender.send(model, id: id) { sent, total in
+                    let start = first.withLock { value in value = value ?? sent; return value ?? sent }
+                    let seconds = Double((ContinuousClock.now - began).components.seconds)
+                    let speed = seconds >= 3 ? Double(sent - start) / seconds : 0
+                    await self.showSending(name, sent, total, speed, on: key)
+                }
+                log(worker, .action, String(localized: "이 Mac의 \(model.name)을(를) 보냄"))
+            }
+            await refresh(worker, detail: true)
+            guard use else { return }
+            guard let entry = servers[serverID]?.models.first(where: { $0.id == id }) else { throw Failure(String(localized: "보낸 모델을 서버에서 찾지 못했습니다")) }
+            try await tryOut(entry, serverID, worker)
+            try await leaveQwen4(serverID, worker)
+            try await setDefault(entry, on: serverID, worker)
+            await refresh(worker, detail: true)
+        }
+    }
+
+    private func showSending(_ name: String, _ sent: Int64, _ total: Int64, _ speed: Double, on key: String) {
+        guard tasks[key] != nil else { return }
+        let gb = { (bytes: Int64) in (Double(bytes) / 1e9).formatted(.number.precision(.fractionLength(1))) }
+        let rate = speed > 0 ? " · " + String(localized: "초당 \(Int64(speed).formatted(.byteCount(style: .file)))") : ""
+        activities[key] = .working(String(localized: "\(name) 보내는 중 \(gb(sent))/\(gb(total))GB") + rate)
+    }
+
+    /// Mac에 예전에 깐 서버에는 GGUF 엔진이 없어 서버 파일을 한 번 새로 깝니다.
+    private func prepareEngine(for model: CentralModel, _ serverID: UUID, _ worker: ManagedWorker) async throws {
+        await refresh(worker, detail: true)
+        func fit() -> CentralModelFit {
+            CentralModelFit.of(model, models: servers[serverID]?.models ?? [], platform: worker.node?.platform, ramGB: worker.node?.ramGB ?? 0)
+        }
+        guard servers[serverID]?.report != nil else { throw Failure(String(localized: "연결할 수 없습니다. 그 컴퓨터가 켜져 있는지 확인하세요.")) }
+        switch fit() {
+        case .ready, .installed: return
+        case .unavailable(let reason): throw Failure(reason)
+        case .needsServerUpdate:
+            guard let node = worker.node else { throw Failure(String(localized: "배포 센터에 연결된 Mac에만 GGUF 모델을 보낼 수 있습니다")) }
+            try await reinstall(node, model: nil, worker)
+            await refresh(worker, detail: true)
+            guard fit() == .ready else {
+                throw Failure(String(localized: "그 컴퓨터에 GGUF 엔진을 설치하지 못했습니다. 인터넷 연결을 확인하고 다시 시도하세요."))
+            }
+        }
+    }
+
+    /// 서버가 잠깐 꺼지므로 하던 일이 끝나기를 기다렸다가 합니다.
+    private func reinstall(_ node: PairedWorkerNode, model: STTServerModel?, _ worker: ManagedWorker) async throws {
+        let ids = worker.servers.map(\.id)
+        defer { ids.forEach { pool.setPaused(false, for: $0) } }
+        ids.forEach { pool.setPaused(true, for: $0) }
+        try await waitUntilIdle(worker)
+        activities[worker.id] = .working(String(localized: "서버를 준비하는 중"))
+        let setup = TranslationServerSetup.shared
+        await setup.install(on: node, model: model)
+        if case .failed(let reason) = setup.states[node.id] {
+            setup.dismiss(node)
+            throw Failure(reason)
+        }
+        for id in ids { await pool.refresh(id) }
+    }
+
+    /// Qwen 4로 도는 서버는 켤 때마다 Qwen 4를 기본으로 삼으므로, 다른 모델을 쓰려면 먼저 되돌립니다.
+    private func leaveQwen4(_ serverID: UUID, _ worker: ManagedWorker) async throws {
+        guard servers[serverID]?.report?.defaults?.llmModel == STTServerModel.qwen4ID else { return }
+        guard let node = worker.node else { throw Failure(String(localized: "배포 센터에 연결된 컴퓨터에서만 Qwen 4를 다른 모델로 바꿀 수 있습니다")) }
+        try await reinstall(node, model: .automatic, worker)
+    }
+
+    /// 짧은 번역을 시켜 봅니다. 안 되면 쓰던 모델을 그대로 둡니다.
+    private func tryOut(_ model: STTServerModelEntry, _ serverID: UUID, _ worker: ManagedWorker) async throws {
+        struct Body: Encodable { var text: [String]; var target_lang = "ko"; var model: String }
+        struct Reply: Decodable { struct Item: Decodable { var text: String }; var translations: [Item] }
+        activities[worker.id] = .working(String(localized: "\(model.title) 시험 번역 중"))
+        let reply: Reply
+        do {
+            reply = try decode(Reply.self, await request("POST", "/v1/translate", serverID,
+                body: Body(text: ["The weather is nice today.", "Please call me tomorrow."], model: model.id), timeout: 900))
+        } catch {
+            if Task.isCancelled { throw CancellationError() }
+            throw Failure(String(localized: "보낸 모델이 그 컴퓨터에서 돌아가지 않아 쓰던 모델을 그대로 둡니다. (\(error.localizedDescription))"))
+        }
+        guard !reply.translations.isEmpty, reply.translations.allSatisfy({ $0.text.contains { ("가"..."힣").contains($0) } }) else {
+            throw Failure(String(localized: "보낸 모델의 시험 번역이 올바르지 않아 쓰던 모델을 그대로 둡니다."))
         }
     }
 
@@ -245,18 +359,18 @@ final class WorkerManager {
         _ = try await request("PATCH", "/v1/admin/defaults", serverID, body: patch)
         // 대량 번역이 서버마다 재 둔 속도는 모델 이름으로 나뉘므로 새 이름을 바로 알려 줍니다.
         await pool.refresh(serverID)
-        log(worker, .action, String(localized: "기본 모델을 \(model.displayName)(으)로 바꿈"))
+        log(worker, .action, String(localized: "기본 모델을 \(model.title)(으)로 바꿈"))
     }
 
     func removeModel(_ model: STTServerModelEntry, from serverID: UUID, on worker: ManagedWorker) {
-        run(worker, String(localized: "\(model.displayName) 지우는 중")) { [self] in
+        run(worker, String(localized: "\(model.title) 지우는 중")) { [self] in
             if model.id == STTServerModel.qwen4ID {
                 // 서버는 이 모델의 목록 정보만 지웁니다. 28.7GB 파일은 관리 프로그램이 지웁니다.
                 guard let node = worker.node else { throw Failure(String(localized: "배포 센터에 연결된 컴퓨터에서만 Qwen 4를 지울 수 있습니다")) }
                 try await TranslationServerSetup.shared.post("/v1/translation/remove-qwen4", to: node, timeout: 60)
             }
             _ = try await request("DELETE", "/v1/models/\(model.id)", serverID, timeout: 60)
-            log(worker, .action, String(localized: "\(model.displayName) 지움"))
+            log(worker, .action, String(localized: "\(model.title) 지움"))
             await refresh(worker, detail: true)
         }
     }

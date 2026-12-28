@@ -63,6 +63,12 @@ final class TranslationServerSetup {
         run(node, first: String(localized: "준비하는 중")) { try await self.install(on: node) }
     }
 
+    /// 서버 파일을 새로 깔거나 모델을 바꾸고, 끝날 때까지 기다립니다.
+    func install(on node: PairedWorkerNode, model: STTServerModel? = nil) async {
+        start(node, model: model)
+        await tasks[node.id]?.value
+    }
+
     /// 설치된 서버를 껐다 켭니다. 모델과 설정은 그대로입니다.
     func restart(_ node: PairedWorkerNode) async {
         run(node, first: String(localized: "서버를 다시 시작하는 중")) {

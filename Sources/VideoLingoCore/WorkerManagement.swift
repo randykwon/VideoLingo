@@ -77,7 +77,12 @@ public struct STTServerModelEntry: Decodable, Sendable, Equatable, Identifiable 
     public var installed: Bool
     public var fitsMemory: Bool?
     public var backendAvailable: Bool?
+    public var backend: String?
+    public var repo: String?
 
+    /// 중앙 Mac에서 보낸 모델은 원래 이름이 없어 등록한 이름으로 보여 줍니다.
+    public var title: String { isFromCentral ? id : displayName }
+    public var isFromCentral: Bool { repo?.hasPrefix("upload:") == true }
     public var isSTT: Bool { kind == "stt" }
     /// 이 컴퓨터에서 돌릴 수 있는 모델인지입니다.
     public var isUsable: Bool { fitsMemory != false && backendAvailable != false }
