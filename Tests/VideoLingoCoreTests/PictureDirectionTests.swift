@@ -75,7 +75,7 @@ import Testing
 
     @Test func prefersMatchingFootageForPlaces() {
         var p = Self.project(["우리는 부산에서 만났습니다"])
-        p.mediaBin = [.init(sourcePath: "/부산 바다.mp4", duration: 20, role: .bRoll)]
+        p.mediaBin = [.init(sourcePath: "/부산 바다.mp4", role: .bRoll, duration: 20)]
         guard case .bRoll(let clip)? = PictureDirector.plan(p).first?.content else { Issue.record("B-Roll이 아닙니다"); return }
         #expect(clip.sourcePath == "/부산 바다.mp4" && clip.timelineStart == 0 && clip.laneID == BRollPlanner.laneID)
     }
