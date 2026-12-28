@@ -132,10 +132,11 @@ struct GraphicLane: View {
 
 struct GraphicDesk: View {
     @Bindable var editor: VideoEditorModel
+    @Environment(AppModel.self) private var appModel
     @SettingStorage("graphic.saved.v1") private var data = Data()
     @State private var category = "자막"
     @State private var busy = false
-    @State private var proposals: [GraphicLayer] = []
+    @State private var proposals: [PictureProposal] = []
     @State private var source: VideoEditProject?
     var templates: [GraphicLayer] { (try? JSONDecoder().decode([GraphicLayer].self, from: data)) ?? [] }
     func save(_ items: [GraphicLayer]) { if let d = try? JSONEncoder().encode(items) { data = d } }
@@ -166,6 +167,22 @@ struct GraphicDesk: View {
             if next != p, editor.commitProject(next, rebuildComposition: false) { editor.selectedGraphicID = id }
         }
     }
+    /// 추천 목록만 만듭니다. 편집은 적용을 눌러야 바뀝니다.
+    func recommend() {
+        proposals = []
+        editor.graphicNotice = ""
+        editor.findPictures(appModel: appModel) { picks, note in
+            let p = editor.project
+            source = p
+            let pictures = PictureDirector.plan(p, picks: picks)
+            let known = Dictionary(pictures.map { ($0.start, $0.line) }, uniquingKeysWith: { a, _ in a })
+            let clips = pictures.filter { if case .bRoll = $0.content { true } else { false } }
+            proposals = (clips + p.recommendations(profile: editor.lastSignalProfile, picks: picks).map {
+                .init(.graphic($0), line: $0.kind.isPicture ? known[$0.start] ?? "" : "")
+            }).sorted { $0.start < $1.start }
+            editor.graphicNotice = proposals.isEmpty ? "새로 추천할 장면이 없습니다." : note ?? ""
+        }
+    }
     func duplicate(_ item: GraphicLayer) {
         var g = item
         g.id = UUID()
@@ -184,7 +201,7 @@ struct GraphicDesk: View {
                     if busy { ProgressView().controlSize(.small) }
                     Button("음성 편집") { editor.desk = .chat }
                 }
-                Picker("분류", selection: $category) { ForEach(["자막", "강조", "보정·인물", "방송·음악"], id: \.self) { Text($0) } }
+                Picker("분류", selection: $category) { ForEach(["자막", "강조", "그림", "보정·인물", "방송·음악"], id: \.self) { Text($0) } }
                     .labelsHidden().pickerStyle(.segmented)
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 92))]) {
                     ForEach(GraphicKind.allCases.filter { $0.category == category }, id: \.self) { kind in
@@ -266,22 +283,28 @@ struct GraphicDesk: View {
                 }
                 Divider()
                 HStack {
-                    Button("장면별 추천") {
-                        source = editor.project
-                        proposals = editor.project.recommendations(profile: editor.lastSignalProfile)
-                        editor.graphicNotice = proposals.isEmpty ? "새로 추천할 장면이 없습니다." : ""
+                    Button(editor.pictureTask == nil ? "장면별 추천" : "추천 취소") {
+                        if let task = editor.pictureTask { task.cancel() } else { recommend() }
                     }
+                    .help("숫자·비교·장소를 말하는 대사에는 그래프와 핀, 맞는 B-Roll을, 나머지 장면에는 효과를 추천합니다. 적용하기 전에는 바뀌지 않습니다.")
                     Button("모두 적용") {
-                        editor.mutateProject { $0.graphicLayers += proposals }
-                        editor.selectedGraphicID = proposals.first?.id
+                        editor.addPictures(proposals)
                         proposals = []
                     }.disabled(proposals.isEmpty || source != editor.project)
                 }
+                if !editor.pictureStatus.isEmpty {
+                    Text(editor.pictureStatus).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 if source == editor.project {
                     ForEach(proposals) { g in
-                        HStack {
-                            Button("\(VideoEditorModel.formatTimestamp(g.start)) · \(g.kind.rawValue)") {
-                                editor.seek(to: g.start)
+                        HStack(alignment: .firstTextBaseline) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Button("\(VideoEditorModel.formatTimestamp(g.start)) · \(g.title)") {
+                                    editor.seek(to: g.start)
+                                }
+                                if !g.line.isEmpty {
+                                    Text(g.line).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                                }
                             }
                             Spacer()
                             Button("제외") { proposals.removeAll { $0.id == g.id } }
@@ -312,6 +335,17 @@ private struct GraphicProperties: View {
                 editor.replaceGraphic(next)
             })
     }
+    /// 그래프 값 하나. 비율은 0~100, 나머지는 0 이상입니다.
+    func figure<T>(_ i: Int, _ key: WritableKeyPath<GraphicFigure, T>) -> Binding<T> {
+        Binding(
+            get: { (g.figures ?? [])[i][keyPath: key] },
+            set: { v in
+                var next = g
+                next.figures?[i][keyPath: key] = v
+                guard let value = next.figures?[i].value, value.isFinite, value >= 0, g.kind != .gauge || value <= 100 else { return }
+                editor.replaceGraphic(next)
+            })
+    }
     func field(
         _ title: String, _ key: WritableKeyPath<GraphicLayer, Double>, _ range: ClosedRange<Double>,
         _ step: Double = 0.05
@@ -332,7 +366,16 @@ private struct GraphicProperties: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            if g.kind.usesText { TextField("문구", text: bind(\.text), axis: .vertical).lineLimit(1...4) }
+            if let figures = g.figures {
+                ForEach(figures.indices, id: \.self) { i in
+                    HStack {
+                        if figures.count > 1 { TextField("이름", text: figure(i, \.label)) } else { Text("값") }
+                        TextField("값", value: figure(i, \.value), format: .number).frame(width: 90)
+                        Text(figures[i].unit)
+                    }
+                }
+            }
+            if g.kind.usesText { TextField(g.kind.isPicture ? "이름표" : "문구", text: bind(\.text), axis: .vertical).lineLimit(1...4) }
             if ![GraphicKind.adjust, .mono, .blur, .person].contains(g.kind) {
                 HStack {
                     ForEach(GraphicInk.allCases, id: \.self) { ink in

@@ -82,6 +82,57 @@ extension VideoEditorModel {
         }
     }
 
+    /// 숫자·비교·장소를 말하는 대사에 맞는 그림을 찾아 `done`에 넘깁니다. 모델이 없으면 앱의 규칙으로 고릅니다.
+    func findPictures(appModel: AppModel, done: @escaping @MainActor (_ picks: [PictureDirector.Pick], _ note: String?) -> Void) {
+        guard pictureTask == nil else { return }
+        let snapshot = project, preference = aiEditPreference
+        pictureStatus = "대사를 읽는 중…"
+        pictureTask = Task { [weak self] in
+            var picks: [PictureDirector.Pick] = [], note: String?
+            if !PictureDirector.asks(snapshot).isEmpty {
+                do {
+                    let llm = try await AIEditPlannerService.resolveLLM(preference: preference, appModel: appModel)
+                    let client = ExternalLLMClient(configuration: llm.configuration, timeout: 120, maxAttempts: 2)
+                    picks = try await EditAgentService.pictured(snapshot, client: client) { [weak self] in self?.pictureStatus = "맞는 그림 고르는 중 · \($0)" }
+                } catch {
+                    note = "편집용 모델을 쓸 수 없어 앱의 규칙으로 골랐습니다."
+                }
+            }
+            guard let self else { return }
+            self.pictureTask = nil
+            guard !Task.isCancelled else { self.pictureStatus = "그림 찾기를 취소했습니다. 바뀐 것은 없습니다."; return }
+            guard self.project == snapshot else { self.pictureStatus = "그사이 편집이 바뀌어 멈췄습니다. 다시 눌러 주세요."; return }
+            self.pictureStatus = ""
+            done(picks, note)
+        }
+    }
+
+    /// 찾은 그림을 한 번에 넣습니다.
+    func addPictures(_ items: [PictureProposal]) {
+        let graphics = items.compactMap { if case .graphic(let g) = $0.content { g } else { nil } }
+        let clips = items.compactMap { if case .bRoll(let clip) = $0.content { clip } else { nil } }
+        guard !items.isEmpty else { return }
+        mutateProject(rebuildComposition: !clips.isEmpty) {
+            $0.graphicLayers += graphics
+            $0.overlayClips += clips
+        }
+        selectedGraphicID = graphics.first?.id
+    }
+
+    func directPictures(appModel: AppModel) {
+        findPictures(appModel: appModel) { [weak self] picks, note in
+            guard let self else { return }
+            let items = PictureDirector.plan(self.project, picks: picks)
+            guard !items.isEmpty else {
+                self.pictureStatus = "숫자나 비교, 장소를 말하는 자막이 없거나 이미 그림이 있습니다."
+                return
+            }
+            self.addPictures(items)
+            self.pictureStatus = (["그림 \(items.count)개를 넣었습니다 (⌘Z로 되돌리기)."] + [note].compactMap { $0 }).joined(separator: " ")
+            self.statusMessage = self.pictureStatus
+        }
+    }
+
     /// 자막의 화자 이름으로 인물 하단 자막(로어서드) 트랙을 만들거나 바꿉니다.
     func generateLowerThirds() {
         guard let track = BroadcastLowerThirds.generate(from: project.subtitleTracks, rate: broadcastFrameRate) else {

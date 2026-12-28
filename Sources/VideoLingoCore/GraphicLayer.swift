@@ -172,9 +172,9 @@ extension VideoEditProject {
         }
         return times.sorted()
     }
-    public func recommendations(profile: VideoEditSignalProfile?, laughsOnly: Bool = false) -> [GraphicLayer] {
+    public func recommendations(profile: VideoEditSignalProfile?, laughsOnly: Bool = false, picks: [PictureDirector.Pick] = []) -> [GraphicLayer] {
         // 숫자·비교·장소를 말하는 대사는 글자 대신 그림으로 보여 줍니다.
-        var result: [GraphicLayer] = laughsOnly ? [] : PictureDirector.plan(self).compactMap {
+        var result: [GraphicLayer] = laughsOnly ? [] : PictureDirector.plan(self, picks: picks).compactMap {
             if case .graphic(let g) = $0.content { g } else { nil }
         }
         let cues = subtitleTracks.filter(\.isVisible).flatMap(\.cues).sorted { $0.startTime < $1.startTime }

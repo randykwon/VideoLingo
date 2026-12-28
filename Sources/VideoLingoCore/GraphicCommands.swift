@@ -22,12 +22,15 @@ public struct GraphicCommand: Sendable, Equatable {
     public var x: Double?, y: Double?, scale: Double?, opacity: Double?
     public var angle: Double?, brightness: Double?, saturation: Double?, blur: Double?
     public var track = false
+    /// 모델이 고른 그림. 비어 있으면 규칙으로 고릅니다.
+    public var picks: [PictureDirector.Pick] = []
     public init(_ mode: Mode, kind: GraphicKind? = nil) {
         self.mode = mode
         self.kind = kind
     }
     public var summary: String {
-        [
+        if mode == .picture { return "숫자·비교·장소를 그림으로 보여 주기" }
+        return [
             kind?.rawValue ?? "그래픽", mode.rawValue, ink?.rawValue, text.map { String($0.prefix(32)) },
             track ? "객체 추적" : nil,
         ].compactMap { $0 }.joined(separator: " ")
@@ -48,7 +51,8 @@ public struct GraphicCommand: Sendable, Equatable {
         if any("중요한단어", "핵심단어", "핵심어", "키워드") && any("강조", "튀어", "노란", "크게") {
             return .graphic(.init(.keywords))
         }
-        if any("그림", "도형", "그래프", "인포그래픽"), any("숫자", "수치", "장소", "비교", "말에맞", "대사에맞", "내용에맞", "글자대신", "자막대신"),
+        let figures = FigureReader.read(raw)
+        if figures.isEmpty, any("그림", "도형", "그래프", "인포그래픽"), any("숫자", "수치", "장소", "비교", "말에맞", "대사에맞", "내용에맞", "글자대신", "자막대신"),
             any("넣", "보여", "추천", "표시", "연출", "바꿔", "만들"), !any("삭제", "지워", "빼", "비교막대", "숫자세기", "장소핀")
         {
             return .graphic(.init(.picture))
@@ -119,6 +123,10 @@ public struct GraphicCommand: Sendable, Equatable {
             kind = .blur
         } else if any("스포트라이트", "조명강조") {
             kind = .spot
+        } else if any("비교그래프", "막대그래프") {
+            kind = .bars
+        } else if any("원그래프", "비율그래프") {
+            kind = .gauge
         }
         guard kind != .pen, kind != nil || any("효과", "그래픽", "레이어", "방금", "문구") else { return nil }
         let deleting = any("삭제", "지워", "제거")
@@ -150,8 +158,10 @@ public struct GraphicCommand: Sendable, Equatable {
                 capture(#"(?:말풍선|가격표|제목|이름표|자막)\s*(?:추가|넣어줘)\s+(.+)$"#)
                 ?? capture(#"(?:인물|사람)\s*뒤에\s*(.+?)\s*(?:라는|이란)\s*제목"#)
         }
+        // "비율 그래프를 80%로 바꿔줘"는 값만 바꿉니다.
+        if c.mode == .edit, kind?.isPicture == true, !figures.isEmpty { c.text = figures.map { $0.figure.shown() }.joined(separator: " ") }
         // "찬성 70% 비율 그래프 넣어줘"처럼 그림 이름 앞에 값을 말합니다.
-        if c.mode == .add, let kind, kind.isPicture, c.text == nil, let range = raw.range(of: String(kind.rawValue.prefix(2))) {
+        if c.mode == .add, let kind, kind.isPicture, c.text == nil, let range = raw.range(of: "비율|비교|막대|원 ?그래프|숫자|장소", options: .regularExpression) {
             let before = raw[..<range.lowerBound].replacingOccurrences(of: #"^\s*\d+(?:\.\d+)?\s*초\s*(?:에|부터|지점)\s*"#, with: "", options: .regularExpression)
                 .trimmingCharacters(in: .whitespaces)
             c.text = before.isEmpty ? nil : before
@@ -219,7 +229,7 @@ public struct GraphicCommand: Sendable, Equatable {
             project.graphicLayers += items
             selected = items.last?.id
         case .picture:
-            let items = PictureDirector.plan(project)
+            let items = PictureDirector.plan(project, picks: picks)
             guard !items.isEmpty else { return "숫자나 비교, 장소를 말하는 자막이 없거나 이미 그림이 있습니다." }
             for item in items {
                 switch item.content {
@@ -267,7 +277,9 @@ public struct GraphicCommand: Sendable, Equatable {
             }
             if let ink { g.ink = ink }
             if let text, g.kind.isPicture, mode == .edit {
-                if !g.fill(from: text) { g.text = String(text.prefix(40)) }
+                let title = g.text, names = g.figures?.map(\.label) ?? []
+                if !g.fill(from: text) { g.text = String(text.prefix(40)) } else if g.text.isEmpty { g.text = title }
+                for i in (g.figures ?? []).indices where g.figures?[i].label.isEmpty == true && names.indices.contains(i) { g.figures?[i].label = names[i] }
             } else if let text, g.kind.usesText, !g.kind.isPicture { g.text = String(text.prefix(500)) }
             if let duration { g.duration = min(total - g.start, max(0.1, duration)) }
             if let x { g.x = min(1, max(0, x)) }

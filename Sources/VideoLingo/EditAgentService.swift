@@ -144,6 +144,27 @@ enum EditAgentService {
         return (marks, missed > 0 ? "자막 \(missed)줄은 모델이 끊을 자리를 정하지 못해 앱의 규칙으로 나눴습니다." : nil)
     }
 
+    /// 숫자나 장소가 나오는 대사에 어떤 그림이 맞는지 모델에게 묻습니다. 숫자와 시각은 앱이 대사에서 읽은 것만 씁니다.
+    /// 답이 없는 줄은 규칙으로 정합니다.
+    static func pictured(_ project: VideoEditProject, client: ExternalLLMClient,
+                         onProgress: @escaping @MainActor (String) -> Void) async throws -> [PictureDirector.Pick] {
+        let asks = Array(PictureDirector.asks(project).prefix(200))
+        guard !asks.isEmpty else { return [] }
+        let batches = stride(from: 0, to: asks.count, by: 8).map { Array(asks[$0..<min($0 + 8, asks.count)]) }
+        onProgress("대사 \(min(8, asks.count))/\(asks.count)줄")
+        let parts = try await EditLLMPool.shared.map(batches, client: client, onProgress: { done, total in
+            if done < total { onProgress("대사 \(min((done + 1) * 8, asks.count))/\(asks.count)줄") }
+        }) { batch, client, remote in
+            let raw = try await client.complete(instructions: PictureDirector.instructions, prompt: PictureDirector.prompt(batch),
+                                                maximumTokens: 200 + batch.count * 90, schema: PictureDirector.schema)
+            try Task.checkCancellation()
+            let picks = PictureDirector.read(raw, for: batch)
+            if remote, picks.isEmpty { throw EditLLMPool.BadAnswer() }
+            return picks
+        }
+        return try parts.flatMap { try $0.get() }
+    }
+
     /// 현재 프로젝트 상태와 최근 대화 이력을 함께 LLM에 전달해 구조화된 편집 도구 호출 목록을 생성합니다.
     static func planWithLLM(
         userRequest: String, target: EditRequestTarget,
@@ -159,6 +180,24 @@ enum EditAgentService {
         revising: Bool = false,
         onLookup: (@MainActor ([String]) -> Void)? = nil
     ) async throws -> EditAgentResponse {
+        // 그림 고르기는 모델이 없어도 규칙으로 할 수 있으므로 모델을 찾기 전에 처리합니다.
+        let asked = String(userRequest.split(separator: "\n").first ?? "")
+        if !answersOnly, !featureHelp, !revising, recalled == nil, EditAgentIntent.asksForPictures(asked) {
+            var command = GraphicCommand(.picture), note: String?, source = "앱 규칙"
+            if !PictureDirector.asks(target.project).isEmpty {
+                do {
+                    let llm = try await AIEditPlannerService.resolveLLM(preference: editor.aiEditPreference, appModel: appModel)
+                    command.picks = try await pictured(target.project, client: ExternalLLMClient(configuration: llm.configuration, timeout: 120, maxAttempts: 2)) { onLookup?([$0]) }
+                    source = llm.displayLabel
+                } catch {
+                    try Task.checkCancellation()
+                    note = "편집용 모델을 쓸 수 없어 앱의 규칙으로 골랐습니다."
+                }
+            }
+            var response = EditAgentResponse(reply: "", actions: [.init(kind: .graphic(command))], source: .llmAgent(source))
+            response.adjustments = [note].compactMap { $0 }
+            return response
+        }
         // Search once per turn. Only static catalog prose can enter the system message.
         var wiki = EditFeatureWiki.search(userRequest)
         if wiki.isEmpty, let recalled { wiki = EditFeatureWiki.search(String(recalled.prefix(1200)), limit: 3) }
@@ -831,6 +870,7 @@ enum EditAgentService {
                         candidate.graphicLayers[index] = try await GraphicTools.track(candidate.graphicLayers[index], in: candidate)
                     }
                     graphicID = selection
+                    if candidate.overlayClips != draft.overlayClips { needsRebuild = true }
                     draft = candidate
                     didMutateDraft = true
                     steps.append(.init(summary: action.summary, succeeded: true))

@@ -83,6 +83,14 @@ struct BroadcastToolsSection: View {
                     .gridCellColumns(2)
                 }
                 GridRow {
+                    toolButton(editor.pictureTask == nil ? "숫자·장소를 그림으로" : "그림 찾기 취소",
+                               editor.pictureTask == nil ? "chart.bar.xaxis" : "xmark",
+                               "숫자·비교·장소를 말하는 대사에 그래프와 장소 핀, 맞는 B-Roll을 넣습니다. 숫자는 자막에 적힌 값만 씁니다. 골라서 넣으려면 그래픽 작업 공간의 ‘장면별 추천’을 쓰세요.") {
+                        if let task = editor.pictureTask { task.cancel() } else { editor.directPictures(appModel: appModel) }
+                    }
+                    .gridCellColumns(2)
+                }
+                GridRow {
                     toolButton("인물 하단 자막", "person.text.rectangle", "자막의 화자 이름으로 처음 나올 때 이름·직함 자막을 왼쪽 아래에 띄웁니다.") {
                         editor.generateLowerThirds()
                     }
@@ -112,6 +120,12 @@ struct BroadcastToolsSection: View {
             }
             if !editor.broadcastStatus.isEmpty {
                 Text(editor.broadcastStatus)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !editor.pictureStatus.isEmpty {
+                Text(editor.pictureStatus)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

@@ -1165,6 +1165,7 @@ import VideoLingoCore
             runAgentActions([EditAgentAction(kind: .findPeopleInfo(who: who))], replyPrefix: "", on: e, app: app, target: target)
             return
         }
+        if EditAgentIntent.asksForPictures(text) { askModel(text, editor: e, app: app, target: target, state: state); return }
         if EditAgentIntent.asksToPhrase(text) { askModel(text, editor: e, app: app, target: target, state: state); return }
         // 여러 분야가 섞인 요청은 총괄이 담당별로 나눕니다(개발용 스위치가 켜졌을 때만).
         if EditAgentOrchestrator.handles(text, editor: e) {

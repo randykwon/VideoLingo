@@ -456,6 +456,9 @@ final class VideoEditorModel {
     var isPlacingBRoll = false
     /// 긴 자막을 뜻에 맞게 나누는 작업. 끝나면 nil입니다.
     var captionPhrasingTask: Task<Void, Never>?
+    /// 대사에 맞는 그림을 찾는 작업. 끝나면 nil입니다.
+    var pictureTask: Task<Void, Never>?
+    var pictureStatus = ""
     var isRunningDirector = false
     var directorShots: [EditGrammarShot] = []
     var directorSummary = ""

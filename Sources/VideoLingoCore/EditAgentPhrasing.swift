@@ -257,6 +257,14 @@ extension EditAgentIntent {
         return has(c, "자막.*(?:나눠|나누어|나눌|쪼개|끊어|분할|줄바꿈|줄나눔)|(?:줄바꿈|줄나눔).*자막") && has(c, "줘|주세요|해|해라|할게|부탁|정리|바꿔")
     }
 
+    /// 대사의 숫자·비교·장소를 그림으로 보여 달라는 말인지. 다른 일과 섞인 말은 아닙니다.
+    public static func asksForPictures(_ text: String) -> Bool {
+        let c = compact(text)
+        guard c.count <= 45, !has(c, prohibition + "|방법|어떻게|하고|그리고|다음에|주고|[?]"),
+              case .graphic(let command)? = GraphicCommand.parse(text, playhead: 0) else { return false }
+        return command.mode == .picture
+    }
+
     /// 화면에 띄우는 것의 자리와 길이를 말한 대로 맞춥니다("오른쪽 위에", "처음부터 끝까지").
     static func placedGraphic(_ command: GraphicCommand, _ c: String, request: String, project: VideoEditProject) -> GraphicCommand {
         var g = command
