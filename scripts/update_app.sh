@@ -65,7 +65,7 @@ busy_reasons() {
   local pids=($(service_pids)) recent=0 cpu=0 viewers=0
   (( ${#pids} )) || return 0
   if [[ -f "$DATABASE" ]]; then
-    recent=$(sqlite3 -readonly "$DATABASE" "select count(*) from jobs where status not in ('completed','failed','cancelled') and updated_at > strftime('%s','now') - 300") \
+    recent=$(sqlite3 -readonly "$DATABASE" "select count(*) from jobs where status not in ('completed','failed','cancelled') and updated_at > strftime('%s','now') - 600") \
       || print -- "작업 목록을 읽지 못해 쉬는 중인지 알 수 없음"
   fi
   (( ${recent:-0} == 0 )) || print -- "번역 작업 ${recent}건 진행 중"
