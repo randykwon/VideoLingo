@@ -43,8 +43,7 @@ final class EditorAssetBankManager {
     // MARK: - 영구 저장 / 불러오기
 
     func loadFromDisk() {
-        guard let data = try? Data(contentsOf: storageURL),
-              let snapshot = try? JSONDecoder().decode(EditorAssetBankSnapshot.self, from: data) else {
+        guard let snapshot = SafeFile.load(EditorAssetBankSnapshot.self, from: storageURL) else {
             return
         }
         items = snapshot.items

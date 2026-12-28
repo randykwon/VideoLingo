@@ -375,13 +375,9 @@ public enum YouTubeDownloadHistoryStore {
     }
 
     public static func load(from fileURL: URL, fileManager: FileManager = .default) -> [YouTubeDownloadItem] {
-        guard fileManager.fileExists(atPath: fileURL.path),
-              let data = try? Data(contentsOf: fileURL)
-        else { return [] }
-
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        guard var decoded = try? decoder.decode([YouTubeDownloadItem].self, from: data) else {
+        guard var decoded = SafeFile.load([YouTubeDownloadItem].self, from: fileURL, decoder: decoder) else {
             return []
         }
 

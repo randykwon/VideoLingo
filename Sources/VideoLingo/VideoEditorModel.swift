@@ -4898,11 +4898,7 @@ final class VideoEditorModel {
     }
 
     private func loadSavedVariants() -> [VideoEditVariant] {
-        guard let url = variantsFileURL, let data = try? Data(contentsOf: url),
-              let decoded = try? JSONDecoder().decode([VideoEditVariant].self, from: data) else {
-            return []
-        }
-        return decoded
+        variantsFileURL.flatMap { SafeFile.load([VideoEditVariant].self, from: $0) } ?? []
     }
 
     func persistVariants() {

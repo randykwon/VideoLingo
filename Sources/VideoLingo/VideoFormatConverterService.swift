@@ -169,6 +169,10 @@ final class VideoFormatConverterModel {
             panel.nameFieldStringValue = suggested.lastPathComponent
             panel.allowedContentTypes = [UTType(filenameExtension: options.container.fileExtension) ?? .data]
             guard panel.runModal() == .OK, let chosen = panel.url else { return }
+            guard !SafeFile.isSame(chosen, items[0].inputURL) else {
+                errorMessage = "원본 파일 위에는 저장할 수 없습니다. 다른 이름을 고르세요."
+                return
+            }
             explicitSingleDestination = chosen.standardizedFileURL
         }
 
@@ -219,9 +223,10 @@ final class VideoFormatConverterModel {
                     self.items[idx].videoTag = probed.videoTag
                 }
 
+                let staged = SafeFile.staging(for: destinationURL)
                 let args = VideoFormatCommandBuilder.buildArguments(
                     inputPath: item.inputURL.path(percentEncoded: false),
-                    outputPath: destinationURL.path(percentEncoded: false),
+                    outputPath: staged.path(percentEncoded: false),
                     options: snapshotOptions,
                     sourceVideoCodec: vCodec,
                     sourceAudioCodec: aCodec
@@ -250,16 +255,17 @@ final class VideoFormatConverterModel {
                         }
                     }
 
+                    try SafeFile.commit(staged, to: destinationURL)
                     let outBytes = (try? destinationURL.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
                     self.items[idx].state = .completed(outputURL: destinationURL, inputBytes: item.inputBytes, outputBytes: outBytes)
                     completedCount += 1
                     self.overallProgress = Double(idx + 1) / Double(max(1, totalCount))
                 } catch is CancellationError {
-                    try? FileManager.default.removeItem(at: destinationURL)
+                    try? FileManager.default.removeItem(at: staged)
                     self.items[idx].state = .cancelled
                     break
                 } catch {
-                    try? FileManager.default.removeItem(at: destinationURL)
+                    try? FileManager.default.removeItem(at: staged)
                     self.items[idx].state = .failed(error.localizedDescription)
                 }
                 self.activeProcessBox = nil

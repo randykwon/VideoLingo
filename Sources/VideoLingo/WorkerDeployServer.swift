@@ -829,9 +829,7 @@ final class WorkerDeployServer {
         if let data = try? Data(contentsOf: sttDirectory.appending(path: "info.json")) {
             sttPackage = try? Self.isoDecoder.decode(STTPackage.self, from: data)
         }
-        if let data = try? Data(contentsOf: rootDirectory.appending(path: "stt_installs.json")) {
-            sttInstalls = (try? Self.isoDecoder.decode([STTServerInstall].self, from: data)) ?? []
-        }
+        sttInstalls = SafeFile.load([STTServerInstall].self, from: rootDirectory.appending(path: "stt_installs.json"), decoder: Self.isoDecoder) ?? []
         let folders = (try? FileManager.default.contentsOfDirectory(at: releasesDirectory, includingPropertiesForKeys: nil)) ?? []
         releases = folders.compactMap { folder in
             guard let data = try? Data(contentsOf: folder.appending(path: "manifest.json")),
@@ -842,8 +840,7 @@ final class WorkerDeployServer {
         // 예전 방식으로 만든 배포본은 폴더에 정보가 없어, 지금 배포 중인 것만 목록에 올립니다.
         if let manifest, !releases.contains(where: { $0.id == manifest.id }) { releases.append(manifest) }
         releases.sort { $0.buildNumber > $1.buildNumber }
-        if let data = try? Data(contentsOf: pairedWorkersFileURL),
-           let loaded = try? Self.isoDecoder.decode([PairedWorkerNode].self, from: data) {
+        if let loaded = SafeFile.load([PairedWorkerNode].self, from: pairedWorkersFileURL, decoder: Self.isoDecoder) {
             pairedWorkers = loaded
         }
     }

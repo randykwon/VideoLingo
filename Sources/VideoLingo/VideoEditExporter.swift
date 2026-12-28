@@ -1178,7 +1178,7 @@ actor VideoEditExporter {
     /// 별도 저장은 타임라인의 앞 무음과 반복을 제외한 편집 구간 한 번을 출력합니다.
     func exportAudio(_ track: AudioBGMTrack, to destination: URL,
                      onProgress: @escaping @Sendable (Double, String) -> Void) async throws -> URL {
-        guard track.sourceURL.resolvingSymlinksInPath() != destination.resolvingSymlinksInPath() else {
+        guard !SafeFile.isSame(track.sourceURL, destination) else {
             throw CocoaError(.fileWriteFileExists)
         }
         var solo = track
@@ -1195,7 +1195,7 @@ actor VideoEditExporter {
         mix.inputParameters = inputs
         session.audioMix = mix
         session.timeRange = CMTimeRange(start: .zero, duration: composition.duration)
-        let file = destination.deletingLastPathComponent().appending(path: ".\(UUID().uuidString).m4a")
+        let file = SafeFile.staging(for: destination)
         activeExportSession = session
         let poll = Task {
             while !Task.isCancelled {
@@ -1210,11 +1210,7 @@ actor VideoEditExporter {
         }
         try await session.export(to: file, as: .m4a, isolation: self)
         try checkNotCancelled()
-        if FileManager.default.fileExists(atPath: destination.path) {
-            _ = try FileManager.default.replaceItemAt(destination, withItemAt: file)
-        } else {
-            try FileManager.default.moveItem(at: file, to: destination)
-        }
+        try SafeFile.commit(file, to: destination)
         return destination
     }
 
@@ -1250,7 +1246,31 @@ actor VideoEditExporter {
         return try Data(contentsOf: wet)
     }
 
+    /// 다 만든 뒤에야 저장할 자리에 넣습니다. 실패하거나 취소하면 그 자리에 있던 파일은 그대로 남습니다.
     func export(
+        project: VideoEditProject,
+        to destinationURL: URL,
+        onProgress: @escaping @Sendable (Double, String) -> Void
+    ) async throws -> URL {
+        let sources = project.clips.map(\.sourcePath) + project.overlayClips.map(\.sourcePath) + project.mixTracks.map(\.sourcePath)
+        guard !Set(sources).contains(where: { SafeFile.isSame(URL(filePath: $0), destinationURL) }) else {
+            throw VideoLingoError.modelUnavailable("편집에 쓰고 있는 원본 파일 위에는 저장할 수 없습니다. 다른 이름을 고르세요.")
+        }
+        let options = project.exportOptions
+        // 방송 납품은 부가 파일과 함께 BroadcastMasterService가 바꿔 넣습니다.
+        if options.mode == .subtitleOnly || options.broadcast.isEnabled {
+            return try await render(project: project, to: destinationURL, onProgress: onProgress)
+        }
+        let staged = SafeFile.staging(for: destinationURL)
+        defer { try? FileManager.default.removeItem(at: staged) }
+        _ = try await render(project: project, to: staged, onProgress: onProgress)
+        try checkNotCancelled()
+        try SafeFile.commit(staged, to: destinationURL)
+        if options.alsoSaveSRTSidecar { writeSidecarSRTIfNonEmpty(tracks: project.subtitleTracks, beside: destinationURL) }
+        return destinationURL
+    }
+
+    private func render(
         project: VideoEditProject,
         to destinationURL: URL,
         onProgress: @escaping @Sendable (Double, String) -> Void
@@ -1322,9 +1342,6 @@ actor VideoEditExporter {
                     onProgress: onProgress
                 )
             }
-            if options.alsoSaveSRTSidecar {
-                writeSidecarSRTIfNonEmpty(tracks: project.subtitleTracks, beside: destinationURL)
-            }
             onProgress(1.0, "내보내기 완료")
             return destinationURL
 
@@ -1377,9 +1394,6 @@ actor VideoEditExporter {
                     onProgress: onProgress
                 )
             }
-            if options.alsoSaveSRTSidecar {
-                writeSidecarSRTIfNonEmpty(tracks: project.subtitleTracks, beside: destinationURL)
-            }
             onProgress(1.0, "소프트 자막 MP4 내보내기 완료")
             return destinationURL
 
@@ -1391,9 +1405,6 @@ actor VideoEditExporter {
                 burnInSubtitles: true,
                 onProgress: onProgress
             )
-            if options.alsoSaveSRTSidecar {
-                writeSidecarSRTIfNonEmpty(tracks: project.subtitleTracks, beside: destinationURL)
-            }
             onProgress(1.0, "하드섭 MP4 내보내기 완료")
             return destinationURL
         }

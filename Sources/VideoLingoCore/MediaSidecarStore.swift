@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 public struct DiscoveredMediaSidecar: Sendable {
     public let jobID: UUID
@@ -274,16 +275,42 @@ public final class MediaSidecarStore: @unchecked Sendable {
         return resultSummary(in: directories)
     }
 
-    private static func resultSummary(in directories: [URL]) -> MediaSidecarSummary {
-        let files = directories.flatMap {
-            (try? FileManager.default.contentsOfDirectory(at: $0, includingPropertiesForKeys: nil)) ?? []
+    /// 결과 파일에서 요약에 쓰는 부분입니다.
+    private struct Digest: Sendable {
+        var jobID: UUID
+        var updatedAt: Date
+        var language: String?
+        var segments: Int
+    }
+    /// 바뀌지 않은 파일은 다시 읽지 않습니다. 라이브러리를 살필 때마다 느린 외장 디스크에서 모든 자막을 읽지 않게 합니다.
+    private static let digests = Mutex<[String: (size: Int, modified: Date, digest: Digest?)]>([:])
+
+    private static func digest(of file: URL) -> Digest? {
+        let transcript = file.lastPathComponent.hasPrefix("stt-")
+        guard file.pathExtension == "json", transcript || file.lastPathComponent.hasPrefix("translation-"),
+              let values = try? file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]),
+              let size = values.fileSize, let modified = values.contentModificationDate else { return nil }
+        let known = digests.withLock { $0[file.path] }
+        if let known, known.size == size, known.modified == modified { return known.digest }
+        guard let data = try? Data(contentsOf: file) else { return nil }
+        let digest = transcript
+            ? (try? WireCodec.decode(TranscriptDocument.self, from: data)).map { Digest(jobID: $0.jobID, updatedAt: $0.updatedAt, language: nil, segments: $0.segments.count) }
+            : (try? WireCodec.decode(TranslationDocument.self, from: data)).map { Digest(jobID: $0.jobID, updatedAt: $0.updatedAt, language: $0.language, segments: $0.segments.count) }
+        // 외장 디스크는 시각을 2초 단위로 적기도 해, 방금 쓴 파일은 다음에 다시 읽습니다.
+        if Date.now.timeIntervalSince(modified) > 5 {
+            digests.withLock {
+                if $0.count > 20_000 { $0.removeAll() }
+                $0[file.path] = (size, modified, digest)
+            }
         }
-        let transcripts = files
-            .filter { $0.pathExtension == "json" && $0.lastPathComponent.hasPrefix("stt-") }
-            .compactMap { try? WireCodec.decode(TranscriptDocument.self, from: Data(contentsOf: $0)) }
-        let translations = files
-            .filter { $0.pathExtension == "json" && $0.lastPathComponent.hasPrefix("translation-") }
-            .compactMap { try? WireCodec.decode(TranslationDocument.self, from: Data(contentsOf: $0)) }
+        return digest
+    }
+
+    private static func resultSummary(in directories: [URL]) -> MediaSidecarSummary {
+        let found = directories.flatMap {
+            (try? FileManager.default.contentsOfDirectory(at: $0, includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey])) ?? []
+        }.compactMap(digest(of:))
+        let transcripts = found.filter { $0.language == nil }, translations = found.filter { $0.language != nil }
         let newestTranscript = transcripts.max(by: { $0.updatedAt < $1.updatedAt })
         let matchingTranslations = newestTranscript.map { transcript in
             translations.filter { $0.jobID == transcript.jobID }
@@ -291,8 +318,8 @@ public final class MediaSidecarStore: @unchecked Sendable {
         let newestDates = transcripts.map(\.updatedAt) + matchingTranslations.map(\.updatedAt)
         return MediaSidecarSummary(
             hasTranscript: newestTranscript != nil,
-            transcriptSegmentCount: newestTranscript?.segments.count ?? 0,
-            translationLanguages: Array(Set(matchingTranslations.map(\.language))).sorted(),
+            transcriptSegmentCount: newestTranscript?.segments ?? 0,
+            translationLanguages: Array(Set(matchingTranslations.compactMap(\.language))).sorted(),
             translationFileCount: matchingTranslations.count,
             newestUpdate: newestDates.max()
         )

@@ -128,7 +128,15 @@ actor EditorProxyManager {
         }
     }
 
-    private static func runFFmpegWithProgress(
+    private final class ErrorText: @unchecked Sendable {
+        private let lock = NSLock()
+        private var data = Data()
+        /// 손상된 영상은 오류를 끝없이 쏟아 낼 수 있어 마지막 부분만 남깁니다.
+        func append(_ chunk: Data) { lock.withLock { data = (data + chunk).suffix(16_384) } }
+        var text: String { lock.withLock { String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) } }
+    }
+
+    static func runFFmpegWithProgress(
         executable: URL,
         arguments: [String],
         totalDuration: TimeInterval,
@@ -157,15 +165,23 @@ actor EditorProxyManager {
                     }
                 }
 
+                // 오류를 바로바로 읽지 않으면 파이프가 가득 차 FFmpeg가 영영 멈춥니다.
+                let errors = ErrorText()
+                stderrPipe.fileHandleForReading.readabilityHandler = { handle in
+                    let data = handle.availableData
+                    if data.isEmpty { handle.readabilityHandler = nil } else { errors.append(data) }
+                }
+
                 process.terminationHandler = { proc in
                     stdoutPipe.fileHandleForReading.readabilityHandler = nil
-                    let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+                    stderrPipe.fileHandleForReading.readabilityHandler = nil
+                    errors.append(stderrPipe.fileHandleForReading.readDataToEndOfFile())
                     if proc.terminationStatus == 0 {
                         continuation.resume()
                     } else if proc.terminationReason == .uncaughtSignal || Task.isCancelled {
                         continuation.resume(throwing: CancellationError())
                     } else {
-                        let msg = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        let msg = errors.text
                         continuation.resume(throwing: VideoLingoError.modelUnavailable("프록시 생성 실패: \(msg.isEmpty ? "exit \(proc.terminationStatus)" : msg)"))
                     }
                 }
@@ -174,6 +190,7 @@ actor EditorProxyManager {
                     try process.run()
                 } catch {
                     stdoutPipe.fileHandleForReading.readabilityHandler = nil
+                    stderrPipe.fileHandleForReading.readabilityHandler = nil
                     continuation.resume(throwing: error)
                 }
             }

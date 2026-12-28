@@ -43,8 +43,7 @@ final class ClipBankManager {
     // MARK: - 저장 / 불러오기
 
     private func load() {
-        guard let data = try? Data(contentsOf: storageURL),
-              let snapshot = try? JSONDecoder().decode(ClipBankSnapshot.self, from: data) else { return }
+        guard let snapshot = SafeFile.load(ClipBankSnapshot.self, from: storageURL) else { return }
         entries = snapshot.entries
         customCollections = snapshot.collections
         refreshMissing()

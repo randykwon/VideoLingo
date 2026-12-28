@@ -103,13 +103,16 @@ enum BroadcastMasterService {
         }
 
         progress(0.2, "\(options.format.title) · \(rate.title)fps 마스터 인코딩 중…")
-        try? FileManager.default.removeItem(at: output)
+        let staged = SafeFile.staging(for: output)
+        defer { try? FileManager.default.removeItem(at: staged) }
         let encode = try await run(ffmpeg, BroadcastMasterCommand.arguments(
-            input: input.path, output: output.path, options: options, rate: rate, measured: measured, hasAudio: info.hasAudio
+            input: input.path, output: staged.path, options: options, rate: rate, measured: measured, hasAudio: info.hasAudio
         ))
-        guard encode.status == 0, FileManager.default.fileExists(atPath: output.path) else {
+        guard encode.status == 0, FileManager.default.fileExists(atPath: staged.path) else {
             throw VideoLingoError.modelUnavailable("마스터 인코딩 실패: \(encode.stderr.suffix(600))")
         }
+        try Task.checkCancellation()
+        try SafeFile.commit(staged, to: output)
 
         var sideFiles: [URL] = []
         let base = output.deletingPathExtension()
