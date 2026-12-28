@@ -55,6 +55,11 @@ if (( mac )) && [[ "$(uname -m)" == "arm64" ]]; then extras="mlx,audio"; fi
 .venv/bin/python -m pip install --quiet -e "./STTLMMServer[$extras]"
 echo "==> 모델 준비"
 if [[ -f .env ]]; then set -a; source ./.env; set +a; fi
+# Qwen 4를 쓰는 동안 저장된 설정에는 Qwen 4가 기본으로 남아 있어, 되돌릴 때 함께 지웁니다.
+if [[ "${VAUTOLANG_LLM:-}" != qwen4 ]] && grep -q 'default_llm_model: qwen4-35b-a3b' config/server.yaml 2>/dev/null; then
+  sed -e '/default_llm_model: qwen4-35b-a3b/d' -e '/model_memory_budget_gb:/d' config/server.yaml > config/server.yaml.new
+  mv config/server.yaml.new config/server.yaml
+fi
 export STTLMM_PERFORMANCE__PROFILE="${STTLMM_PROFILE:-balanced}"
 .venv/bin/python prepare_models.py
 echo "✅ 설치 완료. ./start.sh 로 실행하거나, ./service.sh start 로 항상 켜 두세요."

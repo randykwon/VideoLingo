@@ -51,6 +51,7 @@ enum VideoLingoEntryPoint {
 private final class VideoLingoAppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         WorkerDeployServer.shared.startWithAppIfNeeded()
+        WorkerManager.shared.startMonitoring()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
