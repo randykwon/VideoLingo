@@ -14,6 +14,10 @@ struct DistributedWorkerCenterSheetView: View {
     @State private var newNotes = ""
     @State private var releaseToDelete: WorkerReleaseManifest?
 
+    enum Page { case manage, install }
+    /// 아직 연결한 컴퓨터가 없으면 설치부터 보여 줍니다.
+    @State var page: Page = WorkerManager.shared.workers.isEmpty ? .install : .manage
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             headerBar
@@ -24,11 +28,24 @@ struct DistributedWorkerCenterSheetView: View {
                     .foregroundStyle(.red)
             }
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    deployPortalCard
-                    releasePackagingCard
-                    pairedWorkersCard
+            Picker("화면", selection: $page) {
+                Text("워커 관리").tag(Page.manage)
+                Text("설치 · 배포").tag(Page.install)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(maxWidth: 280)
+            .frame(maxWidth: .infinity)
+
+            switch page {
+            case .manage: WorkerManagementView()
+            case .install:
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        deployPortalCard
+                        releasePackagingCard
+                        analysisCard
+                    }
                 }
             }
 
@@ -50,7 +67,7 @@ struct DistributedWorkerCenterSheetView: View {
             }
         }
         .padding(18)
-        .frame(minWidth: 760, minHeight: 560)
+        .frame(minWidth: 820, minHeight: 600)
         .task {
             // 자동 시작한 뒤 네트워크가 늦게 연결됐어도 맞는 주소를 보여 줍니다.
             server.refreshNetworkAddresses()
@@ -203,7 +220,7 @@ struct DistributedWorkerCenterSheetView: View {
             Text("영상 분석 나누기").font(.callout.weight(.semibold))
             Text(server.manifest?.app == nil
                 ? "먼저 아래에서 ‘새 버전 배포’를 눌러 앱을 배포하세요. Apple Silicon Mac에 설치합니다."
-                : "장면·컷·얼굴 분석을 맡깁니다. Apple Silicon Mac에 설치하면 아래 목록에 나타납니다.")
+                : "장면·컷·얼굴 분석을 맡깁니다. Apple Silicon Mac에 설치하면 ‘워커 관리’에 나타납니다.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Button("Mac 명령 복사", systemImage: "terminal") { copyInstall("영상 분석 명령") { server.unixOneLineInstallCommand } }
@@ -333,7 +350,7 @@ struct DistributedWorkerCenterSheetView: View {
             }
             if !current {
                 Button("이 버전으로 배포") { server.activateRelease(release.id) }
-                    .help("워커가 받을 버전을 바꿉니다. 아래 업데이트 단추를 눌러야 설치됩니다")
+                    .help("워커가 받을 버전을 바꿉니다. ‘워커 관리’에서 업데이트해야 설치됩니다")
                 Button("배포본 지우기", systemImage: "trash", role: .destructive) { releaseToDelete = release }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.borderless)
@@ -354,92 +371,24 @@ struct DistributedWorkerCenterSheetView: View {
         }
     }
 
-    // MARK: - 3. 연결된 분산 워커 클러스터 & 중앙 일괄 업데이트
+    // MARK: - 3. 영상 분석을 맡을 수 있는 Mac
 
-    private var pairedWorkersCard: some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text("3. 영상 분석 워커 (\(server.pairedWorkers.count)대)")
-                        .font(.callout.weight(.semibold))
-                    Spacer()
-                    let outdatedCount = server.outdatedOnlineWorkers.count
-                    Button {
-                        server.rollingUpdateAllOutdatedWorkers()
-                    } label: {
-                        Label(
-                            server.isRollingUpdating ? "롤링 업데이트 진행 중…" : "전체 롤링 업데이트 (\(outdatedCount)대)",
-                            systemImage: "arrow.triangle.2.circlepath.circle.fill"
-                        )
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .disabled(outdatedCount == 0 || server.isRollingUpdating || server.manifest == nil)
-                }
-
-                if server.pairedWorkers.isEmpty {
-                    ContentUnavailableView(
-                        "아직 영상 분석 워커가 없습니다",
-                        systemImage: "laptopcomputer.and.arrow.down",
-                        description: Text("배포 웹서비스를 켜고 다른 Mac에서 ‘영상 분석 나누기’ 명령을 실행하면 여기에 나타납니다.")
-                    )
-                    .frame(maxWidth: .infinity, minHeight: 160)
-                } else {
-                    ForEach(server.pairedWorkers) { worker in
-                        let online = worker.isOnline()
-                        let needsUp = worker.needsUpdate(comparedTo: server.manifest)
-                        HStack(spacing: 10) {
-                            Circle()
-                                .fill(online ? Color.green : Color.gray)
-                                .frame(width: 8, height: 8)
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 6) {
-                                    Text(worker.name)
-                                        .font(.callout.weight(.semibold))
-                                    Text(worker.platform.rawValue)
-                                        .font(.caption2)
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1)
-                                        .background(.quaternary, in: Capsule())
-                                    Text("v\(worker.installedVersion) (b\(worker.installedBuild))")
-                                        .font(.caption2.monospacedDigit())
-                                        .foregroundStyle(needsUp ? .orange : .green)
-                                }
-                                Text("\(worker.address):\(worker.workerPort) · \(worker.gpuSummary.isEmpty ? "GPU 정보 대기" : worker.gpuSummary)\(worker.ramGB > 0 ? " · \(worker.ramGB)GB RAM" : "") · 상태: \(worker.updateState.title)")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                if worker.platform == .macosArm64 { analysisLine(worker) }
-                                if let err = worker.lastError, !err.isEmpty {
-                                    Text(err)
-                                        .font(.caption2)
-                                        .foregroundStyle(.red)
-                                        .lineLimit(1)
-                                }
-                            }
-
-                            Spacer()
-
-                            Button("업데이트") {
-                                server.pushUpdate(to: worker.id)
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            .disabled(!online || server.manifest == nil || server.isRollingUpdating)
-
-                            Button("연결 해제", systemImage: "trash", role: .destructive) {
-                                server.removePairedWorker(id: worker.id)
-                            }
-                            .labelStyle(.iconOnly)
-                            .buttonStyle(.borderless)
+    @ViewBuilder private var analysisCard: some View {
+        let macs = server.pairedWorkers.filter { $0.platform == .macosArm64 }
+        if !macs.isEmpty {
+            GroupBox("3. 영상 분석을 맡을 Mac") {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(macs) { worker in
+                        HStack(spacing: 8) {
+                            Text(worker.name).font(.callout)
+                            Spacer(minLength: 8)
+                            analysisLine(worker)
                         }
-                        .padding(8)
-                        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
+                    Text("다시 시작, 모델, 버전은 ‘워커 관리’에서 바꿉니다.").font(.caption).foregroundStyle(.secondary)
                 }
+                .padding(6)
             }
-            .padding(4)
         }
     }
 
