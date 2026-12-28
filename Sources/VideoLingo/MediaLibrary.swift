@@ -1,3 +1,4 @@
+import OSLog
 import AppKit
 import CoreServices
 import Synchronization
@@ -454,6 +455,7 @@ private struct LibraryCatalog: Codable, Sendable {
     var fields: Int?
     private static let currentFields = 2
     private static let writeLock = Mutex(())
+    private static let log = Logger(subsystem: "com.vvv.VideoLingo", category: "library")
     private static let keys: Set<URLResourceKey> = [.isSymbolicLinkKey, .isRegularFileKey, .isDirectoryKey,
         .isPackageKey, .isHiddenKey, .contentTypeKey, .fileSizeKey, .contentModificationDateKey,
         .addedToDirectoryDateKey, .creationDateKey]
@@ -523,6 +525,9 @@ private struct LibraryCatalog: Codable, Sendable {
                 if first && values.volumeIsLocal != true { needsScan = true }
             }
             needsScan = needsScan || batch.rescan || catalog.identities != identities
+            if needsScan {
+                log.info("full scan: first \(first), restored \(canRestore), lost events \(batch.rescan), folders changed \(catalog.identities != identities)")
+            }
             let active = roots.filter { !missing.contains(path($0)) }
             var changed = false
             if needsScan || !batch.paths.isEmpty {
