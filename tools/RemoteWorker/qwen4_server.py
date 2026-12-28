@@ -1,6 +1,6 @@
-"""번역 서버(STTLMMServer)를 Qwen 4로 실행합니다.
+"""번역 서버(STTLMMServer)에 llama-server 엔진을 붙여 실행합니다.
 
-서버에 들어 있는 엔진은 아직 Qwen 4를 모르므로, 함께 받은 llama-server를 띄워 번역만 맡깁니다.
+Mac에 까는 서버에는 GGUF를 돌릴 엔진이 없습니다. Qwen 4와 중앙 Mac이 보낸 GGUF 모델은 llama-server를 띄워 맡깁니다.
 주소·인증·API는 그대로라 VAutoLang에서는 다른 서버와 똑같이 보입니다.
 
     python qwen4_server.py serve ...   서버 실행(sttlmm과 같은 인자)
@@ -19,7 +19,9 @@ import time
 import urllib.error
 import urllib.request
 
-ROOT = pathlib.Path(__file__).resolve().parent / "qwen4"
+HOME = pathlib.Path(__file__).resolve().parent
+ROOT = HOME / "qwen4"
+GGUF_ENGINE = HOME / "gguf-engine/llama-server"
 MODEL_ID = "qwen4-35b-a3b"
 SLOTS = 3
 CONTEXT = 16384
@@ -27,6 +29,9 @@ RESIDENT_GB = 19.0
 # 모델 파일 28.7GB 중 11.5GB는 찾아보기 표라서 메모리에 올리지 않고 디스크에서 필요한 줄만 읽습니다.
 ARGS = ["-ngl", "all", "-c", str(SLOTS * CONTEXT), "-np", str(SLOTS), "--lazy-mode", "on",
         "--reasoning", "off", "--cache-ram", "0", "--ctx-checkpoints", "2"]
+# 대량 번역은 여러 건을 함께 보내고, 한 건은 8천 토큰이면 넉넉합니다.
+GGUF_CONTEXT = 8192
+GGUF_ARGS = ["-ngl", "all", "-c", str(SLOTS * GGUF_CONTEXT), "-np", str(SLOTS), "--reasoning", "off", "--cache-ram", "0"]
 # 최신 칩의 전용 가속에서 엉뚱한 답이 나오면 이 파일을 만들어 가속을 끄고 씁니다.
 SAFE_MODE = ROOT / "safe-mode"
 
@@ -38,28 +43,30 @@ class WrongAnswer(RuntimeError):
 class Engine:
     """이 컴퓨터 안에서만 접속할 수 있는 llama-server 하나."""
 
-    def __init__(self, load_timeout=600):
+    def __init__(self, load_timeout=600, gguf=None):
+        """`gguf`는 중앙 Mac이 보낸 모델 파일입니다. 없으면 Qwen 4를 띄웁니다."""
+        name, binary, args = ("모델", GGUF_ENGINE, GGUF_ARGS) if gguf else ("Qwen 4", ROOT / "engine/llama-server", ARGS)
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
         self.base = f"http://127.0.0.1:{port}"
         self.key = secrets.token_hex(16)
-        logs = ROOT.parent / "logs"
+        logs = HOME / "logs"
         logs.mkdir(exist_ok=True)
-        self.log = logs / "qwen4.log"
-        model = sorted((ROOT / "model").glob("*.gguf"))[0]
+        self.log = logs / ("gguf.log" if gguf else "qwen4.log")
+        model = gguf or sorted((ROOT / "model").glob("*.gguf"))[0]
         env = {**os.environ, "LLAMA_API_KEY": self.key}
         if SAFE_MODE.exists():
             env["GGML_METAL_TENSOR_DISABLE"] = "1"
         with open(self.log, "wb") as out:
             self.proc = subprocess.Popen(
-                [str(ROOT / "engine/llama-server"), "-m", str(model), "--host", "127.0.0.1", "--port", str(port), *ARGS],
+                [str(binary), "-m", str(model), "--host", "127.0.0.1", "--port", str(port), *args],
                 stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env)
         atexit.register(self.close)
         deadline = time.monotonic() + load_timeout
         while True:
             if self.proc.poll() is not None:
-                raise RuntimeError(f"Qwen 4를 메모리에 올리지 못했습니다. 기록: {self.log}")
+                raise RuntimeError(f"{name}을(를) 메모리에 올리지 못했습니다. {self.reason()}기록: {self.log}")
             try:
                 with urllib.request.urlopen(self.base + "/health", timeout=5):
                     return
@@ -67,8 +74,13 @@ class Engine:
                 pass
             if time.monotonic() > deadline:
                 self.close()
-                raise RuntimeError("Qwen 4를 여는 데 너무 오래 걸려 멈췄습니다.")
+                raise RuntimeError(f"{name}을(를) 여는 데 너무 오래 걸려 멈췄습니다.")
             time.sleep(0.5)
+
+    def reason(self):
+        """엔진이 남긴 마지막 오류 한 줄입니다."""
+        lines = [line for line in self.log.read_text("utf-8", "replace").splitlines() if "error" in line.lower()]
+        return f"({lines[-1].strip()[:200]}) " if lines else ""
 
     def post(self, path, body, timeout=1800):
         request = urllib.request.Request(self.base + path, json.dumps(body).encode(), {
@@ -76,7 +88,7 @@ class Engine:
         try:
             return urllib.request.urlopen(request, timeout=timeout)
         except urllib.error.HTTPError as error:
-            raise RuntimeError(f"Qwen 4 오류 (HTTP {error.code}): {error.read()[:300].decode('utf-8', 'replace')}") from error
+            raise RuntimeError(f"엔진 오류 (HTTP {error.code}): {error.read()[:300].decode('utf-8', 'replace')}") from error
 
     def close(self):
         atexit.unregister(self.close)
@@ -136,7 +148,18 @@ def trial():
     print(f"==> Qwen 4 준비됨 (초당 {speed:.0f}토큰)", flush=True)
 
 
+def speaks_korean(engine):
+    """짧은 번역 하나로 엔진이 제대로 답하는지 봅니다."""
+    with engine.post("/v1/chat/completions", {"temperature": 0, "max_tokens": 60, "messages": [
+            {"role": "system", "content": "Translate the user's text into Korean. Output ONLY the translation."},
+            {"role": "user", "content": "Good morning. Where are you going today?"}]}, timeout=300) as response:
+        text = json.load(response)["choices"][0]["message"].get("content") or ""
+    return any("가" <= c <= "힣" for c in text)
+
+
 def serve():
+    import dataclasses
+
     from sttlmm.api import schemas
 
     class ChatRequest(schemas.ChatCompletionRequest):
@@ -148,7 +171,10 @@ def serve():
     from sttlmm.api.routes import openai_chat
     from sttlmm.cli import _manager, main
     from sttlmm.llm.base import GenerationOptions, GenerationResult, GenerationUsage, LLMBackend, StreamChunk
+    from sttlmm.llm.llama_cpp_backend import find_gguf
+    from sttlmm.models.manager import ModelManager
     from sttlmm.models.registry import ModelKind, ModelSpec, Tier
+    from sttlmm.models.store import ModelStore
     from sttlmm.runtime import pool
 
     class Options(GenerationOptions):
@@ -167,7 +193,10 @@ def serve():
 
         def __init__(self):
             super().__init__(MODEL_ID, str(ROOT / "model"))
-            self.engine = Engine()
+            self.engine = self.open()
+
+        def open(self):
+            return Engine()
 
         supports_batching = True
         context_length = CONTEXT
@@ -188,7 +217,7 @@ def serve():
         def revive(self):
             # 메모리가 모자라 꺼졌으면 다시 띄웁니다.
             if self.engine is None or self.engine.proc.poll() is not None:
-                self.engine = Engine()
+                self.engine = self.open()
 
         def ask(self, messages, options):
             started = time.perf_counter()
@@ -200,7 +229,7 @@ def serve():
                 text=(choice["message"].get("content") or "").strip(),
                 usage=GenerationUsage(prompt_tokens=int(usage.get("prompt_tokens") or 0), completion_tokens=made,
                                       generation_tps=round(made / elapsed, 2) if elapsed > 0 else None),
-                finish_reason=choice.get("finish_reason") or "stop", model_id=MODEL_ID, backend=self.name, processing_seconds=elapsed)
+                finish_reason=choice.get("finish_reason") or "stop", model_id=self.model_id, backend=self.name, processing_seconds=elapsed)
 
         def chat(self, messages, options):
             self.revive()
@@ -242,8 +271,56 @@ def serve():
                 self.engine.close()
             self.engine = None
 
+    class GGUFBackend(Qwen4Backend):
+        """중앙 Mac이 보냈거나 목록에서 받은 GGUF 모델입니다."""
+        context_length = GGUF_CONTEXT
+
+        def __init__(self, spec, path):
+            LLMBackend.__init__(self, spec.id, path)
+            self.file = find_gguf(path)
+            self.memory_estimate_gb = spec.min_ram_gb
+            self.engine = self.open()
+            # 최신 칩의 가속에서 엉뚱한 답이 나오면 가속을 끄고 견줘 봅니다. 끄고도 같으면 모델 탓이므로 그대로 둡니다.
+            if not SAFE_MODE.exists() and not speaks_korean(self.engine):
+                self.engine.close()
+                SAFE_MODE.parent.mkdir(exist_ok=True)
+                SAFE_MODE.touch()
+                self.engine = self.open()
+                if not speaks_korean(self.engine):
+                    SAFE_MODE.unlink(missing_ok=True)
+
+        def open(self):
+            return Engine(gguf=self.file)
+
     ready = pool.create_llm_backend
-    pool.create_llm_backend = lambda spec, *args, **kwargs: Qwen4Backend() if spec.id == MODEL_ID else ready(spec, *args, **kwargs)
+
+    def create(spec, path, *args, **kwargs):
+        if spec.id == MODEL_ID:
+            return Qwen4Backend()
+        if spec.backend == "llama_cpp" and GGUF_ENGINE.exists():
+            return GGUFBackend(spec, path)
+        return ready(spec, path, *args, **kwargs)
+
+    pool.create_llm_backend = create
+
+    if GGUF_ENGINE.exists():
+        available = ModelManager._backend_available
+        ModelManager._backend_available = staticmethod(lambda backend: backend == "llama_cpp" or available(backend))
+
+    # 받은 모델은 크기를 모르는 채로 등록됩니다. 크기를 채워야 메모리가 모자랄 때 다른 모델을 먼저 내립니다.
+    find = ModelStore.spec_for
+
+    def spec_for(store, model_id):
+        spec = find(store, model_id)
+        if spec is None or spec.size_gb or not spec.repo.startswith("upload:"):
+            return spec
+        record = store.read_meta(model_id)
+        size = record.size_bytes / 1024**3 if record else 0.0
+        return dataclasses.replace(spec, display_name=model_id, size_gb=round(size, 2), min_ram_gb=round(size * 1.15 + 1, 1))
+
+    ModelStore.spec_for = spec_for
+    if os.environ.get("VAUTOLANG_LLM") != "qwen4":
+        return main()
     # 받아 둔 파일을 서버의 모델 목록에 연결합니다. 서버에서 지워도 원본은 남습니다.
     manager, _ = _manager(None)
     manager.store.write_meta(ModelSpec(

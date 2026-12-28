@@ -53,6 +53,8 @@ fi
 extras="cpu,llamacpp,audio"
 if (( mac )) && [[ "$(uname -m)" == "arm64" ]]; then extras="mlx,audio"; fi
 .venv/bin/python -m pip install --quiet -e "./STTLMMServer[$extras]"
+# 없어도 서버는 돕니다. 이 Mac이 GGUF 모델만 받지 못합니다.
+if (( mac )) && [[ "$(uname -m)" == "arm64" ]]; then ./gguf_engine.sh || echo "    GGUF 엔진 없이 계속합니다."; fi
 echo "==> 모델 준비"
 if [[ -f .env ]]; then set -a; source ./.env; set +a; fi
 # Qwen 4를 쓰는 동안 저장된 설정에는 Qwen 4가 기본으로 남아 있어, 되돌릴 때 함께 지웁니다.

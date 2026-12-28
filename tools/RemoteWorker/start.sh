@@ -17,6 +17,8 @@ if [[ -t 1 ]]; then
   echo "API 키: $STTLMM_API_KEY"
 fi
 program=(-m sttlmm)
+# 이 엔진이 있으면 중앙 Mac이 보낸 GGUF 모델도 돌립니다.
+if [[ -x gguf-engine/llama-server ]]; then program=(qwen4_server.py); fi
 if [[ "${VAUTOLANG_LLM:-}" == qwen4 ]]; then
   program=(qwen4_server.py)
   export STTLMM_MODELS__DEFAULT_LLM_MODEL=qwen4-35b-a3b
