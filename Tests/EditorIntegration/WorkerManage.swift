@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import SwiftUI
 import VideoLingoCore
 
@@ -19,12 +20,13 @@ import VideoLingoCore
     exit 1
     """
   static let server = """
-    import json, os, sys, time, socketserver, http.server
+    import hashlib, json, os, sys, time, socketserver, http.server
     started = time.time()
     def load():
         return json.load(open("state.json"))
     def save(s): json.dump(s, open("state.json", "w"))
     jobs = {}
+    uploads = {}
     class H(http.server.BaseHTTPRequestHandler):
         def log_message(self, *a): pass
         def reply(self, body, code=200):
@@ -41,9 +43,47 @@ import VideoLingoCore
                 return self.reply({"version": "test", "uptime_seconds": time.time() - started, "effective_performance": {"stt_concurrency": 2, "llm_concurrency": 1, "profile": "balanced"},
                     "defaults": {"stt_model": s["stt"], "llm_model": s["llm"]}, "runtime": {"loaded_models": [{"model_id": s["stt"], "estimated_gb": 2.0, "busy": False}], "resident_gb": 2.0, "in_flight": {"stt_waiting": busy, "llm_waiting": 0}},
                     "storage": {"model_dir": "/m", "models_size_gb": 5.0, "disk_free_gb": 400.0, "disk_total_gb": 900.0, "installed_count": 2}})
+            if path.startswith("/v1/models/local/uploads"):
+                parts = path.split("/"); key = parts[5] if len(parts) > 5 else ""
+                def once(name):
+                    if not os.path.exists(name): return False
+                    os.remove(name); return True
+                def show(u): return {**{k: v for k, v in u.items() if k != "data"}, "files": [{**f, "received": len(u["data"][f["name"]])} for f in u["files"]]}
+                if m == "GET" and not key: return self.reply({"uploads": [show(u) for u in uploads.values()]})
+                if m == "POST" and not key:
+                    b = self.body()
+                    if b["model_id"] in s["installed"]: return self.reply({"error": {"message": "이미 설치됨", "code": "model_id_taken"}}, 400)
+                    uid = "up_%d" % time.time_ns(); uploads[uid] = {"upload_id": uid, "model_id": b["model_id"], "files": b["files"], "data": {f["name"]: b"" for f in b["files"]}}
+                    s["opened"] = s.get("opened", 0) + 1; save(s)
+                    return self.reply(show(uploads[uid]), 201)
+                raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                if key not in uploads: return self.fail(404, "세션 없음")
+                u = uploads[key]
+                if m == "DELETE": del uploads[key]; return self.reply({"cancelled": True})
+                if path.endswith("/chunk"):
+                    edge = b"--" + self.headers["Content-Type"].split("boundary=")[1].encode(); form = {}
+                    for part in raw.split(edge)[1:-1]:
+                        head, value = part.split(b"\r\n\r\n", 1); form[head.split(b'name="')[1].split(b'"')[0].decode()] = value[:-2]
+                    name, offset = form["name"].decode(), int(form["offset"])
+                    if os.path.exists("slowchunk"): time.sleep(1)
+                    if offset > 0 and once("forget"): uploads.clear(); return self.fail(404, "세션 없음")
+                    if offset != len(u["data"][name]): return self.reply({"error": {"message": "위치가 어긋남", "code": "chunk_rejected"}}, 400)
+                    u["data"][name] += form["chunk"]
+                    if offset > 0 and once("dropchunk"): self.close_connection = True; return self.connection.close()
+                    return self.reply({"progress": 0})
+                if m == "POST":
+                    if os.path.exists("reject"): return self.reply({"error": {"message": "쓸 수 없는 모델입니다", "code": "invalid_model"}}, 400)
+                    s["installed"].append(u["model_id"]); s.setdefault("uploaded", {})[u["model_id"]] = {f: hashlib.sha256(d).hexdigest() for f, d in u["data"].items()}; save(s); del uploads[key]
+                    if once("lostdone"): self.close_connection = True; return self.connection.close()
+                    return self.reply({"registered": True})
+                return self.reply(show(u))
+            if path == "/v1/translate":
+                b = self.body(); return self.reply({"translations": [{"text": t if os.path.exists("badtrial") else "좋은 날입니다"} for t in b["text"]]})
             if path == "/v1/models":
                 all = [("whisper-turbo", "stt", 1.6, True), ("whisper-large", "stt", 3.1, True), ("whisper-huge", "stt", 90, False), ("qwen3-8b", "llm", 4.6, True), ("qwen3-14b", "llm", 8.0, True)]
-                return self.reply({"data": [{"id": i, "kind": k, "display_name": i.title(), "size_gb": g, "min_ram_gb": g * 2, "installed": i in s["installed"], "fits_memory": fits, "backend_available": True, "languages": []} for i, k, g, fits in all]})
+                return self.reply({"data": [{"id": i, "kind": k, "display_name": i.title(), "size_gb": g, "min_ram_gb": g * 2, "installed": i in s["installed"], "fits_memory": fits, "backend_available": True, "languages": [], "backend": "mlx_lm" if k == "llm" else "mlx_whisper", "repo": "mlx-community/" + i} for i, k, g, fits in all]
+                    + [{"id": "catalog-gguf", "kind": "llm", "display_name": "G", "size_gb": 1, "min_ram_gb": 2, "installed": False, "fits_memory": True, "backend_available": True, "backend": "llama_cpp", "repo": "x/y"}]
+                    + [{"id": i, "kind": "llm", "display_name": "upload:" + i, "size_gb": 1, "min_ram_gb": 2, "installed": True, "fits_memory": True, "backend_available": True, "backend": "llama_cpp", "repo": "upload:" + i} for i in s.get("uploaded", {}) if i in s["installed"]]})
             if path == "/v1/models/download":
                 name = self.body()["model"]
                 jobs["d1"] = {"job_id": "d1", "model_id": name, "state": "downloading", "at": time.time(), "downloaded_gb": 0.0, "total_gb": 3.1, "progress": 0.0, "error": None}
@@ -146,8 +186,8 @@ import VideoLingoCore
           "메모리 \(Int(machine.memoryFraction * 100))% · 부하 \(machine.cpuLoad) · 켜진 지 \(Int(machine.bootSeconds / 3600))시간")
     check(machine.serverInstalled && machine.serverRevision == "abc1234" && machine.qwen4Bytes == 4096 && !machine.serverUsesQwen4, "설치된 서버 버전과 Qwen 4 크기")
     var state: WorkerManager.ServerState { manager.servers[id] ?? .init() }
-    check(state.models.count == 5 && state.report?.defaults?.sttModel == "whisper-turbo" && state.errors.first?.count == 3 && state.problem == nil, "모델 목록과 최근 오류 \(state.problem ?? "")")
-    check(state.models.filter(\.isUsable).count == 4, "이 컴퓨터에서 못 돌리는 모델을 가려냄")
+    check(state.models.count == 6 && state.report?.defaults?.sttModel == "whisper-turbo" && state.errors.first?.count == 3 && state.problem == nil, "모델 목록과 최근 오류 \(state.problem ?? "")")
+    check(state.models.filter(\.isUsable).count == 5, "이 컴퓨터에서 못 돌리는 모델을 가려냄")
     func model(_ name: String) -> STTServerModelEntry { state.models.first { $0.id == name }! }
 
     // 모델 설치·사용·삭제
@@ -167,6 +207,47 @@ import VideoLingoCore
     try await Task.sleep(for: .milliseconds(700)); manager.cancel(worker); try await settle(); untouch("slow")
     try await Task.sleep(for: .milliseconds(300)); await manager.refresh(worker, detail: true)
     check(manager.activity(worker) == nil && state.downloads.allSatisfy { $0.state == "cancelled" }, "받는 중에 취소하면 그 컴퓨터도 멈춤")
+
+    // 이 Mac의 모델 보내기
+    let weights = root.appending(path: "weights.gguf")
+    var bytes = Data("GGUF".utf8); while bytes.count < 40_000_000 { bytes.append(contentsOf: withUnsafeBytes(of: UInt64.random(in: 0...UInt64.max)) { Array(repeating: Array($0), count: 512).flatMap { $0 } }) }
+    try bytes.write(to: weights)
+    let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+    struct Saved: Decodable { var uploaded: [String: [String: String]]?; var opened: Int?; var installed: [String]; var llm: String }
+    func saved() throws -> Saved { try JSONDecoder().decode(Saved.self, from: Data(contentsOf: stt.appending(path: "state.json"))) }
+    func central(_ name: String) -> CentralModel { CentralModel.gguf(name: name, at: weights)! }
+    seen = []; touch("dropchunk")
+    manager.sendModel(central("Neutral Model 4B"), to: id, on: worker, use: true); try await settle()
+    var disk = try saved()
+    check(manager.activity(worker) == nil && disk.uploaded?["neutral_model_4b"]?.values.first == digest && disk.opened == 1, "보내다 끊겨도 받은 곳부터 이어 똑같은 파일이 됨 \(manager.activity(worker).map { "\($0)" } ?? "")")
+    check(disk.llm == "neutral_model_4b" && state.report?.defaults?.llmModel == disk.llm && seen.contains { $0.contains("보내는 중") && $0.contains("/0.0GB") }, "시험 번역 뒤 기본으로 바꿈 \(seen)")
+    check(model("neutral_model_4b").title == "neutral_model_4b" && CentralModelFit.of(central("Neutral Model 4B"), models: state.models, platform: .macosArm64, ramGB: 32) == .installed("neutral_model_4b"), "보낸 모델이 목록에 나타나고 다시 보내지 않음")
+    touch("forget"); manager.sendModel(central("Second"), to: id, on: worker, use: false); try await settle(); disk = try saved()
+    check(manager.activity(worker) == nil && disk.uploaded?["second"]?.values.first == digest && disk.opened == 3 && disk.llm == "neutral_model_4b", "보내는 중에 서버가 다시 켜지면 처음부터 다시 보냄")
+    touch("lostdone"); manager.sendModel(central("Third"), to: id, on: worker, use: false); try await settle(); disk = try saved()
+    check(manager.activity(worker) == nil && disk.uploaded?["third"]?.values.first == digest, "등록 답을 못 받아도 실패로 보지 않음 \(manager.activity(worker).map { "\($0)" } ?? "")")
+    manager.sendModel(central("Qwen3-14B"), to: id, on: worker, use: false); try await settle(); disk = try saved()
+    check(disk.uploaded?["mac-qwen3-14b"] != nil, "서버 목록에 있는 이름이면 다른 이름으로 보냄")
+    func leftovers() async throws -> Int {
+      struct List: Decodable { var uploads: [CentralModelUpload] }
+      var request = URLRequest(url: URL(string: "http://127.0.0.1:\(base)/v1/models/local/uploads")!); request.setValue("Bearer key", forHTTPHeaderField: "Authorization")
+      return try STTServerReport.decoder.decode(List.self, from: try await URLSession.shared.data(for: request).0).uploads.count
+    }
+    touch("reject"); manager.sendModel(central("Broken"), to: id, on: worker, use: true); try await settle(); untouch("reject"); try await Task.sleep(for: .milliseconds(500))
+    var left = try await leftovers()
+    check(manager.activity(worker) == .failed("쓸 수 없는 모델입니다") && left == 0, "서버가 받지 않으면 이유를 알리고 받은 파일을 지움")
+    manager.dismiss(worker); touch("badtrial"); manager.sendModel(central("Mumble"), to: id, on: worker, use: true); try await settle(); untouch("badtrial"); disk = try saved()
+    if case .failed(let reason) = manager.activity(worker) { check(reason.contains("시험 번역") && disk.llm == "neutral_model_4b", "시험 번역이 안 되면 쓰던 모델을 지킴") } else { check(false, "시험 번역 실패 안내") }
+    manager.dismiss(worker); touch("slowchunk"); manager.sendModel(central("Cancelled"), to: id, on: worker, use: true)
+    try await until(10) { if case .working(let text) = manager.activity(worker) { text.contains("보내는 중") } else { false } }
+    manager.cancel(worker); try await settle(); untouch("slowchunk"); try await Task.sleep(for: .milliseconds(1500)); left = try await leftovers(); disk = try saved()
+    check(manager.activity(worker) == nil && left == 0 && !disk.installed.contains("cancelled"), "취소하면 받다 만 파일도 지움")
+    let mlx = try AppPaths().models.appending(path: "models/mlx-community/Tiny-4bit")
+    try fm.createDirectory(at: mlx, withIntermediateDirectories: true)
+    for (name, text) in ["config.json": #"{"architectures":["Qwen3ForCausalLM"]}"#, "tokenizer.json": "{}", "model.safetensors": "weights"] { try Data(text.utf8).write(to: mlx.appending(path: name)) }
+    let found = await manager.centralModels()
+    check(found.map(\.name) == ["Tiny-4bit"] && found[0].format == .mlx, "이 Mac의 모델을 찾음 \(found.map(\.name))")
+    if let shot = env["SHOT"] { try await shoot(shot + "-send.png", WorkerAddModelSheet(worker: worker, server: worker.servers[0], source: .central)) }
 
     // 다시 시작
     var before = pid()
@@ -248,8 +329,8 @@ import VideoLingoCore
     finish(0)
   }
 
-  @MainActor static func shoot(_ path: String) async throws {
-    let view = NSHostingView(rootView: DistributedWorkerCenterSheetView(page: .manage).background(Color(nsColor: .windowBackgroundColor)).environment(\.locale, Locale(identifier: "ko")))
+  @MainActor static func shoot(_ path: String, _ content: some View = DistributedWorkerCenterSheetView(page: .manage)) async throws {
+    let view = NSHostingView(rootView: content.background(Color(nsColor: .windowBackgroundColor)).environment(\.locale, Locale(identifier: "ko")))
     let window = NSWindow(contentRect: NSRect(x: -4000, y: 0, width: 960, height: 900), styleMask: [.titled], backing: .buffered, defer: false)
     window.contentView = view
     window.orderBack(nil)

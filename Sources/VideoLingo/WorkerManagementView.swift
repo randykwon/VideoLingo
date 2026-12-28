@@ -434,18 +434,18 @@ private struct WorkerServerSection: View {
     }
 }
 
-private struct WorkerAddModelSheet: View {
+struct WorkerAddModelSheet: View {
     let worker: ManagedWorker
     let server: RemoteWorkerConfiguration
     @Environment(\.dismiss) private var dismiss
     @State private var manager = WorkerManager.shared
     @State private var chosen: String?
-    @State private var source = Source.stt
+    @State var source = Source.stt
     @State private var uses = true
     /// 이 Mac에 있는 모델입니다. 아직 찾는 중이면 nil입니다.
     @State private var central: [CentralModel]?
 
-    private enum Source { case stt, llm, central }
+    enum Source { case stt, llm, central }
     private var isSTT: Bool { source == .stt }
 
     private var state: WorkerManager.ServerState { manager.servers[server.id] ?? .init() }

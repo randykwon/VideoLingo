@@ -13,6 +13,7 @@ import VideoLingoCore
     [ ! -f ../fail ] || { echo "✗ ffmpeg이(가) 필요합니다. 설치한 뒤 다시 실행하세요." >&2; echo "안내" >&2; exit 1; }
     echo "==> 번역 모델 내려받는 중 1.0/2.0GB"
     if [ -f ../slow ]; then sleep 60; else sleep 1; fi
+    [ ! -f ../engine ] || touch gguf-engine
     """
   static let qwen4 = """
     #!/bin/bash
@@ -30,14 +31,32 @@ import VideoLingoCore
     exit 0
     """
   static let server = """
-    import http.server, json, sys
+    import http.server, json, os, sys
+    sent = {}
+    def models(): return json.load(open("models.json")) if os.path.exists("models.json") else {"installed": [], "llm": "qwen3-8b"}
+    def save(m): json.dump(m, open("models.json", "w"))
     class H(http.server.BaseHTTPRequestHandler):
         def log_message(self, *a): pass
         def do_GET(self):
-            body = {"status": "ok", "version": "test", "accelerator": "metal"} if self.path == "/health" else {"effective_performance": {"stt_concurrency": 1, "llm_concurrency": 2},
-                "defaults": {"llm_model": "qwen4-35b-a3b" if "VAUTOLANG_LLM=qwen4" in open(".env").read() else "qwen3-8b"}}
+            body = {"status": "ok", "version": "test", "accelerator": "metal"} if self.path == "/health" else self.manage() if self.path.startswith("/v1/models") else {"effective_performance": {"stt_concurrency": 1, "llm_concurrency": 2},
+                "defaults": {"llm_model": "qwen4-35b-a3b" if "VAUTOLANG_LLM=qwen4" in open(".env").read() else models()["llm"]}}
+            self.reply(body)
+        def reply(self, body):
             data = json.dumps(body).encode()
             self.send_response(200); self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
+        def do_POST(self): self.reply(self.manage())
+        do_PATCH = do_POST
+        def manage(self):
+            raw = self.rfile.read(int(self.headers.get("Content-Length") or 0)); m = models()
+            if self.path == "/v1/models":
+                return {"data": [{"id": i, "kind": "llm", "display_name": i, "size_gb": 1, "min_ram_gb": 1, "installed": n, "backend": "llama_cpp", "backend_available": os.path.exists("gguf-engine"), "repo": "upload:" + i if n else ""}
+                    for i, n in [("catalog", False)] + [(i, True) for i in m["installed"]]]}
+            if self.path == "/v1/admin/defaults": m["llm"] = json.loads(raw)["default_llm_model"]; save(m)
+            if self.path == "/v1/translate": return {"translations": [{"text": "좋은 날입니다"}] * 2}
+            if self.path == "/v1/models/local/uploads" and self.command == "POST":
+                b = json.loads(raw); sent.update({"upload_id": "u", "model_id": b["model_id"], "files": [{**f, "received": 0} for f in b["files"]]}); return sent
+            if self.path.endswith("/complete"): m["installed"].append(sent["model_id"]); save(m)
+            return {"uploads": [], "jobs": [], "errors": []}
     http.server.ThreadingHTTPServer(("0.0.0.0", int(sys.argv[1])), H).serve_forever()
     """
 
@@ -159,6 +178,27 @@ import VideoLingoCore
       if let shot = env["SHOT"] { try await shoot(shot + "-qwen4.png") }
       let remote = await EditLLMPool.qwen4Server()
       check(remote?.configuration.model == STTServerModel.qwen4ID, "편집용 모델도 이 서버를 씀")
+      // GGUF 엔진이 없는 예전 서버에 이 Mac의 모델을 보내면 서버를 새로 깔고, 시험한 뒤 Qwen 4에서 바꿉니다.
+      let manager = WorkerManager.shared, weights = root.appending(path: "weights.gguf")
+      manager.pollInterval = .milliseconds(300)
+      try Data("GGUF weights".utf8).write(to: weights)
+      let mine = CentralModel.gguf(name: "Mine", at: weights)!, serverID = pool.workers[0].id
+      func send() async throws -> [String] {
+        manager.sendModel(mine, to: serverID, on: manager.workers[0], use: true)
+        var seen: [String] = []
+        let end = Date.now.addingTimeInterval(60)
+        while case .working(let text) = manager.activity(manager.workers[0]), Date.now < end { if seen.last != text { seen.append(text) }; try await Task.sleep(for: .milliseconds(50)) }
+        return seen
+      }
+      _ = try await send()
+      check(manager.activity(manager.workers[0]) == .failed("그 컴퓨터에 GGUF 엔진을 설치하지 못했습니다. 인터넷 연결을 확인하고 다시 시도하세요.") && pool.usesQwen4(serverID), "엔진을 못 깔면 이유를 알리고 쓰던 모델을 지킴")
+      manager.dismiss(manager.workers[0])
+      fm.createFile(atPath: root.appending(path: "engine").path, contents: nil)
+      let sending = try await send()
+      check(manager.activity(manager.workers[0]) == nil && sending.contains { $0.contains("시험 번역 중") } && pool.pausedWorkerIDs.isEmpty && pool.workers.map(\.id) == [serverID],
+            "엔진을 깔고 모델을 보냄 \(manager.activity(manager.workers[0]).map { "\($0)" } ?? "")")
+      check(!pool.usesQwen4(serverID) && manager.servers[serverID]?.report?.defaults?.llmModel == "mine", "Qwen 4에서 보낸 모델로 바뀜")
+      setup.start(node, model: .qwen4); _ = try await settle()
       setup.start(node, model: .automatic); _ = try await settle()
       check(setup.states[node.id] == nil && !pool.usesQwen4(pool.workers[0].id), "기본 모델로 되돌릴 수 있음")
       // 실패 이유, 다시 시도, ‘선택한 서버만’일 때 자동 선택
