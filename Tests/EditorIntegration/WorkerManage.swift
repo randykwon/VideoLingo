@@ -63,7 +63,7 @@ import VideoLingoCore
                 if path.endswith("/chunk"):
                     edge = b"--" + self.headers["Content-Type"].split("boundary=")[1].encode(); form = {}
                     for part in raw.split(edge)[1:-1]:
-                        head, value = part.split(b"\r\n\r\n", 1); form[head.split(b'name="')[1].split(b'"')[0].decode()] = value[:-2]
+                        head, value = part.split(b"\\r\\n\\r\\n", 1); form[head.split(b'name="')[1].split(b'"')[0].decode()] = value[:-2]
                     name, offset = form["name"].decode(), int(form["offset"])
                     if os.path.exists("slowchunk"): time.sleep(1)
                     if offset > 0 and once("forget"): uploads.clear(); return self.fail(404, "세션 없음")
