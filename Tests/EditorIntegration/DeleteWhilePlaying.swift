@@ -138,6 +138,10 @@ import VideoLingoCore
 
     // 한 영상만 볼 때. AVPlayer와 mpv 모두 봅니다.
     model.setViewingMultiView(false)
+    // mpv는 실제 재생 화면이 붙어야 파일을 불러옵니다.
+    window.contentView = nil
+    window.contentViewController = NSHostingController(rootView: ContentView().environment(model).environment(ThemeManager.shared)
+      .environment(\.locale, Locale(identifier: "ko")).frame(minWidth: 1050, minHeight: 680))
     @MainActor func moving() async throws -> Bool {
       for _ in 0..<50 {
         let before = model.currentTime
