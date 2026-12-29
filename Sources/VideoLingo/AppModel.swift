@@ -1027,8 +1027,7 @@ final class AppModel {
             if let tile = record.tile {
                 model.multiView.restoreTile(tile.model, at: tile.index, time: record.time, playing: record.wasPlaying)
             } else if model.mediaURL?.standardizedFileURL == record.next {
-                model.loadVideo(record.url, remember: true)
-                if record.time > 1 { model.seekVideo(to: record.time) }
+                model.loadVideo(record.url, remember: true, startAt: record.time)
                 if record.wasPlaying { model.playLibraryVideo(record.url) }
             }
         }
@@ -2881,7 +2880,7 @@ final class AppModel {
         let untranslatedSegmentCount: Int
     }
 
-    private func loadVideo(_ url: URL, remember: Bool, preferredJobID: UUID? = nil) {
+    private func loadVideo(_ url: URL, remember: Bool, preferredJobID: UUID? = nil, startAt: TimeInterval? = nil) {
         let standardizedURL = url.standardizedFileURL
         // 이전 영상 재생 위치를 전환 전에 기록합니다.
         if mediaURL != nil, mediaURL?.standardizedFileURL != standardizedURL {
@@ -2909,6 +2908,7 @@ final class AppModel {
            saved > 1 {
             initialTime = saved
         }
+        if let startAt { initialTime = startAt }
         duration = 0
         isPlaying = false
 
