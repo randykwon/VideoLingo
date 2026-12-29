@@ -82,7 +82,8 @@ import VideoLingoCore
     check(try await wait(5) { working() }, "또 안 쓰면 이어서 함")
 
     screen = true
-    check(try await wait(3) { batch.idleBlocker == .screen } && (try await wait(15) { !working() }), "영상을 재생하면 멈춤")
+    let noticed = try await wait(3) { batch.idleBlocker == .screen }
+    check(try await wait(15) { !working() } && noticed, "영상을 재생하면 멈춤")
     screen = false
     try await Task.sleep(for: .seconds(2))
     check(!working() && batch.idleBlocker == .screen, "재생이 끝난 뒤에도 10분을 기다림")

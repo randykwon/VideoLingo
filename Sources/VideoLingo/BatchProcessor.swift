@@ -197,7 +197,7 @@ final class BatchProcessor {
     @ObservationIgnored var idleGate = IdleGate()
     /// 테스트에서 바꿀 수 있습니다.
     @ObservationIgnored var secondsSinceInput: () -> TimeInterval = MacActivity.secondsSinceInput
-    @ObservationIgnored var holdsScreen: () -> Bool = MacActivity.holdsScreen
+    @ObservationIgnored var holdsScreen: () -> Bool = { AppModel.isAnyVideoPlaying || MacActivity.holdsScreen() }
     @ObservationIgnored private var idleTask: Task<Void, Never>?
     @ObservationIgnored private var awakeActivity: NSObjectProtocol?
     @ObservationIgnored private var itemTasks: [UUID: Task<Void, Never>] = [:]
