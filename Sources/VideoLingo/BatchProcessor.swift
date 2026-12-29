@@ -182,7 +182,7 @@ final class BatchProcessor {
             }
         }
     }
-    /// 맥을 10분 넘게 쓰지 않을 때만 번역하고, 다시 쓰면 바로 멈춥니다.
+    /// 마우스가 5분 넘게 움직이지 않을 때만 번역하고, 다시 움직이면 바로 멈춥니다.
     var runsOnlyWhenIdle: Bool = UserDefaults.standard.bool(forKey: "batchRunsOnlyWhenIdle") {
         didSet {
             guard runsOnlyWhenIdle != oldValue else { return }
@@ -190,14 +190,12 @@ final class BatchProcessor {
             checkIdle()
         }
     }
-    /// 맥을 쓰고 있어 기다리는 까닭. 기다리지 않으면 nil입니다. 사용자가 누른 일시 정지와는 따로 둡니다.
-    private(set) var idleBlocker: IdleGate.Use?
+    /// 맥을 쓰고 있어 기다리는 중인지. 사용자가 누른 일시 정지와는 따로 둡니다.
+    private(set) var isWaitingForIdle = false
     /// 새 영상을 시작하지 않는 상태인지(일시 정지했거나 맥을 쓰는 중).
-    var isHeld: Bool { isPaused || idleBlocker != nil }
-    @ObservationIgnored var idleGate = IdleGate()
+    var isHeld: Bool { isPaused || isWaitingForIdle }
     /// 테스트에서 바꿀 수 있습니다.
-    @ObservationIgnored var secondsSinceInput: () -> TimeInterval = MacActivity.secondsSinceInput
-    @ObservationIgnored var holdsScreen: () -> Bool = { AppModel.isAnyVideoPlaying || MacActivity.holdsScreen() }
+    @ObservationIgnored var secondsSinceMouseMove: () -> TimeInterval = MacActivity.secondsSinceMouseMove
     @ObservationIgnored private var idleTask: Task<Void, Never>?
     @ObservationIgnored private var awakeActivity: NSObjectProtocol?
     @ObservationIgnored private var itemTasks: [UUID: Task<Void, Never>] = [:]
@@ -1581,7 +1579,7 @@ final class BatchProcessor {
     }
 
     private var heldMessage: String {
-        isPaused ? String(localized: "일시 정지됨 · 계속하면 자동으로 시작합니다.") : String(localized: "맥을 10분 동안 쓰지 않으면 시작합니다.")
+        isPaused ? String(localized: "일시 정지됨 · 계속하면 자동으로 시작합니다.") : String(localized: "마우스가 5분 동안 움직이지 않으면 시작합니다.")
     }
 
     // MARK: 맥을 쓰지 않을 때만
@@ -1601,16 +1599,16 @@ final class BatchProcessor {
         guard watches else {
             idleTask?.cancel()
             idleTask = nil
-            setIdleBlocker(nil)
+            setWaitingForIdle(false)
             return
         }
-        let blocker = idleGate.blocker(now: ProcessInfo.processInfo.systemUptime, sinceInput: secondsSinceInput(), holdsScreen: holdsScreen())
-        if blocker != nil, !refiningJobIDs.isEmpty {
+        let inUse = !IdleGate.isIdle(sinceMouseMove: secondsSinceMouseMove())
+        if inUse, !refiningJobIDs.isEmpty {
             // 이미 끝난 번역은 그대로 남고 다듬기만 멈춥니다.
             for id in refiningJobIDs { service()?.cancelJob(id.uuidString) { _ in } }
             refiningJobIDs.removeAll()
         }
-        setIdleBlocker(isRunning ? blocker : nil)
+        setWaitingForIdle(isRunning && inUse)
         if idleTask == nil {
             idleTask = Task { [weak self] in
                 while !Task.isCancelled {
@@ -1622,12 +1620,10 @@ final class BatchProcessor {
         }
     }
 
-    private func setIdleBlocker(_ blocker: IdleGate.Use?) {
-        guard blocker != idleBlocker else { return }
-        let waited = idleBlocker != nil
-        idleBlocker = blocker
-        guard waited != (blocker != nil) else { return }
-        if blocker != nil {
+    private func setWaitingForIdle(_ waits: Bool) {
+        guard waits != isWaitingForIdle else { return }
+        isWaitingForIdle = waits
+        if waits {
             for (id, task) in itemTasks {
                 guard let index = items.firstIndex(where: { $0.id == id }), !items[index].isFinished else { continue }
                 yieldedItemIDs.insert(id)
@@ -1638,7 +1634,7 @@ final class BatchProcessor {
         }
         guard !isPaused else { return }
         for index in items.indices where !items[index].isProcessing && scheduledItemIDs.contains(items[index].id) && !items[index].isFinished {
-            items[index].message = blocker != nil ? heldMessage : String(localized: "재개 대기 중")
+            items[index].message = waits ? heldMessage : String(localized: "재개 대기 중")
         }
     }
 
@@ -3223,11 +3219,7 @@ struct BatchTranslationView: View {
     private func headline(remaining: Int) -> String {
         let queue = processor.activeQueueCounts
         if processor.isPaused { return String(localized: "일시 정지됨 · \(queue.waiting)개 대기") }
-        if let blocker = processor.idleBlocker {
-            return blocker == .screen
-                ? String(localized: "영상 재생이 끝나기를 기다리는 중 · \(queue.waiting)개 대기")
-                : String(localized: "맥을 쓰지 않으면 시작 · \(queue.waiting)개 대기")
-        }
+        if processor.isWaitingForIdle { return String(localized: "맥을 쓰지 않으면 시작 · \(queue.waiting)개 대기") }
         if processor.isRunning { return String(localized: "\(queue.running)개 번역 중 · \(queue.waiting)개 대기") }
         if processor.isCheckingExistingResults { return String(localized: "저장된 번역을 확인하는 중…") }
         return remaining > 0 ? String(localized: "번역할 영상 \(remaining)개") : String(localized: "모두 번역했습니다")
@@ -3633,11 +3625,9 @@ struct BatchIdleToggle: View {
         @Bindable var processor = processor
         Toggle(isOn: $processor.runsOnlyWhenIdle) {
             Text("맥을 쓰지 않을 때만 번역")
-            Text(processor.idleBlocker == .screen
-                ? "영상을 재생하거나 화면을 켜 두는 앱이 있어 기다립니다."
-                : "10분 동안 쓰지 않으면 시작하고, 다시 쓰면 멈췄다가 이어서 합니다.")
+            Text("마우스가 5분 동안 움직이지 않으면 시작하고, 다시 움직이면 멈췄다가 이어서 합니다.")
         }
-        .help("키보드·마우스 입력이나 영상 재생이 10분 동안 없으면 번역합니다. 번역이 남아 있는 동안에는 맥이 잠들지 않으며 화면은 꺼져도 됩니다.")
+        .help("마우스가 5분 동안 움직이지 않으면 번역합니다. 키보드 입력이나 영상 재생은 보지 않습니다. 번역이 남아 있는 동안에는 맥이 잠들지 않으며 화면은 꺼져도 됩니다.")
     }
 }
 

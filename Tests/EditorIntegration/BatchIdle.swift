@@ -34,13 +34,13 @@ import VideoLingoCore
       let text = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
       return text.split(separator: "\n").contains { $0.contains("pid \(ProcessInfo.processInfo.processIdentifier)(") && $0.contains("Sleep") }
     }
-    print("지금 맥: 입력 \(Int(MacActivity.secondsSinceInput()))초 전, 화면 켜 두는 앱 \(MacActivity.holdsScreen() ? "있음" : "없음")")
-    check(MacActivity.secondsSinceInput() >= 0 && MacActivity.secondsSinceInput() < 1e7, "마지막 입력 시각을 읽음")
+    let moved = MacActivity.secondsSinceMouseMove()
+    print("지금 맥: 마우스 \(Int(moved))초 전에 움직임")
+    check(moved >= 0 && moved < 1e7, "마지막으로 마우스가 움직인 시각을 읽음")
 
     let batch = BatchProcessor.shared
-    var idle = 0.0, screen = false
-    batch.secondsSinceInput = { idle }
-    batch.holdsScreen = { screen }
+    var idle = 0.0
+    batch.secondsSinceMouseMove = { idle }
     @MainActor func shot(_ name: String) async throws {
       guard let folder = env["SHOT"] else { return }
       let window = NSWindow(contentRect: .init(x: -4000, y: 0, width: 920, height: 480), styleMask: [.titled], backing: .buffered, defer: false)
@@ -67,32 +67,26 @@ import VideoLingoCore
     batch.runsOnlyWhenIdle = true
     check(UserDefaults.standard.bool(forKey: "batchRunsOnlyWhenIdle"), "고른 값을 저장")
     batch.enqueue(first, options: options)
-    check(try await wait { batch.isRunning && batch.idleBlocker == .input }, "맥을 쓰는 중이면 기다림")
+    check(try await wait { batch.isRunning && batch.isWaitingForIdle }, "맥을 쓰는 중이면 기다림")
     try await Task.sleep(for: .seconds(2))
-    check(!working() && batch.isHeld && !batch.isPaused && item(first)?.message.contains("10분") == true, "시작하지 않고 까닭을 알림: \(item(first)?.message ?? "")")
+    check(!working() && batch.isHeld && !batch.isPaused && item(first)?.message.contains("5분") == true, "시작하지 않고 까닭을 알림: \(item(first)?.message ?? "")")
     check(keepsAwake(), "기다리는 동안 맥이 잠들지 않음")
     try await shot("waiting")
 
-    idle = 601
-    check(try await wait(5) { working() } && !batch.isHeld, "10분 넘게 안 쓰면 시작")
+    idle = 299
+    try await Task.sleep(for: .seconds(2))
+    check(!working() && batch.isWaitingForIdle, "5분이 되기 전에는 기다림")
+    idle = 301
+    check(try await wait(5) { working() } && !batch.isHeld, "5분 넘게 안 움직이면 시작")
     idle = 0
-    check(try await wait(3) { batch.idleBlocker == .input }, "다시 쓰면 곧바로 알아챔")
+    check(try await wait(3) { batch.isWaitingForIdle }, "다시 쓰면 곧바로 알아챔")
     check(try await wait(15) { !working() } && batch.isRunning && item(first)?.status == .queued && batch.queueState(for: first)?.isActive == true, "멈추고 대기열에 되돌림: \(item(first)?.message ?? "")")
     idle = 700
     check(try await wait(5) { working() }, "또 안 쓰면 이어서 함")
 
-    screen = true
-    let noticed = try await wait(3) { batch.idleBlocker == .screen }
-    check(try await wait(15) { !working() } && noticed, "영상을 재생하면 멈춤")
-    screen = false
-    try await Task.sleep(for: .seconds(2))
-    check(!working() && batch.idleBlocker == .screen, "재생이 끝난 뒤에도 10분을 기다림")
-    batch.idleGate = IdleGate()
-    check(try await wait(5) { working() }, "그 뒤 다시 시작")
-
     // 사용자가 직접 멈춘 영상은 자동으로 되살리지 않습니다.
     idle = 0
-    check(try await wait(3) { batch.idleBlocker != nil }, "멈추는 중")
+    check(try await wait(3) { batch.isWaitingForIdle }, "멈추는 중")
     batch.stop(url: first)
     batch.enqueue(second, options: options)
     check(try await wait(15) { batch.queueState(for: first) == nil && !working() } , "직접 중단한 영상은 되돌리지 않음")
