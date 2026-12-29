@@ -534,8 +534,8 @@ final class ManagedRuntimeManager {
         servers[role] = status
 
         do {
-            // 외장 드라이브에서 큰 모델을 읽으면 1분을 넘기도 합니다.
-            let attempts = usesStandardFolder ? (role == .stt ? 120 : 360) : 600
+            // 외장 드라이브에서 큰 모델을 읽으면 오래 걸립니다. 초당 15MB로 읽어도 끝날 만큼 기다립니다(15.7GB는 약 17분).
+            let attempts = usesStandardFolder ? (role == .stt ? 120 : 360) : max(600, Int(model.bytes / 7_500_000))
             for _ in 0..<attempts {
                 try Task.checkCancellation()
                 guard generations[role] == generation, process.isRunning else {
