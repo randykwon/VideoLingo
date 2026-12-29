@@ -182,6 +182,29 @@ final class BatchProcessor {
             }
         }
     }
+    /// 맥을 10분 넘게 쓰지 않을 때만 번역하고, 다시 쓰면 바로 멈춥니다.
+    var runsOnlyWhenIdle: Bool = UserDefaults.standard.bool(forKey: "batchRunsOnlyWhenIdle") {
+        didSet {
+            guard runsOnlyWhenIdle != oldValue else { return }
+            UserDefaults.standard.set(runsOnlyWhenIdle, forKey: "batchRunsOnlyWhenIdle")
+            checkIdle()
+        }
+    }
+    /// 맥을 쓰고 있어 기다리는 까닭. 기다리지 않으면 nil입니다. 사용자가 누른 일시 정지와는 따로 둡니다.
+    private(set) var idleBlocker: IdleGate.Use?
+    /// 새 영상을 시작하지 않는 상태인지(일시 정지했거나 맥을 쓰는 중).
+    var isHeld: Bool { isPaused || idleBlocker != nil }
+    @ObservationIgnored var idleGate = IdleGate()
+    /// 테스트에서 바꿀 수 있습니다.
+    @ObservationIgnored var secondsSinceInput: () -> TimeInterval = MacActivity.secondsSinceInput
+    @ObservationIgnored var holdsScreen: () -> Bool = MacActivity.holdsScreen
+    @ObservationIgnored private var idleTask: Task<Void, Never>?
+    @ObservationIgnored private var awakeActivity: NSObjectProtocol?
+    @ObservationIgnored private var itemTasks: [UUID: Task<Void, Never>] = [:]
+    /// 맥을 다시 써서 멈춘 영상. 정리되면 대기열로 돌아갑니다.
+    @ObservationIgnored private var yieldedItemIDs: Set<UUID> = []
+    /// 번역은 끝났지만 서비스에서 품질 개선이 이어지고 있을 수 있는 작업.
+    @ObservationIgnored private var refiningJobIDs: Set<UUID> = []
     var maximumConcurrentJobs: Int = {
         let stored = UserDefaults.standard.integer(forKey: "batchMaximumConcurrentJobs")
         return stored == 0 ? 5 : min(10, max(1, stored))
@@ -1477,9 +1500,9 @@ final class BatchProcessor {
             pendingEnqueueIDs.subtract(ids)
             pendingEnqueueIDs.formIntersection(items.map(\.id))
             start(ids: ready)
-            if isPaused {
+            if isHeld {
                 for index in items.indices where ready.contains(items[index].id) && !items[index].isFinished {
-                    items[index].message = String(localized: "일시 정지됨 · 계속하면 자동으로 시작합니다.")
+                    items[index].message = heldMessage
                 }
             }
         }
@@ -1519,6 +1542,7 @@ final class BatchProcessor {
         }
         isRunning = true
         isPaused = false
+        checkIdle()
         runTask = Task { [weak self] in
             // 앱이 강제 종료되면 추출 파일 정리가 실행되지 않아 수백 MB가 남습니다. 시작할 때 걷어냅니다.
             let reclaimed = RemoteAudioWorkspaceCleaner.removeOrphans()
@@ -1549,12 +1573,99 @@ final class BatchProcessor {
         isPaused = false
         persistAutoResumeState()
         for index in items.indices where !items[index].isProcessing && scheduledItemIDs.contains(items[index].id) {
-            items[index].message = String(localized: "재개 대기 중")
+            items[index].message = isHeld ? heldMessage : String(localized: "재개 대기 중")
         }
+    }
+
+    private var heldMessage: String {
+        isPaused ? String(localized: "일시 정지됨 · 계속하면 자동으로 시작합니다.") : String(localized: "맥을 10분 동안 쓰지 않으면 시작합니다.")
+    }
+
+    // MARK: 맥을 쓰지 않을 때만
+
+    /// 맥을 쓰는지 보고 멈추거나 이어 합니다. 번역이 도는 동안 1초마다 스스로 다시 봅니다.
+    private func checkIdle() {
+        let watches = runsOnlyWhenIdle && (isRunning || !refiningJobIDs.isEmpty)
+        // 화면은 꺼져도 되지만 맥이 잠들면 번역할 수 없습니다.
+        if runsOnlyWhenIdle && isRunning && !isPaused {
+            if awakeActivity == nil {
+                awakeActivity = ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled, .suddenTerminationDisabled], reason: "맥을 쓰지 않을 때 대량 번역")
+            }
+        } else if let activity = awakeActivity {
+            ProcessInfo.processInfo.endActivity(activity)
+            awakeActivity = nil
+        }
+        guard watches else {
+            idleTask?.cancel()
+            idleTask = nil
+            setIdleBlocker(nil)
+            return
+        }
+        let blocker = idleGate.blocker(now: ProcessInfo.processInfo.systemUptime, sinceInput: secondsSinceInput(), holdsScreen: holdsScreen())
+        if blocker != nil, !refiningJobIDs.isEmpty {
+            // 이미 끝난 번역은 그대로 남고 다듬기만 멈춥니다.
+            for id in refiningJobIDs { service()?.cancelJob(id.uuidString) { _ in } }
+            refiningJobIDs.removeAll()
+        }
+        setIdleBlocker(isRunning ? blocker : nil)
+        if idleTask == nil {
+            idleTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(1))
+                    guard let self, !Task.isCancelled else { return }
+                    self.checkIdle()
+                }
+            }
+        }
+    }
+
+    private func setIdleBlocker(_ blocker: IdleGate.Use?) {
+        guard blocker != idleBlocker else { return }
+        let waited = idleBlocker != nil
+        idleBlocker = blocker
+        guard waited != (blocker != nil) else { return }
+        if blocker != nil {
+            for (id, task) in itemTasks {
+                guard let index = items.firstIndex(where: { $0.id == id }), !items[index].isFinished else { continue }
+                yieldedItemIDs.insert(id)
+                items[index].message = String(localized: "맥을 쓰고 있어 멈추는 중… 저장된 결과는 유지됩니다.")
+                task.cancel()
+                if let jobID = activeJobIDsByItem[id] { service()?.cancelJob(jobID.uuidString) { _ in } }
+            }
+        }
+        guard !isPaused else { return }
+        for index in items.indices where !items[index].isProcessing && scheduledItemIDs.contains(items[index].id) && !items[index].isFinished {
+            items[index].message = blocker != nil ? heldMessage : String(localized: "재개 대기 중")
+        }
+    }
+
+    /// 영상 하나를 처리합니다. 맥을 다시 써서 멈췄으면 끝난 것으로 치지 않고 대기열에 되돌립니다.
+    private func runItem(_ itemID: UUID, phase: JobPhase) async {
+        let task = Task { await process(itemID, phase: phase) }
+        itemTasks[itemID] = task
+        await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+        itemTasks[itemID] = nil
+        guard yieldedItemIDs.contains(itemID) else { return }
+        if let jobID = items.first(where: { $0.id == itemID })?.jobID {
+            // 서비스가 앞선 작업을 다 정리하기 전에 다시 보내면 요청이 버려집니다.
+            for _ in 0..<20 {
+                guard !Task.isCancelled, let status = await snapshot(jobID: jobID)?.status,
+                      ![.completed, .failed, .cancelled, .paused].contains(status) else { break }
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+        }
+        // 그사이 사용자가 직접 멈춘 영상은 되돌리지 않습니다.
+        guard yieldedItemIDs.remove(itemID) != nil, !Task.isCancelled,
+              let index = items.firstIndex(where: { $0.id == itemID }), items[index].status != .completed else { return }
+        items[index].status = .queued
+        items[index].message = isHeld ? heldMessage : String(localized: "재개 대기 중")
+        scheduledItemIDs.insert(itemID)
+        persistAutoResumeState()
     }
 
     func stop(ids: Set<UUID>) {
         guard !ids.isEmpty else { return }
+        yieldedItemIDs.subtract(ids)
         pausedItemIDs.subtract(ids)
         pendingEnqueueIDs.subtract(ids)
         newlyScheduledIDs.subtract(ids)
@@ -1576,6 +1687,7 @@ final class BatchProcessor {
 
     func pause(ids: Set<UUID>) {
         guard !ids.isEmpty else { return }
+        yieldedItemIDs.subtract(ids)
         pausedItemIDs.formUnion(ids)
         pendingEnqueueIDs.subtract(ids)
         newlyScheduledIDs.subtract(ids)
@@ -1597,6 +1709,7 @@ final class BatchProcessor {
 
     func cancelAll() {
         isPaused = false
+        yieldedItemIDs.removeAll()
         runTask?.cancel()
         pendingEnqueueIDs.removeAll()
         newlyScheduledIDs.removeAll()
@@ -1844,13 +1957,13 @@ final class BatchProcessor {
             while !Task.isCancelled {
                 newlyScheduledIDs.removeAll()
                 // STT 레인: 번역이 밀려 있어도 다음 영상들의 STT를 계속 진행합니다.
-                while !isPaused,
+                while !isHeld,
                       sttActive < effectiveSTTConcurrentJobs,
                       let index = nextWaitingIndex(for: .stt) {
                     let itemID = items[index].id
                     items[index].isProcessing = true
                     if group.addTaskUnlessCancelled(operation: { [weak self] in
-                        await self?.process(itemID, phase: .stt)
+                        await self?.runItem(itemID, phase: .stt)
                         return .stt
                     }) {
                         sttActive += 1
@@ -1860,13 +1973,13 @@ final class BatchProcessor {
                     }
                 }
                 // 번역 레인: STT가 끝난 영상만 순서대로 처리합니다.
-                while !isPaused,
+                while !isHeld,
                       translationActive < effectiveConcurrentJobs,
                       let index = nextWaitingIndex(for: .translation) {
                     let itemID = items[index].id
                     items[index].isProcessing = true
                     if group.addTaskUnlessCancelled(operation: { [weak self] in
-                        await self?.process(itemID, phase: .translation)
+                        await self?.runItem(itemID, phase: .translation)
                         return .translation
                     }) {
                         translationActive += 1
@@ -1876,7 +1989,7 @@ final class BatchProcessor {
                     }
                 }
                 let activeTasks = sttActive + translationActive
-                if isPaused {
+                if isHeld {
                     let hasWaitingWork = items.contains {
                         scheduledItemIDs.contains($0.id) && !$0.isFinished && !$0.isProcessing
                     }
@@ -1916,6 +2029,8 @@ final class BatchProcessor {
         isRunning = false
         isPaused = false
         runTask = nil
+        yieldedItemIDs.removeAll()
+        checkIdle()
         if !leftOver.isEmpty { start(ids: leftOver) }
     }
 
@@ -2224,6 +2339,7 @@ final class BatchProcessor {
                         completionNote(for: url)
                     ].compactMap { $0 }.joined(separator: " · ")
                     items[index].existingResult = .complete(languages: options.targetLanguages)
+                    refiningJobIDs.insert(jobID)
                     break
                 }
                 if snapshot.status == .completed {
@@ -3049,6 +3165,7 @@ struct BatchTranslationView: View {
                         .monospacedDigit()
                 }
             }
+            BatchIdleToggle()
             HStack(spacing: 12) {
                 Picker("목록 보기", selection: $listFilter) {
                     ForEach(BatchListFilter.allCases) { Text(filterTitle($0)).tag($0) }
@@ -3074,6 +3191,11 @@ struct BatchTranslationView: View {
     private func headline(remaining: Int) -> String {
         let queue = processor.activeQueueCounts
         if processor.isPaused { return String(localized: "일시 정지됨 · \(queue.waiting)개 대기") }
+        if let blocker = processor.idleBlocker {
+            return blocker == .screen
+                ? String(localized: "영상 재생이 끝나기를 기다리는 중 · \(queue.waiting)개 대기")
+                : String(localized: "맥을 쓰지 않으면 시작 · \(queue.waiting)개 대기")
+        }
         if processor.isRunning { return String(localized: "\(queue.running)개 번역 중 · \(queue.waiting)개 대기") }
         if processor.isCheckingExistingResults { return String(localized: "저장된 번역을 확인하는 중…") }
         return remaining > 0 ? String(localized: "번역할 영상 \(remaining)개") : String(localized: "모두 번역했습니다")
@@ -3468,6 +3590,22 @@ private struct BatchStartConfirmationView: View {
         processor.items.filter {
             itemIDs.contains($0.id) && $0.status != .completed && !$0.isProcessing
         }.count
+    }
+}
+
+/// 대량 번역 창과 앱 설정이 함께 쓰는 '맥을 쓰지 않을 때만' 스위치입니다.
+struct BatchIdleToggle: View {
+    @Environment(BatchProcessor.self) private var processor
+
+    var body: some View {
+        @Bindable var processor = processor
+        Toggle(isOn: $processor.runsOnlyWhenIdle) {
+            Text("맥을 쓰지 않을 때만 번역")
+            Text(processor.idleBlocker == .screen
+                ? "영상을 재생하거나 화면을 켜 두는 앱이 있어 기다립니다."
+                : "10분 동안 쓰지 않으면 시작하고, 다시 쓰면 멈췄다가 이어서 합니다.")
+        }
+        .help("키보드·마우스 입력이나 영상 재생이 10분 동안 없으면 번역합니다. 번역이 남아 있는 동안에는 맥이 잠들지 않으며 화면은 꺼져도 됩니다.")
     }
 }
 

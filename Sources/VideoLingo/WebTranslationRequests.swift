@@ -87,7 +87,7 @@ final class WebTranslationReceiver {
             let id = ids[item.url] ?? SharedMovie.id(for: item.url)
             ids[item.url] = id
             if let queue = batch.queueState(for: item.url) {
-                let state = queue.failure != nil ? "failed" : batch.isPaused && !item.isProcessing ? "paused" : item.isProcessing ? "working" : "waiting"
+                let state = queue.failure != nil ? "failed" : batch.isHeld && !item.isProcessing ? "paused" : item.isProcessing ? "working" : "waiting"
                 items[id] = .init(state: state, progress: item.isProcessing ? (queue.progress * 100).rounded() / 100 : nil)
             } else if item.status == .completed {
                 items[id] = .init(state: "done")

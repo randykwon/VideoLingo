@@ -1715,13 +1715,14 @@ private struct LibraryQueueBar: View {
         let counts = batch.activeQueueCounts
         if counts.running + counts.waiting > 0 {
             HStack(spacing: 8) {
-                if batch.isPaused {
+                if batch.isHeld {
                     Image(systemName: "pause.circle.fill").foregroundStyle(.orange)
                 } else {
                     ProgressView().controlSize(.small)
                 }
                 Text(batch.isPaused
                     ? "대량 번역 일시 정지 · 대기 \(counts.waiting)개"
+                    : batch.isHeld ? "맥을 쓰지 않으면 대량 번역 · 대기 \(counts.waiting + counts.running)개"
                     : "대량 번역 \(counts.running)개 처리 중 · 대기 \(counts.waiting)개")
                     .font(.caption)
                     .monospacedDigit()

@@ -4060,6 +4060,7 @@ private struct GeneralSettingsView: View {
                 )
                 .font(.caption2)
                 .foregroundStyle(.secondary)
+                BatchIdleToggle()
                 Toggle("앱 재시작 후 대량 번역 자동 재개", isOn: $batchProcessor.automaticallyResumeOnLaunch)
                     .help("실행 중이던 파일만 저장된 STT·번역 지점부터 자동으로 계속합니다")
                 Picker("방향키 음량 조절 폭", selection: $model.volumeAdjustmentStep) {
