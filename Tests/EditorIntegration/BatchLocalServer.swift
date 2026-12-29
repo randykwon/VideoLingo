@@ -21,6 +21,8 @@ import VideoLingoCore
       exit(code)
     }
     func check(_ ok: Bool, _ what: String) { print(ok ? "OK" : "FAIL", what); if !ok { finish(1) } }
+    // 설치 목록은 뒤에서 읽으므로, 확인하기 전에 여기서 읽습니다.
+    runtime.refreshInstalled()
     guard runtime.installed.contains("qwen3-4b-q4") else { print("SKIP qwen3-4b-q4 모델이 없습니다: \(models)"); finish(0) }
 
     var options = ProcessingOptions()
