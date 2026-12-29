@@ -52,7 +52,11 @@ if [[ "$(cat tts/env/requirements 2>/dev/null)" != "$requirements" ]]; then
   elif command -v uv >/dev/null; then uv venv --quiet --seed --python 3.12 tts/env
   elif command -v brew >/dev/null; then brew install python@3.12; "$(brew --prefix)/bin/python3.12" -m venv tts/env
   else fail "음성 합성에는 Python 3.11~3.13이 필요합니다."; fi
-  tts/env/bin/python -m pip install --quiet --disable-pip-version-check -r tts_requirements.txt || fail "음성 합성 엔진을 받지 못했습니다. 인터넷 연결을 확인하세요."
+  if ! tts/env/bin/python -m pip install --quiet --disable-pip-version-check -r tts_requirements.txt > tts/pip.log 2>&1; then
+    # 짐작 대신 실제 이유를 보여 줍니다.
+    reason="$(grep '^ERROR' tts/pip.log | tail -1 | cut -c1-200 || true)"
+    fail "음성 합성 엔진을 받지 못했습니다. ${reason:-인터넷 연결을 확인하세요.}"
+  fi
   echo "$requirements" > tts/env/requirements
 fi
 

@@ -22,7 +22,8 @@ miniaudio==1.73
 mlx==0.33.0
 mlx-audio==0.6.13
 mlx-metal==0.33.0
-numpy==2.6.0
+numpy==2.4.6; python_version < "3.12"
+numpy==2.6.0; python_version >= "3.12"
 packaging==26.4
 pycparser==3.12
 pydantic==2.14.4
@@ -33,7 +34,8 @@ regex==2026.12.31
 requests==2.34.2
 rich==15.0.0
 safetensors==0.8.0
-scipy==1.18.1
+scipy==1.17.1; python_version < "3.12"
+scipy==1.18.1; python_version >= "3.12"
 sentencepiece==0.2.3
 shellingham==1.5.4
 sounddevice==0.5.6
