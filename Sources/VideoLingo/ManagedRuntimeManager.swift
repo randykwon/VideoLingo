@@ -558,6 +558,10 @@ final class ManagedRuntimeManager {
                 logs[role, default: ""] += "\n메모리 절약 설정으로 시작 실패 · 기본 설정으로 한 번 재시도합니다.\n"
                 return try await launch(role, optimized: false)
             }
+            var error = error
+            if !(error is CancellationError), GGUFHeader.engineLacksModel(log: logs[role] ?? "") {
+                error = VideoLingoError.modelUnavailable("이 Mac의 실행 엔진(llama-server)이 오래되어 \(model.name) 모델을 열지 못합니다. scripts/build_managed_runtimes.sh로 엔진을 업데이트하거나 다른 모델을 고르세요.")
+            }
             if generations[role] == generation {
                 await stop(role)
                 servers[role]?.phase = .failed

@@ -83,11 +83,14 @@ public enum ModelFolderMove {
                 let read = try FileHandle(forReadingFrom: source), write = try FileHandle(forWritingTo: partial)
                 defer { try? read.close(); try? write.close() }
                 var hash = SHA256()
-                while let data = try read.read(upToCount: 8 << 20), !data.isEmpty {
+                // 읽은 조각을 바로 돌려주지 않으면 파일 크기만큼 메모리가 쌓입니다.
+                while try autoreleasepool(invoking: {
+                    guard let data = try read.read(upToCount: 8 << 20), !data.isEmpty else { return false }
                     hash.update(data: data)
                     try write.write(contentsOf: data)
                     try step(data.count)
-                }
+                    return true
+                }) {}
                 try write.synchronize()
                 let wanted = hash.finalize()
                 guard try digest(partial, step) == Data(wanted) else {
@@ -108,10 +111,12 @@ public enum ModelFolderMove {
         // 방금 쓴 내용이 메모리가 아니라 드라이브에서 읽히게 합니다.
         _ = fcntl(handle.fileDescriptor, F_NOCACHE, 1)
         var hash = SHA256()
-        while let data = try handle.read(upToCount: 8 << 20), !data.isEmpty {
+        while try autoreleasepool(invoking: {
+            guard let data = try handle.read(upToCount: 8 << 20), !data.isEmpty else { return false }
             hash.update(data: data)
             try step(data.count)
-        }
+            return true
+        }) {}
         return Data(hash.finalize())
     }
 

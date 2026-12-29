@@ -5,6 +5,7 @@ import VideoLingoCore
 
 /// 진짜 Muse Glimmer 1.5로 번역과 편집용 형식 응답을 받아 봅니다. 모델이 없으면 건너뜁니다.
 /// 메모리를 15GB 넘게 쓰므로 기본 목록에는 없습니다: CHECKS=GlimmerLocal
+/// ENGINE=<llama-server가 있는 폴더>면 설치된 엔진 대신 그 엔진을 임시 홈에 복사해 씁니다.
 /// DOWNLOAD=1이면 앱의 다운로드 기능으로 먼저 모델 폴더에 받습니다(15.7GB).
 @main struct GlimmerLocal {
   @MainActor static func main() async throws {
@@ -13,6 +14,11 @@ import VideoLingoCore
       let models = env["MODELS"] else { print("FAIL run.sh로 실행하세요"); exit(1) }
     let id = "muse-glimmer15-30b-q4", defaults = UserDefaults.standard
     defaults.set(models, forKey: "VideoLingo.managedModelsFolder")
+    if let engine = env["ENGINE"] {
+      let folder = URL.applicationSupportDirectory.appending(path: "VideoLingo")
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+      try FileManager.default.copyItem(at: URL(filePath: engine), to: folder.appending(path: "ManagedRuntime"))
+    }
     let runtime = ManagedRuntimeManager.shared
     func finish(_ code: Int32) -> Never {
       runtime.shutdown()

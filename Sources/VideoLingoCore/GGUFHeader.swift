@@ -27,4 +27,10 @@ public enum GGUFHeader {
     /// 답하기 전의 ‘생각’을 끌 수 없는 구조입니다. 끄는 대신 짧게 줄여야 짧은 번역에서 빈 답이 나오지 않습니다.
     /// 워커의 같은 목록은 tools/RemoteWorker/qwen4_server.py의 ALWAYS_THINKS입니다.
     public static func alwaysThinks(_ architecture: String?) -> Bool { architecture == "muse-glimmer" }
+
+    /// 엔진이 모델을 몰라서 열지 못했으면 true입니다. 로그에는 지난 실행도 남아 있으므로 마지막 실행만 봅니다.
+    public static func engineLacksModel(log: String) -> Bool {
+        let last = log.range(of: "llama_server: initializing", options: .backwards).map { log[$0.lowerBound...] } ?? log[...]
+        return last.contains("unknown pre-tokenizer type") || last.contains("unknown model architecture")
+    }
 }

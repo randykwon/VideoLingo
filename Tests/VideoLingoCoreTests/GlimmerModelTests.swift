@@ -28,6 +28,13 @@ private func gguf(_ architecture: String) -> Data {
         #expect(GGUFHeader.architecture(in: Data("GGUF".utf8)) == nil && GGUFHeader.architecture(in: Data("없음".utf8)) == nil)
     }
 
+    @Test func tellsAnOldEngineFromOtherFailures() {
+        let old = "I srv  llama_server: initializing ...\nE llama_model_load: error loading model: error loading model vocabulary: unknown pre-tokenizer type: 'inkling2'\n"
+        #expect(GGUFHeader.engineLacksModel(log: old))
+        #expect(!GGUFHeader.engineLacksModel(log: old + "I srv  llama_server: initializing ...\nE ggml_metal: out of memory\n"))
+        #expect(!GGUFHeader.engineLacksModel(log: ""))
+    }
+
     @Test func workerServerReadsTheSameHeaderAndEndsThinking() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

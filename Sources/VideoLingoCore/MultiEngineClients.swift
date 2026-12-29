@@ -411,10 +411,13 @@ public struct ManagedRuntimeModelStore: Sendable {
             try handle.seek(toOffset: 0)
         }
         var hash = SHA256()
-        while let data = try handle.read(upToCount: 1024 * 1024), !data.isEmpty {
+        // 읽은 조각을 바로 돌려주지 않으면 파일 크기만큼 메모리가 쌓입니다.
+        while try autoreleasepool(invoking: {
+            guard let data = try handle.read(upToCount: 1024 * 1024), !data.isEmpty else { return false }
             if cancelled() { throw CancellationError() }
             hash.update(data: data)
-        }
+            return true
+        }) {}
         let digest = hash.finalize().map { String(format: "%02x", $0) }.joined()
         guard digest == model.sha256 else {
             throw VideoLingoError.modelUnavailable("모델 SHA-256 검증에 실패했습니다. 손상된 파일은 적용하지 않습니다.")
