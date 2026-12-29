@@ -340,6 +340,8 @@ final class BatchProcessor {
     private var options = ProcessingOptions()
     /// 다음 실행에서 화자 분석을 다시 수행할 항목입니다. 요청을 보낼 때 소비합니다.
     private var speakerReanalysisItemIDs: Set<UUID> = []
+    /// 화자를 나누지 못한 영상과 그 까닭. 번역이 끝난 뒤에도 알 수 있게 남깁니다.
+    private var speakerNotes: [URL: String] = [:]
     /// 파일명과 무관하게 내용이 같은 영상 묶음입니다.
     private(set) var contentDuplicateGroups: [ContentDuplicateGroup] = []
     private(set) var isScanningContentDuplicates = false
@@ -502,6 +504,7 @@ final class BatchProcessor {
     /// 끝난 항목에 덧붙일 안내입니다. 결과가 원본 옆이 아닌 곳에 있거나, 영상 일부가 비어 자막이 빠졌을 때 나옵니다.
     private func completionNote(for mediaURL: URL) -> String? {
         var notes: [String] = []
+        if let note = speakerNotes[mediaURL] { notes.append(note) }
         if let percent = incompleteFiles[mediaURL] {
             notes.append(String(localized: "⚠️ 덜 받은 파일(약 \(percent)% 비어 있음) · 빈 구간은 자막이 없습니다"))
         }
@@ -569,6 +572,16 @@ final class BatchProcessor {
         guard !code.isEmpty else { return String(localized: "자동 감지") }
         let localized = Locale.current.localizedString(forLanguageCode: code) ?? code.uppercased()
         return "\(localized) (\(code.uppercased()))"
+    }
+
+    /// 받아쓰기 결과에 말한 사람을 붙일지. 메인 창의 설정과 같은 값입니다.
+    var separatesSpeakers: Bool {
+        get { options.speakerDiarization == true }
+        set {
+            guard !isRunning else { return }
+            options.speakerDiarization = newValue
+            AppModel.setSpeakerDiarization(newValue)
+        }
     }
 
     func setBatchSourceLanguage(_ language: String) {
@@ -2143,6 +2156,9 @@ final class BatchProcessor {
                     defer { RemoteWorkerPool.shared.releaseRemoteSTTReservation() }
                     do {
                         try await transcribeRemotely(itemID: itemID, jobID: jobID, mediaURL: url)
+                        if options.speakerDiarization == true {
+                            try await separateSpeakers(itemID: itemID, jobID: jobID, mediaURL: url, bookmark: bookmark)
+                        }
                         return
                     } catch is CancellationError {
                         throw CancellationError()
@@ -2229,6 +2245,7 @@ final class BatchProcessor {
             var lastObservedChunk = -1
             var lastObservedStatus: JobStatus?
             var lastObservedTextLength = 0
+            var lastObservedMessage = ""
 
             while !Task.isCancelled {
                 // 고빈도 실시간 갱신은 재설계 전까지 중단하고 저빈도 상태 확인만 유지합니다.
@@ -2267,6 +2284,8 @@ final class BatchProcessor {
                     || snapshot.currentChunk != lastObservedChunk
                     || snapshot.status != lastObservedStatus
                     || observedTextLength != lastObservedTextLength
+                    || (snapshot.message != lastObservedMessage && options.speakerDiarization == true)
+                lastObservedMessage = snapshot.message
                 if madeProgress {
                     lastProgressUptime = ProcessInfo.processInfo.systemUptime
                     lastObservedProgress = observedProgress
@@ -2313,6 +2332,7 @@ final class BatchProcessor {
                 }
                 items[index].progress = (items[index].sttProgress + items[index].translationProgress) / 2
                 items[index].status = snapshot.status
+                speakerNotes[url] = snapshot.speakerNote
                 items[index].message = snapshot.status == .failed ? snapshot.error ?? snapshot.message : snapshot.message
                 if pausedItemIDs.contains(itemID), snapshot.status == .cancelled {
                     items[index].status = .paused
@@ -2366,6 +2386,7 @@ final class BatchProcessor {
                 }
                 if snapshot.status == .completed {
                     items[index].existingResult = .complete(languages: options.targetLanguages)
+                    speakerNotes[url] = nil // 서비스의 완료 문구에 이미 들어 있습니다.
                     if let note = completionNote(for: url) {
                         items[index].message = "\(snapshot.message) · \(note)"
                     }
@@ -2737,6 +2758,68 @@ final class BatchProcessor {
         items[index].message = String(localized: "원격 STT 완료 · 번역 대기 중")
     }
 
+    /// 원격 서버는 글과 시각만 주므로, 화자는 이 Mac이 소리를 듣고 나눠 붙입니다.
+    /// 나누지 못해도 받아쓴 글은 그대로 번역으로 넘깁니다. 중지했을 때만 오류를 던집니다.
+    private func separateSpeakers(itemID: UUID, jobID: UUID, mediaURL: URL, bookmark: Data?) async throws {
+        func show(_ message: String) {
+            if let index = items.firstIndex(where: { $0.id == itemID }) { items[index].message = message }
+        }
+        do {
+            try await acquireLocalExecutionSlot(for: .stt, itemID: itemID)
+            defer { releaseLocalExecutionSlot(for: .stt) }
+            show(String(localized: "이 Mac에서 화자 나누는 중"))
+            let paths = try AppPaths()
+            let needsAlternate = needsAlternateResultDirectory(mediaURL)
+            var request = options
+            request.targetLanguages = []
+            let payload = try WireCodec.encode(StartJobRequest(
+                jobID: jobID, mediaURL: mediaURL, securityScopedBookmark: bookmark, options: request,
+                databaseURL: paths.database, workspaceURL: paths.workspace(for: jobID),
+                alternateResultDirectoryURL: needsAlternate ? alternateResultDirectoryURL : nil,
+                alternateResultDirectoryBookmark: needsAlternate ? alternateResultDirectoryBookmark : nil,
+                speakerTask: .label
+            ))
+            localServiceItemIDs.insert(itemID)
+            defer { localServiceItemIDs.remove(itemID) }
+            _ = try await sendWithRecovery(payload: payload, itemID: itemID)
+            var missing = 0, lastMessage = "", lastChange = ProcessInfo.processInfo.systemUptime
+            while true {
+                try await Task.sleep(for: Self.snapshotPollingInterval)
+                guard let snapshot = await snapshot(jobID: jobID) else {
+                    missing += 1
+                    guard missing < Self.missingSnapshotRecoveryThreshold else { throw VideoLingoError.serviceUnavailable }
+                    continue
+                }
+                missing = 0
+                if snapshot.message != lastMessage {
+                    lastMessage = snapshot.message
+                    lastChange = ProcessInfo.processInfo.systemUptime
+                    show(snapshot.message)
+                } else if ProcessInfo.processInfo.systemUptime - lastChange > Self.stalledProgressRecoveryInterval {
+                    await cancelJob(jobID: jobID)
+                    throw VideoLingoError.modelUnavailable(String(localized: "응답이 없습니다"))
+                }
+                if snapshot.status == .completed {
+                    speakerNotes[mediaURL] = snapshot.speakerNote
+                    break
+                }
+                if snapshot.status == .failed { throw VideoLingoError.modelUnavailable(snapshot.error ?? snapshot.message) }
+                if snapshot.status == .cancelled { throw CancellationError() }
+            }
+            // 서비스가 끝난 작업을 정리하기 전에 번역을 보내면 '이미 실행 중'으로 무시됩니다.
+            try await Task.sleep(for: .milliseconds(600))
+        } catch {
+            if error is CancellationError || Task.isCancelled {
+                await cancelJob(jobID: jobID)
+                throw CancellationError()
+            }
+            speakerNotes[mediaURL] = String(localized: "화자를 나누지 못했습니다(\(error.localizedDescription))")
+        }
+        show(speakerNotes[mediaURL].map { String(localized: "원격 STT 완료 · 번역 대기 중 · \($0)") }
+            ?? String(localized: "원격 STT 완료 · 화자 나눔 · 번역 대기 중"))
+        AppModel.refreshOpenWindows(for: mediaURL)
+    }
+
     /// STT는 로컬에서 끝내고 번역만 원격 서버에 맡깁니다.
     /// 텍스트만 주고받으므로 서버의 업로드 용량 한도(기본 200MB)와 무관합니다.
     private func translateRemotely(itemID: UUID, jobID: UUID, mediaURL: URL, worker: RemoteWorkerConfiguration) async throws {
@@ -2786,12 +2869,13 @@ final class BatchProcessor {
                 }
                 // 앱이 DB를 먼저 읽으므로 사이드카와 DB 양쪽에 저장해야 화면에 나타납니다.
                 for (transcript, text) in zip(batch, translatedTexts) {
+                    let translated = text.trimmingCharacters(in: .whitespacesAndNewlines)
                     let segment = TranslationSegment(
                         transcriptID: transcript.id,
                         jobID: jobID,
                         targetLanguage: language,
                         modelID: options.translationModel,
-                        text: text.trimmingCharacters(in: .whitespacesAndNewlines),
+                        text: options.speakerDiarization == true ? SpeakerLines.matching(translated, to: transcript) : translated,
                         qualityStatus: .good,
                         qualityNotes: []
                     )
@@ -3669,6 +3753,14 @@ struct BatchProcessingSettingsView: View {
                     Toggle(isOn: $processor.automaticallyResumeOnLaunch) {
                         Text("앱을 다시 켜면 이어서 하기")
                     }
+                }
+
+                Section {
+                    Toggle(isOn: $processor.separatesSpeakers) {
+                        Text("화자 나누기")
+                        Text("영상마다 전체 소리를 먼저 들어 줄마다 말한 사람을 붙입니다. 다른 컴퓨터가 받아써도 화자는 이 Mac이 나눕니다.")
+                    }
+                    .disabled(processor.isRunning)
                 }
 
                 Section("다른 컴퓨터와 나누기") {

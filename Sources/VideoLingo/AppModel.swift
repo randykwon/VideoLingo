@@ -298,6 +298,15 @@ final class AppModel {
             broadcastSharedPreferences()
         }
     }
+    /// 영상 전체를 듣고 줄마다 말한 사람을 붙입니다.
+    var speakerDiarization = UserDefaults.standard.bool(forKey: "speakerDiarization") {
+        didSet {
+            UserDefaults.standard.set(speakerDiarization, forKey: "speakerDiarization")
+            broadcastSharedPreferences()
+        }
+    }
+    /// 지금 연 영상에서 말하는 사람 수. 0이면 알아서 셉니다. 영상마다 다르므로 저장하지 않습니다.
+    var speakerCount = 0
     var autoRetryUntranslated = UserDefaults.standard.object(forKey: "autoRetryUntranslated") as? Bool
         ?? UserDefaults.standard.object(forKey: "autoRetryReviewedAndUntranslated") as? Bool
         ?? true {
@@ -897,6 +906,12 @@ final class AppModel {
     }
 
     /// 설정 창(⌘,)이나 다른 플레이어 창에서 바꾼 STT·번역·품질 설정을 열려 있는 모든 창에 즉시 동기화합니다.
+    /// 대량 번역 창에서 바꾼 값을 저장하고 열린 창에도 알립니다.
+    static func setSpeakerDiarization(_ enabled: Bool) {
+        UserDefaults.standard.set(enabled, forKey: "speakerDiarization")
+        for box in liveModels { if let model = box.model, model.speakerDiarization != enabled { model.speakerDiarization = enabled } }
+    }
+
     private func broadcastSharedPreferences(engineChanged: Bool = false) {
         guard !isSyncingSharedPreferences else { return }
         Self.liveModels.removeAll { $0.model == nil }
@@ -920,6 +935,7 @@ final class AppModel {
             if other.qualityMode != qualityMode { other.qualityMode = qualityMode }
             if other.glossaryText != glossaryText { other.glossaryText = glossaryText }
             if other.continuousImprovement != continuousImprovement { other.continuousImprovement = continuousImprovement }
+            if other.speakerDiarization != speakerDiarization { other.speakerDiarization = speakerDiarization }
             if other.maximumRefinementPasses != maximumRefinementPasses { other.maximumRefinementPasses = maximumRefinementPasses }
             if other.autoRetryUntranslated != autoRetryUntranslated { other.autoRetryUntranslated = autoRetryUntranslated }
             if translationChanged && other.canMutateStorage {
@@ -1878,7 +1894,8 @@ final class AppModel {
         return String(format: "%.1f×", rate)
     }
 
-    func startOrResume() {
+    /// `namesSpeakers`이면 저장된 글에서 화자의 이름과 역할을 다시 찾습니다.
+    func startOrResume(namesSpeakers: Bool = false) {
         guard let mediaURL else { return }
         errorMessage = nil
         Task {
@@ -1892,7 +1909,8 @@ final class AppModel {
                     snapshot = nil
                 }
                 currentJobID = jobID
-                let options = currentProcessingOptions()
+                var options = currentProcessingOptions()
+                if namesSpeakers { options.forceSpeakerReanalysis = true }
                 let request = try makeRequest(jobID: jobID, mediaURL: mediaURL, paths: paths, options: options)
                 currentRequest = request
                 let store = try store(at: paths.database)
@@ -2474,10 +2492,18 @@ final class AppModel {
         panel.directoryURL = resultDirectoryURL
         PanelLocationMemory.restore(into: panel, purpose: .export)
         panel.allowedContentTypes = [.init(filenameExtension: "srt")!]
+        let speakers = NSButton(checkboxWithTitle: String(localized: "줄 앞에 화자 표시 넣기"), target: nil, action: nil)
+        speakers.state = UserDefaults.standard.object(forKey: "exportsSpeakerLabels") as? Bool ?? true ? .on : .off
+        if !speakerLabels.isEmpty {
+            let box = NSStackView(views: [speakers])
+            box.edgeInsets = NSEdgeInsets(top: 10, left: 20, bottom: 10, right: 20)
+            panel.accessoryView = box
+        }
         guard panel.runModal() == .OK, let url = panel.url else { return }
         PanelLocationMemory.remember(url, purpose: .export)
+        if !speakerLabels.isEmpty { UserDefaults.standard.set(speakers.state == .on, forKey: "exportsSpeakerLabels") }
         do {
-            try SubtitleExporter.srt(transcript: transcript, translations: translations).write(to: url, atomically: true, encoding: .utf8)
+            try SubtitleExporter.srt(transcript: transcript, translations: translations, speakers: speakers.state == .on).write(to: url, atomically: true, encoding: .utf8)
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -2673,7 +2699,7 @@ final class AppModel {
                     flushPendingSegmentRetries()   // 대기 중인 구간 재추출을 우선 처리
                 } else if value.status == .completed {
                     refreshResults()
-                    autoRetryUntranslatedAfterCompletionIfNeeded()
+                    if currentRequest?.speakerTask == nil { autoRetryUntranslatedAfterCompletionIfNeeded() }
                 }
             }
         case .failure(let error):
@@ -3302,7 +3328,9 @@ final class AppModel {
             azureAPIKey: APIKeyStore.read(.azure),
             azureRegion: azureRegion,
             localTranslationAPI: localTranslationAPI,
-            localTranslationAPIKey: APIKeyStore.read(.localTranslation)
+            localTranslationAPIKey: APIKeyStore.read(.localTranslation),
+            speakerDiarization: speakerDiarization ? true : nil,
+            speakerCount: !forNewVideos && speakerCount > 0 ? speakerCount : nil
         )
     }
 
@@ -3311,7 +3339,8 @@ final class AppModel {
         mediaURL: URL,
         paths: AppPaths,
         options: ProcessingOptions,
-        retryChunkIndices: [Int] = []
+        retryChunkIndices: [Int] = [],
+        speakerTask: SpeakerTask? = nil
     ) throws -> StartJobRequest {
         databaseURL = paths.database
         let workspace = paths.workspace(for: jobID)
@@ -3331,7 +3360,8 @@ final class AppModel {
             options: options,
             databaseURL: paths.database,
             workspaceURL: workspace,
-            retryChunkIndices: retryChunkIndices
+            retryChunkIndices: retryChunkIndices,
+            speakerTask: speakerTask
         )
     }
 
