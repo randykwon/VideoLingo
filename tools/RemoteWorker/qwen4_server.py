@@ -344,6 +344,11 @@ def serve():
         return dataclasses.replace(spec, display_name=model_id, size_gb=round(size, 2), min_ram_gb=round(size * 1.15 + 1, 1))
 
     ModelStore.spec_for = spec_for
+
+    import tts_server
+    if tts_server.installed():
+        tts_server.attach()
+
     if os.environ.get("VAUTOLANG_LLM") != "qwen4":
         return main()
     # 받아 둔 파일을 서버의 모델 목록에 연결합니다. 서버에서 지워도 원본은 남습니다.
