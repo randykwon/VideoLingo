@@ -1308,7 +1308,7 @@ actor LocalTTSEngine {
         guard let kit else { throw VideoLingoError.modelUnavailable("TTSKit 초기화 실패") }
         let result = try await kit.generate(
             text: text,
-            voice: voice(for: languageCode),
+            voice: Self.voiceID(for: languageCode),
             language: languageName(for: languageCode)
         )
         _ = try await AudioOutput.saveAudio(
@@ -1335,7 +1335,8 @@ actor LocalTTSEngine {
         }
     }
 
-    private func voice(for code: String) -> String {
+    /// 목소리가 바뀌면 전에 만든 음성을 다시 쓰지 않도록 파일 이름에도 들어갑니다.
+    static func voiceID(for code: String) -> String {
         switch code {
         case "ko": "sohee"
         case "ja": "ono-anna"
