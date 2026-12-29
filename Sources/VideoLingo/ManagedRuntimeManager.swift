@@ -335,10 +335,10 @@ final class ManagedRuntimeManager {
         }
         lastError = nil
         transfers[model.id] = ManagedRuntimeTransfer()
-        let download = ManagedRuntimeModelDownload(model: model, store: store)
+        let folder = store
+        let download = ManagedRuntimeModelDownload(model: model, store: folder)
         downloads[model.id] = download
-        let store = store
-        if await Task.detached(priority: .userInitiated, operation: { store.lacksSpace(for: model) }).value {
+        if await Task.detached(priority: .userInitiated, operation: { folder.lacksSpace(for: model) }).value {
             downloads[model.id] = nil
             transfers[model.id] = nil
             let error = VideoLingoError.modelUnavailable("모델 폴더의 저장 공간이 부족합니다. 모델 크기는 \(model.sizeLabel)입니다.")

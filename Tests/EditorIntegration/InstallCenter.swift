@@ -50,7 +50,18 @@ import VideoLingoCore
     let fetched = real ? await server.fetchSTTServer(scripts: scripts) : await server.fetchSTTServer(from: repo, scripts: scripts)
     await check(fetched, "서버 파일 준비 \(server.lastError ?? "")")
     let again = real ? true : await server.fetchSTTServer(from: repo, scripts: scripts)
-    await check(again && server.sttPackage?.revision.count == 7, "새로 받아 바꾸기 \(server.sttPackage?.revision ?? "")")
+    await check(again && server.sttPackage?.revision.count == 12, "새로 받아 바꾸기 \(server.sttPackage?.revision ?? "")")
+    if !real {
+      // 설치 스크립트만 달라져도 워커가 새 파일이 있는 것을 알아야 합니다.
+      let before = server.sttPackage?.revision, changed = URL(filePath: home).appending(path: "scripts")
+      try FileManager.default.copyItem(at: scripts, to: changed)
+      try Data("# 바뀜".utf8).write(to: changed.appending(path: "extra.sh"))
+      _ = await server.fetchSTTServer(from: repo, scripts: changed)
+      let after = server.sttPackage?.revision
+      await check(after != before && after?.prefix(7) == before?.prefix(7), "스크립트만 바뀌어도 버전이 달라짐")
+      _ = await server.fetchSTTServer(from: repo, scripts: scripts)
+      await check(server.sttPackage?.revision == before, "같은 스크립트면 같은 버전")
+    }
     let listing = await shell("cd '\(home)' && mkdir -p look && unzip -qo '\(server.sttZipURL.path)' -d look && cd look/* && ls -A && tar -tzf server.tar.gz").1
     await check(["install.sh", "service.sh", "start.ps1", ".env.example", "src/sttlmm/__init__.py"].allSatisfy(listing.contains), "설치 파일이 모두 들어 있음")
     await check(!listing.contains("config/") && !listing.contains("apikeys.json"), "저장소의 API 키 파일은 빠짐")
