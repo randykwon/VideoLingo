@@ -1649,7 +1649,18 @@ final class BatchProcessor {
         if !scheduledItemIDs.contains(itemID) { task.cancel() }
         await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
         itemTasks[itemID] = nil
-        guard yieldedItemIDs.contains(itemID) else { return }
+        guard yieldedItemIDs.contains(itemID) else {
+            // 중지와 동시에 워커의 답이 도착하면 다음 단계를 기다리는 것처럼 남으므로 멈춘 상태로 바꿉니다.
+            if task.isCancelled, let index = items.firstIndex(where: { $0.id == itemID }),
+               !items[index].isFinished, items[index].status != .paused {
+                let paused = pausedItemIDs.contains(itemID)
+                items[index].status = paused ? .paused : .cancelled
+                items[index].message = paused
+                    ? String(localized: "일시 정지됨 · 저장된 결과부터 재시작할 수 있습니다.")
+                    : String(localized: "대량 번역을 중단했습니다. 저장된 결과에서 재개할 수 있습니다.")
+            }
+            return
+        }
         if let jobID = items.first(where: { $0.id == itemID })?.jobID {
             // 서비스가 앞선 작업을 다 정리하기 전에 다시 보내면 요청이 버려집니다.
             for _ in 0..<20 {
