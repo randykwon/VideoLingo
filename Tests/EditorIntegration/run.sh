@@ -98,7 +98,8 @@ for check in ${CHECKS:-PhotoChat FaceFinder FaceBank PersonScanLoad PreviewPlayb
     fi
     if [[ "$check" == BatchStop ]]; then
         mkdir -p "$scratch/stop-home"
-        CFFIXED_USER_HOME="$scratch/stop-home" "$scratch/$check" "$scratch/SceneCheck.mp4"
+        ffmpeg -v error -f lavfi -i anullsrc=r=16000:cl=mono -t 7200 -c:a aac -b:a 16k "$scratch/hours.m4a"
+        CFFIXED_USER_HOME="$scratch/stop-home" "$scratch/$check" "$scratch/SceneCheck.mp4" "$scratch/hours.m4a"
         continue
     fi
     if [[ "$check" == BatchRestore ]]; then

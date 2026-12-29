@@ -266,7 +266,7 @@ actor ExternalMediaStager {
     }
 
     /// 몇 GB를 옮기는 중에도 중지할 수 있게 나눠 복사합니다.
-    private nonisolated static func copy(_ source: URL, to destination: URL) async throws {
+    nonisolated static func copy(_ source: URL, to destination: URL) async throws {
         try Data().write(to: destination)
         let input = try FileHandle(forReadingFrom: source), output = try FileHandle(forWritingTo: destination)
         defer { try? input.close(); try? output.close() }

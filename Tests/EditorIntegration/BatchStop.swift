@@ -211,6 +211,24 @@ import VideoLingoCore
     }
     check(try await wait(3) { events("delete /v1/audio/uploads/u1").count == 1 }, "올리다 만 오디오를 워커에서 지움")
     clean("업로드 중지")
+
+    // 6. 보내기 전 준비: 긴 오디오를 꺼내는 중과 SSD로 복사하는 중.
+    let hours = URL(filePath: CommandLine.arguments[2]), out = folder.appending(path: "out.m4a"), copied = folder.appending(path: "copy")
+    let whole = ContinuousClock().now
+    try await NormalizedAudioExporter.export(asset: .init(url: hours), duration: 7200, to: out)
+    let full = ContinuousClock().now - whole
+    let extracting = Task { try await NormalizedAudioExporter.export(asset: .init(url: hours), duration: 7200, to: out) }
+    try await Task.sleep(for: full / 4)
+    let cut = ContinuousClock().now
+    extracting.cancel()
+    var ended = false
+    if case let .failure(error) = await extracting.result { ended = error is CancellationError }
+    check(ended && ContinuousClock().now - cut < .seconds(1), "오디오 추출 중(전체 \(full.formatted(.units(allowed: [.milliseconds])))): 멈춤 \((ContinuousClock().now - cut).formatted(.units(allowed: [.milliseconds])))")
+    try await ExternalMediaStager.copy(hours, to: copied)
+    check(FileManager.default.contentsEqual(atPath: hours.path, andPath: copied.path), "나눠 복사한 파일이 원본과 같음")
+    let copying = Task { try await ExternalMediaStager.copy(audio, to: copied) }
+    copying.cancel()
+    if case .success = await copying.result { check(false, "복사를 멈춤") }
     print("PASS BatchStop")
     finish(0)
   }
