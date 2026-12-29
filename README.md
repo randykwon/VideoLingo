@@ -13,6 +13,7 @@ VideoLingo is a Swift macOS app that plays MP4 videos while a separate XPC proce
 - Audio extraction in 30-second chunks
 - Local Whisper Large v3 STT with WhisperKit/Core ML and automatic model downloads
 - Optional local STT with Cohere Transcribe 2 (8-bit, MLX): 14 languages, word timings, and speaker separation with SpeakerKit
+- **Separate Speakers** (화자 나누기, optional, off by default): Listens to the whole video once on this Mac before transcribing and marks who said each caption line. Works for single and batch translation and for captions transcribed by a remote worker. You can rename speakers, correct individual lines, and leave the labels out of exported SRT files. Similar voices may be merged, and videos longer than 4 hours are skipped.
 - On-device translation based on macOS Foundation Models
 - Translated speech based on TTSKit/Qwen3-TTS with automatic model downloads
 - `dubbed-<language>.mp4` output that lowers the original audio and mixes in the translated speech
