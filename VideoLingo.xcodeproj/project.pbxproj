@@ -52,6 +52,7 @@
 		1FE5AC83FECABE69FBBF39BA /* VideoEditorModel+Broadcast.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86C71DBA2045614289D97876 /* VideoEditorModel+Broadcast.swift */; };
 		20D1B17675709105B8B436FA /* SubtitleEffects.swift in Sources */ = {isa = PBXBuildFile; fileRef = 767998612EF703658AECAC21 /* SubtitleEffects.swift */; };
 		21352C403CF44E681F1C3C42 /* EditProjectLibraryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CF2642DB32D898046F62B43 /* EditProjectLibraryTests.swift */; };
+		22DD2B2FF5286A212E9B69D4 /* DiskFreeFileURLTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FFE50CBDA0961CB912AAC59D /* DiskFreeFileURLTests.swift */; };
 		23107C6E2357ECA364062066 /* EditAgentTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAD70429CEDAC7B2063E0A11 /* EditAgentTools.swift */; };
 		238FD138EF8314CA400F0049 /* PersonProfileTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72393C9CDAE4AF9938E746C4 /* PersonProfileTests.swift */; };
 		239E5A61BA808BE97A5D13FE /* ChatMemoryTiersTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D3D3C20F74C0D3AC3A10B3DD /* ChatMemoryTiersTests.swift */; };
@@ -225,6 +226,7 @@
 		A1F255FBD827AEE872D5844D /* ViewingMultiView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BDA74B723878786FDC3CE72 /* ViewingMultiView.swift */; };
 		A39202263C330E80102784EF /* Translation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 0B7BDA26205243CACCD6B7BB /* Translation.framework */; };
 		A487C2D0298F0FB4D6EF93D4 /* EditorClipSTTSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A92FFBAEDBDD52F43FC7A26 /* EditorClipSTTSheetView.swift */; };
+		A4C83275AA6D0052FED91CE2 /* DiskFreeFileURL.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBF712A0909CA545D75736FA /* DiskFreeFileURL.swift */; };
 		A500BFE934C2913ACA90916F /* AIEditEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2619DA59B4D9CECBDDF47AB1 /* AIEditEngine.swift */; };
 		A5BDE1A2E1B2923093E32A58 /* VideoLingoCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 0E827E047831CF98D776646F /* VideoLingoCore.framework */; };
 		A61F1F9BDF5073A83EB01D09 /* FoundationModels.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 4B5CA03129456DF44AEC88F4 /* FoundationModels.framework */; };
@@ -671,6 +673,7 @@
 		B837D64CB5E1E94E62CC55E0 /* EditLLMPool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditLLMPool.swift; sourceTree = "<group>"; };
 		B8A754DEF19785CF7FB77826 /* VideoFormatConverterService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoFormatConverterService.swift; sourceTree = "<group>"; };
 		B8AD8D25301E7AF252F8C710 /* AudioRescueTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioRescueTests.swift; sourceTree = "<group>"; };
+		BBF712A0909CA545D75736FA /* DiskFreeFileURL.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiskFreeFileURL.swift; sourceTree = "<group>"; };
 		BBF7517F2A69A090F42120FB /* FaceModelManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FaceModelManager.swift; sourceTree = "<group>"; };
 		BD38F072EBE63657D323D5BB /* CohereTranscribe2Config.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CohereTranscribe2Config.swift; sourceTree = "<group>"; };
 		BDF9E0E8D46038A4E7442869 /* EditAgentStyling.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditAgentStyling.swift; sourceTree = "<group>"; };
@@ -760,6 +763,7 @@
 		FDFCBC4A068391E4859D0012 /* EditTimelineEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditTimelineEngine.swift; sourceTree = "<group>"; };
 		FE4D38D34EF53BDDB64B5A26 /* VideoFormatConversion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoFormatConversion.swift; sourceTree = "<group>"; };
 		FF4D079171166B6D1B59EA3F /* ClipBankTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipBankTests.swift; sourceTree = "<group>"; };
+		FFE50CBDA0961CB912AAC59D /* DiskFreeFileURLTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiskFreeFileURLTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1069,6 +1073,7 @@
 				C7868C57ECC020F746249066 /* ClipIntroSubtitleEngine.swift */,
 				C429AAE4CEDDAFFD844AE56D /* CohereSTTModel.swift */,
 				35C71D8B38BE0CD1CADBF8E3 /* CreatorEffects.swift */,
+				BBF712A0909CA545D75736FA /* DiskFreeFileURL.swift */,
 				9171A956ED5C6A9B02FC57B4 /* EditAgentCatalog.swift */,
 				143C35AFD0DFA90F54BCB0BD /* EditAgentCrew.swift */,
 				52ECB4B14D97AB0A6575A272 /* EditAgentCrewPlanning.swift */,
@@ -1216,6 +1221,7 @@
 				FF4D079171166B6D1B59EA3F /* ClipBankTests.swift */,
 				EDA0A44C4B24523B90FA6C49 /* CohereSTTModelTests.swift */,
 				67CE1BDE736A8F3EB54AA09A /* CreatorEffectsTests.swift */,
+				FFE50CBDA0961CB912AAC59D /* DiskFreeFileURLTests.swift */,
 				52CD41247EEDD78B7CE839A6 /* EditAgentCrewPlanningTests.swift */,
 				22BEDE0C06578B56BBBD60BC /* EditAgentCrewTests.swift */,
 				77B8AC39035773BFA25CF5C9 /* EditAgentIntentTests.swift */,
@@ -1470,6 +1476,7 @@
 				C52851BFF546CA547331E36E /* ClipBankTests.swift in Sources */,
 				94F52675C9D9B010F90892C3 /* CohereSTTModelTests.swift in Sources */,
 				57D177863DEC95E1B98D4638 /* CreatorEffectsTests.swift in Sources */,
+				22DD2B2FF5286A212E9B69D4 /* DiskFreeFileURLTests.swift in Sources */,
 				F392C6D9BD143845B59EFABD /* EditAgentCrewPlanningTests.swift in Sources */,
 				C70421CDB5D4752D780ADB23 /* EditAgentCrewTests.swift in Sources */,
 				7891E9C34EBACCE0894183DB /* EditAgentIntentTests.swift in Sources */,
@@ -1527,6 +1534,7 @@
 				76FFD6D34B668DD57A853849 /* ClipIntroSubtitleEngine.swift in Sources */,
 				74D5E22F294C69BB621D196F /* CohereSTTModel.swift in Sources */,
 				9CB41A7CF31031866F701827 /* CreatorEffects.swift in Sources */,
+				A4C83275AA6D0052FED91CE2 /* DiskFreeFileURL.swift in Sources */,
 				74D8081E75CC220D8EAB6500 /* EditAgentCatalog.swift in Sources */,
 				8375F6D19F1E6339BCB26061 /* EditAgentCrew.swift in Sources */,
 				53DBE64D60930EBCBF235064 /* EditAgentCrewPlanning.swift in Sources */,

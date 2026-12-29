@@ -831,7 +831,7 @@ final class BatchProcessor {
     func add(_ urls: [URL]) -> Int {
         var addedIDs: Set<UUID> = []
         for rawURL in urls {
-            let url = rawURL.standardizedFileURL
+            let url = rawURL.diskFreeFileURL
             guard isSupportedVideo(url), !items.contains(where: { $0.url.standardizedFileURL == url }) else { continue }
             let item = Item(url: url)
             items.append(item)
@@ -980,7 +980,7 @@ final class BatchProcessor {
                     continue
                 }
                 guard values.isRegularFile == true, isSupportedVideoURL(url, contentType: values.contentType) else { continue }
-                discovered.append(url.standardizedFileURL)
+                discovered.append(url.diskFreeFileURL)
             }
         }
 

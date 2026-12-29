@@ -51,7 +51,7 @@ struct PlayerMediaLibraryView: View {
     }
 
     private var currentMediaID: String? {
-        model.mediaURL?.standardizedFileURL.path(percentEncoded: false)
+        model.mediaURL?.diskFreeFileURL.path(percentEncoded: false)
     }
 
     @State private var filterTask: Task<Void,Never>?
@@ -221,7 +221,7 @@ struct PlayerMediaLibraryView: View {
     }
 
     private var folderPaths: [String] {
-        library.folders.map { $0.standardizedFileURL.path(percentEncoded: false) }
+        library.folders.map { $0.diskFreeFileURL.path(percentEncoded: false) }
     }
 
     private func openFolder(_ path: String) {
@@ -248,7 +248,7 @@ struct PlayerMediaLibraryView: View {
                     Text("모든 폴더").tag("")
                     ForEach(library.folders, id: \.path) { folder in
                         Text(verbatim: "\(folder.lastPathComponent) (\(library.videoCount(in: folder)))")
-                            .tag(folder.standardizedFileURL.path(percentEncoded: false))
+                            .tag(folder.diskFreeFileURL.path(percentEncoded: false))
                     }
                     if !model.playerFolderPath.isEmpty, !folderPaths.contains(model.playerFolderPath) {
                         if let subfolderTitle {
@@ -290,7 +290,7 @@ struct PlayerMediaLibraryView: View {
                         Menu(folder.lastPathComponent) {
                             Button("Finder에서 보기", systemImage: "finder") { NSWorkspace.shared.open(folder) }
                             Button("라이브러리에서 제거", systemImage: "minus.circle") {
-                                if model.playerFolderPath == folder.standardizedFileURL.path(percentEncoded: false) { model.playerFolderPath = "" }
+                                if model.playerFolderPath == folder.diskFreeFileURL.path(percentEncoded: false) { model.playerFolderPath = "" }
                                 library.removeFolder(folder)
                             }
                         }
@@ -508,7 +508,7 @@ struct PlayerMediaLibraryView: View {
                             .background(Color.accentColor.opacity(0.18), in: Capsule())
                             .foregroundStyle(Color.accentColor)
                         Button {
-                            if let tile = model.multiView.tiles.first(where: { $0.url == item.videoURL.standardizedFileURL }) {
+                            if let tile = model.multiView.tiles.first(where: { $0.url == item.videoURL.diskFreeFileURL }) {
                                 model.multiView.removeTile(tile.id)
                             }
                         } label: {
@@ -542,7 +542,7 @@ struct PlayerMediaLibraryView: View {
     private func rowMenu(_ item: MediaLibraryItem) -> some View {
         let bgJob = batch.queueState(for: item.videoURL)
         Button("재생", systemImage: "play.fill") { model.playLibraryVideo(item.videoURL) }
-        if let existingTile = model.multiView.tiles.first(where: { $0.url == item.videoURL.standardizedFileURL }) {
+        if let existingTile = model.multiView.tiles.first(where: { $0.url == item.videoURL.diskFreeFileURL }) {
             Button("멀티 뷰에서 제외", systemImage: "minus.circle", role: .destructive) {
                 model.multiView.removeTile(existingTile.id)
             }
@@ -787,11 +787,11 @@ struct BatchMediaLibraryView: View {
             case "smart:duplicates": matchesSource = duplicateIDs.contains(item.id)
             case "smart:large": matchesSource = item.size >= 1_000_000_000
             case let value where value.hasPrefix("folder:"):
-                matchesSource = item.rootURL.standardizedFileURL.path(percentEncoded: false) == String(value.dropFirst(7))
+                matchesSource = item.rootURL.diskFreeFileURL.path(percentEncoded: false) == String(value.dropFirst(7))
             default: matchesSource = true
             }
             let matchesDirectory = directorySelection == "directory:all"
-                || item.videoURL.deletingLastPathComponent().standardizedFileURL.path(percentEncoded: false)
+                || item.videoURL.deletingLastPathComponent().diskFreeFileURL.path(percentEncoded: false)
                     == String(directorySelection.dropFirst("directory:".count))
             let matchesFilter = switch filter {
             case .all: true
@@ -817,8 +817,8 @@ struct BatchMediaLibraryView: View {
     private var availableDirectories: [URL] {
         guard let selectedFolder else { return [] }
         let unique = Dictionary(grouping: library.items.filter {
-            $0.rootURL.standardizedFileURL == selectedFolder.standardizedFileURL
-        }) { $0.videoURL.deletingLastPathComponent().standardizedFileURL }
+            $0.rootURL.diskFreeFileURL == selectedFolder.diskFreeFileURL
+        }) { $0.videoURL.deletingLastPathComponent().diskFreeFileURL }
         return unique.keys.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
     }
 
@@ -923,7 +923,7 @@ struct BatchMediaLibraryView: View {
                             .foregroundStyle(.secondary)
                     }
                     .foregroundStyle(library.isFolderEnabled(folder) && library.isFolderAvailable(folder) ? .primary : .secondary)
-                    .tag("folder:\(folder.standardizedFileURL.path(percentEncoded: false))")
+                    .tag("folder:\(folder.diskFreeFileURL.path(percentEncoded: false))")
                     .contextMenu {
                         Button(library.isFolderEnabled(folder) ? "검색에서 제외" : "검색에 포함",
                                systemImage: library.isFolderEnabled(folder) ? "pause.circle" : "play.circle") {
@@ -1148,7 +1148,7 @@ struct BatchMediaLibraryView: View {
     private var selectedFolder: URL? {
         guard sourceSelection.hasPrefix("folder:") else { return nil }
         let path = String(sourceSelection.dropFirst(7))
-        return library.folders.first { $0.standardizedFileURL.path(percentEncoded: false) == path }
+        return library.folders.first { $0.diskFreeFileURL.path(percentEncoded: false) == path }
     }
 
     private func sortItems(_ lhs: MediaLibraryItem, _ rhs: MediaLibraryItem) -> Bool {
@@ -1166,7 +1166,7 @@ struct BatchMediaLibraryView: View {
 
     private func directoryLabel(_ directory: URL) -> String {
         guard let selectedFolder else { return directory.lastPathComponent }
-        let rootPath = selectedFolder.standardizedFileURL.path(percentEncoded: false)
+        let rootPath = selectedFolder.diskFreeFileURL.path(percentEncoded: false)
         let path = directory.path(percentEncoded: false)
         if path == rootPath { return "폴더 바로 아래" }
         return String(path.dropFirst(min(path.count, rootPath.count + 1)))
@@ -1353,7 +1353,7 @@ private struct LibraryFolderManagerView: View {
     }
 
     private func folderKey(_ folder: URL) -> String {
-        folder.standardizedFileURL.path(percentEncoded: false)
+        folder.diskFreeFileURL.path(percentEncoded: false)
     }
 
     private func folderSymbol(_ folder: URL) -> String {

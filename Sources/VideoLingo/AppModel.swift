@@ -3015,7 +3015,7 @@ final class AppModel {
     }
 
     private func loadVideo(_ url: URL, remember: Bool, preferredJobID: UUID? = nil, startAt: TimeInterval? = nil) {
-        let standardizedURL = url.standardizedFileURL
+        let standardizedURL = url.diskFreeFileURL
         // 이전 영상 재생 위치를 전환 전에 기록합니다.
         if mediaURL != nil, mediaURL?.standardizedFileURL != standardizedURL {
             savePlaybackPositionIfNeeded(force: true)

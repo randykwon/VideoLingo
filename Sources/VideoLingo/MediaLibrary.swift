@@ -33,8 +33,9 @@ struct MediaLibraryItem: Identifiable, Sendable, Codable, Equatable {
         createdAt: Date? = nil,
         resultSummary: MediaSidecarSummary
     ) {
-        let standardizedVideo = videoURL.standardizedFileURL
-        let standardizedRoot = rootURL.standardizedFileURL
+        // 화면이 수시로 읽는 값이라, 다시 물어도 디스크를 확인하지 않는 URL로 둡니다.
+        let standardizedVideo = videoURL.diskFreeFileURL
+        let standardizedRoot = rootURL.diskFreeFileURL
         self.videoURL = standardizedVideo
         self.rootURL = standardizedRoot
         self.id = standardizedVideo.path(percentEncoded: false)
@@ -65,6 +66,8 @@ final class MediaLibrary {
     private let cacheURL: URL
     /// canonicalFilenameKey별 고유 경로 목록 캐시 (멀티뷰·목록의 O(1) 중복 수 조회용)
     @ObservationIgnored private(set) var filenamePathsByKey: [String: Set<String>] = [:]
+    /// 같은 이름의 영상이 더 있는 수. 목록이 바뀔 때 한 번만 셉니다.
+    @ObservationIgnored private(set) var duplicateFilenameCount = 0
     @ObservationIgnored private(set) var itemCountByRootPath: [String: Int] = [:]
     private(set) var itemsVersion: Int = 0
     private(set) var isScanning = false
@@ -194,6 +197,7 @@ final class MediaLibrary {
 
     private func install(_ listing: LibraryListing) {
         filenamePathsByKey = listing.byName
+        duplicateFilenameCount = listing.byName.values.reduce(0) { $0 + $1.count - 1 }
         itemCountByRootPath = listing.byRoot
         items = listing.items
         itemsVersion &+= 1
@@ -261,7 +265,7 @@ final class MediaLibrary {
     }
 
     func isMovingVideo(_ url: URL) -> Bool {
-        movingVideoPaths.contains(url.standardizedFileURL.path(percentEncoded: false))
+        movingVideoPaths.contains(url.diskFreeFileURL.path(percentEncoded: false))
     }
 
     func trashVideos(_ items: [MediaLibraryItem]) async -> String {
@@ -274,7 +278,7 @@ final class MediaLibrary {
     func deleteVideos(urls rawURLs: [URL], mode: VideoDeleteMode) async -> VideoDeletionOutcome {
         var uniqueByPath: [String: URL] = [:]
         for url in rawURLs {
-            let std = url.standardizedFileURL
+            let std = url.diskFreeFileURL
             uniqueByPath[std.path(percentEncoded: false)] = std
         }
         let uniqueURLs = Array(uniqueByPath.values)

@@ -72,6 +72,7 @@ final class MultiViewTileModel: Identifiable {
     @ObservationIgnored private var subtitleLoadTask: Task<Void, Never>?
     @ObservationIgnored private nonisolated(unsafe) var timeObserver: Any?
     @ObservationIgnored private nonisolated(unsafe) var endObserver: NSObjectProtocol?
+    private(set) var fileSize: Int64 = 0
     @ObservationIgnored private var durationTask: Task<Void, Never>?
 
     init(
@@ -84,7 +85,7 @@ final class MultiViewTileModel: Identifiable {
         preferredLanguage: String = "ko",
         preferredTranslationModel: String = ""
     ) {
-        self.url = url.standardizedFileURL
+        self.url = url.diskFreeFileURL
         self.title = url.lastPathComponent
         self.rect = rect
         self.zIndex = zIndex
@@ -109,7 +110,8 @@ final class MultiViewTileModel: Identifiable {
     ) {
         cleanupObservers()
         releaseCompatibilitySession()
-        self.url = newURL.standardizedFileURL
+        self.url = newURL.diskFreeFileURL
+        loadFileSize()
         self.title = newURL.lastPathComponent
         self.currentTime = 0
         self.duration = 0
@@ -125,6 +127,19 @@ final class MultiViewTileModel: Identifiable {
         installPlayerItem(url: self.url, startTime: 0, autoPlay: autoPlay)
         loadSubtitles(preferredLanguage: preferredLanguage, preferredTranslationModel: preferredTranslationModel)
         scheduleCompatibilityInspection(for: self.url)
+    }
+
+    /// 파일 크기는 화면 뒤에서 읽어 둡니다. 확인 창과 중복 정리 창이 씁니다.
+    private func loadFileSize() {
+        let target = url
+        fileSize = 0
+        Task { [weak self] in
+            let size = await Task.detached(priority: .utility) {
+                (try? target.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
+            }.value
+            guard let self, self.url == target else { return }
+            self.fileSize = size
+        }
     }
 
     private func installPlayerItem(url itemURL: URL, startTime: TimeInterval, autoPlay: Bool) {
@@ -497,12 +512,12 @@ final class ViewingMultiViewController {
     var subtitlesActiveCount: Int { tiles.filter(\.subtitlesEnabled).count }
 
     func contains(url: URL) -> Bool {
-        let std = url.standardizedFileURL
+        let std = url.diskFreeFileURL
         return tiles.contains { $0.url == std }
     }
 
     func slotNumber(for url: URL) -> Int? {
-        let std = url.standardizedFileURL
+        let std = url.diskFreeFileURL
         return tiles.firstIndex(where: { $0.url == std }).map { $0 + 1 }
     }
 
@@ -512,7 +527,7 @@ final class ViewingMultiViewController {
         var addedCount = 0
         statusBanner = nil
         for rawURL in urls {
-            let std = rawURL.standardizedFileURL
+            let std = rawURL.diskFreeFileURL
             if let existing = tiles.first(where: { $0.url == std }) {
                 bringToFront(existing.id)
                 continue
@@ -738,7 +753,7 @@ final class ViewingMultiViewController {
 
     /// 중복 비교용으로 선택한 영상 묶음을 멀티뷰에 올리고 2개 크게 보기 배치로 즉시 전환합니다.
     func openForDualComparison(_ urls: [URL]) {
-        let targets = urls.map(\.standardizedFileURL)
+        let targets = urls.map(\.diskFreeFileURL)
         guard !targets.isEmpty else { return }
         // 이미 열려 있지 않은 항목이 슬롯 한도를 넘으면 앞 2개 우선 열기
         var prioritized: [URL] = []
@@ -788,9 +803,9 @@ final class ViewingMultiViewController {
     func sameFilenameCount(for url: URL) -> Int {
         let key = MediaFilenameDeduplicator.canonicalFilenameKey(for: url)
         var uniquePaths = MediaLibrary.shared.filenamePathsByKey[key] ?? []
-        uniquePaths.insert(url.standardizedFileURL.path(percentEncoded: false))
+        uniquePaths.insert(url.diskFreeFileURL.path(percentEncoded: false))
         for tile in tiles where MediaFilenameDeduplicator.canonicalFilenameKey(for: tile.url) == key {
-            uniquePaths.insert(tile.url.standardizedFileURL.path(percentEncoded: false))
+            uniquePaths.insert(tile.url.path(percentEncoded: false))
         }
         return uniquePaths.count
     }
@@ -893,9 +908,19 @@ struct ViewingMultiViewWorkspace: View {
     private var controller: ViewingMultiViewController { model.multiView }
 
     private var duplicateFileCount: Int {
-        let urls = controller.tiles.map(\.url) + library.items.map(\.videoURL)
-        return MediaFilenameDeduplicator.filenameDuplicateGroups(for: urls)
-            .reduce(0) { $0 + max(0, $1.urls.count - 1) }
+        // 화면을 그릴 때마다 부르므로 목록이 바뀔 때 세어 둔 값에 라이브러리 밖의 열린 영상만 더합니다.
+        _ = library.itemsVersion
+        var count = library.duplicateFilenameCount
+        var outside: [String: Set<String>] = [:]
+        for tile in controller.tiles {
+            let key = MediaFilenameDeduplicator.canonicalFilenameKey(for: tile.url)
+            let path = tile.url.path(percentEncoded: false)
+            let known = library.filenamePathsByKey[key] ?? []
+            guard !known.contains(path), outside[key]?.contains(path) != true else { continue }
+            if !known.isEmpty || outside[key] != nil { count += 1 }
+            outside[key, default: []].insert(path)
+        }
+        return count
     }
 
     var body: some View {
@@ -1410,7 +1435,7 @@ private struct MultiViewTileCard: View {
         controller.sameFilenameCount(for: tile.url)
     }
     private func resolveTileFileSizeText() -> String {
-        let size = (try? tile.url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
+        let size = tile.fileSize
         return size > 0 ? ByteCountFormatter.string(fromByteCount: size, countStyle: .file) : ""
     }
 
@@ -2071,17 +2096,16 @@ private struct MultiViewDuplicateManagerSheet: View {
     private var candidateURLs: [URL] {
         var uniqueByPath: [String: URL] = [:]
         for tile in controller.tiles {
-            let std = tile.url.standardizedFileURL
-            uniqueByPath[std.path(percentEncoded: false)] = std
+            uniqueByPath[tile.url.path(percentEncoded: false)] = tile.url
         }
         let folderPath = model.playerFolderPath
         let folderPrefix = folderPath.hasSuffix("/") ? folderPath : folderPath + "/"
         for item in library.items {
-            let path = item.videoURL.standardizedFileURL.path(percentEncoded: false)
+            let path = item.id
             if scope == .openAndCurrentFolder && !folderPath.isEmpty && !path.hasPrefix(folderPrefix) {
                 continue
             }
-            uniqueByPath[path] = item.videoURL.standardizedFileURL
+            uniqueByPath[path] = item.videoURL
         }
         return Array(uniqueByPath.values)
     }
@@ -2090,8 +2114,13 @@ private struct MultiViewDuplicateManagerSheet: View {
         Dictionary(uniqueKeysWithValues: library.items.map { ($0.id, $0) })
     }
 
+    /// 라이브러리에 없는 영상도 멀티뷰가 읽어 둔 크기를 씁니다.
+    private var tileSizesByPath: [String: Int64] {
+        Dictionary(controller.tiles.map { ($0.url.path(percentEncoded: false), $0.fileSize) }) { first, _ in first }
+    }
+
     private var filenameGroups: [MediaDuplicateGroup] {
-        let sizesByPath = Dictionary(uniqueKeysWithValues: library.items.map { ($0.id, $0.size) })
+        let sizesByPath = tileSizesByPath.merging(library.items.map { ($0.id, $0.size) }) { _, listed in listed }
         let all = MediaFilenameDeduplicator.filenameDuplicateGroups(for: candidateURLs, sizesByPath: sizesByPath)
         guard let focusKey = initialFocusFilenameKey, !focusKey.isEmpty else { return all }
         return all.sorted { lhs, rhs in
@@ -2109,7 +2138,7 @@ private struct MultiViewDuplicateManagerSheet: View {
     private var allSelectablePaths: Set<String> {
         var result = Set<String>()
         for url in activeGroups.flatMap(\.urls) where !AppModel.videoIsBeingProcessed(url) {
-            result.insert(url.standardizedFileURL.path(percentEncoded: false))
+            result.insert(url.diskFreeFileURL.path(percentEncoded: false))
         }
         return result
     }
@@ -2121,17 +2150,17 @@ private struct MultiViewDuplicateManagerSheet: View {
 
     private var selectedURLs: [URL] {
         let allKnown = Dictionary(uniqueKeysWithValues: activeGroups.flatMap(\.urls).map {
-            ($0.standardizedFileURL.path(percentEncoded: false), $0.standardizedFileURL)
+            ($0.diskFreeFileURL.path(percentEncoded: false), $0.diskFreeFileURL)
         })
         return selectedPaths.compactMap { allKnown[$0] }.sorted { $0.path < $1.path }
     }
 
     private var selectedByteCount: Int64 {
-        selectedURLs.reduce(0) { sum, url in
+        let tileSizes = tileSizesByPath
+        return selectedURLs.reduce(0) { sum, url in
             let path = url.path(percentEncoded: false)
             if let size = libraryItemsByPath[path]?.size, size > 0 { return sum + size }
-            let diskSize = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
-            return sum + diskSize
+            return sum + (tileSizes[path] ?? 0)
         }
     }
 
@@ -2407,11 +2436,11 @@ private struct MultiViewDuplicateManagerSheet: View {
 
     @ViewBuilder
     private func duplicateFileRow(url: URL, group: MediaDuplicateGroup) -> some View {
-        let path = url.standardizedFileURL.path(percentEncoded: false)
+        let path = url.diskFreeFileURL.path(percentEncoded: false)
         let isChecked = selectedPaths.contains(path)
         let libItem = libraryItemsByPath[path]
         let slot = controller.slotNumber(for: url)
-        let size = libItem?.size ?? ((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0)
+        let size = libItem?.size ?? tileSizesByPath[path] ?? 0
         let busy = AppModel.videoIsBeingProcessed(url)
 
         HStack(spacing: 10) {
@@ -2480,7 +2509,7 @@ private struct MultiViewDuplicateManagerSheet: View {
         Set(
             group.urls
                 .filter { !AppModel.videoIsBeingProcessed($0) }
-                .map { $0.standardizedFileURL.path(percentEncoded: false) }
+                .map { $0.diskFreeFileURL.path(percentEncoded: false) }
         )
     }
 
@@ -2498,8 +2527,8 @@ private struct MultiViewDuplicateManagerSheet: View {
         for group in activeGroups where group.urls.count > 1 {
             // 번역 결과가 있거나 멀티뷰 앞 슬롯에 열린 원본 1개를 보존 대상으로 우선 선택합니다.
             let ranked = group.urls.sorted { lhs, rhs in
-                let lhsPath = lhs.standardizedFileURL.path(percentEncoded: false)
-                let rhsPath = rhs.standardizedFileURL.path(percentEncoded: false)
+                let lhsPath = lhs.diskFreeFileURL.path(percentEncoded: false)
+                let rhsPath = rhs.diskFreeFileURL.path(percentEncoded: false)
                 let lhsHasResults = libraryItemsByPath[lhsPath]?.hasResults == true
                 let rhsHasResults = libraryItemsByPath[rhsPath]?.hasResults == true
                 if lhsHasResults != rhsHasResults { return lhsHasResults }
@@ -2509,7 +2538,7 @@ private struct MultiViewDuplicateManagerSheet: View {
                 return lhsPath.localizedStandardCompare(rhsPath) == .orderedAscending
             }
             for redundant in ranked.dropFirst() where !AppModel.videoIsBeingProcessed(redundant) {
-                recommended.insert(redundant.standardizedFileURL.path(percentEncoded: false))
+                recommended.insert(redundant.diskFreeFileURL.path(percentEncoded: false))
             }
         }
         selectedPaths = recommended
@@ -2563,11 +2592,11 @@ private struct MultiViewDuplicateManagerSheet: View {
         Task {
             defer { isDeleting = false }
             let outcome = await controller.deleteVideoFiles(urls: targets, mode: deleteMode)
-            let deletedPaths = Set(outcome.deletedURLs.map { $0.standardizedFileURL.path(percentEncoded: false) })
+            let deletedPaths = Set(outcome.deletedURLs.map { $0.diskFreeFileURL.path(percentEncoded: false) })
             selectedPaths.subtract(deletedPaths)
             // 삭제된 항목을 내용 중복 목록에서도 즉시 반영
             contentGroups = contentGroups.compactMap { group in
-                let remaining = group.urls.filter { !deletedPaths.contains($0.standardizedFileURL.path(percentEncoded: false)) }
+                let remaining = group.urls.filter { !deletedPaths.contains($0.diskFreeFileURL.path(percentEncoded: false)) }
                 guard remaining.count > 1 else { return nil }
                 return MediaDuplicateGroup(
                     id: group.id,

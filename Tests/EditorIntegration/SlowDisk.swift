@@ -13,6 +13,13 @@ import VideoLingoCore
     setvbuf(stdout, nil, _IONBF, 0)
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
+    // 화면이 디스크를 계속 기다리면 끝나지 않으므로 시간을 정해 둡니다.
+    Thread.detachNewThread {
+      sleep(120)
+      print("FAIL 2분 안에 끝나지 않음")
+      try? FileManager.default.removeItem(at: root)
+      exit(1)
+    }
     Task { do { try await run() } catch { print("FAIL", error); try? FileManager.default.removeItem(at: root); exit(1) } }
     app.run()
   }

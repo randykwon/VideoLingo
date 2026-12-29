@@ -62,10 +62,11 @@ public enum MediaFilenameDeduplicator {
     }
 
     /// 같은 파일명(대소문자·유니코드 정규화 무시)을 가진 서로 다른 경로의 파일 묶음을 반환합니다.
+    /// 화면에서 부르므로 디스크를 보지 않습니다. 크기는 `sizesByPath`에 있는 것만 채웁니다.
     public static func filenameDuplicateGroups(for urls: [URL], sizesByPath: [String: Int64] = [:]) -> [MediaDuplicateGroup] {
         var uniqueByPath: [String: URL] = [:]
         for url in urls {
-            let std = url.standardizedFileURL
+            let std = url.diskFreeFileURL
             uniqueByPath[std.path(percentEncoded: false)] = std
         }
         let grouped = Dictionary(grouping: uniqueByPath.values) { canonicalFilenameKey(for: $0) }
@@ -74,8 +75,7 @@ public enum MediaFilenameDeduplicator {
             let sorted = members.sorted {
                 $0.path(percentEncoded: false).localizedStandardCompare($1.path(percentEncoded: false)) == .orderedAscending
             }
-            let firstSize = sizesByPath[sorted[0].path(percentEncoded: false)]
-                ?? ((try? sorted[0].resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0)
+            let firstSize = sizesByPath[sorted[0].path(percentEncoded: false)] ?? 0
             return MediaDuplicateGroup(
                 id: "name:\(key)",
                 reason: .sameFilename,
