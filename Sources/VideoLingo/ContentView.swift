@@ -4774,13 +4774,13 @@ private struct ModelFilesSettingsView: View {
     var body: some View {
         @Bindable var model = model
         Form {
-            Section("자체 모델 · 서버 (whisper.cpp GGML 9종 · llama.cpp GGUF 10종)") {
+            Section("자체 모델 · 서버 (whisper.cpp GGML 9종 · llama.cpp GGUF 11종)") {
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("설치된 GGML/GGUF 모델 \(runtime.installed.count)개")
                             .font(.callout.weight(.medium))
                             .monospacedDigit()
-                        Text("Tiny~Large v3 Turbo, Qwen2.5/3, Gemma 2/3, Llama 3.2 다운로드 및 로컬 .bin/.gguf 파일 직접 추가")
+                        Text("Tiny~Large v3 Turbo, Qwen2.5/3, Gemma 2/3, Llama 3.2, Muse Glimmer 1.5 다운로드 및 로컬 .bin/.gguf 파일 직접 추가")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

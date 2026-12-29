@@ -196,7 +196,7 @@ struct EngineSettingsTabView: View {
                                 .font(.caption).foregroundStyle(.orange)
                         }
                     }
-                    Text("Metal GPU 기반 자체 llama.cpp 서버(127.0.0.1:\(ManagedRuntimeRole.translation.port))로 10종 GGUF 또는 로컬 .gguf 모델을 실행합니다.")
+                    Text("Metal GPU 기반 자체 llama.cpp 서버(127.0.0.1:\(ManagedRuntimeRole.translation.port))로 11종 GGUF 또는 로컬 .gguf 모델을 실행합니다.")
                         .font(.caption).foregroundStyle(.secondary)
 
                 case .appleFoundation:
@@ -389,7 +389,7 @@ struct EngineSettingsTabView: View {
     }
 }
 
-/// SpikDoum의 ManagedModelsView와 동일한 자체 모델(19종 + 로컬 .bin/.gguf) 다운로드·적용 및 서버 모니터 시트입니다.
+/// SpikDoum의 ManagedModelsView와 동일한 자체 모델(20종 + 로컬 .bin/.gguf) 다운로드·적용 및 서버 모니터 시트입니다.
 struct ManagedRuntimeModelsSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss

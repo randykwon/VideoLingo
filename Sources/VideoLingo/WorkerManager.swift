@@ -297,7 +297,8 @@ final class WorkerManager {
     private func prepareEngine(for model: CentralModel, _ serverID: UUID, _ worker: ManagedWorker) async throws {
         await refresh(worker, detail: true)
         func fit() -> CentralModelFit {
-            CentralModelFit.of(model, models: servers[serverID]?.models ?? [], platform: worker.node?.platform, ramGB: worker.node?.ramGB ?? 0)
+            CentralModelFit.of(model, models: servers[serverID]?.models ?? [], platform: worker.node?.platform, ramGB: worker.node?.ramGB ?? 0,
+                               serverIsCurrent: serverIsCurrent(worker))
         }
         guard servers[serverID]?.report != nil else { throw Failure(String(localized: "연결할 수 없습니다. 그 컴퓨터가 켜져 있는지 확인하세요.")) }
         switch fit() {
@@ -469,6 +470,9 @@ final class WorkerManager {
               let package = deploy.sttPackage else { return nil }
         return report.serverRevision != package.revision
     }
+
+    /// 그 컴퓨터의 서버 파일이 이 앱의 것과 같은 것을 확인했으면 true입니다.
+    func serverIsCurrent(_ worker: ManagedWorker) -> Bool { serverNeedsUpdate(worker) == false && !deploy.sttPackageIsOutdated }
 
     func logText(_ name: String, of worker: ManagedWorker) async throws -> String {
         guard let node = worker.node else { return "" }

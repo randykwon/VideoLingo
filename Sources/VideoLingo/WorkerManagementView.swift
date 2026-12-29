@@ -458,7 +458,7 @@ struct WorkerAddModelSheet: View {
     /// Qwen 4를 다른 번역 모델로 바꾸는 일은 배포 센터에 연결된 컴퓨터에서만 됩니다.
     private var canUse: Bool { isSTT || !usesQwen4 || worker.node != nil }
     private func fit(_ model: CentralModel) -> CentralModelFit {
-        .of(model, models: state.models, platform: worker.node?.platform, ramGB: worker.node?.ramGB ?? 0)
+        .of(model, models: state.models, platform: worker.node?.platform, ramGB: worker.node?.ramGB ?? 0, serverIsCurrent: manager.serverIsCurrent(worker))
     }
     private func canSend(_ model: CentralModel) -> Bool { [.ready, .needsServerUpdate].contains(fit(model)) }
     private var offersQwen4: Bool {

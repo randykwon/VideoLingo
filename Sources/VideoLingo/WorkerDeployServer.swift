@@ -288,7 +288,10 @@ final class WorkerDeployServer {
         try runTool("/usr/bin/tar", ["--no-xattrs", "--no-mac-metadata", "-czf", archive.path, "-C", folder.path, "."], failure: "설치 묶음을 만들지 못했습니다")
         try runTool("/usr/bin/ditto", ["-c", "-k", "--norsrc", "--keepParent", folder.path, output.appending(path: "VAutoLang-STT-Server.zip").path],
                     failure: "설치 묶음을 만들지 못했습니다")
-        let package = STTPackage(revision: String(revision.prefix(7)), updatedAt: .now,
+        // 설치 스크립트만 바뀌어도 워커가 새 파일이 있는 것을 알도록 스크립트의 지문을 함께 적습니다.
+        let names = try fm.contentsOfDirectory(atPath: scripts.path).filter { $0 != ".DS_Store" }.sorted()
+        let contents = try names.reduce(into: Data()) { $0 += Data($1.utf8) + (try Data(contentsOf: scripts.appending(path: $1))) }
+        let package = STTPackage(revision: String(revision.prefix(7)) + WorkerDeployCrypto.sha256Hex(of: contents).prefix(5), updatedAt: .now,
                                  sha256: WorkerDeployCrypto.sha256Hex(of: try Data(contentsOf: archive)))
         try isoEncoder.encode(package).write(to: output.appending(path: "info.json"))
         if fm.fileExists(atPath: directory.path) {

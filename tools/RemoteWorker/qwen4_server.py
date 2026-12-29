@@ -32,6 +32,9 @@ ARGS = ["-ngl", "all", "-c", str(SLOTS * CONTEXT), "-np", str(SLOTS), "--lazy-mo
 # 대량 번역은 여러 건을 함께 보내고, 한 건은 8천 토큰이면 넉넉합니다.
 GGUF_CONTEXT = 8192
 GGUF_ARGS = ["-ngl", "all", "-c", str(SLOTS * GGUF_CONTEXT), "-np", str(SLOTS), "--reasoning", "off", "--cache-ram", "0"]
+# 답하기 전의 ‘생각’을 끌 수 없는 모델 구조입니다. 끄는 대신 바로 끝내게 해야 짧은 번역에서 빈 답이 나오지 않습니다.
+# 앱의 같은 목록은 GGUFHeader.alwaysThinks입니다.
+ALWAYS_THINKS = {"muse-glimmer"}
 # 최신 칩의 전용 가속에서 엉뚱한 답이 나오면 이 파일을 만들어 가속을 끄고 씁니다.
 SAFE_MODE = ROOT / "safe-mode"
 
@@ -40,12 +43,34 @@ class WrongAnswer(RuntimeError):
     pass
 
 
+def architecture(path):
+    """GGUF 머리말에 적힌 모델 구조 이름입니다. 찾지 못하면 빈 문자열입니다."""
+    with open(path, "rb") as f:
+        head = f.read(65536)
+    name = b"general.architecture"
+    at = head.find(name)
+    if not head.startswith(b"GGUF") or at < 0:
+        return ""
+    at += len(name)
+    if int.from_bytes(head[at:at + 4], "little") != 8:  # 8은 문자열입니다.
+        return ""
+    size = int.from_bytes(head[at + 4:at + 12], "little")
+    return head[at + 12:at + 12 + size].decode("utf-8", "replace") if size <= 64 else ""
+
+
+def gguf_args(path):
+    if architecture(path) not in ALWAYS_THINKS:
+        return GGUF_ARGS
+    at = GGUF_ARGS.index("--reasoning")
+    return [*GGUF_ARGS[:at], "--reasoning-effort", "low", "--reasoning-budget", "0", *GGUF_ARGS[at + 2:]]
+
+
 class Engine:
     """이 컴퓨터 안에서만 접속할 수 있는 llama-server 하나."""
 
     def __init__(self, load_timeout=600, gguf=None):
         """`gguf`는 중앙 Mac이 보낸 모델 파일입니다. 없으면 Qwen 4를 띄웁니다."""
-        name, binary, args = ("모델", GGUF_ENGINE, GGUF_ARGS) if gguf else ("Qwen 4", ROOT / "engine/llama-server", ARGS)
+        name, binary, args = ("모델", GGUF_ENGINE, gguf_args(gguf)) if gguf else ("Qwen 4", ROOT / "engine/llama-server", ARGS)
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]

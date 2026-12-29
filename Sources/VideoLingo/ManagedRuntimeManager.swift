@@ -333,16 +333,18 @@ final class ManagedRuntimeManager {
             lastError = missingFolder
             throw VideoLingoError.modelUnavailable(missingFolder)
         }
-        // 임시 파일은 내장 디스크에 받은 뒤 모델 폴더로 옮기므로 두 곳 모두 자리가 있어야 합니다.
-        if [FileManager.default.temporaryDirectory, store.root].contains(where: { ModelFolderMove.freeSpace(at: $0).map { $0 < model.bytes } ?? false }) {
-            let error = VideoLingoError.modelUnavailable("저장 공간이 부족합니다. 모델 크기는 \(model.sizeLabel)입니다.")
-            lastError = error.localizedDescription
-            throw error
-        }
         lastError = nil
         transfers[model.id] = ManagedRuntimeTransfer()
         let download = ManagedRuntimeModelDownload(model: model, store: store)
         downloads[model.id] = download
+        let store = store
+        if await Task.detached(priority: .userInitiated, operation: { store.lacksSpace(for: model) }).value {
+            downloads[model.id] = nil
+            transfers[model.id] = nil
+            let error = VideoLingoError.modelUnavailable("모델 폴더의 저장 공간이 부족합니다. 모델 크기는 \(model.sizeLabel)입니다.")
+            lastError = error.localizedDescription
+            throw error
+        }
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             download.progress = { [weak self] value, verifying in
                 Task { @MainActor in
@@ -470,6 +472,10 @@ final class ManagedRuntimeManager {
             throw VideoLingoError.modelUnavailable("로컬 포트 \(role.standardPort)와 예비 포트가 모두 사용 중입니다. 다른 VAutoLang을 종료한 뒤 다시 시도해 주세요.")
         }
         role.usePort(port)
+        let file = store.file(model)
+        let alwaysThinks = role == .stt ? false : await Task.detached(priority: .userInitiated) {
+            GGUFHeader.alwaysThinks(GGUFHeader.architecture(of: file))
+        }.value
         try Task.checkCancellation()
         let generation = UUID()
         generations[role] = generation
@@ -480,7 +486,7 @@ final class ManagedRuntimeManager {
 
         let process = Process()
         process.executableURL = executable
-        process.arguments = Self.arguments(role: role, model: store.file(model), editingContext: editingContext, optimized: optimized)
+        process.arguments = Self.arguments(role: role, model: file, editingContext: editingContext, optimized: optimized, alwaysThinks: alwaysThinks)
         let key = UUID().uuidString + UUID().uuidString
         keys[role] = key
 
@@ -562,11 +568,13 @@ final class ManagedRuntimeManager {
     }
 
     nonisolated static func arguments(role: ManagedRuntimeRole, model: URL, editingContext: Int = 8192,
-                                      optimized: Bool = true) -> [String] {
+                                      optimized: Bool = true, alwaysThinks: Bool = false) -> [String] {
         let common = ["-m", model.path, "--host", "127.0.0.1", "--port", String(role.port)]
         if role == .stt { return common + ["-l", "auto", "-t", "4"] }
         let base = common + ["-c", role == .editing ? String(editingContext) : "4096",
-                             "-ngl", "99", "-t", "4", "--parallel", "1", "--reasoning", "off"]
+                             "-ngl", "99", "-t", "4", "--parallel", "1"]
+            // 생각을 끌 수 없는 모델은 가장 짧게 줄입니다. 한도 0은 새 엔진에서만 듣고 예전 엔진은 무시합니다.
+            + (alwaysThinks ? ["--reasoning-effort", "low", "--reasoning-budget", "0"] : ["--reasoning", "off"])
         guard optimized else { return base }
         // Keep the advertised context intact. Bound prompt history separately from the live KV cache.
         return base + ["-b", "512", "-ub", "128", "--cache-ram", "128",

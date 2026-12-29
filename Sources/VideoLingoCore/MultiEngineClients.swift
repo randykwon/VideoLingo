@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 import Synchronization
 
-// MARK: - SpikDoum 호환 자체 모델 카탈로그 (whisper.cpp GGML 9종 + llama.cpp GGUF 10종)
+// MARK: - SpikDoum 호환 자체 모델 카탈로그 (whisper.cpp GGML 9종 + llama.cpp GGUF 11종)
 
 public enum ManagedRuntimeRole: String, CaseIterable, Codable, Identifiable, Sendable {
     case stt
@@ -245,7 +245,7 @@ public enum ManagedRuntimeModelCatalog {
             note: "비양자화 Large v3 Turbo · 최고 품질 + 고속"
         ),
 
-        // MARK: - Translation Models (llama.cpp GGUF — 10종)
+        // MARK: - Translation Models (llama.cpp GGUF — 11종)
         ManagedRuntimeModel(
             id: "qwen25-05b-q4",
             name: "Qwen2.5 0.5B Instruct · Q4",
@@ -357,6 +357,17 @@ public enum ManagedRuntimeModelCatalog {
             bytes: 7_300_778_336,
             sha256: "15b8fd9d8672cd4240c178c217ca781409291f34e353d2e913b29c7602ceb3ff",
             note: "최고 품질 번역 · 24GB+ Mac 권장 · Google Gemma 3"
+        ),
+        ManagedRuntimeModel(
+            id: "muse-glimmer15-30b-q4",
+            name: "Muse Glimmer 1.5 30B · Q4",
+            role: .translation,
+            repository: "meta-models/Muse-Glimmer-1.5-30B-GGUF",
+            revision: "916bf4e6737f6e99751310a7d4c569f21da516aa",
+            filename: "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
+            bytes: 15_686_273_440,
+            sha256: "ded20b3bb3e98b9872a53e6e4c59b4b2e4c77d793c9559ac5c534d415addeb91",
+            note: "Meta 30B · 편집 계획·번역 · 메모리 24GB 이상 필요(32GB 권장) · Apache-2.0"
         )
     ]
 
@@ -417,93 +428,167 @@ public struct ManagedRuntimeModelStore: Sendable {
         try model.sha256.write(to: receipt(model), atomically: true, encoding: .utf8)
     }
 
+    /// 받는 중인 파일입니다. 큰 모델이 내장 디스크를 거치지 않도록 처음부터 모델 폴더에 씁니다.
+    public func partial(_ model: ManagedRuntimeModel) -> URL {
+        root.appendingPathComponent(model.id + ".part")
+    }
+
+    /// 더 받아야 하는 만큼 자리가 없으면 true입니다.
+    public func lacksSpace(for model: ManagedRuntimeModel) -> Bool {
+        let have = (try? FileManager.default.attributesOfItem(atPath: partial(model).path)[.size] as? NSNumber)?.int64Value ?? 0
+        return ModelFolderMove.freeSpace(at: root).map { $0 < model.bytes - have + 50_000_000 } ?? false
+    }
+
     public func remove(_ model: ManagedRuntimeModel) throws {
-        for path in [receipt(model), file(model)] where FileManager.default.fileExists(atPath: path.path) {
+        for path in [receipt(model), file(model), partial(model)] where FileManager.default.fileExists(atPath: path.path) {
             try FileManager.default.removeItem(at: path)
         }
     }
 }
 
-public final class ManagedRuntimeModelDownload: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+/// 모델 파일 하나를 모델 폴더에 바로 받습니다. 연결이 끊기면 받던 파일을 남겨 두고, 다시 시작하면 이어서 받습니다.
+public final class ManagedRuntimeModelDownload: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private let model: ManagedRuntimeModel
     private let store: ManagedRuntimeModelStore
+    private let configuration: URLSessionConfiguration
+    private let queue = OperationQueue()
     private let lock = NSLock()
     private var cancelled = false
+    private var task: URLSessionDataTask?
+    // 아래는 모두 queue에서만 씁니다.
+    private var session: URLSession?
     private var completed = false
     private var lastProgress = Date.distantPast
-    private var session: URLSession?
-    private var task: URLSessionDownloadTask?
+    private var handle: FileHandle?
+    private var received: Int64 = 0
+    private var failure: Error?
 
     public var progress: ((Double, Bool) -> Void)?
     public var completion: ((Result<Void, Error>) -> Void)?
 
-    public init(model: ManagedRuntimeModel, store: ManagedRuntimeModelStore) {
+    public init(model: ManagedRuntimeModel, store: ManagedRuntimeModelStore, configuration: URLSessionConfiguration = .default) {
         self.model = model
         self.store = store
+        self.configuration = configuration
+        queue.maxConcurrentOperationCount = 1
     }
 
     public func start() {
-        let configuration = URLSessionConfiguration.default
-        configuration.timeoutIntervalForRequest = 60
-        configuration.timeoutIntervalForResource = 3600
-        let queue = OperationQueue()
-        queue.maxConcurrentOperationCount = 1
-        session = URLSession(configuration: configuration, delegate: self, delegateQueue: queue)
-        task = session?.downloadTask(with: model.url)
-        task?.resume()
+        // 모델 폴더가 느린 외장 디스크일 수 있어 파일은 이 대기열에서만 다룹니다.
+        queue.addOperation { [self] in
+            guard !isCancelled() else { return finish(.failure(CancellationError())) }
+            let partial = store.partial(model)
+            received = (try? FileManager.default.attributesOfItem(atPath: partial.path)[.size] as? NSNumber)?.int64Value ?? 0
+            if received > model.bytes {
+                try? FileManager.default.removeItem(at: partial)
+                received = 0
+            }
+            if received == model.bytes { return verify() }
+            configuration.timeoutIntervalForRequest = 60
+            configuration.timeoutIntervalForResource = 24 * 3600
+            configuration.urlCache = nil
+            let session = URLSession(configuration: configuration, delegate: self, delegateQueue: queue)
+            self.session = session
+            var request = URLRequest(url: model.url)
+            if received > 0 { request.setValue("bytes=\(received)-", forHTTPHeaderField: "Range") }
+            let task = session.dataTask(with: request)
+            lock.withLock { self.task = task }
+            task.resume()
+            // 작업을 만드는 사이에 취소했을 수 있습니다.
+            if isCancelled() { task.cancel() }
+        }
     }
 
     public func cancel() {
-        lock.lock()
-        cancelled = true
-        lock.unlock()
+        let task = lock.withLock { cancelled = true; return self.task }
         task?.cancel()
     }
 
-    private func isCancelled() -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return cancelled
-    }
+    private func isCancelled() -> Bool { lock.withLock { cancelled } }
 
     private func finish(_ result: Result<Void, Error>) {
         guard !completed else { return }
         completed = true
+        try? handle?.close()
+        handle = nil
+        var result = result
+        if isCancelled(), case .failure = result {
+            // 취소하면 받던 파일이 자리를 차지하지 않게 지웁니다.
+            try? FileManager.default.removeItem(at: store.partial(model))
+            result = .failure(CancellationError())
+        }
         completion?(result)
         session?.finishTasksAndInvalidate()
         session = nil
-        task = nil
+        lock.withLock { task = nil }
     }
 
-    public func urlSession(
-        _ session: URLSession,
-        downloadTask: URLSessionDownloadTask,
-        didWriteData bytesWritten: Int64,
-        totalBytesWritten: Int64,
-        totalBytesExpectedToWrite: Int64
-    ) {
-        guard Date().timeIntervalSince(lastProgress) > 0.2 else { return }
-        lastProgress = Date()
-        progress?(min(1, Double(totalBytesWritten) / Double(max(1, model.bytes))), false)
-    }
-
-    public func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+    private func verify() {
+        let partial = store.partial(model)
+        progress?(1, true)
         do {
-            guard let http = downloadTask.response as? HTTPURLResponse,
-                  http.statusCode == 200,
-                  http.url?.scheme == "https" else {
-                throw VideoLingoError.modelUnavailable("모델 다운로드 서버가 정상 파일을 반환하지 않았습니다.")
-            }
-            progress?(1, true)
-            try store.finalize(location, model: model, cancelled: isCancelled)
+            try store.finalize(partial, model: model, cancelled: isCancelled)
             finish(.success(()))
         } catch {
+            // 다 받았는데 내용이 다르면 이어 받을 수 없으므로 처음부터 다시 받게 합니다.
+            try? FileManager.default.removeItem(at: partial)
             finish(.failure(error))
         }
     }
 
+    public func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                           completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        do {
+            guard let http = response as? HTTPURLResponse, http.url?.scheme == "https", [200, 206].contains(http.statusCode) else {
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                throw VideoLingoError.modelUnavailable("모델 다운로드 서버가 정상 파일을 반환하지 않았습니다. (HTTP \(status))")
+            }
+            let partial = store.partial(model)
+            if http.statusCode == 200 {
+                received = 0
+            } else if http.value(forHTTPHeaderField: "Content-Range")?.hasPrefix("bytes \(received)-") != true {
+                throw VideoLingoError.modelUnavailable("모델 다운로드 서버가 이어 받을 위치를 잘못 알려 주었습니다.")
+            }
+            try FileManager.default.createDirectory(at: store.root, withIntermediateDirectories: true)
+            if !FileManager.default.fileExists(atPath: partial.path), !FileManager.default.createFile(atPath: partial.path, contents: nil) {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            let handle = try FileHandle(forWritingTo: partial)
+            try handle.truncate(atOffset: UInt64(received))
+            try handle.seekToEnd()
+            self.handle = handle
+            completionHandler(.allow)
+        } catch {
+            failure = error
+            completionHandler(.cancel)
+        }
+    }
+
+    public func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard failure == nil, let handle else { return }
+        do {
+            try handle.write(contentsOf: data)
+            received += Int64(data.count)
+            if received > model.bytes { throw VideoLingoError.modelUnavailable("모델 파일 크기가 일치하지 않습니다. 다시 다운로드해주세요.") }
+        } catch {
+            failure = error
+            dataTask.cancel()
+            return
+        }
+        guard Date().timeIntervalSince(lastProgress) > 0.2 else { return }
+        lastProgress = Date()
+        progress?(min(1, Double(received) / Double(max(1, model.bytes))), false)
+    }
+
     public func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        if let error { finish(.failure(error)) }
+        try? handle?.close()
+        handle = nil
+        if let failure { return finish(.failure(failure)) }
+        if let error {
+            let resumable = received > 0 ? " 다시 다운로드하면 받은 곳부터 이어집니다." : ""
+            return finish(.failure(isCancelled() ? error : VideoLingoError.modelUnavailable("연결이 끊겼습니다: \(error.localizedDescription)\(resumable)")))
+        }
+        verify()
     }
 }
 

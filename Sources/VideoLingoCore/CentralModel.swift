@@ -21,6 +21,8 @@ public struct CentralModel: Identifiable, Sendable, Equatable {
     public var files: [File]
     /// 인터넷의 원래 저장소입니다. 워커가 같은 모델을 이미 받았는지 가릴 때 씁니다.
     public var repository: String
+    /// GGUF 머리말에 적힌 모델 구조입니다.
+    public var architecture: String?
 
     public var id: String { remoteID }
     public var bytes: Int64 { files.reduce(0) { $0 + $1.size } }
@@ -37,11 +39,12 @@ public struct CentralModel: Identifiable, Sendable, Equatable {
         String(text.map { $0.isASCII && ($0.isLetter || $0.isNumber) || "-._".contains($0) ? $0 : "_" })
     }
 
-    public init(name: String, format: Format, files: [File], repository: String = "") {
+    public init(name: String, format: Format, files: [File], repository: String = "", architecture: String? = nil) {
         self.name = name
         self.format = format
         self.files = files
         self.repository = repository
+        self.architecture = architecture
     }
 
     /// 파일 하나짜리 GGUF입니다. 파일이 없거나 GGUF가 아니면 nil입니다.
@@ -49,7 +52,8 @@ public struct CentralModel: Identifiable, Sendable, Equatable {
         guard let size = size(of: url), let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
         guard (try? handle.read(upToCount: 4)) == Data("GGUF".utf8) else { return nil }
-        return CentralModel(name: name, format: .gguf, files: [.init(name: safe(name) + ".gguf", url: url, size: size)], repository: repository)
+        return CentralModel(name: name, format: .gguf, files: [.init(name: safe(name) + ".gguf", url: url, size: size)], repository: repository,
+                            architecture: GGUFHeader.architecture(of: url))
     }
 
     /// `models/<작성자>/<모델>` 폴더에서 다 받아진 MLX 번역 모델을 찾습니다.
@@ -100,12 +104,23 @@ public enum CentralModelFit: Sendable, Equatable {
     case installed(String)
     case unavailable(String)
 
-    public static func of(_ model: CentralModel, models: [STTServerModelEntry], platform: WorkerDeployPlatform?, ramGB: Int) -> CentralModelFit {
+    /// `serverIsCurrent`는 그 컴퓨터의 서버 파일이 이 앱의 것과 같은지입니다. 모르면 false입니다.
+    public static func of(_ model: CentralModel, models: [STTServerModelEntry], platform: WorkerDeployPlatform?, ramGB: Int,
+                          serverIsCurrent: Bool = true) -> CentralModelFit {
         if let same = models.first(where: { $0.installed && ($0.id == model.remoteID || (!model.repository.isEmpty && $0.repo == model.repository && $0.backend == model.format.backend)) }) {
             return .installed(same.id)
         }
         if ramGB > 0, model.memoryGB > Double(ramGB) * 0.8 {
             return .unavailable(String(localized: "메모리 \(Int(model.memoryGB.rounded(.up)))GB가 필요해 이 컴퓨터에는 너무 큽니다"))
+        }
+        if GGUFHeader.alwaysThinks(model.architecture) {
+            // ‘생각’을 줄이는 설정은 배포 센터가 Mac에 까는 llama-server에만 있습니다.
+            guard platform == .macosArm64 else {
+                return .unavailable(platform == nil
+                    ? String(localized: "이 모델은 배포 센터에 연결된 Apple Silicon Mac에만 보낼 수 있습니다")
+                    : String(localized: "이 컴퓨터의 엔진은 이 모델을 지원하지 않습니다. Apple Silicon Mac에서만 돌아갑니다"))
+            }
+            if !serverIsCurrent { return .needsServerUpdate }
         }
         if models.contains(where: { $0.backend == model.format.backend && $0.backendAvailable == true }) { return .ready }
         if model.format == .mlx { return .unavailable(String(localized: "MLX 모델은 Apple Silicon Mac에서만 돌아갑니다")) }
