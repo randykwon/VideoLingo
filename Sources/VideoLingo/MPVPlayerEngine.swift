@@ -337,7 +337,12 @@ final class MPVPlayerEngine: @unchecked Sendable {
 
     func play() {
         // 화면이 붙기 전에 누른 재생도 나중에 파일을 불러올 때 지킵니다.
-        let atEOF = stateLock.withLock { pendingAutoPlay = true; return lastObservedEOF }
+        // mpv는 값이 바뀔 때만 알려 주므로, 이미 재생으로 되어 있어도 상태가 맞도록 직접 적습니다.
+        let atEOF = stateLock.withLock {
+            pendingAutoPlay = true
+            lastObservedPlaying = true
+            return lastObservedEOF
+        }
         if atEOF {
             seek(to: 0, exact: true)
         }
@@ -345,16 +350,15 @@ final class MPVPlayerEngine: @unchecked Sendable {
     }
 
     func pause() {
-        stateLock.withLock { pendingAutoPlay = false }
+        stateLock.withLock {
+            pendingAutoPlay = false
+            lastObservedPlaying = false
+        }
         setFlagProperty("pause", value: true)
     }
 
     func togglePlayback() {
-        let (currentlyPlaying, atEOF) = stateLock.withLock { (lastObservedPlaying, lastObservedEOF) }
-        if !currentlyPlaying && atEOF {
-            seek(to: 0, exact: true)
-        }
-        setFlagProperty("pause", value: currentlyPlaying)
+        if stateLock.withLock({ lastObservedPlaying }) { pause() } else { play() }
     }
 
     func seek(to seconds: TimeInterval, exact: Bool) {
