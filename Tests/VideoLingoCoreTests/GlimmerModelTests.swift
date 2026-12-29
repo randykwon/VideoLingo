@@ -87,6 +87,8 @@ private final class FakeHub: URLProtocol, @unchecked Sendable {
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: headers)!, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: plan.body[start..<min(plan.body.count, plan.cutAfter ?? plan.body.count)])
         if plan.hangs { return }
+        // 받은 내용이 전달된 뒤에 끊습니다.
+        if plan.cutAfter != nil { Thread.sleep(forTimeInterval: 0.5) }
         if plan.cutAfter != nil { client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost)) } else { client?.urlProtocolDidFinishLoading(self) }
     }
 }

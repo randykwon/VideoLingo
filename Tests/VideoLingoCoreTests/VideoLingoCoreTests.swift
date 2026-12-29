@@ -916,12 +916,12 @@ import Testing
     #expect(!TranslationQualityValidator.isSameLanguage("en", "ko"))
 }
 
-@Test func managedRuntimeCatalogHas19VerifiedModelsAndIsolatedPorts() {
+@Test func managedRuntimeCatalogHas20VerifiedModelsAndIsolatedPorts() {
     let sttModels = ManagedRuntimeModelCatalog.all.filter { $0.role == .stt }
     let translationModels = ManagedRuntimeModelCatalog.all.filter { $0.role == .translation }
     #expect(sttModels.count == 9)
-    #expect(translationModels.count == 10)
-    #expect(Set(ManagedRuntimeModelCatalog.all.map(\.id)).count == 19)
+    #expect(translationModels.count == 11)
+    #expect(Set(ManagedRuntimeModelCatalog.all.map(\.id)).count == 20)
     for model in ManagedRuntimeModelCatalog.all {
         #expect(model.sha256.count == 64)
         #expect(model.bytes > 0)

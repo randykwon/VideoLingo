@@ -96,7 +96,7 @@ for check in ${CHECKS:-PhotoChat FaceFinder FaceBank PersonScanLoad PreviewPlayb
         CFFIXED_USER_HOME="$scratch/restore-home" "$scratch/$check" "$scratch/SceneCheck.mp4"
         continue
     fi
-    if [[ "$check" == BatchLocalServer ]]; then
+    if [[ "$check" == BatchLocalServer || "$check" == GlimmerLocal ]]; then
         # 모델은 설정된 폴더의 것을 읽기만 합니다. MODELS로 바꿀 수 있습니다.
         mkdir -p "$scratch/batch-home"
         models="${MODELS:-$(defaults read com.vvv.VideoLingo VideoLingo.managedModelsFolder 2>/dev/null || echo "$HOME/Library/Application Support/VideoLingo/ManagedModels")}"
