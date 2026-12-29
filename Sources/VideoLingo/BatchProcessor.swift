@@ -163,7 +163,7 @@ final class BatchProcessor {
         var seen = Set<String>()
         var result: [QuickImportFolder] = []
         for (title, symbol, rawURL) in candidates {
-            guard let url = rawURL?.standardizedFileURL else { continue }
+            guard let url = rawURL?.diskFreeFileURL else { continue }
             var isDir: ObjCBool = false
             guard fm.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue else { continue }
             let key = url.path(percentEncoded: false)
@@ -404,7 +404,7 @@ final class BatchProcessor {
         let rememberedPaths = UserDefaults.standard.stringArray(forKey: Self.rememberedVideoPathsKey) ?? []
         let savedRecentFolders = UserDefaults.standard.stringArray(forKey: Self.recentImportFoldersKey) ?? []
         recentImportFolders = savedRecentFolders
-            .map { URL(filePath: $0, directoryHint: .isDirectory).standardizedFileURL }
+            .map { URL(filePath: $0, directoryHint: .isDirectory).diskFreeFileURL }
         if automaticallyResumeOnLaunch {
             pendingLaunchResumePaths = Set(UserDefaults.standard.stringArray(forKey: Self.autoResumePathsKey) ?? [])
         } else {
@@ -412,7 +412,7 @@ final class BatchProcessor {
         }
         // 영상이 외장 디스크에 있으면 파일 확인이 수십 초까지 걸릴 수 있습니다.
         // 창이 먼저 뜨도록 지난 목록을 그대로 보여 주고, 확인은 백그라운드에서 합니다.
-        let rememberedURLs = rememberedPaths.map { URL(filePath: $0, directoryHint: .notDirectory).standardizedFileURL }
+        let rememberedURLs = rememberedPaths.map { URL(filePath: $0, directoryHint: .notDirectory).diskFreeFileURL }
         items = Array(Set(rememberedURLs)).map { Item(url: $0) }.sorted {
             $0.url.path.localizedStandardCompare($1.url.path) == .orderedAscending
         }
@@ -544,7 +544,7 @@ final class BatchProcessor {
             includingResourceValuesForKeys: nil,
             relativeTo: nil
         ) else { return }
-        alternateResultDirectoryURL = url.standardizedFileURL
+        alternateResultDirectoryURL = url.diskFreeFileURL
         alternateResultDirectoryBookmark = bookmark
         UserDefaults.standard.set(bookmark, forKey: "batchAlternateResultDirectoryBookmark")
     }
@@ -667,7 +667,7 @@ final class BatchProcessor {
     }
 
     func importFromFolder(_ folder: URL) {
-        let standardized = folder.standardizedFileURL
+        let standardized = folder.diskFreeFileURL
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: standardized.path, isDirectory: &isDir), isDir.boolValue else {
             folderScanMessage = String(localized: "폴더를 찾을 수 없습니다: \(standardized.lastPathComponent)")
@@ -756,7 +756,7 @@ final class BatchProcessor {
             guard item.status == .completed,
                   manager.fileExists(for: item),
                   let path = item.outputFilePath, !path.isEmpty else { return nil }
-            let url = URL(filePath: path).standardizedFileURL
+            let url = URL(filePath: path).diskFreeFileURL
             return isSupportedVideo(url) ? url : nil
         }
         guard !urls.isEmpty else {
@@ -790,10 +790,10 @@ final class BatchProcessor {
     private func recordRecentFolders(_ urls: [URL]) {
         var updated = recentImportFolders
         for raw in urls {
-            let url = raw.standardizedFileURL
+            let url = raw.diskFreeFileURL
             var isDir: ObjCBool = false
             guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue else { continue }
-            updated.removeAll { $0.standardizedFileURL == url }
+            updated.removeAll { $0.diskFreeFileURL == url }
             updated.insert(url, at: 0)
         }
         if updated.count > 8 { updated = Array(updated.prefix(8)) }
@@ -832,7 +832,7 @@ final class BatchProcessor {
         var addedIDs: Set<UUID> = []
         for rawURL in urls {
             let url = rawURL.diskFreeFileURL
-            guard isSupportedVideo(url), !items.contains(where: { $0.url.standardizedFileURL == url }) else { continue }
+            guard isSupportedVideo(url), !items.contains(where: { $0.url.diskFreeFileURL == url }) else { continue }
             let item = Item(url: url)
             items.append(item)
             addedIDs.insert(item.id)
@@ -847,7 +847,7 @@ final class BatchProcessor {
 
     /// 폴더 검색과 파일 추가로 만든 목록을 다음 앱 실행에서도 복원합니다.
     private func rememberCurrentVideoList() {
-        let paths = items.map { $0.url.standardizedFileURL.path(percentEncoded: false) }
+        let paths = items.map { $0.url.diskFreeFileURL.path(percentEncoded: false) }
         UserDefaults.standard.set(paths, forKey: Self.rememberedVideoPathsKey)
         if isRunning { persistAutoResumeState() }
     }
@@ -887,7 +887,7 @@ final class BatchProcessor {
         guard automaticallyResumeOnLaunch else { return }
         let paths = items.compactMap { item -> String? in
             guard scheduledItemIDs.contains(item.id), !item.isFinished else { return nil }
-            return item.url.standardizedFileURL.path(percentEncoded: false)
+            return item.url.diskFreeFileURL.path(percentEncoded: false)
         }
         if paths.isEmpty {
             clearAutoResumeState()
@@ -906,7 +906,7 @@ final class BatchProcessor {
         let paths = pendingLaunchResumePaths
         pendingLaunchResumePaths.removeAll()
         let ids = Set(items.compactMap { item -> UUID? in
-            let path = item.url.standardizedFileURL.path(percentEncoded: false)
+            let path = item.url.diskFreeFileURL.path(percentEncoded: false)
             return paths.contains(path) && item.status != .completed ? item.id : nil
         })
         guard !ids.isEmpty else {
@@ -1016,7 +1016,7 @@ final class BatchProcessor {
         let busyNote = busy.isEmpty ? nil : String(localized: "번역 중인 영상 \(busy.count)개는 옮기지 않았습니다. 끝난 뒤 다시 시도하세요.")
         guard !ids.isEmpty else { return BatchTrashResult(movedCount: 0, failureMessage: busyNote) }
         let candidates = items.compactMap { item in
-            ids.contains(item.id) ? BatchTrashCandidate(itemID: item.id, url: item.url.standardizedFileURL) : nil
+            ids.contains(item.id) ? BatchTrashCandidate(itemID: item.id, url: item.url.diskFreeFileURL) : nil
         }
         guard candidates.count == ids.count else {
             return BatchTrashResult(movedCount: 0, failureMessage: String(localized: "선택 항목 일부를 목록에서 찾을 수 없습니다."))
@@ -1081,7 +1081,7 @@ final class BatchProcessor {
         contentDuplicateMessage = String(localized: "크기가 같은 영상을 추리는 중…")
         defer { isScanningContentDuplicates = false }
 
-        let candidates = items.map { (id: $0.id, url: $0.url.standardizedFileURL) }
+        let candidates = items.map { (id: $0.id, url: $0.url.diskFreeFileURL) }
         let fingerprints = await Task.detached(priority: .userInitiated) { () -> [UUID: String] in
             let fileManager = FileManager.default
             // 1단계: 크기로 후보를 좁힙니다. 크기가 다르면 내용도 다릅니다.
@@ -1433,7 +1433,7 @@ final class BatchProcessor {
     }
 
     private func itemIndex(for url: URL) -> Int? {
-        let path = url.standardizedFileURL.path(percentEncoded: false)
+        let path = url.diskFreeFileURL.path(percentEncoded: false)
         return items.firstIndex { $0.url.path(percentEncoded: false) == path }
     }
 
@@ -1455,7 +1455,7 @@ final class BatchProcessor {
     /// 영상 하나를 대기열에 넣고 바로 시작합니다. 이미 실행 중이면 그 실행의 설정으로 함께 처리합니다.
     @discardableResult
     func enqueue(_ rawURL: URL, options newOptions: ProcessingOptions) -> Bool {
-        let url = rawURL.standardizedFileURL
+        let url = rawURL.diskFreeFileURL
         guard isSupportedVideo(url), !MediaLibrary.shared.isMovingVideo(url), !AppModel.windowIsProcessing(url) else { return false }
         if let index = itemIndex(for: url), isActive(items[index]) { return false }
         // 앞서 보낸 영상을 아직 확인하는 중이면 그 설정을 유지합니다.

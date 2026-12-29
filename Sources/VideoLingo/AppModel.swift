@@ -462,7 +462,7 @@ final class AppModel {
 
     static func liveCaptions(for url: URL) -> ([TranscriptSegment], [TranslationSegment]) {
         guard let model = liveModels.compactMap(\.model).first(where: {
-            $0.mediaURL?.standardizedFileURL == url && !$0.transcript.isEmpty
+            $0.mediaURL?.diskFreeFileURL == url && !$0.transcript.isEmpty
         }) else { return ([], []) }
         return (model.transcript, Array(model.translations.values))
     }
@@ -575,7 +575,7 @@ final class AppModel {
         next.adoptLayout(from: editor)
         let showsMultiView = editor.previewLayoutMode == .multiView
         editor.retire()
-        next.sessionMediaPath = mediaURL?.standardizedFileURL.path(percentEncoded: false)
+        next.sessionMediaPath = mediaURL?.diskFreeFileURL.path(percentEncoded: false)
         build(next)
         if showsMultiView, !next.project.clips.isEmpty { next.setPreviewLayoutMode(.multiView) }
         editor = next
@@ -949,25 +949,25 @@ final class AppModel {
     }
 
     static func videoIsBeingProcessed(_ url: URL) -> Bool {
-        let url = url.standardizedFileURL
+        let url = url.diskFreeFileURL
         if MediaLibrary.shared.isMovingVideo(url) { return true }
         let batch = BatchProcessor.shared
-        if batch.isRunning, batch.items.contains(where: { $0.url.standardizedFileURL == url }) { return true }
+        if batch.isRunning, batch.items.contains(where: { $0.url.diskFreeFileURL == url }) { return true }
         return windowIsProcessing(url)
     }
 
     /// 열려 있는 창에서 직접 이 영상을 처리하는 중인지. 대량 번역 대기열은 보지 않습니다.
     static func windowIsProcessing(_ url: URL) -> Bool {
-        let url = url.standardizedFileURL
+        let url = url.diskFreeFileURL
         return liveModels.contains { box in
-            guard let model = box.model, model.mediaURL?.standardizedFileURL == url else { return false }
+            guard let model = box.model, model.mediaURL?.diskFreeFileURL == url else { return false }
             return model.snapshot.map { model.activeStatuses.contains($0.status) } ?? false
         }
     }
 
     /// 대량 번역에서 결과가 저장되었을 때 해당 영상을 보고 있는 창에 자막을 즉시 반영합니다.
     static func refreshOpenWindows(for url: URL) {
-        let target = url.standardizedFileURL
+        let target = url.diskFreeFileURL
         liveModels.removeAll { $0.model == nil }
         for box in liveModels {
             guard let model = box.model else { continue }
@@ -977,7 +977,7 @@ final class AppModel {
                     preferredTranslationModel: model.translationModel
                 )
             }
-            guard model.mediaURL?.standardizedFileURL == target else { continue }
+            guard model.mediaURL?.diskFreeFileURL == target else { continue }
             model.refreshResults()
         }
     }
@@ -986,7 +986,7 @@ final class AppModel {
     /// 여러 개를 지울 때는 함께 넘겨야 곧 지워질 영상으로 넘어가지 않습니다.
     /// 삭제가 끝나면 돌려받은 값을 `restoreUndeleted`에 넘겨, 지우지 못한 영상을 되돌립니다.
     static func releaseDeletedVideos(_ urls: [URL]) -> [ReleasedVideo] {
-        let targets = Set(urls.map(\.standardizedFileURL))
+        let targets = Set(urls.map(\.diskFreeFileURL))
         var released: [ReleasedVideo] = []
         for box in liveModels {
             guard let model = box.model else { continue }
@@ -994,7 +994,7 @@ final class AppModel {
                 released.append(.init(model: model, url: tile.url, time: tile.currentTime, wasPlaying: tile.isPlaying, tile: (tile, index)))
             }
             for tile in model.multiView.tiles where targets.contains(tile.url) { model.multiView.removeTile(tile.id) }
-            guard let target = model.mediaURL?.standardizedFileURL, targets.contains(target) else { continue }
+            guard let target = model.mediaURL?.diskFreeFileURL, targets.contains(target) else { continue }
             var record = ReleasedVideo(model: model, url: target, time: model.currentTime, wasPlaying: model.isPlaying)
             defer { released.append(record) }
             model.savePlaybackPositionIfNeeded(force: true)
@@ -1041,12 +1041,12 @@ final class AppModel {
 
     /// 지우지 못한 영상을 보던 위치로 되돌립니다. 그사이 사용자가 다른 영상을 열었으면 그대로 둡니다.
     static func restoreUndeleted(_ released: [ReleasedVideo], deleted: [URL]) {
-        let deleted = Set(deleted.map(\.standardizedFileURL))
+        let deleted = Set(deleted.map(\.diskFreeFileURL))
         for record in released where !deleted.contains(record.url) {
             guard let model = record.model, !model.playerWindowClosed else { continue }
             if let tile = record.tile {
                 model.multiView.restoreTile(tile.model, at: tile.index, time: record.time, playing: record.wasPlaying)
-            } else if model.mediaURL?.standardizedFileURL == record.next {
+            } else if model.mediaURL?.diskFreeFileURL == record.next {
                 model.loadVideo(record.url, remember: true, startAt: record.time)
                 if record.wasPlaying { model.playLibraryVideo(record.url) }
             }
@@ -1056,7 +1056,7 @@ final class AppModel {
     /// 목록에서 지운 영상 다음 것, 없으면 바로 앞 것입니다. 편집 중이거나 멀티 뷰를 볼 때는 넘어가지 않습니다.
     private func videoAfterDeleting(_ url: URL, along targets: Set<URL>) -> URL? {
         guard !playerWindowClosed, playerMode != .editing, !(playerMode == .viewing && isViewingMultiView) else { return nil }
-        let order = libraryOrder.map(\.standardizedFileURL)
+        let order = libraryOrder.map(\.diskFreeFileURL)
         guard let index = order.firstIndex(of: url) else { return nil }
         return order[index...].first { !targets.contains($0) } ?? order[..<index].last { !targets.contains($0) }
     }
@@ -1463,7 +1463,7 @@ final class AppModel {
     func openMultiViewInEditor(urls: [URL]) {
         var seen: Set<String> = []
         let validURLs: [URL] = urls.compactMap { raw in
-            let std = raw.standardizedFileURL
+            let std = raw.diskFreeFileURL
             let path = std.path(percentEncoded: false)
             guard FileManager.default.fileExists(atPath: path), seen.insert(path).inserted else { return nil }
             return std
@@ -1496,7 +1496,7 @@ final class AppModel {
     }
 
     func selectVideoFolder(_ folder: URL) {
-        playerFolderPath = folder.standardizedFileURL.path(percentEncoded: false)
+        playerFolderPath = folder.diskFreeFileURL.path(percentEncoded: false)
         MediaLibrary.shared.addFolders([folder])
     }
 
@@ -1676,7 +1676,7 @@ final class AppModel {
             }
 
             guard let assessment, !Task.isCancelled else { return }
-            guard let self, self.mediaURL?.standardizedFileURL == url.standardizedFileURL, !self.playerWindowClosed else { return }
+            guard let self, self.mediaURL?.diskFreeFileURL == url.diskFreeFileURL, !self.playerWindowClosed else { return }
             self.compatibilityAssessment = assessment
             if self.duration <= 0 && assessment.info.duration > 0 {
                 self.duration = assessment.info.duration
@@ -1732,10 +1732,10 @@ final class AppModel {
     }
 
     func playLibraryVideo(_ url: URL) {
-        if mediaURL?.standardizedFileURL != url.standardizedFileURL {
-            loadVideo(url.standardizedFileURL, remember: true)
+        if mediaURL?.diskFreeFileURL != url.diskFreeFileURL {
+            loadVideo(url.diskFreeFileURL, remember: true)
         }
-        guard mediaURL?.standardizedFileURL == url.standardizedFileURL else { return }
+        guard mediaURL?.diskFreeFileURL == url.diskFreeFileURL else { return }
         if isUsingMPVEngine {
             mpvEngine?.play()
             isPlaying = true
@@ -1748,7 +1748,7 @@ final class AppModel {
 
     func openLibraryVideo(_ url: URL) {
         playerMode = .viewing
-        loadVideo(url.standardizedFileURL, remember: true)
+        loadVideo(url.diskFreeFileURL, remember: true)
     }
 
     /// 대량 번역과 동일한 작업 키로 저장된 STT·번역을 불러오는 완료 결과 검토용 진입점입니다.
@@ -3017,7 +3017,7 @@ final class AppModel {
     private func loadVideo(_ url: URL, remember: Bool, preferredJobID: UUID? = nil, startAt: TimeInterval? = nil) {
         let standardizedURL = url.diskFreeFileURL
         // 이전 영상 재생 위치를 전환 전에 기록합니다.
-        if mediaURL != nil, mediaURL?.standardizedFileURL != standardizedURL {
+        if mediaURL != nil, mediaURL?.diskFreeFileURL != standardizedURL {
             savePlaybackPositionIfNeeded(force: true)
         }
 
@@ -3251,7 +3251,7 @@ final class AppModel {
                     worker.cancel()
                 }
                 guard let self, !Task.isCancelled, !self.playerWindowClosed,
-                      self.mediaURL?.standardizedFileURL == standardizedURL else { return }
+                      self.mediaURL?.diskFreeFileURL == standardizedURL else { return }
 
                 guard let loaded else {
                     if remember {
@@ -3299,7 +3299,7 @@ final class AppModel {
             } catch is CancellationError {
                 return
             } catch {
-                guard let self, self.mediaURL?.standardizedFileURL == standardizedURL else { return }
+                guard let self, self.mediaURL?.diskFreeFileURL == standardizedURL else { return }
                 self.errorMessage = error.localizedDescription
             }
         }
