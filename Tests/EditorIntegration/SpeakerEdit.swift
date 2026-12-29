@@ -39,8 +39,9 @@ private final class CheckWindow: NSWindow {
     func check(_ ok: Bool, _ what: String) { print(ok ? "OK" : "FAIL", what); if !ok { finish(1) } }
     func until(_ done: () -> Bool) async throws { for _ in 0..<200 where !done() { try await Task.sleep(for: .milliseconds(50)) } }
     try fm.createDirectory(at: folder, withIntermediateDirectories: true)
-    let video = folder.appending(path: "대화.mp4")
-    try fm.copyItem(at: URL(filePath: CommandLine.arguments[1]), to: video)
+    try fm.copyItem(at: URL(filePath: CommandLine.arguments[1]), to: folder.appending(path: "대화.mp4"))
+    // 파일이 생긴 뒤라야 앱과 같은 경로(/private 없는)로 정리됩니다.
+    let video = folder.appending(path: "대화.mp4").standardizedFileURL
 
     // 화자가 붙은 저장 결과(번역 두 언어)
     let paths = try AppPaths(), job = UUID(), store = try JobStore(url: paths.database)
@@ -71,7 +72,7 @@ private final class CheckWindow: NSWindow {
       let frame = NSRect(origin: NSPoint(x: -6000, y: -6000), size: size)
       let window = CheckWindow(contentRect: frame, styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
       window.isReleasedWhenClosed = false
-      window.contentViewController = NSHostingController(rootView: root.environment(model).environment(ThemeManager.shared))
+      window.contentViewController = NSHostingController(rootView: root.environment(model).environment(ThemeManager.shared).environment(LocalizationManager.shared).environment(BatchProcessor.shared).environment(ShortcutSettings()))
       window.setFrame(frame, display: true)
       window.orderBack(nil)
       try await Task.sleep(for: .seconds(2))
