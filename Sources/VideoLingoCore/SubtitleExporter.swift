@@ -1,8 +1,12 @@
 import Foundation
 
 public enum SubtitleExporter {
-    public static func srt(transcript: [TranscriptSegment], translations: [UUID: TranslationSegment] = [:]) -> String {
-        displayCues(transcript: transcript, translations: translations).enumerated().map { index, cue in
+    /// `speakers`가 false이면 줄 앞의 화자 표시를 뺍니다.
+    public static func srt(transcript: [TranscriptSegment], translations: [UUID: TranslationSegment] = [:], speakers: Bool = true) -> String {
+        let labels = speakers ? [] : SpeakerLines.labels(in: transcript)
+        return displayCues(transcript: transcript, translations: translations).map { cue in
+            speakers ? cue : TranscriptCue(startTime: cue.startTime, endTime: cue.endTime, text: SpeakerLines.removing(labels, from: cue.text))
+        }.enumerated().map { index, cue in
             "\(index + 1)\n\(timestamp(cue.startTime, separator: ",")) --> \(timestamp(cue.endTime, separator: ","))\n\(cue.text)"
         }.joined(separator: "\n\n") + "\n"
     }

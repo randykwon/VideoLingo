@@ -301,6 +301,17 @@ public final class JobStore: @unchecked Sendable {
         }
     }
 
+    /// 이 작업의 모든 언어 번역입니다.
+    public func allTranslations(jobID: UUID) throws -> [TranslationSegment] {
+        let languages = try withStatement("SELECT DISTINCT target_language FROM translations WHERE job_id=?;") { statement in
+            bind(jobID.uuidString, at: 1, to: statement)
+            var result: [String] = []
+            while try next(statement) == SQLITE_ROW { result.append(string(statement, 0)) }
+            return result
+        }
+        return try languages.flatMap { try Array(translations(jobID: jobID, language: $0).values) }
+    }
+
     private func migrate() throws {
         try execute("""
             CREATE TABLE IF NOT EXISTS jobs(

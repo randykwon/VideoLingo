@@ -16,7 +16,7 @@ actor CohereSTTEngine {
         loadedFolder = nil
     }
 
-    func transcribe(audioURL: URL, language: String?, modelsURL: URL,
+    func transcribe(audioURL: URL, language: String?, modelsURL: URL, labelsSpeakers: Bool = true,
                     onPartialText: @escaping @Sendable (String) -> Void) async throws -> WhisperSTTEngine.Output {
         guard let code = CohereSTTModel.language(language) else {
             throw VideoLingoError.modelUnavailable("Cohere 음성 인식은 이 언어(\(language ?? ""))를 지원하지 않습니다. 음성 인식 엔진을 WhisperKit으로 바꿔 주세요.")
@@ -84,7 +84,7 @@ actor CohereSTTEngine {
         }
         guard !segments.isEmpty else { return Self.silence }
         let detected = code == "auto" ? VideoLingoLanguageCatalog.detectLanguage(for: output.text)?.whisperCode : code
-        return try await WhisperSTTEngine.shared.output(segments, language: detected, audioURL: audioURL, modelsURL: modelsURL, notes: notes)
+        return try await WhisperSTTEngine.shared.output(segments, language: detected, audioURL: audioURL, modelsURL: modelsURL, notes: notes, labelsSpeakers: labelsSpeakers)
     }
 
     private func load(_ folder: URL) async throws {

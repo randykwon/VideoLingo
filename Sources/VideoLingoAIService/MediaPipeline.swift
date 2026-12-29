@@ -107,6 +107,20 @@ final class MediaPipeline: @unchecked Sendable {
                 guard try await AudioRescue.hasAudio(mediaURL) else { throw VideoLingoError.mediaHasNoAudio }
             }
 
+            let timeline = try await prepareSpeakers(
+                request: request, mediaURL: mediaURL, duration: duration, modelsURL: modelsURL, store: store, sidecar: sidecar,
+                snapshot: &snapshot, transcripts: &existingByChunk, translations: &existingTranslations
+            )
+            if request.speakerTask != nil {
+                snapshot.status = .completed
+                snapshot.message = snapshot.speakerNote ?? "화자를 나눴습니다"
+                snapshot.liveTranscriptText = nil
+                snapshot.updatedAt = .now
+                try store.save(snapshot: snapshot)
+                publish(snapshot)
+                return
+            }
+
             let chunkDuration = max(10, request.options.chunkDuration)
             let qualityMode = request.options.qualityMode ?? .fast
             let glossary = request.options.glossary ?? []
@@ -172,7 +186,8 @@ final class MediaPipeline: @unchecked Sendable {
                             total: total,
                             chunksFolder: chunksFolder,
                             modelsURL: modelsURL,
-                            qualityMode: qualityMode
+                            qualityMode: qualityMode,
+                            timeline: timeline
                         )
                     }
                     group.addTask {
@@ -200,7 +215,8 @@ final class MediaPipeline: @unchecked Sendable {
                     total: total,
                     chunksFolder: chunksFolder,
                     modelsURL: modelsURL,
-                    qualityMode: qualityMode
+                    qualityMode: qualityMode,
+                    timeline: timeline
                 )
                 try await runTranslationStage(
                     coordinator: coordinator,
@@ -228,7 +244,9 @@ final class MediaPipeline: @unchecked Sendable {
             let genericSpeakerLabels = forceSpeakerReanalysis
                 ? SpeakerLabelRewriter.allSpeakerLabels(in: Array(existingByChunk.values))
                 : SpeakerLabelRewriter.labels(in: Array(existingByChunk.values))
-            if !sttOnly, !genericSpeakerLabels.isEmpty {
+            // 영상 전체로 나눈 화자는 번호를 그대로 두고, 이름은 사용자가 붙이거나 이름 분석을 요청했을 때만 바꿉니다.
+            let keepsNumbers = request.options.speakerDiarization == true && !forceSpeakerReanalysis
+            if !sttOnly, !keepsNumbers, !genericSpeakerLabels.isEmpty {
                 snapshot.status = .transcribing
                 snapshot.message = "전체 문서에서 화자 이름과 역할 분석 중"
                 snapshot.liveTranscriptText = "화자 문맥 분석 준비 중"
@@ -251,6 +269,10 @@ final class MediaPipeline: @unchecked Sendable {
                         }
                     )
                     if !mapping.isEmpty {
+                        if var saved = SpeakerTimeline.load(from: request.workspaceURL) {
+                            for (old, new) in mapping { saved.rename(old, to: SpeakerLabelRewriter.sanitizedSpeakerName(new)) }
+                            try? saved.save(to: request.workspaceURL)
+                        }
                         existingByChunk = existingByChunk.mapValues { SpeakerLabelRewriter.rewrite($0, using: mapping) }
                         for language in request.options.targetLanguages {
                             existingTranslations[language] = existingTranslations[language, default: [:]].mapValues {
@@ -307,6 +329,7 @@ final class MediaPipeline: @unchecked Sendable {
                     speechFolder: speechFolder,
                     modelsURL: modelsURL,
                     glossary: glossary,
+                    timeline: SpeakerTimeline.load(from: request.workspaceURL).flatMap { timeline == nil ? nil : $0 },
                     store: store,
                     sidecar: sidecar,
                     snapshot: &snapshot,
@@ -362,6 +385,7 @@ final class MediaPipeline: @unchecked Sendable {
                 : (improved > 0
                     ? "STT와 번역 완료 · 백그라운드에서 \(improved)건 품질 개선"
                     : "STT와 번역 완료")
+            if let note = snapshot.speakerNote { snapshot.message += " · \(note)" }
             snapshot.updatedAt = .now
             try store.save(snapshot: snapshot)
             publish(snapshot)
@@ -386,6 +410,81 @@ final class MediaPipeline: @unchecked Sendable {
         }
     }
 
+    /// 화자 분리를 켰으면 받아쓰기 전에 영상 전체를 한 번 듣습니다. 이미 받아쓴 구간에는 여기서 화자를 붙입니다.
+    /// 실패해도 받아쓰기와 번역은 그대로 하고, 까닭만 `speakerNote`에 남깁니다.
+    private func prepareSpeakers(
+        request: StartJobRequest,
+        mediaURL: URL,
+        duration: TimeInterval,
+        modelsURL: URL,
+        store: JobStore,
+        sidecar: MediaSidecarStore,
+        snapshot: inout JobSnapshot,
+        transcripts: inout [Int: TranscriptSegment],
+        translations: inout [String: [UUID: TranslationSegment]]
+    ) async throws -> SpeakerTimeline? {
+        snapshot.speakerNote = nil
+        guard request.options.speakerDiarization == true || request.speakerTask != nil else { return nil }
+        let redo = request.speakerTask == .redo
+        do {
+            let timeline: SpeakerTimeline
+            if !redo, let saved = SpeakerTimeline.load(from: request.workspaceURL) {
+                timeline = saved
+            } else {
+                snapshot.status = .transcribing
+                snapshot.message = "화자 나누는 중 · 영상 전체 듣기"
+                snapshot.updatedAt = .now
+                publish(snapshot)
+                let started = snapshot
+                let shown = SpeakerProgress()
+                timeline = try await SpeakerTimelineEngine.shared.timeline(
+                    mediaURL: mediaURL, duration: duration, speakerCount: request.options.speakerCount,
+                    workspace: request.workspaceURL, modelsURL: modelsURL
+                ) { [onSnapshot] fraction in
+                    guard let percent = shown.advance(to: Int(fraction * 100)) else { return }
+                    var current = started
+                    current.message = "화자 나누는 중 \(percent)%"
+                    current.updatedAt = .now
+                    onSnapshot(current)
+                }
+                try timeline.save(to: request.workspaceURL)
+            }
+            guard !timeline.turns.isEmpty else {
+                snapshot.speakerNote = "사람 목소리를 찾지 못해 화자를 나누지 않았습니다"
+                return timeline
+            }
+            let pending = transcripts.values.filter { redo || $0.qualityNotes?.contains(SpeakerTimeline.note) != true }
+            guard !pending.isEmpty else { return timeline }
+            let labels = SpeakerLines.labels(in: Array(transcripts.values))
+            let saved = Dictionary(grouping: try store.allTranslations(jobID: request.jobID), by: \.transcriptID)
+            var changed: [TranslationSegment] = []
+            for segment in pending {
+                let translated = saved[segment.id] ?? []
+                let labeled = timeline.labeled(segment, removing: labels, splits: translated.isEmpty)
+                transcripts[segment.chunkIndex] = labeled
+                changed += translated.map { $0.replacing(text: SpeakerLines.matching($0.text, to: labeled, removing: labels)) }
+            }
+            try store.saveSpeakerResolvedResults(
+                transcripts: pending.compactMap { transcripts[$0.chunkIndex] }, translations: changed, snapshot: snapshot)
+            try sidecar.saveTranscripts(Array(transcripts.values))
+            for translation in changed
+            where translations[translation.targetLanguage]?[translation.transcriptID]?.modelID == translation.modelID {
+                translations[translation.targetLanguage]?[translation.transcriptID] = translation
+            }
+            let ordered = transcripts.values.sorted { $0.chunkIndex < $1.chunkIndex }
+            struct Kind: Hashable { let language: String, model: String }
+            for (kind, values) in Dictionary(grouping: try store.allTranslations(jobID: request.jobID), by: { Kind(language: $0.targetLanguage, model: $0.modelID) }) {
+                try sidecar.saveTranslations(values, language: kind.language, modelID: kind.model, transcripts: ordered)
+            }
+            return timeline
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            snapshot.speakerNote = "화자를 나누지 못했습니다(\(error.localizedDescription))"
+            return nil
+        }
+    }
+
     private func runSTTStage(
         coordinator: PipelineCoordinator,
         request: StartJobRequest,
@@ -395,7 +494,8 @@ final class MediaPipeline: @unchecked Sendable {
         total: Int,
         chunksFolder: URL,
         modelsURL: URL,
-        qualityMode: ProcessingQualityMode
+        qualityMode: ProcessingQualityMode,
+        timeline: SpeakerTimeline?
     ) async throws {
         let asset = AVURLAsset(url: mediaURL)
         var producedTranscripts = await coordinator.currentTranscripts()
@@ -462,7 +562,7 @@ final class MediaPipeline: @unchecked Sendable {
                 if existingTranscript != nil {
                     candidateNotes.append("기존 결과와 재시도 후보 비교")
                 }
-                let candidate = TranscriptSegment(
+                var candidate = TranscriptSegment(
                     id: existingTranscript?.id ?? UUID(),
                     jobID: request.jobID,
                     chunkIndex: index,
@@ -476,6 +576,7 @@ final class MediaPipeline: @unchecked Sendable {
                     retryCount: (existingTranscript?.retryCount ?? 0) + sttOutput.retryCount + (existingTranscript == nil ? 0 : 1),
                     qualityNotes: candidateNotes
                 )
+                if let timeline { candidate = timeline.labeled(candidate, splits: true) }
                 let transcript = existingTranscript.map { existing in
                     if !TranscriptCoverage.hasCompleteCheckpoint(existing),
                        TranscriptCoverage.hasCompleteCheckpoint(candidate) {
@@ -630,7 +731,8 @@ final class MediaPipeline: @unchecked Sendable {
                         jobID: request.jobID,
                         targetLanguage: language,
                         modelID: request.options.translationModel,
-                        text: translated.text,
+                        text: request.options.speakerDiarization == true
+                            ? SpeakerLines.matching(translated.text, to: transcript) : translated.text,
                         qualityStatus: translated.qualityStatus,
                         qualityNotes: translated.qualityNotes
                     )
@@ -664,6 +766,7 @@ final class MediaPipeline: @unchecked Sendable {
         speechFolder: URL,
         modelsURL: URL,
         glossary: [GlossaryEntry],
+        timeline: SpeakerTimeline?,
         store: JobStore,
         sidecar: MediaSidecarStore,
         snapshot: inout JobSnapshot,
@@ -739,7 +842,11 @@ final class MediaPipeline: @unchecked Sendable {
                         isLastChunk: index == total - 1
                     )
                     var candidateText = output.cues.isEmpty ? output.text : candidateCues.map(\.text).joined(separator: "\n")
-                    if let carried = carryingSpeakerLabels(from: currentTranscript.text, to: candidateText) {
+                    if let timeline, !candidateCues.isEmpty, candidateCues.count != currentTranscript.cues?.count {
+                        // 줄 수가 달라 기존 화자를 옮길 수 없으면 소리로 나눈 화자를 붙입니다.
+                        candidateCues = timeline.labeled(candidateCues, splits: true)
+                        candidateText = candidateCues.map(\.text).joined(separator: "\n")
+                    } else if let carried = carryingSpeakerLabels(from: currentTranscript.text, to: candidateText) {
                         candidateText = carried
                         if containsSpeakerLabels(currentTranscript.text) {
                             if let originalCues = currentTranscript.cues,
@@ -780,6 +887,7 @@ final class MediaPipeline: @unchecked Sendable {
                             qualityStatus: candidateStatus,
                             retryCount: (currentTranscript.retryCount ?? 0) + output.retryCount + 1,
                             qualityNotes: output.qualityNotes + ["백그라운드 품질 개선 \(pass + 1)회차 채택"]
+                                + (timeline == nil ? [] : [SpeakerTimeline.note])
                         )
                         transcripts[index] = currentTranscript
                         transcriptChanged = true
@@ -838,16 +946,17 @@ final class MediaPipeline: @unchecked Sendable {
                         || transcriptChanged
                         || qualityRank(candidate.qualityStatus) > qualityRank(existing?.qualityStatus ?? .warning)
                         || (existing?.qualityStatus == .warning && candidate.qualityNotes.count < (existing?.qualityNotes?.count ?? .max))
+                    let candidateText = timeline == nil ? candidate.text : SpeakerLines.matching(candidate.text, to: currentTranscript)
                     if candidateImproved,
                        !candidate.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                       candidate.text != existing?.text {
+                       candidateText != existing?.text {
                         let refined = TranslationSegment(
                             id: existing?.id ?? UUID(),
                             transcriptID: currentTranscript.id,
                             jobID: request.jobID,
                             targetLanguage: language,
                             modelID: request.options.translationModel,
-                            text: candidate.text,
+                            text: candidateText,
                             qualityStatus: candidate.qualityStatus,
                             qualityNotes: candidate.qualityNotes + ["백그라운드 품질 개선 \(pass + 1)회차 채택"]
                         )
@@ -949,12 +1058,14 @@ final class MediaPipeline: @unchecked Sendable {
                 language: language,
                 modelsURL: modelsURL,
                 qualityMode: qualityMode,
+                labelsSpeakers: options.speakerDiarization != true,
                 onPartialText: onPartialText
             )
 
         case .cohere:
             return try await CohereSTTEngine.shared.transcribe(
-                audioURL: audioURL, language: language, modelsURL: modelsURL, onPartialText: onPartialText)
+                audioURL: audioURL, language: language, modelsURL: modelsURL,
+                labelsSpeakers: options.speakerDiarization != true, onPartialText: onPartialText)
 
         case .managedWhisper:
             let baseURL = options.managedSTTURL.flatMap(URL.init(string:)) ?? ManagedRuntimeRole.stt.baseURL
@@ -1154,6 +1265,20 @@ final class MediaPipeline: @unchecked Sendable {
 }
 
 /// STT와 번역 태스크가 공유하는 스냅샷·전사·번역 상태를 직렬화해 데이터 경합 없이 갱신합니다.
+/// 같은 퍼센트를 되풀이해 알리지 않습니다.
+private final class SpeakerProgress: @unchecked Sendable {
+    private let lock = NSLock()
+    private var percent = -1
+
+    func advance(to value: Int) -> Int? {
+        lock.withLock {
+            guard value > percent else { return nil }
+            percent = value
+            return value
+        }
+    }
+}
+
 private actor PipelineCoordinator {
     private var snapshot: JobSnapshot
     private var transcripts: [Int: TranscriptSegment]

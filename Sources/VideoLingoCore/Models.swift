@@ -47,6 +47,10 @@ public struct ProcessingOptions: Codable, Sendable, Equatable {
     public var continuousImprovement: Bool?
     /// 화자 이름이 이미 적용된 결과에도 화자 분석을 다시 실행합니다.
     public var forceSpeakerReanalysis: Bool?
+    /// 영상 전체를 한 번에 듣고 줄마다 말한 사람을 붙입니다. nil이나 false이면 엔진이 원래 주던 표시를 그대로 둡니다.
+    public var speakerDiarization: Bool?
+    /// 말하는 사람 수를 알면 더 정확하게 나눕니다. nil이면 알아서 셉니다.
+    public var speakerCount: Int?
     /// 외부 LLM 서버의 기본 주소입니다. 예: http://localhost:11434/v1
     public var externalServerEndpoint: String?
     /// 외부 서버에서 사용할 모델 이름입니다. 예: qwen2.5:7b
@@ -100,7 +104,9 @@ public struct ProcessingOptions: Codable, Sendable, Equatable {
         azureAPIKey: String? = nil,
         azureRegion: String? = nil,
         localTranslationAPI: LocalTranslationAPISettings? = nil,
-        localTranslationAPIKey: String? = nil
+        localTranslationAPIKey: String? = nil,
+        speakerDiarization: Bool? = nil,
+        speakerCount: Int? = nil
     ) {
         self.sourceLanguage = sourceLanguage
         self.targetLanguages = targetLanguages
@@ -128,6 +134,8 @@ public struct ProcessingOptions: Codable, Sendable, Equatable {
         self.azureRegion = azureRegion
         self.localTranslationAPI = localTranslationAPI
         self.localTranslationAPIKey = localTranslationAPIKey
+        self.speakerDiarization = speakerDiarization
+        self.speakerCount = speakerCount
     }
 }
 
@@ -151,6 +159,14 @@ public extension ProcessingOptions {
     }
 }
 
+/// 받아쓰기·번역 없이 저장된 자막에 화자만 붙이는 작업입니다.
+public enum SpeakerTask: String, Codable, Sendable {
+    /// 아직 화자를 나누지 않은 구간에만 붙입니다.
+    case label
+    /// 처음부터 다시 나눠 모든 줄에 새로 붙입니다.
+    case redo
+}
+
 public struct StartJobRequest: Codable, Sendable {
     public let jobID: UUID
     public let mediaURL: URL
@@ -163,8 +179,9 @@ public struct StartJobRequest: Codable, Sendable {
     public let alternateResultDirectoryBookmark: Data?
     /// 기존 결과를 지우지 않고 새 후보와 비교해 개선된 경우에만 교체할 청크입니다.
     public let retryChunkIndices: [Int]?
+    public let speakerTask: SpeakerTask?
 
-    public init(jobID: UUID, mediaURL: URL, securityScopedBookmark: Data?, options: ProcessingOptions, databaseURL: URL, workspaceURL: URL, alternateResultDirectoryURL: URL? = nil, alternateResultDirectoryBookmark: Data? = nil, retryChunkIndices: [Int] = []) {
+    public init(jobID: UUID, mediaURL: URL, securityScopedBookmark: Data?, options: ProcessingOptions, databaseURL: URL, workspaceURL: URL, alternateResultDirectoryURL: URL? = nil, alternateResultDirectoryBookmark: Data? = nil, retryChunkIndices: [Int] = [], speakerTask: SpeakerTask? = nil) {
         self.jobID = jobID
         self.mediaURL = mediaURL
         self.securityScopedBookmark = securityScopedBookmark
@@ -174,6 +191,7 @@ public struct StartJobRequest: Codable, Sendable {
         self.alternateResultDirectoryURL = alternateResultDirectoryURL
         self.alternateResultDirectoryBookmark = alternateResultDirectoryBookmark
         self.retryChunkIndices = retryChunkIndices.isEmpty ? nil : retryChunkIndices
+        self.speakerTask = speakerTask
     }
 }
 
@@ -503,6 +521,8 @@ public struct JobSnapshot: Codable, Identifiable, Sendable {
     public var refinementProgress: Double?
     public var refinementRevision: Int?
     public var refinementImprovements: Int?
+    /// 화자를 나누지 못했을 때 사용자에게 알릴 까닭입니다. 받아쓰기와 번역은 이와 상관없이 끝납니다.
+    public var speakerNote: String?
 
     public init(
         id: UUID,

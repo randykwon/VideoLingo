@@ -68,6 +68,7 @@ actor WhisperSTTEngine {
         language: String?,
         modelsURL: URL,
         qualityMode: ProcessingQualityMode,
+        labelsSpeakers: Bool = true,
         onPartialText: @escaping @Sendable (String) -> Void
     ) async throws -> Output {
         if pipeBox == nil || loadedModel != model {
@@ -146,12 +147,12 @@ actor WhisperSTTEngine {
         let filteredText = TranscriptTextSanitizer.cleanWhisperText(rawText)
         let diarized: DiarizedOutput
         do {
-            diarized = try await diarizedOutput(
+            diarized = labelsSpeakers ? try await diarizedOutput(
                 audioURL: audioURL,
                 results: results,
                 selection: selection,
                 modelsURL: modelsURL
-            )
+            ) : DiarizedOutput(text: "", cues: [])
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -182,12 +183,12 @@ actor WhisperSTTEngine {
     }
 
     /// 다른 모델이 받아쓴 문장에 화자를 붙입니다. 화자 구분에 실패해도 받아쓴 글은 남깁니다.
-    func output(_ segments: [TranscriptionSegment], language: String?, audioURL: URL, modelsURL: URL, notes: [String]) async throws -> Output {
+    func output(_ segments: [TranscriptionSegment], language: String?, audioURL: URL, modelsURL: URL, notes: [String], labelsSpeakers: Bool = true) async throws -> Output {
         let results = [TranscriptionResult(text: segments.map(\.text).joined(separator: " "), segments: segments, language: language ?? "", timings: TranscriptionTimings())]
         let selection = segmentSelection(results)
         var notes = notes, cues: [TranscriptCue] = []
         // 낱말 시각이 없으면 화자를 붙일 수 없습니다.
-        if selection.segments.allSatisfy({ $0.words?.isEmpty == false }) {
+        if labelsSpeakers, selection.segments.allSatisfy({ $0.words?.isEmpty == false }) {
             do {
                 cues = try await diarizedOutput(audioURL: audioURL, results: results, selection: selection, modelsURL: modelsURL).cues
             } catch is CancellationError {
