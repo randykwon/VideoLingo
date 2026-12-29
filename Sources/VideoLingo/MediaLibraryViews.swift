@@ -105,6 +105,7 @@ struct PlayerMediaLibraryView: View {
             let output = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
             guard !Task.isCancelled else { return }
             cachedVisibleItems = output.0
+            model.libraryOrder = output.0.map(\.videoURL)
             cachedMatchingCount = output.1
             downloadDates = output.2
             // 라이브러리를 아직 읽는 중이면 목록이 채워질 때까지 요청을 남겨 둡니다.
@@ -725,6 +726,8 @@ struct PlayerMediaLibraryView: View {
             return
         }
         isTrashing = true
+        // 지운 줄에 남은 강조가 이어서 재생하는 영상을 가리지 않게 합니다.
+        if highlighted == item.id { highlighted = nil }
         Task {
             defer { isTrashing = false }
             let outcome = await library.deleteVideos(urls: [item.videoURL], mode: mode)

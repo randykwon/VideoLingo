@@ -627,16 +627,30 @@ final class ViewingMultiViewController {
         guard let idx = tiles.firstIndex(where: { $0.id == id }) else { return }
         let removed = tiles.remove(at: idx)
         removed.teardown()
-        if maximizedTileID == id { maximizedTileID = nil }
-        if var dual = dualFocusTileIDs {
-            dual.removeAll { $0 == id }
-            dualFocusTileIDs = dual.count >= 2 ? Array(dual.prefix(2)) : nil
-        }
+        // 다시 배치해도 남은 영상의 크게 보기는 풀지 않습니다.
+        let maximized = maximizedTileID == id ? nil : maximizedTileID
+        let dual = dualFocusTileIDs.flatMap { $0.contains(id) ? nil : $0 }
         if selectedTileID == id { selectedTileID = tiles.last?.id }
         if autoArrangeOnCountChange && !tiles.isEmpty {
             applyPreset(activePreset, resetAutoArrange: false)
         }
+        maximizedTileID = maximized
+        dualFocusTileIDs = dual
         statusBanner = nil
+    }
+
+    /// 파일을 지우지 못해 닫았던 영상을 보던 자리와 위치로 되돌립니다.
+    func restoreTile(_ tile: MultiViewTileModel, at index: Int, time: TimeInterval, playing: Bool) {
+        guard canAddMore, !contains(url: tile.url) else { return }
+        tiles.insert(tile, at: min(index, tiles.count))
+        tile.load(
+            url: tile.url,
+            autoPlay: playing,
+            preferredLanguage: subtitleLanguage,
+            preferredTranslationModel: UserDefaults.standard.string(forKey: "translationModel") ?? ""
+        )
+        if time > 0.5 { tile.seek(to: time) }
+        if autoArrangeOnCountChange { applyPreset(activePreset, resetAutoArrange: false) }
     }
 
     func clearAll() {

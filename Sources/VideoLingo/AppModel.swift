@@ -541,6 +541,8 @@ final class AppModel {
     }
     /// 영상 감상 모드에서 1~16개 동시 재생 멀티 뷰를 활성화할지 여부입니다.
     var isViewingMultiView = false
+    /// 이 창의 영상 목록에 보이는 순서. 보던 영상을 지웠을 때 다음 영상을 고릅니다.
+    @ObservationIgnored var libraryOrder: [URL] = []
     let multiView = ViewingMultiViewController()
     /// 편집 모드(.editing)의 비파괴 타임라인·자막·내보내기 모델입니다.
     /// 프로젝트마다 새로 만듭니다. 이전 프로젝트에서 늦게 끝난 작업은 버려진 모델에만 남아 새 프로젝트에 닿지 않습니다.
@@ -961,14 +963,27 @@ final class AppModel {
     }
 
     /// A moved file must not keep playing from an open descriptor in another window.
-    static func releaseDeletedVideo(_ url: URL) {
-        let target = url.standardizedFileURL
+    /// 여러 개를 지울 때는 함께 넘겨야 곧 지워질 영상으로 넘어가지 않습니다.
+    /// 삭제가 끝나면 돌려받은 값을 `restoreUndeleted`에 넘겨, 지우지 못한 영상을 되돌립니다.
+    static func releaseDeletedVideos(_ urls: [URL]) -> [ReleasedVideo] {
+        let targets = Set(urls.map(\.standardizedFileURL))
+        var released: [ReleasedVideo] = []
         for box in liveModels {
             guard let model = box.model else { continue }
-            for tile in model.multiView.tiles where tile.url == target {
-                model.multiView.removeTile(tile.id)
+            for (index, tile) in model.multiView.tiles.enumerated() where targets.contains(tile.url) {
+                released.append(.init(model: model, url: tile.url, time: tile.currentTime, wasPlaying: tile.isPlaying, tile: (tile, index)))
             }
-            guard model.mediaURL?.standardizedFileURL == target else { continue }
+            for tile in model.multiView.tiles where targets.contains(tile.url) { model.multiView.removeTile(tile.id) }
+            guard let target = model.mediaURL?.standardizedFileURL, targets.contains(target) else { continue }
+            var record = ReleasedVideo(model: model, url: target, time: model.currentTime, wasPlaying: model.isPlaying)
+            defer { released.append(record) }
+            model.savePlaybackPositionIfNeeded(force: true)
+            // 보던 영상을 지워도 재생이 멈추지 않게 목록의 다음 영상으로 바로 넘어갑니다.
+            if let next = model.videoAfterDeleting(target, along: targets) {
+                record.next = next
+                if record.wasPlaying { model.playLibraryVideo(next) } else { model.loadVideo(next, remember: true) }
+                continue
+            }
             model.releaseCompatibilitySession()
             model.isUsingCompatibilityStream = false
             model.deactivateMPVEngine(shutdown: false)
@@ -991,6 +1006,40 @@ final class AppModel {
             model.statusTask?.cancel()
             model.resultDirectoryURL = nil
         }
+        return released
+    }
+
+    struct ReleasedVideo {
+        weak var model: AppModel?
+        let url: URL
+        let time: TimeInterval
+        let wasPlaying: Bool
+        var tile: (model: MultiViewTileModel, index: Int)?
+        /// 대신 연 영상. 없으면 화면을 비웠습니다.
+        var next: URL?
+    }
+
+    /// 지우지 못한 영상을 보던 위치로 되돌립니다. 그사이 사용자가 다른 영상을 열었으면 그대로 둡니다.
+    static func restoreUndeleted(_ released: [ReleasedVideo], deleted: [URL]) {
+        let deleted = Set(deleted.map(\.standardizedFileURL))
+        for record in released where !deleted.contains(record.url) {
+            guard let model = record.model, !model.playerWindowClosed else { continue }
+            if let tile = record.tile {
+                model.multiView.restoreTile(tile.model, at: tile.index, time: record.time, playing: record.wasPlaying)
+            } else if model.mediaURL?.standardizedFileURL == record.next {
+                model.loadVideo(record.url, remember: true)
+                if record.time > 1 { model.seekVideo(to: record.time) }
+                if record.wasPlaying { model.playLibraryVideo(record.url) }
+            }
+        }
+    }
+
+    /// 목록에서 지운 영상 다음 것, 없으면 바로 앞 것입니다. 편집 중이거나 멀티 뷰를 볼 때는 넘어가지 않습니다.
+    private func videoAfterDeleting(_ url: URL, along targets: Set<URL>) -> URL? {
+        guard !playerWindowClosed, playerMode != .editing, !(playerMode == .viewing && isViewingMultiView) else { return nil }
+        let order = libraryOrder.map(\.standardizedFileURL)
+        guard let index = order.firstIndex(of: url) else { return nil }
+        return order[index...].first { !targets.contains($0) } ?? order[..<index].last { !targets.contains($0) }
     }
 
     init(autoloadLastVideo: Bool = true) {

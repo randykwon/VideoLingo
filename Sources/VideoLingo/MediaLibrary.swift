@@ -304,9 +304,7 @@ final class MediaLibrary {
         defer { movingVideoPaths.subtract(paths) }
 
         // 파일 디스크립터 및 FFmpeg 호환 프록시 세션을 삭제 전에 먼저 해제합니다.
-        for url in deletableURLs {
-            AppModel.releaseDeletedVideo(url)
-        }
+        let released = AppModel.releaseDeletedVideos(deletableURLs)
 
         let targetURLs = deletableURLs
         let result = await Task.detached(priority: .userInitiated) {
@@ -336,6 +334,7 @@ final class MediaLibrary {
             }
             return (deletedURLs: deletedURLs, failed: failed, removedPaths: removedPaths)
         }.value
+        AppModel.restoreUndeleted(released, deleted: result.deletedURLs)
 
         if !result.removedPaths.isEmpty {
             if scanTask == nil { startIndex(force: false) }

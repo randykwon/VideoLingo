@@ -1014,7 +1014,7 @@ final class BatchProcessor {
         let scheduled = scheduledItemIDs.intersection(ids), pending = pendingEnqueueIDs.intersection(ids)
         scheduledItemIDs.subtract(ids)
         pendingEnqueueIDs.subtract(ids)
-        for candidate in candidates { AppModel.releaseDeletedVideo(candidate.url) }
+        let released = AppModel.releaseDeletedVideos(candidates.map(\.url))
 
         let trash = moveToTrash
         let outcome = await Task.detached(priority: .userInitiated) {
@@ -1042,6 +1042,7 @@ final class BatchProcessor {
         }.value
 
         let movedSet = Set(outcome.0)
+        AppModel.restoreUndeleted(released, deleted: candidates.filter { movedSet.contains($0.itemID) }.map(\.url))
         items.removeAll { movedSet.contains($0.id) }
         if isRunning {
             scheduledItemIDs.formUnion(scheduled.subtracting(movedSet))
