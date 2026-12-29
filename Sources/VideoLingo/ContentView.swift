@@ -171,6 +171,24 @@ struct ContentView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+                Section("화자") {
+                    Toggle("화자 나누기", isOn: $model.speakerDiarization)
+                        .disabled(!model.canMutateStorage)
+                        .help("받아쓰기 전에 영상 전체를 한 번 들어 줄마다 말한 사람을 붙입니다")
+                    if model.speakerDiarization {
+                        Picker("말하는 사람 수", selection: $model.speakerCount) {
+                            Text("자동").tag(0)
+                            ForEach(1...10, id: \.self) { Text("\($0)명").tag($0) }
+                        }
+                        .disabled(!model.canMutateStorage)
+                        .help("몇 명인지 알면 골라 주세요. 이 영상에만 적용됩니다")
+                    }
+                    Text(model.speakerDiarization
+                         ? "다음에 시작하는 번역부터 적용됩니다. 목소리가 비슷하면 한 사람으로 합쳐질 수 있습니다."
+                         : "끄면 음성 인식 엔진이 1분 단위로 붙이는 표시만 남고, 구간마다 번호가 다를 수 있습니다.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
                 Section("자막 보기") {
                     Picker("화면에 볼 결과", selection: $model.selectedLanguage) {
                         ForEach(model.targetLanguages, id: \.self) { Text($0.uppercased()).tag($0) }
@@ -315,7 +333,7 @@ struct ContentView: View {
                     }
                     .disabled(!model.canRegenerate)
                     Button("화자 이름 분석 적용", systemImage: "person.text.rectangle") {
-                        model.startOrResume()
+                        model.startOrResume(namesSpeakers: model.speakerDiarization)
                     }
                     .disabled(!model.canRegenerate || model.transcript.isEmpty)
                     .help("저장된 전체 스크립트에서 이름과 역할을 분석하고 STT·번역 결과에 반영합니다")
@@ -3349,7 +3367,11 @@ private enum ResultGroupingMode: String, CaseIterable, Identifiable {
 
 private struct TranscriptInspector: View {
     @State private var showRegenerateConfirmation = false
+    @State private var showSeparateConfirmation = false
+    @State private var renamedSpeaker: String?
+    @State private var speakerName = ""
 
+    @Environment(\.undoManager) private var undoManager
     @Environment(AppModel.self) private var model
     @Environment(ThemeManager.self) private var theme
     @State private var displayMode: ResultDisplayMode = .both
@@ -3436,6 +3458,7 @@ private struct TranscriptInspector: View {
                     } message: {
                         Text("이 영상의 저장된 결과가 삭제됩니다. 되돌릴 수 없습니다.")
                     }
+                    speakerMenu
                     Picker("묶음 단위", selection: groupingBinding) {
                         ForEach(ResultGroupingMode.allCases) { mode in
                             Text(mode.rawValue).tag(mode)
@@ -3550,6 +3573,86 @@ private struct TranscriptInspector: View {
         }
     }
 
+    /// 영상 전체의 화자를 다루는 메뉴
+    private var speakerMenu: some View {
+        Menu {
+            ForEach(model.speakerLabels, id: \.self) { label in
+                Button("‘\(label)’ 이름 바꾸기…") { beginRenaming(label) }
+            }
+            if !model.speakerLabels.isEmpty { Divider() }
+            Button(model.speakerLabels.isEmpty ? "화자 나누기" : "화자 다시 나누기…", systemImage: "person.2.wave.2") {
+                if model.speakerLabels.isEmpty { model.separateSpeakersAgain() } else { showSeparateConfirmation = true }
+            }
+        } label: {
+            Label("화자", systemImage: "person.2.wave.2")
+        }
+        .labelStyle(.iconOnly)
+        .fixedSize()
+        .disabled(!model.canEditSpeakers)
+        .help(model.canEditSpeakers || model.transcript.isEmpty
+              ? "화자 이름을 바꾸거나 화자를 다시 나눕니다" : "이 영상을 처리하는 중에는 화자를 고칠 수 없습니다")
+        .confirmationDialog("화자를 처음부터 다시 나눌까요?", isPresented: $showSeparateConfirmation, titleVisibility: .visible) {
+            Button("다시 나누기", role: .destructive) { model.separateSpeakersAgain() }
+            Button("취소", role: .cancel) {}
+        } message: {
+            Text("지금 붙은 화자와 바꾼 이름이 사라집니다. 되돌릴 수 없습니다. 글과 번역은 그대로입니다.")
+        }
+        .alert("화자 이름 바꾸기", isPresented: Binding(get: { renamedSpeaker != nil }, set: { if !$0 { renamedSpeaker = nil } })) {
+            TextField("이름", text: $speakerName)
+            Button("취소", role: .cancel) {}
+            Button("바꾸기") {
+                if let renamedSpeaker { model.renameSpeaker(renamedSpeaker, to: speakerName, undo: undoManager) }
+            }
+            .keyboardShortcut(.defaultAction)
+        } message: {
+            Text("이 영상의 모든 줄에 적용됩니다. 이미 있는 이름을 쓰면 두 화자가 합쳐집니다. 실행 취소할 수 있습니다.")
+        }
+    }
+
+    private func beginRenaming(_ label: String) {
+        speakerName = label
+        renamedSpeaker = label
+    }
+
+    /// 한 줄의 화자. 누르면 다른 화자로 고칩니다.
+    private func speakerChip(_ label: String, item: AlignedSentenceItem) -> some View {
+        Menu {
+            speakerChoices(label, item: item)
+        } label: {
+            Label(label, systemImage: "person.wave.2")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(SpeakerPalette.color(label))
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .disabled(!model.canEditSpeakers)
+        .help(model.canEditSpeakers ? "이 줄의 화자를 바꿉니다" : "이 영상을 처리하는 중에는 화자를 고칠 수 없습니다")
+        .accessibilityLabel("화자 \(label)")
+    }
+
+    @ViewBuilder
+    private func speakerChoices(_ label: String, item: AlignedSentenceItem) -> some View {
+        ForEach(model.speakerLabels, id: \.self) { other in
+            Toggle(other, isOn: Binding(get: { other == label }, set: { _ in model.assignSpeaker(other, to: item, undo: undoManager) }))
+        }
+        Button("새 화자") { model.assignSpeaker(newSpeakerLabel, to: item, undo: undoManager) }
+        Divider()
+        Button("‘\(label)’ 이름 바꾸기…") { beginRenaming(label) }
+    }
+
+    private var newSpeakerLabel: String {
+        var number = model.speakerLabels.count + 1
+        while model.speakerLabels.contains("화자 \(number)") { number += 1 }
+        return "화자 \(number)"
+    }
+
+    /// 이 줄의 화자. `[웃음]` 같은 소리 설명은 화자가 아닙니다.
+    private func speaker(of item: AlignedSentenceItem) -> String? {
+        SpeakerLines.leadingLabel(item.originalText).flatMap { model.speakerLabels.contains($0) ? $0 : nil }
+    }
+
     private func locateCurrentPlayback(using proxy: ScrollViewProxy) {
         if !searchText.isEmpty {
             searchText = ""
@@ -3575,6 +3678,8 @@ private struct TranscriptInspector: View {
 
     @ViewBuilder
     private func sentenceRow(_ item: AlignedSentenceItem, parentSegment: TranscriptSegment?) -> some View {
+        let speaker = speaker(of: item)
+        let labels = Set(speaker.map { [$0] } ?? [])
         HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
                 Button {
@@ -3604,13 +3709,14 @@ private struct TranscriptInspector: View {
             .frame(width: 96, alignment: .leading)
 
             VStack(alignment: .leading, spacing: 5) {
+                if let speaker { speakerChip(speaker, item: item) }
                 if displayMode != .translation {
-                    SpeakerColoredText(text: item.originalText, defaultColor: .primary)
+                    SpeakerColoredText(text: SpeakerLines.body(of: item.originalText, labels: labels), defaultColor: .primary)
                         .font(.callout)
                 }
                 if displayMode != .transcript {
                     if let translated = item.translatedText, !translated.isEmpty {
-                        SpeakerColoredText(text: translated, defaultColor: displayMode == .translation ? .primary : .secondary)
+                        SpeakerColoredText(text: SpeakerLines.body(of: translated, labels: labels), defaultColor: displayMode == .translation ? .primary : .secondary)
                             .font(.callout)
                     } else {
                         Label("번역 대기 중", systemImage: "clock")
@@ -3665,6 +3771,10 @@ private struct TranscriptInspector: View {
             }
             Button("원문·번역 복사", systemImage: "doc.on.doc") {
                 copySentence(item)
+            }
+            if let speaker {
+                Menu("화자", systemImage: "person.2.wave.2") { speakerChoices(speaker, item: item) }
+                    .disabled(!model.canEditSpeakers)
             }
             if let parentSegment {
                 Divider()
@@ -3851,7 +3961,12 @@ private struct SpeakerColoredText: View {
         return String(line[start..<closingBracket])
     }
 
-    private func speakerColor(_ speaker: String) -> Color {
+    private func speakerColor(_ speaker: String) -> Color { SpeakerPalette.color(speaker) }
+}
+
+/// 화자마다 늘 같은 색을 씁니다.
+private enum SpeakerPalette {
+    static func color(_ speaker: String) -> Color {
         let palette: [Color] = [
             Color(red: 0.10, green: 0.62, blue: 0.92),
             Color(red: 0.94, green: 0.42, blue: 0.12),
@@ -4073,6 +4188,12 @@ private struct GeneralSettingsView: View {
                 Text("대량 번역 자동 재개 설정은 즉시 저장되며, 다음 앱 실행 때 적용됩니다.")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
+            }
+            Section("화자") {
+                Toggle(isOn: $model.speakerDiarization) {
+                    Text("화자 나누기")
+                    Text("받아쓰기 전에 영상 전체를 한 번 들어 줄마다 말한 사람을 붙입니다. 이 Mac 안에서만 처리합니다.")
+                }
             }
             Section("번역 품질 개선") {
                 Toggle("완료 후 자동 품질 개선", isOn: $model.continuousImprovement)

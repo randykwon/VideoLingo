@@ -188,6 +188,14 @@ public enum SpeakerLines {
         return labels
     }
 
+    /// 화자 1, 2, 10 순서이고 이름을 붙인 화자는 그 뒤입니다.
+    public static func sorted(_ labels: Set<String>) -> [String] {
+        labels.sorted {
+            let left = isGeneric($0), right = isGeneric($1)
+            return left == right ? $0.localizedStandardCompare($1) == .orderedAscending : left
+        }
+    }
+
     public static func leadingLabel(_ line: String) -> String? {
         let line = line.trimmingCharacters(in: .whitespaces)
         guard line.hasPrefix("["), let close = line.firstIndex(of: "]") else { return nil }
@@ -196,7 +204,9 @@ public enum SpeakerLines {
     }
 
     public static func isGeneric(_ label: String) -> Bool {
-        label.range(of: #"^화자\s+(\d+|미확인)$"#, options: .regularExpression) != nil
+        guard label.hasPrefix("화자 ") else { return false }
+        let number = label.dropFirst(3).trimmingCharacters(in: .whitespaces)
+        return number == "미확인" || (!number.isEmpty && number.allSatisfy(\.isNumber))
     }
 
     /// 화자 표시를 뺀 글
@@ -236,6 +246,14 @@ public enum SpeakerLines {
             guard let wanted else { return text }
             return text.isEmpty ? "[\(wanted)]" : "[\(wanted)] \(text)"
         }.joined(separator: "\n")
+    }
+
+    /// 화자 이름을 바꿉니다. 고친 구간은 화자를 확인한 것으로 표시해, 몇 줄뿐이어도 바꾼 이름이 화자로 남습니다.
+    public static func rename(_ old: String, to new: String, in segment: TranscriptSegment) -> TranscriptSegment {
+        let renamed = SpeakerLabelRewriter.rewrite(segment, using: [old: new])
+        guard renamed != segment else { return segment }
+        let notes = renamed.qualityNotes ?? []
+        return renamed.replacing(cues: renamed.cues ?? [], notes: notes.contains(SpeakerTimeline.note) ? notes : notes + [SpeakerTimeline.note])
     }
 
     /// 이 시간의 자막 줄이 말한 사람을 바꿉니다. 번역은 줄 수가 같을 때만 함께 바꿉니다.

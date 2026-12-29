@@ -654,7 +654,11 @@ final class AppModel {
     /// 바뀔 때만 변하므로 긴 결과 목록 전체가 불필요하게 다시 그려지지 않습니다.
     private(set) var activeTranscriptSegmentID: UUID?
     /// 한 문장 단위로 정렬된 STT·번역 목록입니다. transcript/translations가 바뀔 때만 다시 계산합니다.
-    private(set) var alignedSentences: [AlignedSentenceItem] = []
+    private(set) var alignedSentences: [AlignedSentenceItem] = [] {
+        didSet { speakerLabels = SpeakerLines.sorted(SpeakerLines.labels(in: transcript)) }
+    }
+    /// 이 영상의 자막에 붙은 화자들입니다.
+    private(set) var speakerLabels: [String] = []
     /// ID 기준 O(1) 조회 및 미번역 카운트 캐시입니다.
     @ObservationIgnored private(set) var transcriptByID: [UUID: TranscriptSegment] = [:]
     private(set) var untranslatedSegmentCount: Int = 0
@@ -2481,6 +2485,110 @@ final class AppModel {
         }
     }
 
+    // MARK: 화자
+
+    /// 서비스가 이 영상을 처리하는 동안 고치면 서로 덮어쓰므로 쉴 때만 고칩니다.
+    var canEditSpeakers: Bool {
+        guard let mediaURL, canMutateStorage, !transcript.isEmpty else { return false }
+        return BatchProcessor.shared.queueState(for: mediaURL)?.isActive != true
+    }
+
+    /// 저장된 자막에서 화자만 처음부터 다시 나눕니다. 글과 번역은 그대로 둡니다.
+    func separateSpeakersAgain() {
+        guard canEditSpeakers, let mediaURL, let currentJobID else { return }
+        errorMessage = nil
+        do {
+            let request = try makeRequest(jobID: currentJobID, mediaURL: mediaURL, paths: AppPaths(),
+                                          options: currentProcessingOptions(), speakerTask: .redo)
+            currentRequest = request
+            snapshot = JobSnapshot(id: currentJobID, status: .queued, message: String(localized: "화자 나누기 준비 중"))
+            sendStart(request)
+        } catch {
+            errorMessage = String(localized: "화자를 나누지 못했습니다: \(error.localizedDescription)")
+        }
+    }
+
+    func renameSpeaker(_ old: String, to raw: String, undo: UndoManager?) {
+        let new = SpeakerLabelRewriter.sanitizedSpeakerName(raw.replacingOccurrences(of: "\n", with: " "))
+        guard !new.isEmpty, new.count <= 40, new != old else { return }
+        editSpeakers(undo: undo, action: String(localized: "화자 이름 바꾸기")) { segments, translations, timeline in
+            segments = segments.map { SpeakerLines.rename(old, to: new, in: $0) }
+            translations = translations.map { SpeakerLabelRewriter.rewrite($0, using: [old: new]) }
+            timeline?.rename(old, to: new)
+        }
+    }
+
+    /// 이 문장이 든 자막 줄이 말한 사람을 바꿉니다.
+    func assignSpeaker(_ label: String, to item: AlignedSentenceItem, undo: UndoManager?) {
+        editSpeakers(undo: undo, action: String(localized: "화자 고치기")) { segments, translations, _ in
+            guard let index = segments.firstIndex(where: { $0.id == item.segmentID }) else { return }
+            (segments[index], translations) = SpeakerLines.assign(
+                label, from: item.startTime, to: item.endTime, in: segments[index], translations: translations)
+        }
+    }
+
+    private func editSpeakers(
+        undo: UndoManager?, action: String,
+        change: (inout [TranscriptSegment], inout [TranslationSegment], inout SpeakerTimeline?) -> Void
+    ) {
+        guard canEditSpeakers, let currentJobID else { return }
+        do {
+            let paths = try AppPaths()
+            let store = try store(at: paths.database)
+            let segments = try store.transcript(jobID: currentJobID)
+            let translated = try store.allTranslations(jobID: currentJobID)
+            let timeline = SpeakerTimeline.load(from: paths.workspace(for: currentJobID))
+            var newSegments = segments, newTranslated = translated, newTimeline = timeline
+            change(&newSegments, &newTranslated, &newTimeline)
+            guard newSegments != segments else { return }
+            try saveSpeakers(jobID: currentJobID, newSegments, newTranslated, newTimeline)
+            registerSpeakerUndo(undo, action: action, jobID: currentJobID,
+                                back: (segments, translated, timeline), forward: (newSegments, newTranslated, newTimeline))
+        } catch {
+            errorMessage = String(localized: "화자를 저장하지 못했습니다: \(error.localizedDescription)")
+        }
+    }
+
+    private typealias SpeakerState = (segments: [TranscriptSegment], translations: [TranslationSegment], timeline: SpeakerTimeline?)
+
+    private func registerSpeakerUndo(_ undo: UndoManager?, action: String, jobID: UUID, back: SpeakerState, forward: SpeakerState) {
+        guard let undo else { return }
+        undo.registerUndo(withTarget: self) { [weak undo] model in
+            MainActor.assumeIsolated {
+                // 그사이 다른 영상을 열었거나 자막이 다시 만들어졌으면 옛 내용으로 덮지 않습니다.
+                guard model.currentJobID == jobID, model.canEditSpeakers,
+                      let stored = try? model.store(at: AppPaths().database).transcript(jobID: jobID), stored == forward.segments else {
+                    model.errorMessage = String(localized: "자막이 바뀌어 화자 수정을 되돌릴 수 없습니다.")
+                    return
+                }
+                do {
+                    try model.saveSpeakers(jobID: jobID, back.segments, back.translations, back.timeline)
+                    model.registerSpeakerUndo(undo, action: action, jobID: jobID, back: forward, forward: back)
+                } catch { model.errorMessage = error.localizedDescription }
+            }
+        }
+        undo.setActionName(action)
+    }
+
+    private func saveSpeakers(jobID: UUID, _ segments: [TranscriptSegment], _ translated: [TranslationSegment], _ timeline: SpeakerTimeline?) throws {
+        guard let mediaURL else { return }
+        let paths = try AppPaths()
+        let store = try store(at: paths.database)
+        let saved = try store.snapshot(jobID: jobID) ?? snapshot ?? JobSnapshot(id: jobID, status: .completed)
+        try store.saveSpeakerResolvedResults(transcripts: segments, translations: translated, snapshot: saved)
+        try timeline?.save(to: paths.workspace(for: jobID))
+        // 영상 옆 결과 파일도 맞춥니다.
+        let sidecar = try MediaSidecarStore(mediaURL: mediaURL, jobID: jobID, sttModel: sttModel,
+                                            sourceLanguage: sourceLanguage.isEmpty ? nil : sourceLanguage)
+        try sidecar.saveTranscripts(segments)
+        for (language, values) in Dictionary(grouping: translated, by: \.targetLanguage) {
+            for (model, values) in Dictionary(grouping: values, by: \.modelID) {
+                try sidecar.saveTranslations(values, language: language, modelID: model, transcripts: segments)
+            }
+        }
+        refreshResults()
+    }
+
     func exportSRT() {
         refreshResults()
         guard !transcript.isEmpty else {
@@ -2923,6 +3031,7 @@ final class AppModel {
         currentRequest = nil
         demosaicManualRegions.removeAll()
 
+        if mediaURL != standardizedURL { speakerCount = 0 }
         mediaURL = standardizedURL
         resumesAfterEditing = false
         if timeObserver == nil { setupPlayerObserver() }
