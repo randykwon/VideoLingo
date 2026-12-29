@@ -40,7 +40,14 @@ public struct STTServerReport: Decodable, Sendable, Equatable {
         public var sttWaiting: Int?
         public var llmWaiting: Int?
     }
+    public struct Speech: Decodable, Sendable, Equatable {
+        public var model: String?
+        public var waiting: Int?
+        public var loaded: Bool?
+    }
     public struct Runtime: Decodable, Sendable, Equatable {
+        /// 음성 합성을 설치한 서버만 알려 줍니다.
+        public var tts: Speech?
         public var loadedModels: [Loaded]?
         public var residentGb: Double?
         public var inFlight: InFlight?
@@ -57,7 +64,7 @@ public struct STTServerReport: Decodable, Sendable, Equatable {
     public var runtime: Runtime?
     public var storage: Storage?
 
-    public var activeJobs: Int { (runtime?.inFlight?.sttWaiting ?? 0) + (runtime?.inFlight?.llmWaiting ?? 0) }
+    public var activeJobs: Int { (runtime?.inFlight?.sttWaiting ?? 0) + (runtime?.inFlight?.llmWaiting ?? 0) + (runtime?.tts?.waiting ?? 0) }
     public func isLoaded(_ model: String) -> Bool { runtime?.loadedModels?.contains { $0.modelId == model } ?? false }
 
     public static var decoder: JSONDecoder {

@@ -32,6 +32,8 @@ final class TranslationServerSetup {
     var pollInterval: Duration = .seconds(3)
     /// 고른 모델입니다. 실패한 뒤 다시 시도할 때 같은 모델로 합니다.
     @ObservationIgnored private var models: [UUID: STTServerModel] = [:]
+    /// 음성 합성을 함께 설치할 컴퓨터입니다. 설치를 마치면 그 컴퓨터가 스스로 기억합니다.
+    @ObservationIgnored private var wantsSpeech: Set<UUID> = []
     @ObservationIgnored private var tasks: [UUID: Task<Void, Never>] = [:]
     private var deploy: WorkerDeployServer { .shared }
     private var pool: RemoteWorkerPool { .shared }
@@ -55,17 +57,23 @@ final class TranslationServerSetup {
         node.platform == .macosArm64 && node.ramGB >= STTServerModel.qwen4MinimumRAM
     }
 
+    /// 음성 합성을 올릴 수 있는 컴퓨터인지입니다.
+    func canMakeSpeech(_ node: PairedWorkerNode) -> Bool {
+        node.platform == .macosArm64 && node.ramGB >= STTServerSpeech.minimumRAM
+    }
+
     /// 실패 안내를 지웁니다. 쓰던 서버는 그대로 둡니다.
     func dismiss(_ node: PairedWorkerNode) { if tasks[node.id] == nil { states[node.id] = nil } }
 
-    func start(_ node: PairedWorkerNode, model: STTServerModel? = nil) {
+    func start(_ node: PairedWorkerNode, model: STTServerModel? = nil, speech: Bool = false) {
         if let model { models[node.id] = model }
+        if speech { wantsSpeech.insert(node.id) }
         run(node, first: String(localized: "준비하는 중")) { try await self.install(on: node) }
     }
 
     /// 서버 파일을 새로 깔거나 모델을 바꾸고, 끝날 때까지 기다립니다.
-    func install(on node: PairedWorkerNode, model: STTServerModel? = nil) async {
-        start(node, model: model)
+    func install(on node: PairedWorkerNode, model: STTServerModel? = nil, speech: Bool = false) async {
+        start(node, model: model, speech: speech)
         await tasks[node.id]?.value
     }
 
@@ -134,8 +142,9 @@ final class TranslationServerSetup {
         guard deploy.sttPackage != nil, !deploy.sttPackageIsOutdated else {
             throw Failure(deploy.lastError ?? String(localized: "서버 파일을 받지 못했습니다."))
         }
-        try await post("/v1/translation/setup", body: ["url": deploy.sttInstallURL(model: models[node.id])], to: node, timeout: 15)
+        try await post("/v1/translation/setup", body: ["url": deploy.sttInstallURL(model: models[node.id], speech: wantsSpeech.contains(node.id))], to: node, timeout: 15)
         try await waitUntilReady(node)
+        wantsSpeech.remove(node.id)
     }
 
     private func startWebService() async throws {

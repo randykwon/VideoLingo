@@ -42,6 +42,8 @@ public struct ProcessingOptions: Codable, Sendable, Equatable {
     public var sttModel: String
     public var translationModel: String
     public var synthesizeSpeech: Bool
+    /// 분산 워커가 읽을 목소리입니다. nil이면 여성 목소리입니다.
+    public var speechVoice: SpeechVoice?
     public var qualityMode: ProcessingQualityMode?
     public var glossary: [GlossaryEntry]?
     public var continuousImprovement: Bool?
@@ -106,7 +108,8 @@ public struct ProcessingOptions: Codable, Sendable, Equatable {
         localTranslationAPI: LocalTranslationAPISettings? = nil,
         localTranslationAPIKey: String? = nil,
         speakerDiarization: Bool? = nil,
-        speakerCount: Int? = nil
+        speakerCount: Int? = nil,
+        speechVoice: SpeechVoice? = nil
     ) {
         self.sourceLanguage = sourceLanguage
         self.targetLanguages = targetLanguages
@@ -136,6 +139,7 @@ public struct ProcessingOptions: Codable, Sendable, Equatable {
         self.localTranslationAPIKey = localTranslationAPIKey
         self.speakerDiarization = speakerDiarization
         self.speakerCount = speakerCount
+        self.speechVoice = speechVoice
     }
 }
 
@@ -180,8 +184,12 @@ public struct StartJobRequest: Codable, Sendable {
     /// 기존 결과를 지우지 않고 새 후보와 비교해 개선된 경우에만 교체할 청크입니다.
     public let retryChunkIndices: [Int]?
     public let speakerTask: SpeakerTask?
+    /// 번역 음성을 만들 분산 워커입니다. 비어 있으면 이 Mac에서 만듭니다. 키가 들어 있어 작업 설정과 함께 저장하지 않습니다.
+    public let speechWorkers: [SpeechWorker]?
+    /// 받아쓰기·번역 없이 저장된 번역으로 음성만 만듭니다.
+    public let speechOnly: Bool?
 
-    public init(jobID: UUID, mediaURL: URL, securityScopedBookmark: Data?, options: ProcessingOptions, databaseURL: URL, workspaceURL: URL, alternateResultDirectoryURL: URL? = nil, alternateResultDirectoryBookmark: Data? = nil, retryChunkIndices: [Int] = [], speakerTask: SpeakerTask? = nil) {
+    public init(jobID: UUID, mediaURL: URL, securityScopedBookmark: Data?, options: ProcessingOptions, databaseURL: URL, workspaceURL: URL, alternateResultDirectoryURL: URL? = nil, alternateResultDirectoryBookmark: Data? = nil, retryChunkIndices: [Int] = [], speakerTask: SpeakerTask? = nil, speechWorkers: [SpeechWorker] = [], speechOnly: Bool = false) {
         self.jobID = jobID
         self.mediaURL = mediaURL
         self.securityScopedBookmark = securityScopedBookmark
@@ -192,6 +200,8 @@ public struct StartJobRequest: Codable, Sendable {
         self.alternateResultDirectoryBookmark = alternateResultDirectoryBookmark
         self.retryChunkIndices = retryChunkIndices.isEmpty ? nil : retryChunkIndices
         self.speakerTask = speakerTask
+        self.speechWorkers = speechWorkers.isEmpty ? nil : speechWorkers
+        self.speechOnly = speechOnly ? true : nil
     }
 }
 
