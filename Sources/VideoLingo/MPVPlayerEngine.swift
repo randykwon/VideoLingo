@@ -336,7 +336,8 @@ final class MPVPlayerEngine: @unchecked Sendable {
     }
 
     func play() {
-        let atEOF = stateLock.withLock { lastObservedEOF }
+        // 화면이 붙기 전에 누른 재생도 나중에 파일을 불러올 때 지킵니다.
+        let atEOF = stateLock.withLock { pendingAutoPlay = true; return lastObservedEOF }
         if atEOF {
             seek(to: 0, exact: true)
         }
@@ -344,6 +345,7 @@ final class MPVPlayerEngine: @unchecked Sendable {
     }
 
     func pause() {
+        stateLock.withLock { pendingAutoPlay = false }
         setFlagProperty("pause", value: true)
     }
 

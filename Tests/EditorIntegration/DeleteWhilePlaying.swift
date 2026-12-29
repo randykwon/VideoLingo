@@ -154,7 +154,7 @@ import VideoLingoCore
     var left = [clips[0], clips[3], clips[4], clips[5]]
     for mpv in [false, true] where !mpv || MPVLibrary.isAvailable {
       let name = mpv ? "mpv" : "AVPlayer"
-      if mpv { try fm.copyItem(at: clips[5], to: clips[0]); try fm.copyItem(at: clips[5], to: clips[3]); library.refresh(); left = [clips[0], clips[3], clips[5]] }
+      if mpv { try fm.copyItem(at: clips[5], to: clips[0]); try fm.copyItem(at: clips[5], to: clips[3]); library.refresh(); left = [clips[0], clips[3], clips[4]] }
       for _ in 0..<100 where !left.allSatisfy({ model.libraryOrder.contains($0.standardizedFileURL) }) { try await Task.sleep(for: .milliseconds(100)) }
       model.alwaysUseMPVEngine = mpv
       model.playLibraryVideo(left[0])
