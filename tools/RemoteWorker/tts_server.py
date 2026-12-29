@@ -207,7 +207,8 @@ def attach():
         except RuntimeError as error:
             raise APIError(f"음성을 만들지 못했습니다: {error}", status_code=500, code="speech_failed") from error
 
-    stt.router.add_api_route("/v1/audio/speech", speech, methods=["POST"], summary="글 → 음성 (Qwen3-TTS)", response_class=Response)
+    # 이 라우터의 주소는 모두 /v1/audio 로 시작합니다.
+    stt.router.add_api_route("/speech", speech, methods=["POST"], summary="글 → 음성 (Qwen3-TTS)", response_class=Response)
 
     plain = ModelPool.status
 
