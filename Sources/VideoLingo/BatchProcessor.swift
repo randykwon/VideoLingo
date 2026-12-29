@@ -2167,7 +2167,7 @@ final class BatchProcessor {
                     }
                 }
             case .translation:
-                var triedWorkers: Set<UUID> = []
+                var triedWorkers: Set<UUID> = [], translated = false
                 translationLettersLeft = translationLetters(jobID: jobID, database: paths.database)
                 while try await !translatesFasterHere(itemID: itemID, letters: translationLettersLeft, excluding: triedWorkers),
                       let worker = await acquireRemoteWorker(for: .translation, excluding: triedWorkers) {
@@ -2175,7 +2175,8 @@ final class BatchProcessor {
                     defer { RemoteWorkerPool.shared.release(worker.id, purpose: .translation) }
                     do {
                         try await translateRemotely(itemID: itemID, jobID: jobID, mediaURL: url, worker: worker)
-                        return
+                        translated = true
+                        break
                     } catch is CancellationError {
                         throw CancellationError()
                     } catch {
@@ -2187,6 +2188,11 @@ final class BatchProcessor {
                             items[index].message = String(localized: "\(worker.name) 원격 \(stage) 실패 · 다른 서버 확인 중")
                         }
                     }
+                }
+                if translated {
+                    // 번역 자리는 돌려준 뒤에 음성을 만듭니다.
+                    if options.synthesizeSpeech { try await makeSpeech(itemID: itemID, jobID: jobID, mediaURL: url, bookmark: bookmark) }
+                    return
                 }
             }
             try Task.checkCancellation()
@@ -2224,7 +2230,8 @@ final class BatchProcessor {
                     databaseURL: paths.database,
                     workspaceURL: workspace,
                     alternateResultDirectoryURL: needsAlternateDirectory ? alternateResultDirectoryURL : nil,
-                    alternateResultDirectoryBookmark: needsAlternateDirectory ? alternateResultDirectoryBookmark : nil
+                    alternateResultDirectoryBookmark: needsAlternateDirectory ? alternateResultDirectoryBookmark : nil,
+                    speechWorkers: speechWorkers
                 ))
             }
             let payload = try await makePayload()
@@ -2779,35 +2786,7 @@ final class BatchProcessor {
                 alternateResultDirectoryBookmark: needsAlternate ? alternateResultDirectoryBookmark : nil,
                 speakerTask: .label
             ))
-            localServiceItemIDs.insert(itemID)
-            defer { localServiceItemIDs.remove(itemID) }
-            _ = try await sendWithRecovery(payload: payload, itemID: itemID)
-            var missing = 0, lastMessage = "", lastChange = ProcessInfo.processInfo.systemUptime
-            while true {
-                try await Task.sleep(for: Self.snapshotPollingInterval)
-                guard let snapshot = await snapshot(jobID: jobID) else {
-                    missing += 1
-                    guard missing < Self.missingSnapshotRecoveryThreshold else { throw VideoLingoError.serviceUnavailable }
-                    continue
-                }
-                missing = 0
-                if snapshot.message != lastMessage {
-                    lastMessage = snapshot.message
-                    lastChange = ProcessInfo.processInfo.systemUptime
-                    show(snapshot.message)
-                } else if ProcessInfo.processInfo.systemUptime - lastChange > Self.stalledProgressRecoveryInterval {
-                    await cancelJob(jobID: jobID)
-                    throw VideoLingoError.modelUnavailable(String(localized: "응답이 없습니다"))
-                }
-                if snapshot.status == .completed {
-                    speakerNotes[mediaURL] = snapshot.speakerNote
-                    break
-                }
-                if snapshot.status == .failed { throw VideoLingoError.modelUnavailable(snapshot.error ?? snapshot.message) }
-                if snapshot.status == .cancelled { throw CancellationError() }
-            }
-            // 서비스가 끝난 작업을 정리하기 전에 번역을 보내면 '이미 실행 중'으로 무시됩니다.
-            try await Task.sleep(for: .milliseconds(600))
+            speakerNotes[mediaURL] = try await runServiceTask(payload, itemID: itemID, jobID: jobID).speakerNote
         } catch {
             if error is CancellationError || Task.isCancelled {
                 await cancelJob(jobID: jobID)
@@ -2818,6 +2797,75 @@ final class BatchProcessor {
         show(speakerNotes[mediaURL].map { String(localized: "원격 STT 완료 · 번역 대기 중 · \($0)") }
             ?? String(localized: "원격 STT 완료 · 화자 나눔 · 번역 대기 중"))
         AppModel.refreshOpenWindows(for: mediaURL)
+    }
+
+    /// 번역 음성을 맡길 서버입니다. 음성을 만들지 않으면 비어 있습니다.
+    private var speechWorkers: [SpeechWorker] {
+        options.synthesizeSpeech ? RemoteWorkerPool.shared.speechWorkers(in: workerSelection) : []
+    }
+
+    /// 원격으로 번역한 영상의 번역 음성을 만듭니다. 못 만들어도 자막과 번역은 완료로 남기고, 중지했을 때만 오류를 던집니다.
+    private func makeSpeech(itemID: UUID, jobID: UUID, mediaURL: URL, bookmark: Data?) async throws {
+        guard let index = items.firstIndex(where: { $0.id == itemID }) else { return }
+        let done = items[index].message, workers = speechWorkers
+        items[index].status = .synthesizing
+        var note: String?
+        do {
+            // 이 Mac에서 만들 때만 로컬 자리를 씁니다.
+            if workers.isEmpty { try await acquireLocalExecutionSlot(for: .translation, itemID: itemID) }
+            defer { if workers.isEmpty { releaseLocalExecutionSlot(for: .translation) } }
+            let paths = try AppPaths()
+            let needsAlternate = needsAlternateResultDirectory(mediaURL)
+            let payload = try WireCodec.encode(StartJobRequest(
+                jobID: jobID, mediaURL: mediaURL, securityScopedBookmark: bookmark, options: options,
+                databaseURL: paths.database, workspaceURL: paths.workspace(for: jobID),
+                alternateResultDirectoryURL: needsAlternate ? alternateResultDirectoryURL : nil,
+                alternateResultDirectoryBookmark: needsAlternate ? alternateResultDirectoryBookmark : nil,
+                speechWorkers: workers, speechOnly: true
+            ))
+            note = try await runServiceTask(payload, itemID: itemID, jobID: jobID).message
+        } catch {
+            if error is CancellationError || Task.isCancelled {
+                await cancelJob(jobID: jobID)
+                throw CancellationError()
+            }
+            note = String(localized: "번역 음성을 만들지 못했습니다(\(error.localizedDescription))")
+        }
+        guard let index = items.firstIndex(where: { $0.id == itemID }) else { return }
+        items[index].status = .completed
+        items[index].message = [done, note].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// 대량 번역의 한 단계를 AI 서비스에 맡기고 끝날 때까지 진행 문구를 보여 줍니다.
+    private func runServiceTask(_ payload: Data, itemID: UUID, jobID: UUID) async throws -> JobSnapshot {
+        localServiceItemIDs.insert(itemID)
+        defer { localServiceItemIDs.remove(itemID) }
+        _ = try await sendWithRecovery(payload: payload, itemID: itemID)
+        var missing = 0, lastMessage = "", lastChange = ProcessInfo.processInfo.systemUptime
+        while true {
+            try await Task.sleep(for: Self.snapshotPollingInterval)
+            guard let snapshot = await snapshot(jobID: jobID) else {
+                missing += 1
+                guard missing < Self.missingSnapshotRecoveryThreshold else { throw VideoLingoError.serviceUnavailable }
+                continue
+            }
+            missing = 0
+            if snapshot.message != lastMessage {
+                lastMessage = snapshot.message
+                lastChange = ProcessInfo.processInfo.systemUptime
+                if let index = items.firstIndex(where: { $0.id == itemID }) { items[index].message = snapshot.message }
+            } else if ProcessInfo.processInfo.systemUptime - lastChange > Self.stalledProgressRecoveryInterval {
+                await cancelJob(jobID: jobID)
+                throw VideoLingoError.modelUnavailable(String(localized: "응답이 없습니다"))
+            }
+            if snapshot.status == .completed {
+                // 서비스가 끝난 작업을 정리하기 전에 다음 단계를 보내면 '이미 실행 중'으로 무시됩니다.
+                try await Task.sleep(for: .milliseconds(600))
+                return snapshot
+            }
+            if snapshot.status == .failed { throw VideoLingoError.modelUnavailable(snapshot.error ?? snapshot.message) }
+            if snapshot.status == .cancelled { throw CancellationError() }
+        }
     }
 
     /// STT는 로컬에서 끝내고 번역만 원격 서버에 맡깁니다.

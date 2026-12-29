@@ -937,3 +937,22 @@
 "원격 STT 완료 · 화자 나눔 · 번역 대기 중" = "Remote STT done · Speakers separated · Waiting to translate";
 "영상마다 전체 소리를 먼저 들어 줄마다 말한 사람을 붙입니다. 다른 컴퓨터가 받아써도 화자는 이 Mac이 나눕니다." = "Listens to each whole video first and marks who said each line. Even when another computer transcribes, this Mac separates the speakers.";
 "줄 앞에 화자 표시 넣기" = "Include speaker labels at the start of each line";
+
+/* 분산 워커 음성 합성 */
+"목소리" = "Voice";
+"여성" = "Female";
+"남성" = "Male";
+"실제 사람이 아닌 만들어 낸 목소리입니다" = "These are synthetic voices, not real people";
+"이 Mac의 기본 목소리로 만듭니다. 목소리를 고르려면 워커 관리에서 음성 합성을 설치하세요." = "Uses this Mac's default voice. To choose a voice, install speech synthesis in worker management.";
+"%@에서 만듭니다." = "Made on %@.";
+"음성 합성을 설치하는 중" = "Installing speech synthesis";
+"설치는 끝났지만 음성 합성이 켜지지 않았습니다. 서버 기록을 확인하세요." = "Installation finished, but speech synthesis did not start. Check the server log.";
+"음성 합성을 설치함" = "Installed speech synthesis";
+"음성 합성 (Qwen3-TTS 1.7B)" = "Speech synthesis (Qwen3-TTS 1.7B)";
+"번역 음성 · 메모리에 올라와 있음" = "Dubbed speech · loaded in memory";
+"번역 음성 · 쓸 때만 메모리에 올립니다" = "Dubbed speech · loaded only when used";
+"번역 음성을 이 컴퓨터에서 만듭니다 · 약 %@ 내려받음" = "Makes dubbed speech on this computer · downloads about %@";
+"메모리 %lldGB 이상인 Apple Silicon Mac이 필요합니다" = "Requires an Apple silicon Mac with %lldGB of memory or more";
+"메모리 %lldGB 이상인 Apple Silicon Mac에만 설치할 수 있습니다" = "Can only be installed on an Apple silicon Mac with %lldGB of memory or more";
+"시험 음성까지 만들어 본 뒤 켭니다. 하던 일이 끝나면 서버가 잠깐 꺼졌다 켜집니다" = "Turns on after a test recording works. The server restarts briefly once current jobs finish";
+"번역 음성을 만들지 못했습니다(%@)" = "Couldn't make the dubbed speech (%@)";

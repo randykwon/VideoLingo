@@ -108,6 +108,17 @@ final class MediaPipeline: @unchecked Sendable {
                 guard try await AudioRescue.hasAudio(mediaURL) else { throw VideoLingoError.mediaHasNoAudio }
             }
 
+            if request.speechOnly == true {
+                let note = try await makeSpeech(request: request, asset: asset, duration: duration, speechFolder: speechFolder, modelsURL: modelsURL,
+                                                transcripts: Array(existingByChunk.values), translations: existingTranslations, snapshot: &snapshot)
+                snapshot.status = .completed
+                snapshot.message = note ?? "번역 음성 MP4 완료"
+                snapshot.updatedAt = .now
+                try store.save(snapshot: snapshot)
+                publish(snapshot)
+                return
+            }
+
             let timeline = try await prepareSpeakers(
                 request: request, mediaURL: mediaURL, duration: duration, modelsURL: modelsURL, store: store, sidecar: sidecar,
                 snapshot: &snapshot, transcripts: &existingByChunk, translations: &existingTranslations
@@ -348,16 +359,10 @@ final class MediaPipeline: @unchecked Sendable {
 
             var speechNote: String?
             if request.options.synthesizeSpeech {
-                // 번역이 다 다듬어진 뒤에 한 번만 읽습니다. 음성을 못 만들어도 자막과 번역은 완료로 남깁니다.
-                do {
-                    speechNote = try await makeDubbedVideos(
-                        request: request, asset: asset, duration: duration, speechFolder: speechFolder, modelsURL: modelsURL,
-                        transcripts: Array(existingByChunk.values), translations: existingTranslations, snapshot: &snapshot)
-                } catch is CancellationError {
-                    throw CancellationError()
-                } catch {
-                    speechNote = "번역 음성을 만들지 못했습니다(\(error.localizedDescription))"
-                }
+                // 번역이 다 다듬어진 뒤에 한 번만 읽습니다.
+                speechNote = try await makeSpeech(
+                    request: request, asset: asset, duration: duration, speechFolder: speechFolder, modelsURL: modelsURL,
+                    transcripts: Array(existingByChunk.values), translations: existingTranslations, snapshot: &snapshot)
             }
 
             // 중간 산출물인 오디오 청크는 완료 후 필요 없습니다. 남겨 두면 디스크를 계속 채워
@@ -741,25 +746,73 @@ final class MediaPipeline: @unchecked Sendable {
     }
 
     /// 자막 줄마다 음성을 만들어 말하는 때에 맞춰 넣은 영상을 만듭니다. 빠진 줄이 있으면 알릴 말을 돌려줍니다.
+    private func makeSpeech(
+        request: StartJobRequest, asset: AVURLAsset, duration: TimeInterval, speechFolder: URL, modelsURL: URL,
+        transcripts: [TranscriptSegment], translations: [String: [UUID: TranslationSegment]], snapshot: inout JobSnapshot
+    ) async throws -> String? {
+        do {
+            return try await makeDubbedVideos(
+                request: request, asset: asset, duration: duration, speechFolder: speechFolder, modelsURL: modelsURL,
+                transcripts: transcripts, translations: translations, snapshot: &snapshot)
+        } catch {
+            if error is CancellationError || Task.isCancelled { throw CancellationError() }
+            return "번역 음성을 만들지 못했습니다(\(error.localizedDescription))"
+        }
+    }
+
     private func makeDubbedVideos(
         request: StartJobRequest, asset: AVURLAsset, duration: TimeInterval, speechFolder: URL, modelsURL: URL,
         transcripts: [TranscriptSegment], translations: [String: [UUID: TranslationSegment]], snapshot: inout JobSnapshot
     ) async throws -> String? {
         var used = Set<String>(), failed = 0, spoken = 0
+        let workers = request.speechWorkers ?? [], voice = request.options.speechVoice ?? .woman
+        func file(_ line: DubbingLine, _ language: String) -> URL {
+            // 글이 그대로인 줄은 전에 만든 음성을 다시 씁니다.
+            let voiceID = workers.isEmpty ? LocalTTSEngine.voiceID(for: language) : "\(SpeechWorker.modelID)-\(voice.rawValue)"
+            let key = SHA256.hash(data: Data("\(voiceID)|\(language)|\(line.text)".utf8))
+            return speechFolder.appending(path: "line-" + key.prefix(12).map { String(format: "%02x", $0) }.joined() + (workers.isEmpty ? ".m4a" : ".wav"))
+        }
         for language in request.options.targetLanguages {
             let lines = DubbingPlan.lines(transcript: transcripts, translations: translations[language] ?? [:])
             var clips: [(url: URL, duration: TimeInterval)?] = []
+            if !workers.isEmpty {
+                var asked = Set<URL>()
+                let missing = lines.compactMap { line -> RemoteSpeech.Line? in
+                    let url = file(line, language)
+                    guard !FileManager.default.fileExists(atPath: url.path), asked.insert(url).inserted else { return nil }
+                    return .init(text: line.text, language: language, url: url)
+                }
+                snapshot.status = .synthesizing
+                snapshot.message = "\(language) 번역 음성 준비 중 · \(workers.map(\.name).joined(separator: ", "))"
+                snapshot.updatedAt = .now
+                publish(snapshot)
+                let started = snapshot
+                try await RemoteSpeech.make(missing, voice: voice, on: workers) { [onSnapshot] done, name in
+                    var current = started
+                    current.message = "\(language) 번역 음성 \(done)/\(missing.count) · \(name)"
+                    current.updatedAt = .now
+                    onSnapshot(current)
+                }
+            }
             for (index, line) in lines.enumerated() {
                 try Task.checkCancellation()
+                let url = file(line, language)
+                used.insert(url.lastPathComponent)
+                if !workers.isEmpty {
+                    // 위에서 만들지 못한 줄은 비워 둡니다. 한 영상에 다른 목소리를 섞지 않습니다.
+                    if FileManager.default.fileExists(atPath: url.path), let length = try? await AVURLAsset(url: url).load(.duration).seconds {
+                        clips.append((url, length))
+                        spoken += 1
+                    } else {
+                        clips.append(nil)
+                        failed += 1
+                    }
+                    continue
+                }
                 snapshot.status = .synthesizing
                 snapshot.message = "\(language) 번역 음성 \(index + 1)/\(lines.count) 만드는 중"
                 snapshot.updatedAt = .now
                 publish(snapshot)
-                // 글이 그대로인 줄은 전에 만든 음성을 다시 씁니다.
-                let key = SHA256.hash(data: Data("\(LocalTTSEngine.voiceID(for: language))|\(language)|\(line.text)".utf8))
-                let name = "line-" + key.prefix(12).map { String(format: "%02x", $0) }.joined() + ".m4a"
-                let url = speechFolder.appending(path: name)
-                used.insert(name)
                 do {
                     if !FileManager.default.fileExists(atPath: url.path) {
                         try await tts.synthesize(line.text, languageCode: language, outputURL: url, modelsURL: modelsURL)
@@ -790,7 +843,7 @@ final class MediaPipeline: @unchecked Sendable {
         where file.hasPrefix("line-") && !used.contains(file) {
             try? FileManager.default.removeItem(at: speechFolder.appending(path: file))
         }
-        if spoken == 0 { return "읽을 번역이 없어 번역 음성을 만들지 않았습니다" }
+        if spoken == 0, failed == 0 { return "읽을 번역이 없어 번역 음성을 만들지 않았습니다" }
         return failed > 0 ? "번역 음성 \(failed)줄은 만들지 못했습니다" : nil
     }
 

@@ -18,6 +18,11 @@
 ./service.sh stop     # 끄고 자동 시작 해제
 ```
 
+### 번역 음성 (선택, Apple Silicon Mac)
+
+`./tts.sh`가 Qwen3-TTS 1.7B(약 3.1GB)를 받아 시험 음성까지 만들어 봅니다. 메모리 16GB 이상이 필요합니다.
+그다음 `.env`에 `VAUTOLANG_TTS=1`을 넣고 서버를 다시 켜면 `POST /v1/audio/speech`가 열립니다. 배포 센터로 설치한 컴퓨터는 앱의 워커 관리에서 설치합니다.
+
 ## Windows PowerShell
 
 ```powershell

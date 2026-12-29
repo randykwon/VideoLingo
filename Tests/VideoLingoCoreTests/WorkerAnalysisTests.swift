@@ -147,3 +147,63 @@ func qwen4ReplacesTheModelOnlyAfterItsTrial(asked: String, before: String, works
     // 쓰던 포트를 지켜야 등록된 주소가 그대로 이어집니다.
     if !before.isEmpty { #expect(env.contains("STTLMM_PORT=18849\n")) }
 }
+
+/// 음성 합성을 고르면 시험까지 마친 뒤에 서버를 바꾸고, 다시 설치할 때도 기억합니다. 시험에 실패하면 쓰던 서버를 건드리지 않습니다.
+@Test(arguments: [
+    (asked: true, before: "", works: true, steps: "tts stop install start", after: true),
+    (asked: false, before: "VAUTOLANG_TTS=1\n", works: true, steps: "tts stop install start", after: true),
+    (asked: false, before: "", works: true, steps: "stop install start", after: false),
+    (asked: true, before: "", works: false, steps: "tts", after: false)
+])
+func speechInstallKeepsTheServerUntilTheVoiceWorks(asked: Bool, before: String, works: Bool, steps: String, after: Bool) throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appending(path: "speech-install-\(UUID().uuidString)", directoryHint: .isDirectory)
+    defer { try? fm.removeItem(at: root) }
+    let package = root.appending(path: "package"), bin = root.appending(path: "bin"), home = root.appending(path: "home")
+    for folder in [package, bin, home] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
+    func write(_ text: String, _ url: URL) throws {
+        try text.write(to: url, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+    }
+    func run(_ path: String, _ arguments: [String], _ environment: [String: String]? = nil) throws -> Int32 {
+        let process = Process()
+        process.executableURL = URL(filePath: path); process.arguments = arguments
+        if let environment { process.environment = environment }
+        process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.nullDevice
+        try process.run(); process.waitUntilExit()
+        return process.terminationStatus
+    }
+    try write("#!/bin/bash\nwhile [ $# -gt 0 ]; do if [ \"$1\" = -o ]; then cp '\(root.path)/package.tar.gz' \"$2\"; exit; fi; shift; done\necho ok\n", bin.appending(path: "curl"))
+    try write("#!/bin/bash\necho $1 >> steps\n", package.appending(path: "service.sh"))
+    try write("#!/bin/bash\necho install >> steps\n", package.appending(path: "install.sh"))
+    try write("#!/bin/bash\necho tts >> steps\nexit \(works ? 0 : 1)\n", package.appending(path: "tts.sh"))
+    try write("STTLMM_API_KEY=x\nSTTLMM_PORT=8848\n", package.appending(path: ".env.example"))
+    let old = "STTLMM_API_KEY=old\nSTTLMM_PORT=18851\n" + before
+    try write(old, home.appending(path: ".env"))
+    #expect(try run("/usr/bin/tar", ["-czf", root.appending(path: "package.tar.gz").path, "-C", package.path, "."]) == 0)
+    let sum = WorkerDeployCrypto.sha256Hex(of: try Data(contentsOf: root.appending(path: "package.tar.gz")))
+    try write(STTServerInstallScript.unix(masterBaseURL: "http://m", token: "t", install: .init(id: "a", apiKey: "new"), sha256: sum, speech: asked),
+              root.appending(path: "go.sh"))
+    let code = try run("/bin/bash", [root.appending(path: "go.sh").path], ["PATH": bin.path + ":/usr/bin:/bin:/usr/sbin", "HOME": root.path, "VAUTOLANG_STT_DIR": home.path])
+    #expect((code == 0) == works)
+    let did = try String(contentsOf: home.appending(path: "steps"), encoding: .utf8).split(separator: "\n").joined(separator: " ")
+    #expect(did == steps)
+    let env = try String(contentsOf: home.appending(path: ".env"), encoding: .utf8)
+    if works { #expect(env.components(separatedBy: "VAUTOLANG_TTS=1").count == (after ? 2 : 1)) } else { #expect(env == old) }
+}
+
+@Test func speechRequestCarriesTheKeyOutsideTheJobOptions() throws {
+    let worker = SpeechWorker(name: "a", baseURL: try #require(URL(string: "http://10.0.0.2:8848")), token: "k")
+    let request = try worker.request(text: "안녕하세요", language: "ko", voice: .man)
+    #expect(request.url?.absoluteString == "http://10.0.0.2:8848/v1/audio/speech" && request.httpMethod == "POST")
+    #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer k")
+    let body = try JSONDecoder().decode([String: String].self, from: try #require(request.httpBody))
+    #expect(body == ["text": "안녕하세요", "language": "ko", "voice": "man"])
+    let url = URL(filePath: "/tmp/a"), options = ProcessingOptions(synthesizeSpeech: true, speechVoice: .man)
+    let job = StartJobRequest(jobID: UUID(), mediaURL: url, securityScopedBookmark: nil, options: options, databaseURL: url, workspaceURL: url,
+                              speechWorkers: [worker], speechOnly: true)
+    let read = try WireCodec.decode(StartJobRequest.self, from: WireCodec.encode(job))
+    #expect(read.speechWorkers == [worker] && read.speechOnly == true && read.options.speechVoice == .man)
+    // 작업 설정은 DB에 저장되므로 키가 들어가면 안 됩니다.
+    #expect(!String(decoding: try WireCodec.encode(options), as: UTF8.self).contains("speechWorkers"))
+}

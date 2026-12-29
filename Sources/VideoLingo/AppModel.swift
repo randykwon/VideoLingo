@@ -280,6 +280,12 @@ final class AppModel {
             broadcastSharedPreferences()
         }
     }
+    var speechVoice = SpeechVoice(rawValue: UserDefaults.standard.string(forKey: "speechVoice") ?? "") ?? .woman {
+        didSet {
+            UserDefaults.standard.set(speechVoice.rawValue, forKey: "speechVoice")
+            broadcastSharedPreferences()
+        }
+    }
     var qualityMode = ProcessingQualityMode(rawValue: UserDefaults.standard.string(forKey: "qualityMode") ?? "enhanced") ?? .enhanced {
         didSet {
             UserDefaults.standard.set(qualityMode.rawValue, forKey: "qualityMode")
@@ -936,6 +942,7 @@ final class AppModel {
             if other.externalServerEndpoint != externalServerEndpoint { other.externalServerEndpoint = externalServerEndpoint }
             if other.externalServerModel != externalServerModel { other.externalServerModel = externalServerModel }
             if other.synthesizeSpeech != synthesizeSpeech { other.synthesizeSpeech = synthesizeSpeech }
+            if other.speechVoice != speechVoice { other.speechVoice = speechVoice }
             if other.qualityMode != qualityMode { other.qualityMode = qualityMode }
             if other.glossaryText != glossaryText { other.glossaryText = glossaryText }
             if other.continuousImprovement != continuousImprovement { other.continuousImprovement = continuousImprovement }
@@ -3439,7 +3446,8 @@ final class AppModel {
             localTranslationAPI: localTranslationAPI,
             localTranslationAPIKey: APIKeyStore.read(.localTranslation),
             speakerDiarization: speakerDiarization ? true : nil,
-            speakerCount: !forNewVideos && speakerCount > 0 ? speakerCount : nil
+            speakerCount: !forNewVideos && speakerCount > 0 ? speakerCount : nil,
+            speechVoice: speechVoice
         )
     }
 
@@ -3470,7 +3478,8 @@ final class AppModel {
             databaseURL: paths.database,
             workspaceURL: workspace,
             retryChunkIndices: retryChunkIndices,
-            speakerTask: speakerTask
+            speakerTask: speakerTask,
+            speechWorkers: options.synthesizeSpeech ? RemoteWorkerPool.shared.speechWorkers() : []
         )
     }
 
@@ -3490,6 +3499,7 @@ final class AppModel {
         if let engine = options.translationEngine { translationEngine = engine }
         applyRestoredTranslationModel(options.translationModel)
         synthesizeSpeech = options.synthesizeSpeech
+        if let voice = options.speechVoice { speechVoice = voice }
         qualityMode = options.qualityMode ?? .fast
         glossaryText = (options.glossary ?? []).map { "\($0.source)=\($0.target)" }.joined(separator: "\n")
         continuousImprovement = options.continuousImprovement ?? false

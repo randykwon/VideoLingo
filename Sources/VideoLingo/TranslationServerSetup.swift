@@ -128,6 +128,8 @@ final class TranslationServerSetup {
     }
 
     private func install(on node: PairedWorkerNode) async throws {
+        // 음성 합성을 못 까는 컴퓨터가 다음 설치까지 막지 않도록 한 번만 부탁합니다.
+        defer { wantsSpeech.remove(node.id) }
         let now: Health
         do { now = try await health(of: node) } catch {
             throw Failure(String(localized: "연결할 수 없습니다. 그 컴퓨터가 켜져 있는지 확인하세요."))
@@ -144,7 +146,6 @@ final class TranslationServerSetup {
         }
         try await post("/v1/translation/setup", body: ["url": deploy.sttInstallURL(model: models[node.id], speech: wantsSpeech.contains(node.id))], to: node, timeout: 15)
         try await waitUntilReady(node)
-        wantsSpeech.remove(node.id)
     }
 
     private func startWebService() async throws {

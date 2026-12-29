@@ -25,6 +25,10 @@ import Testing
         #expect(WorkerManagementRules.deletionProblem(model("c"), in: report) != nil)
         #expect(WorkerManagementRules.deletionProblem(model("d"), in: report) == nil)
         #expect(WorkerManagementRules.problems(machine: nil, server: report).count == 1)
+        // 음성 합성을 설치한 서버만 tts를 알려 주고, 음성을 만드는 중이면 하던 일로 셉니다.
+        #expect(report.runtime?.tts == nil)
+        let speaking = try STTServerReport.decoder.decode(STTServerReport.self, from: Data(#"{"runtime":{"tts":{"model":"qwen3-tts-1.7b","voices":["woman"],"waiting":2,"loaded":true},"in_flight":{"stt_waiting":1}}}"#.utf8))
+        #expect(speaking.runtime?.tts?.loaded == true && speaking.activeJobs == 3)
         // 예전 서버처럼 항목이 빠져도 읽습니다.
         #expect(try STTServerReport.decoder.decode(STTServerReport.self, from: Data("{}".utf8)).activeJobs == 0)
     }

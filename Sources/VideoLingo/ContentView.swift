@@ -262,6 +262,21 @@ struct ContentView: View {
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.secondary)
                             Toggle("번역 음성 MP4 생성", isOn: $model.synthesizeSpeech)
+                            if model.synthesizeSpeech {
+                                let servers = RemoteWorkerPool.shared.speechWorkers()
+                                Picker("목소리", selection: $model.speechVoice) {
+                                    Text("여성").tag(SpeechVoice.woman)
+                                    Text("남성").tag(SpeechVoice.man)
+                                }
+                                .pickerStyle(.segmented)
+                                .disabled(servers.isEmpty)
+                                .help("실제 사람이 아닌 만들어 낸 목소리입니다")
+                                Text(servers.isEmpty
+                                    ? "이 Mac의 기본 목소리로 만듭니다. 목소리를 고르려면 워커 관리에서 음성 합성을 설치하세요."
+                                    : "\(servers.map(\.name).formatted(.list(type: .and)))에서 만듭니다.")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
                             HStack(spacing: 6) {
                                 Text("용어집 · 원문=번역")
                                     .font(.caption2)

@@ -368,6 +368,7 @@ private struct WorkerServerSection: View {
                         Button("취소") { Task { await manager.cancelDownload(job, on: server.id, worker) } }.controlSize(.small)
                     }
                 }
+                if let node = worker.node, node.platform != .windowsX64 { speechRow(node, report) }
                 Button("모델 추가…", systemImage: "plus") { addsModel = true }
                     .disabled(isWorking || state.models.isEmpty)
                 if let count = state.errors.isEmpty ? nil : state.errors.count {
@@ -399,6 +400,25 @@ private struct WorkerServerSection: View {
             Button("지우기", role: .destructive) { manager.removeModel(model, from: server.id, on: worker) }
         } message: { model in
             Text("\(worker.name)에서 \(Self.size(model.sizeGb))를 비웁니다. \(model.isFromCentral ? String(localized: "이 Mac의 원본은 그대로 있습니다.") : String(localized: "다시 쓰려면 새로 내려받아야 합니다."))")
+        }
+    }
+
+    private func speechRow(_ node: PairedWorkerNode, _ report: STTServerReport) -> some View {
+        let speech = report.runtime?.tts, fits = TranslationServerSetup.shared.canMakeSpeech(node)
+        return LabeledContent {
+            if speech != nil {
+                Label("사용 중", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+            } else {
+                Button("설치") { manager.installSpeech(on: worker) }
+                    .disabled(isWorking || !fits)
+                    .help(fits ? "시험 음성까지 만들어 본 뒤 켭니다. 하던 일이 끝나면 서버가 잠깐 꺼졌다 켜집니다"
+                               : "메모리 \(STTServerSpeech.minimumRAM)GB 이상인 Apple Silicon Mac에만 설치할 수 있습니다")
+            }
+        } label: {
+            Text("음성 합성 (Qwen3-TTS 1.7B)")
+            if let speech { Text(speech.loaded == true ? "번역 음성 · 메모리에 올라와 있음" : "번역 음성 · 쓸 때만 메모리에 올립니다") }
+            else if fits { Text("번역 음성을 이 컴퓨터에서 만듭니다 · 약 \(Self.size(STTServerSpeech.downloadGB)) 내려받음") }
+            else { Text("메모리 \(STTServerSpeech.minimumRAM)GB 이상인 Apple Silicon Mac이 필요합니다") }
         }
     }
 

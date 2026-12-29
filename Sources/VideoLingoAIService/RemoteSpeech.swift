@@ -1,0 +1,105 @@
+import Foundation
+import VideoLingoCore
+
+/// 분산 워커에 번역 음성을 맡깁니다. 워커마다 한 줄씩 보내고, 못 만든 줄은 다른 워커에 다시 맡깁니다.
+enum RemoteSpeech {
+    struct Line: Sendable {
+        let text: String
+        let language: String
+        let url: URL
+    }
+
+    private struct Rejected: LocalizedError {
+        let errorDescription: String?
+    }
+
+    private actor Queue {
+        private var waiting: [Int]
+        private var refused: [Int: Set<Int>] = [:]
+        private(set) var done = 0
+        private(set) var lastProblem: String?
+
+        init(count: Int) { waiting = Array(0..<count) }
+
+        var left: Int { waiting.count }
+        func next(for worker: Int) -> Int? {
+            guard let at = waiting.firstIndex(where: { refused[$0]?.contains(worker) != true }) else { return nil }
+            return waiting.remove(at: at)
+        }
+        func finish() -> Int { done += 1; return done }
+        /// `refusedBy`가 있으면 그 워커에는 이 줄을 다시 맡기지 않습니다.
+        func putBack(_ line: Int, refusedBy worker: Int?, _ problem: String) {
+            waiting.insert(line, at: 0)
+            if let worker { refused[line, default: []].insert(worker) }
+            lastProblem = problem
+        }
+    }
+
+    /// 끝까지 못 만든 줄은 파일이 없는 채로 남습니다. 맡길 수 있는 워커가 모두 사라졌을 때만 오류를 던지고, 만든 줄은 남아 다음에 이어서 합니다.
+    static func make(_ lines: [Line], voice: SpeechVoice, on workers: [SpeechWorker],
+                     progress: @escaping @Sendable (_ done: Int, _ worker: String) -> Void) async throws {
+        guard !lines.isEmpty else { return }
+        let queue = Queue(count: lines.count)
+        var alive = Set(workers.indices)
+        while !alive.isEmpty {
+            let before = await queue.left
+            let lost = try await withThrowingTaskGroup(of: Int?.self) { group in
+                for index in alive {
+                    group.addTask {
+                        try await work(index, workers[index], lines, voice, queue, progress) ? nil : index
+                    }
+                }
+                return try await group.reduce(into: Set<Int>()) { if let index = $1 { $0.insert(index) } }
+            }
+            alive.subtract(lost)
+            let left = await queue.left
+            if left == 0 { return }
+            // 남은 워커가 모두 거절한 줄은 비워 둡니다.
+            if !alive.isEmpty, left == before { return }
+        }
+        throw Rejected(errorDescription: "음성 합성 서버를 쓸 수 없습니다: \(await queue.lastProblem ?? "")")
+    }
+
+    /// 이 워커가 맡을 수 있는 줄이 없으면 true, 워커를 더 쓸 수 없으면 false입니다.
+    private static func work(_ index: Int, _ worker: SpeechWorker, _ lines: [Line], _ voice: SpeechVoice, _ queue: Queue,
+                             _ progress: @Sendable (Int, String) -> Void) async throws -> Bool {
+        var unreachable = 0, busySince: ContinuousClock.Instant?
+        while let number = await queue.next(for: index) {
+            try Task.checkCancellation()
+            let line = lines[number]
+            do {
+                let (data, response) = try await URLSession.shared.data(for: worker.request(text: line.text, language: line.language, voice: voice))
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                unreachable = 0
+                switch status {
+                case 200 where data.starts(with: Data("RIFF".utf8)):
+                    try data.write(to: line.url, options: .atomic)
+                    busySince = nil
+                    progress(await queue.finish(), worker.name)
+                case 503:
+                    // 다른 작업의 음성을 만드는 중입니다.
+                    await queue.putBack(number, refusedBy: nil, "\(worker.name) 바쁨")
+                    let since = busySince ?? .now
+                    busySince = since
+                    guard ContinuousClock.now - since < .seconds(600) else { return false }
+                    try await Task.sleep(for: .seconds(3))
+                case 400, 422, 500:
+                    await queue.putBack(number, refusedBy: index, "\(worker.name) HTTP \(status)")
+                default:
+                    await queue.putBack(number, refusedBy: nil, "\(worker.name) HTTP \(status)")
+                    return false
+                }
+            } catch let error as URLError where error.code != .cancelled {
+                await queue.putBack(number, refusedBy: nil, "\(worker.name): \(error.localizedDescription)")
+                unreachable += 1
+                // 서버가 다시 시작하는 중일 수 있어 조금 기다렸다가 다시 봅니다.
+                guard unreachable < 4 else { return false }
+                try await Task.sleep(for: .seconds(5))
+            } catch {
+                if error is CancellationError || Task.isCancelled || (error as? URLError)?.code == .cancelled { throw CancellationError() }
+                throw error
+            }
+        }
+        return true
+    }
+}
