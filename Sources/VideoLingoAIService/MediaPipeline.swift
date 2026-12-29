@@ -462,7 +462,7 @@ final class MediaPipeline: @unchecked Sendable {
                 let translated = saved[segment.id] ?? []
                 let labeled = timeline.labeled(segment, removing: labels, splits: translated.isEmpty)
                 transcripts[segment.chunkIndex] = labeled
-                changed += translated.map { $0.replacing(text: SpeakerLines.matching($0.text, to: labeled, removing: labels)) }
+                changed += translated.map { $0.replacing(text: SpeakerLines.matching($0.text, to: labeled, removing: labels, renumbered: true)) }
             }
             try store.saveSpeakerResolvedResults(
                 transcripts: pending.compactMap { transcripts[$0.chunkIndex] }, translations: changed, snapshot: snapshot)

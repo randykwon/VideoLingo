@@ -209,6 +209,13 @@ public enum SpeakerLines {
         return number == "미확인" || (!number.isEmpty && number.allSatisfy(\.isNumber))
     }
 
+    /// `화자 3`이나 `Speaker 3`처럼 번호만 있는 표시
+    private static func isInvented(_ label: String) -> Bool {
+        if isGeneric(label) { return true }
+        let words = label.split(separator: " ")
+        return words.count == 2 && words[0].lowercased() == "speaker" && words[1].allSatisfy(\.isNumber)
+    }
+
     /// 화자 표시를 뺀 글
     public static func body(of line: String, labels: Set<String>) -> String {
         let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -223,9 +230,16 @@ public enum SpeakerLines {
     }
 
     /// 번역문의 화자 표시를 원문과 똑같이 맞춥니다. 표시는 줄 맨 앞에만 남고, 모델이 번역하거나 글 속에 흘린 표시는 지웁니다.
-    public static func matching(_ translation: String, to source: TranscriptSegment, removing old: Set<String> = []) -> String {
+    /// `renumbered`이면 번호의 뜻이 바뀐 것이라, 줄 수가 달라 짝을 모르는 번역에는 옛 표시를 남기지 않습니다.
+    public static func matching(_ translation: String, to source: TranscriptSegment, removing old: Set<String> = [], renumbered: Bool = false) -> String {
         let current = labels(in: [source])
-        guard !current.isEmpty else { return translation }
+        guard !current.isEmpty else {
+            // 원문에 화자가 없으면(화자 나누기 실패 등) 모델이 지어낸 번호 표시만 뺍니다.
+            return translation.split(separator: "\n", omittingEmptySubsequences: false).map { line in
+                guard let label = leadingLabel(String(line)), isInvented(label), let close = line.firstIndex(of: "]") else { return String(line) }
+                return line[line.index(after: close)...].trimmingCharacters(in: .whitespaces)
+            }.joined(separator: "\n")
+        }
         let known = current.union(old)
         let sourceLines = (source.cues ?? []).map(\.text)
         let lines = translation.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
@@ -242,7 +256,7 @@ public enum SpeakerLines {
             }
             for stray in known { text = text.replacingOccurrences(of: "[\(stray)]", with: "") }
             text = text.replacingOccurrences(of: "  ", with: " ").trimmingCharacters(in: .whitespaces)
-            let wanted = aligned ? leadingLabel(sourceLines[index]).flatMap { current.contains($0) ? $0 : nil } : label.flatMap { current.contains($0) ? $0 : nil }
+            let wanted = aligned ? leadingLabel(sourceLines[index]).flatMap { current.contains($0) ? $0 : nil } : renumbered ? nil : label.flatMap { current.contains($0) ? $0 : nil }
             guard let wanted else { return text }
             return text.isEmpty ? "[\(wanted)]" : "[\(wanted)] \(text)"
         }.joined(separator: "\n")

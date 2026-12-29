@@ -27,6 +27,7 @@ import VideoLingoCore
     let arm = unsafeBitCast(armSymbol, to: (@convention(c) (Int32, Int32) -> Void).self)
     let hits = unsafeBitCast(hitSymbol, to: (@convention(c) () -> Int32).self)
     let fm = FileManager.default, domain = ProcessInfo.processInfo.processName
+    let delay = Int32(env["DELAY_MS"] ?? "") ?? 100
     var failed = false
     func check(_ ok: Bool, _ what: String) { print(ok ? "OK" : "FAIL", what); if !ok { failed = true } }
     let clip = URL(filePath: CommandLine.arguments[1])
@@ -59,7 +60,7 @@ import VideoLingoCore
 
     /// 확인 한 번에 0.1초가 걸리는 디스크에서 일을 시키고, 메인 스레드가 디스크를 기다렸는지 봅니다.
     @MainActor func quiet(_ what: String, _ work: () async throws -> Void) async throws {
-      arm(1, 100)
+      arm(1, delay)
       try await work()
       try await Task.sleep(for: .seconds(1.5))
       let count = hits()

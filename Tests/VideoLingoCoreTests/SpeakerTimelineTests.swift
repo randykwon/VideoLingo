@@ -93,6 +93,8 @@ import Testing
         // 화자가 없는 원문의 번역은 건드리지 않습니다.
         let plain = segment([TranscriptCue(startTime: 0, endTime: 1, text: "Hello")])
         #expect(SpeakerLines.matching("[박수] 안녕", to: plain) == "[박수] 안녕")
+        // 다만 모델이 지어낸 번호 표시는 뺍니다.
+        #expect(SpeakerLines.matching("[화자 1] 안녕\n[Speaker 2] 네\n[웃음] 하하", to: plain) == "안녕\n네\n[웃음] 하하")
     }
 
     @Test func relabelingReplacesOldLabelsInTranslation() {
@@ -103,6 +105,8 @@ import Testing
         #expect(new.text == "[화자 1] A\n[화자 2] B")
         #expect(new.id == old.id && new.qualityNotes == [SpeakerTimeline.note])
         #expect(SpeakerLines.matching("[진행자] 가\n[진행자] 나", to: new, removing: labels) == "[화자 1] 가\n[화자 2] 나")
+        // 줄 수가 달라 짝을 모르면 뜻이 바뀐 옛 번호를 남기지 않습니다.
+        #expect(SpeakerLines.matching("[화자 1] 가 나", to: new, removing: labels, renumbered: true) == "가 나")
     }
 
     @Test func assignChangesOneLineAndItsTranslation() {

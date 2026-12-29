@@ -67,7 +67,7 @@ private final class CheckWindow: NSWindow {
     check(model.canEditSpeakers, "쉬는 영상은 고칠 수 있음")
 
     func views(in view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
-    func shot(_ name: String, _ root: some View, _ size: NSSize) async throws {
+    func shot(_ name: String, _ root: some View, _ size: NSSize, scroll: CGFloat = 0) async throws {
       guard let shots = env["SHOTS"] else { return }
       let frame = NSRect(origin: NSPoint(x: -6000, y: -6000), size: size)
       let window = CheckWindow(contentRect: frame, styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
@@ -76,7 +76,13 @@ private final class CheckWindow: NSWindow {
       window.setFrame(frame, display: true)
       window.orderBack(nil)
       try await Task.sleep(for: .seconds(2))
-      // 옆 막대의 설정 목록은 아래에 있어 끝까지 내려 둡니다.
+      if scroll > 0, let content = window.contentView {
+        for case let view as NSScrollView in views(in: content) {
+          view.contentView.scroll(to: NSPoint(x: 0, y: scroll))
+          view.reflectScrolledClipView(view.contentView)
+        }
+        try await Task.sleep(for: .seconds(1))
+      }
       if let content = window.contentView, let rep = content.bitmapImageRepForCachingDisplay(in: content.bounds) {
         content.cacheDisplay(in: content.bounds, to: rep)
         try rep.representation(using: .png, properties: [:])?.write(to: URL(filePath: shots).appending(path: name + ".png"))
@@ -104,7 +110,7 @@ private final class CheckWindow: NSWindow {
     let sidecar = (fm.enumerator(at: folder, includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? []).filter { $0.pathExtension == "srt" }
     check(try !sidecar.isEmpty && sidecar.contains { try String(contentsOf: $0, encoding: .utf8).contains("[민수]") }, "영상 옆 자막도 바뀜 (\(sidecar.count)개)")
     try await shot("2-고친 뒤", ContentView(), NSSize(width: 1500, height: 1000))
-    try await shot("3-설정", SettingsView(), NSSize(width: 900, height: 900))
+    for (n, y) in [500, 1000, 1500].enumerated() { try await shot("3-설정\(n + 1)", SettingsView(), NSSize(width: 900, height: 900), scroll: CGFloat(y)) }
 
     undo.undo(); undo.undo()
     check(try stored() == before, "실행 취소 두 번이면 처음과 같음")
