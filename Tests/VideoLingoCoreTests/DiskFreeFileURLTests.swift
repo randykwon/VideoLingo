@@ -12,9 +12,11 @@ import Testing
     for name in names { try Data().write(to: root.appending(path: name)) }
     var seen = 0
     for case let url as URL in try #require(fm.enumerator(at: root, includingPropertiesForKeys: nil)) {
-        #expect(url.diskFreeFileURL == url.standardizedFileURL)
         #expect(url.diskFreeFileURL.path(percentEncoded: false) == url.standardizedFileURL.path(percentEncoded: false))
-        #expect(url.diskFreeFileURL.diskFreeFileURL == url.diskFreeFileURL)
+        // 이미 정리한 URL은 다시 정리해도, 경로 문자열로 새로 만들어도 같은 값이어야 목록과 재생 화면이 서로를 알아봅니다.
+        let clean = url.diskFreeFileURL
+        #expect(clean.diskFreeFileURL == clean && clean.standardizedFileURL == clean)
+        #expect(URL(filePath: clean.path(percentEncoded: false)).diskFreeFileURL == clean)
         seen += 1
     }
     #expect(seen == names.count + 1)
