@@ -43,7 +43,8 @@ fetch_source() {
 }
 
 fetch_source whisper.cpp v1.9.5 d1be6fde11ac6e0407606b4e42fe72d34add8037 .runtime-src/whisper
-fetch_source llama.cpp v1.0.0 b1b770d90d94cad9e9ea5b993bdbc383a522fb28 .runtime-src/llama
+# 워커 엔진(tools/RemoteWorker/gguf_engine.sh)과 같은 버전입니다. Muse Glimmer 1.5는 이보다 오래된 v1.0.0에서 열리지 않습니다.
+fetch_source llama.cpp b13681 1d113fe07aaf9ab8cd2348b386df10c6df711374 .runtime-src/llama
 
 python3 - <<'PATCH'
 from pathlib import Path
