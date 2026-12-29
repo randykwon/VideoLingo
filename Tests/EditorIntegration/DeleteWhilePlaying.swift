@@ -9,11 +9,17 @@ import VideoLingoCore
 /// 보던 영상을 지우면 다음 영상으로 넘어가고, 지우지 못하면 보던 위치로 돌아와야 합니다.
 /// 임시 홈과 임시 폴더에서만 돌며, 이 검사가 만든 파일만 영구 삭제합니다.
 @main struct DeleteWhilePlaying {
+  static let root = URL(filePath: "/tmp/vr-delete-" + UUID().uuidString, directoryHint: .isDirectory)
+  static func clean() {
+    chmod(root.appending(path: "잠금").path, 0o755)
+    try? FileManager.default.removeItem(at: root)
+  }
+
   @MainActor static func main() {
     setvbuf(stdout, nil, _IONBF, 0)
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
-    Task { do { try await run() } catch { print("FAIL", error); exit(1) } }
+    Task { do { try await run() } catch { print("FAIL", error); clean(); exit(1) } }
     app.run()
   }
 
@@ -56,10 +62,8 @@ import VideoLingoCore
       print("FAIL 임시 홈(CFFIXED_USER_HOME)이 필요합니다. run.sh로 실행하세요"); exit(1)
     }
     let fm = FileManager.default, domain = ProcessInfo.processInfo.processName
-    let root = URL(filePath: "/tmp/vr-delete-" + UUID().uuidString, directoryHint: .isDirectory)
     func finish(_ code: Int32) -> Never {
-      chmod(root.appending(path: "잠금").path, 0o755)
-      try? fm.removeItem(at: root)
+      clean()
       UserDefaults.standard.removePersistentDomain(forName: domain)
       exit(code)
     }
