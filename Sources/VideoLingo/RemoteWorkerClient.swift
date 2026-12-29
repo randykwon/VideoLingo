@@ -196,6 +196,7 @@ struct RemoteWorkerClient: Sendable {
             )
             return response
         } catch {
+            try await rethrowIfStopped(kind: .stt)
             await RemoteServerMetrics.shared.requestFinished(
                 worker: worker,
                 kind: .stt,
@@ -247,10 +248,29 @@ struct RemoteWorkerClient: Sendable {
         guard let uploadID = session["upload_id"] as? String else { throw RemoteWorkerClientError.invalidResponse }
         // 청크 크기는 서버가 정합니다. 값을 코드에 박아 두면 서버 설정 변경과 어긋납니다.
         let chunkSize = (session["chunk_size"] as? NSNumber)?.intValue ?? 100 * 1024 * 1024
+        let offset = (session["next_offset"] as? NSNumber)?.intValue ?? 0
+        do {
+            return try await transcribeUpload(
+                uploadID, audioURL: audioURL, size: size, offset: offset, chunkSize: chunkSize, onProgress: onProgress
+            )
+        } catch {
+            // 올리다 만 오디오가 서버에 남지 않게 지웁니다. 중지가 늦어지지 않도록 답은 기다리지 않습니다.
+            if Task.isCancelled { Task { await deleteUpload(uploadID) } }
+            throw error
+        }
+    }
 
+    private func transcribeUpload(
+        _ uploadID: String,
+        audioURL: URL,
+        size: Int,
+        offset: Int,
+        chunkSize: Int,
+        onProgress: @Sendable (String) -> Void
+    ) async throws -> STTResponse {
         let handle = try FileHandle(forReadingFrom: audioURL)
         defer { try? handle.close() }
-        var offset = (session["next_offset"] as? NSNumber)?.intValue ?? 0
+        var offset = offset
         let totalParts = max(1, Int(ceil(Double(size) / Double(chunkSize))))
         while offset < size {
             try handle.seek(toOffset: UInt64(offset))
@@ -402,7 +422,7 @@ struct RemoteWorkerClient: Sendable {
     }
 
     /// 서버는 묶음 하나가 끝나야 답하므로, 진행률이 움직이고 시간 초과에 걸리지 않게 작게 나눕니다.
-    private static let translationBatchSize = 40
+    static let translationBatchSize = 40
 
     private func translate(
         texts: [String], sourceLanguage: String?, targetLanguage: String, options: ProcessingOptions,
@@ -410,6 +430,7 @@ struct RemoteWorkerClient: Sendable {
     ) async throws -> [String] {
         var results: [String] = []
         for batchStart in stride(from: 0, to: texts.count, by: Self.translationBatchSize) {
+            try Task.checkCancellation()
             let batch = Array(texts[batchStart..<min(texts.count, batchStart + Self.translationBatchSize)])
             let glossary = Dictionary(uniqueKeysWithValues: (options.glossary ?? []).map { ($0.source, $0.target) })
             var body: [String: Any] = [
@@ -454,6 +475,7 @@ struct RemoteWorkerClient: Sendable {
                 results += decoded.translations.map(\.text)
                 await onProgress(results.count)
             } catch {
+                try await rethrowIfStopped(kind: .translation)
                 await RemoteServerMetrics.shared.requestFinished(
                     worker: worker,
                     kind: .translation,
@@ -465,6 +487,13 @@ struct RemoteWorkerClient: Sendable {
             }
         }
         return results
+    }
+
+    /// 사용자가 중지해서 끊긴 요청은 URLError로 돌아옵니다. 서버 실패로 세거나 다른 서버로 넘기지 않도록 취소로 바꿉니다.
+    private func rethrowIfStopped(kind: RemoteServerMetrics.Kind) async throws {
+        guard Task.isCancelled else { return }
+        await RemoteServerMetrics.shared.requestCancelled(worker: worker, kind: kind)
+        throw CancellationError()
     }
 
     /// 무거운 요청 전에 서버가 실제로 살아 있는지 짧게 확인합니다. `/health`는 인증이 필요 없습니다.
@@ -481,6 +510,7 @@ struct RemoteWorkerClient: Sendable {
         } catch let error as RemoteWorkerClientError {
             throw error
         } catch {
+            try Task.checkCancellation()
             throw RemoteWorkerClientError.failed(
                 String(localized: "\(worker.name) 서버에 연결할 수 없습니다: \(error.localizedDescription)")
             )
@@ -511,6 +541,13 @@ struct RemoteWorkerClient: Sendable {
     /// 분할 업로드 STT는 서버 작업 ID가 있으므로 시간 초과 시 서버 큐에서도 제거를 시도합니다.
     private func cancelRemoteSTTJob(_ jobID: String) async {
         var request = authenticatedRequest(path: "/v1/audio/jobs/\(jobID)")
+        request.httpMethod = "DELETE"
+        request.timeoutInterval = 5
+        _ = try? await URLSession.shared.data(for: request)
+    }
+
+    private func deleteUpload(_ uploadID: String) async {
+        var request = authenticatedRequest(path: "/v1/audio/uploads/\(uploadID)")
         request.httpMethod = "DELETE"
         request.timeoutInterval = 5
         _ = try? await URLSession.shared.data(for: request)

@@ -202,6 +202,8 @@ final class BatchProcessor {
     @ObservationIgnored private var awakeActivity: NSObjectProtocol?
     @ObservationIgnored private var itemTasks: [UUID: Task<Void, Never>] = [:]
     /// 맥을 다시 써서 멈춘 영상. 정리되면 대기열로 돌아갑니다.
+    /// 이 Mac의 AI 서비스에 작업을 맡긴 영상입니다.
+    @ObservationIgnored private var localServiceItemIDs: Set<UUID> = []
     @ObservationIgnored private var yieldedItemIDs: Set<UUID> = []
     /// 번역은 끝났지만 서비스에서 품질 개선이 이어지고 있을 수 있는 작업.
     @ObservationIgnored private var refiningJobIDs: Set<UUID> = []
@@ -1643,6 +1645,8 @@ final class BatchProcessor {
     private func runItem(_ itemID: UUID, phase: JobPhase) async {
         let task = Task { await process(itemID, phase: phase) }
         itemTasks[itemID] = task
+        // 시작하기 직전에 멈춘 영상입니다.
+        if !scheduledItemIDs.contains(itemID) { task.cancel() }
         await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
         itemTasks[itemID] = nil
         guard yieldedItemIDs.contains(itemID) else { return }
@@ -1663,6 +1667,16 @@ final class BatchProcessor {
         persistAutoResumeState()
     }
 
+    /// 이 Mac의 AI 서비스에 맡긴 작업은 서비스가 정리를 마쳐야 끝납니다. 그보다 앞서 끝내면 바로 다시 시작할 때 요청이 버려집니다.
+    /// 워커에 보낸 요청과 기다리는 일은 작업을 취소해야 바로 끊깁니다.
+    private func cancelWork(of id: UUID) {
+        if localServiceItemIDs.contains(id) {
+            if let jobID = activeJobIDsByItem[id] { service()?.cancelJob(jobID.uuidString) { _ in } }
+        } else {
+            itemTasks[id]?.cancel()
+        }
+    }
+
     func stop(ids: Set<UUID>) {
         guard !ids.isEmpty else { return }
         yieldedItemIDs.subtract(ids)
@@ -1675,9 +1689,7 @@ final class BatchProcessor {
             guard let index = items.firstIndex(where: { $0.id == id }) else { continue }
             if items[index].isProcessing {
                 items[index].message = String(localized: "중단 요청 중… 저장된 결과는 유지됩니다.")
-                if let jobID = activeJobIDsByItem[id] {
-                    service()?.cancelJob(jobID.uuidString) { _ in }
-                }
+                cancelWork(of: id)
             } else if !items[index].isFinished {
                 items[index].status = .cancelled
                 items[index].message = String(localized: "사용자가 선택 작업을 중단했습니다. 저장된 결과에서 재개할 수 있습니다.")
@@ -1697,9 +1709,7 @@ final class BatchProcessor {
             guard let index = items.firstIndex(where: { $0.id == id }), !items[index].isFinished else { continue }
             if items[index].isProcessing {
                 items[index].message = String(localized: "일시 정지 요청 중… 저장된 결과는 유지됩니다.")
-                if let jobID = activeJobIDsByItem[id] {
-                    service()?.cancelJob(jobID.uuidString) { _ in }
-                }
+                cancelWork(of: id)
             } else {
                 items[index].status = .paused
                 items[index].message = String(localized: "일시 정지됨 · 저장된 결과부터 재시작할 수 있습니다.")
@@ -2058,6 +2068,7 @@ final class BatchProcessor {
         guard let initialIndex = items.firstIndex(where: { $0.id == itemID }) else { return }
         defer {
             activeJobIDsByItem.removeValue(forKey: itemID)
+            localServiceItemIDs.remove(itemID)
             if let index = items.firstIndex(where: { $0.id == itemID }) {
                 items[index].isProcessing = false
                 // STT만 끝난 항목은 번역 레인이 이어받아야 하므로 예약을 유지합니다.
@@ -2077,7 +2088,7 @@ final class BatchProcessor {
             var sttDecision: STTRoutingDecision?
             var localSTTStartedAt: Date?
             var savedSTTChunks = 0
-            var translationLettersLeft = (all: 0, missing: 0)
+            var translationLettersLeft = 0
             var countsAsLocalSTT = false
             defer { if countsAsLocalSTT { localSTTQueueCount -= 1 } }
             let paths = try AppPaths()
@@ -2154,6 +2165,7 @@ final class BatchProcessor {
                     }
                 }
             }
+            try Task.checkCancellation()
             if let lastRemoteFailure, let index = items.firstIndex(where: { $0.id == itemID }) {
                 items[index].message = String(localized: "원격 \(stage) 실패 · 내장 서버로 전환: \(lastRemoteFailure)")
             } else if phase == .translation, let note = localFallbackNote,
@@ -2199,6 +2211,8 @@ final class BatchProcessor {
             items[queuedIndex].message = String(localized: "AI 서비스에 작업 전달 중")
 
             let sentAt = Date.now
+            try Task.checkCancellation()
+            localServiceItemIDs.insert(itemID)
             var service = try await sendWithRecovery(payload: payload, itemID: itemID)
             var consecutiveMissingSnapshots = 0
             var recoveryAttempts = 0
@@ -2324,10 +2338,10 @@ final class BatchProcessor {
                     break
                 }
                 // 끊겨서 다시 보냈거나 남은 글이 적으면 속도를 제대로 잴 수 없습니다.
-                if [.refining, .completed].contains(snapshot.status), recoveryAttempts == 0, translationLettersLeft.missing >= 500 {
+                if [.refining, .completed].contains(snapshot.status), recoveryAttempts == 0, translationLettersLeft >= 500 {
                     LLMSpeedBoard.shared.record(
                         LLMSpeedBoard.bulk, worker: nil, model: options.translationModel,
-                        units: Double(translationLettersLeft.missing), seconds: Date.now.timeIntervalSince(sentAt)
+                        units: Double(translationLettersLeft), seconds: Date.now.timeIntervalSince(sentAt)
                     )
                 }
                 if snapshot.status == .refining {
@@ -2382,23 +2396,22 @@ final class BatchProcessor {
         LLMSpeedBoard.shared.seconds(LLMSpeedBoard.bulk, worker: nil, model: options.translationModel)
     }
 
-    /// 저장된 받아쓰기의 글자 수와, 그 가운데 아직 번역하지 않은 글자 수입니다.
-    private func translationLetters(jobID: UUID, database: URL) -> (all: Int, missing: Int) {
-        guard let store = try? JobStore(url: database), let lines = try? store.transcript(jobID: jobID) else { return (0, 0) }
-        var all = 0, missing = 0
+    /// 저장된 받아쓰기 가운데 아직 번역하지 않은 글자 수입니다.
+    private func translationLetters(jobID: UUID, database: URL) -> Int {
+        guard let store = try? JobStore(url: database), let lines = try? store.transcript(jobID: jobID) else { return 0 }
+        var missing = 0
         for language in options.targetLanguages {
             let done = (try? store.translations(jobID: jobID, language: language)) ?? [:]
-            all += lines.reduce(0) { $0 + $1.text.count }
             missing += lines.reduce(0) { $0 + (done[$1.id] == nil ? $1.text.count : 0) }
         }
-        return (all, missing)
+        return missing
     }
 
     /// 재 둔 응답 속도로 이 Mac에서 하는 편이 나은지 정합니다. 훨씬 빠른 쪽이 곧 비면 잠시 기다립니다.
     /// 거짓이면 지금까지처럼 서버에 먼저 맡깁니다. 이 Mac이나 서버의 속도를 아직 모를 때도 그렇습니다.
-    func translatesFasterHere(itemID: UUID, letters: (all: Int, missing: Int), excluding excluded: Set<UUID>) async throws -> Bool {
+    func translatesFasterHere(itemID: UUID, letters: Int, excluding excluded: Set<UUID>) async throws -> Bool {
         // 집중 모드는 연결된 서버를 먼저 쓰기로 한 설정입니다.
-        guard !focusedTranslationMode, letters.missing > 0 else { return false }
+        guard !focusedTranslationMode, letters > 0 else { return false }
         routingTranslations += 1
         defer { routingTranslations -= 1 }
         let pool = RemoteWorkerPool.shared, deadline = Date.now.addingTimeInterval(600)
@@ -2406,9 +2419,9 @@ final class BatchProcessor {
             try Task.checkCancellation()
             guard !pausedItemIDs.contains(itemID), let index = items.firstIndex(where: { $0.id == itemID }) else { throw CancellationError() }
             guard let localRate = localTranslationSecondsPerLetter else { return false }
-            let here = localRate * Double(letters.missing)
+            let here = localRate * Double(letters)
             let seats = pool.translationSeats(in: workerSelection, excluding: excluded).map { seat in
-                (each: pool.secondsPerUnit(seat.id, kind: LLMSpeedBoard.bulk).map { $0 * Double(letters.all) }, slots: seat.slots, free: seat.free)
+                (each: pool.secondsPerUnit(seat.id, kind: LLMSpeedBoard.bulk).map { $0 * Double(letters) }, slots: seat.slots, free: seat.free)
             }
             // 재지 않은 서버에 빈자리가 있으면 한 번 맡겨 봅니다.
             if !seats.contains(where: { $0.each != nil }) || seats.contains(where: { $0.each == nil && $0.free > 0 }) { return false }
@@ -2645,6 +2658,7 @@ final class BatchProcessor {
             }
         }
         guard let response else {
+            try Task.checkCancellation()
             throw lastFailure ?? RemoteWorkerClientError.failed(
                 String(localized: "사용 가능한 원격 서버가 없습니다.")
             )
@@ -2746,40 +2760,46 @@ final class BatchProcessor {
         )
         let languages = options.targetLanguages
         for (languageIndex, language) in languages.enumerated() {
-            let translatedTexts = try await client.translateOnly(
-                texts: transcripts.map(\.text),
-                sourceLanguage: options.sourceLanguage,
-                targetLanguage: language,
-                options: options
-            ) { [weak self] done in
-                guard let self, let index = self.items.firstIndex(where: { $0.id == itemID }) else { return }
-                let share = Double(done) / Double(transcripts.count)
-                self.items[index].translationProgress = (Double(languageIndex) + share) / Double(max(1, languages.count))
-                self.items[index].progress = (1 + self.items[index].translationProgress) / 2
-                self.items[index].message = String(localized: "\(worker.name)에서 번역 중 · \(done)/\(transcripts.count)")
-            }
-            guard translatedTexts.count == transcripts.count else {
-                throw RemoteWorkerClientError.failed(
-                    String(localized: "원격 서버가 \(transcripts.count)개 중 \(translatedTexts.count)개만 번역했습니다.")
-                )
-            }
-            let segments = zip(transcripts, translatedTexts).map { transcript, text in
-                TranslationSegment(
-                    transcriptID: transcript.id,
-                    jobID: jobID,
+            // 앞서 저장된 줄은 다시 보내지 않고, 묶음마다 저장해 도중에 중지해도 번역한 줄이 남게 합니다.
+            var saved = try store.translations(jobID: jobID, language: language, modelID: options.translationModel)
+            let missing = transcripts.filter { saved[$0.id] == nil }
+            for start in stride(from: 0, to: missing.count, by: RemoteWorkerClient.translationBatchSize) {
+                let batch = Array(missing[start..<min(missing.count, start + RemoteWorkerClient.translationBatchSize)])
+                let translatedTexts = try await client.translateOnly(
+                    texts: batch.map(\.text),
+                    sourceLanguage: options.sourceLanguage,
                     targetLanguage: language,
-                    modelID: options.translationModel,
-                    text: text.trimmingCharacters(in: .whitespacesAndNewlines),
-                    qualityStatus: .good,
-                    qualityNotes: []
+                    options: options
                 )
-            }
-            // 앱이 DB를 먼저 읽으므로 사이드카와 DB 양쪽에 저장해야 화면에 나타납니다.
-            for segment in segments {
-                try store.saveTranslation(segment, snapshot: snapshot)
+                guard translatedTexts.count == batch.count else {
+                    throw RemoteWorkerClientError.failed(
+                        String(localized: "원격 서버가 \(batch.count)개 중 \(translatedTexts.count)개만 번역했습니다.")
+                    )
+                }
+                // 앱이 DB를 먼저 읽으므로 사이드카와 DB 양쪽에 저장해야 화면에 나타납니다.
+                for (transcript, text) in zip(batch, translatedTexts) {
+                    let segment = TranslationSegment(
+                        transcriptID: transcript.id,
+                        jobID: jobID,
+                        targetLanguage: language,
+                        modelID: options.translationModel,
+                        text: text.trimmingCharacters(in: .whitespacesAndNewlines),
+                        qualityStatus: .good,
+                        qualityNotes: []
+                    )
+                    try store.saveTranslation(segment, snapshot: snapshot)
+                    saved[transcript.id] = segment
+                }
+                if let index = items.firstIndex(where: { $0.id == itemID }) {
+                    let done = transcripts.count - missing.count + start + batch.count
+                    let share = Double(done) / Double(transcripts.count)
+                    items[index].translationProgress = (Double(languageIndex) + share) / Double(max(1, languages.count))
+                    items[index].progress = (1 + items[index].translationProgress) / 2
+                    items[index].message = String(localized: "\(worker.name)에서 번역 중 · \(done)/\(transcripts.count)")
+                }
             }
             try sidecar.saveTranslations(
-                segments,
+                transcripts.compactMap { saved[$0.id] },
                 language: language,
                 modelID: options.translationModel,
                 transcripts: transcripts

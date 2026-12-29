@@ -120,7 +120,7 @@ import VideoLingoCore
     batch.configure(options: options)
     let model = options.translationModel
     func here(_ excluded: Set<UUID> = []) async throws -> Bool {
-      try await batch.translatesFasterHere(itemID: item, letters: (all: 1000, missing: 1000), excluding: excluded)
+      try await batch.translatesFasterHere(itemID: item, letters: 1000, excluding: excluded)
     }
     func set(_ worker: UUID?, _ seconds: Double) {
       // 최근 값에 섞이므로 여러 번 넣어 맞춥니다.

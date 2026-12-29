@@ -180,6 +180,15 @@ final class RemoteServerMetrics {
         evaluateHealth()
     }
 
+    /// 사용자가 중지한 요청입니다. 성공으로도 실패로도 세지 않습니다.
+    func requestCancelled(worker: RemoteWorkerConfiguration, kind: Kind) {
+        guard var entry = stats[worker.id] else { return }
+        entry.inFlight[kind] = max(0, (entry.inFlight[kind] ?? 0) - 1)
+        if entry.inFlight[kind] == 0 { entry.inFlightSince[kind] = nil }
+        stats[worker.id] = entry
+        evaluateHealth()
+    }
+
     func reset() {
         stats.removeAll()
         recentRequests.removeAll()

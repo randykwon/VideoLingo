@@ -1,4 +1,5 @@
 import AVFoundation
+import os
 import VideoLingoCore
 import Foundation
 
@@ -15,32 +16,15 @@ actor AudioExtractionLimiter {
     }()
 
     private var active = 0
-    private var waiting: [CheckedContinuation<Void, Never>] = []
 
     var maximumConcurrent: Int { limit }
 
-    func withSlot<T: Sendable>(_ operation: @Sendable () async throws -> T) async rethrows -> T {
-        await acquire()
-        defer { release() }
-        return try await operation()
-    }
-
-    private func acquire() async {
-        if active < limit {
-            active += 1
-            return
-        }
-        await withCheckedContinuation { continuation in
-            waiting.append(continuation)
-        }
+    func withSlot<T: Sendable>(_ operation: @Sendable () async throws -> T) async throws -> T {
+        // 기다리는 중에 중지하면 바로 끝나도록 짧게 나눠 기다립니다.
+        while active >= limit { try await Task.sleep(for: .milliseconds(250)) }
         active += 1
-    }
-
-    private func release() {
-        active -= 1
-        guard !waiting.isEmpty else { return }
-        let next = waiting.removeFirst()
-        next.resume()
+        defer { active -= 1 }
+        return try await operation()
     }
 }
 
@@ -159,9 +143,19 @@ enum NormalizedAudioExporter {
         writer.startSession(atSourceTime: range.start)
 
         let queue = DispatchQueue(label: "com.vvv.VideoLingo.audio-normalize")
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+        // 긴 영상은 추출에만 몇 분이 걸리므로 도중에도 중지를 따릅니다.
+        let stopped = OSAllocatedUnfairLock(initialState: false)
+        try await withTaskCancellationHandler {
+          try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             writerInput.requestMediaDataWhenReady(on: queue) {
                 while writerInput.isReadyForMoreMediaData {
+                    if stopped.withLock({ $0 }) {
+                        writerInput.markAsFinished()
+                        reader.cancelReading()
+                        writer.cancelWriting()
+                        continuation.resume(throwing: CancellationError())
+                        return
+                    }
                     guard let buffer = readerOutput.copyNextSampleBuffer() else {
                         writerInput.markAsFinished()
                         if reader.status == .failed {
@@ -186,6 +180,9 @@ enum NormalizedAudioExporter {
                     }
                 }
             }
+          }
+        } onCancel: {
+            stopped.withLock { $0 = true }
         }
     }
 }
@@ -210,7 +207,6 @@ actor ExternalMediaStager {
 
     private var directSlotBusy = false
     private var copyBusy = false
-    private var copyWaiters: [CheckedContinuation<Void, Never>] = []
 
     /// 외장 볼륨 파일인지 판단합니다. 내장 SSD 파일은 제한 없이 그대로 처리합니다.
     private func isOnExternalVolume(_ url: URL) -> Bool {
@@ -239,18 +235,24 @@ actor ExternalMediaStager {
             .volumeAvailableCapacityForImportantUsage) ?? 0
         // 여유가 없으면 복사 대신 직접 추출 자리를 기다립니다.
         guard size > 0, free > size * 2 else {
-            await waitForDirectSlot()
+            try await waitForDirectSlot()
             return Prepared(url: mediaURL, stagedCopy: nil, holdsDirectSlot: true)
         }
 
         // 복사는 한 번에 하나씩. 순차 읽기라 디코딩보다 훨씬 빠릅니다.
-        await acquireCopySlot()
-        defer { releaseCopySlot() }
+        while copyBusy { try await Task.sleep(for: .milliseconds(250)) }
+        copyBusy = true
+        defer { copyBusy = false }
         onCopyStart()
         try fileManager.createDirectory(at: stagingDirectory, withIntermediateDirectories: true)
         let destination = stagingDirectory.appending(path: mediaURL.lastPathComponent)
         try? fileManager.removeItem(at: destination)
-        try fileManager.copyItem(at: mediaURL, to: destination)
+        do {
+            try await Self.copy(mediaURL, to: destination)
+        } catch {
+            try? fileManager.removeItem(at: destination)
+            throw error
+        }
         return Prepared(url: destination, stagedCopy: destination, holdsDirectSlot: false)
     }
 
@@ -263,24 +265,21 @@ actor ExternalMediaStager {
         }
     }
 
-    private func acquireCopySlot() async {
-        if !copyBusy {
-            copyBusy = true
-            return
-        }
-        await withCheckedContinuation { copyWaiters.append($0) }
-        copyBusy = true
+    /// 몇 GB를 옮기는 중에도 중지할 수 있게 나눠 복사합니다.
+    private nonisolated static func copy(_ source: URL, to destination: URL) async throws {
+        try Data().write(to: destination)
+        let input = try FileHandle(forReadingFrom: source), output = try FileHandle(forWritingTo: destination)
+        defer { try? input.close(); try? output.close() }
+        while try autoreleasepool(invoking: {
+            guard let part = try input.read(upToCount: 8 << 20), !part.isEmpty else { return false }
+            try output.write(contentsOf: part)
+            return true
+        }) { try Task.checkCancellation() }
     }
 
-    private func releaseCopySlot() {
-        copyBusy = false
-        guard !copyWaiters.isEmpty else { return }
-        copyWaiters.removeFirst().resume()
-    }
-
-    private func waitForDirectSlot() async {
+    private func waitForDirectSlot() async throws {
         while directSlotBusy {
-            try? await Task.sleep(for: .seconds(2))
+            try await Task.sleep(for: .seconds(1))
         }
         directSlotBusy = true
     }
