@@ -62,6 +62,8 @@ import VideoLingoCore
         let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
         check((object?["keep"] as? [Int])?.isEmpty == false && object?["reason"] is String, "편집 형식 응답 \(String(format: "%.1f", Date().timeIntervalSince(asked)))초: \(text)")
       }
+      try? await Task.sleep(for: .milliseconds(300))
+      for line in (runtime.logs[role] ?? "").split(separator: "\n") where line.contains("eval time") || line.contains("buffer size") { print("  " + line) }
       await runtime.stop(role)
     }
     print("PASS GlimmerLocal")
