@@ -24,7 +24,7 @@ import VideoLingoCore
     let app = AppModel(autoloadLastVideo: false), e = app.editor
     defer { e.teardown() }
     let cues = [(4.0, "화자 1", "안녕하세요."), (8, "화자 2", "반갑습니다."), (14, "화자 1", "날씨가 좋네요."), (20, "화자 2", "그러게요.")]
-      .map { EditableSubtitleCue(startTime: $0.0, endTime: $0.0 + 2, text: $0.2, speaker: $0.1) }
+      .map { EditableSubtitleCue(startTime: $0.0, endTime: $0.0 + ($0.0 == 20 ? 4 : 2), text: $0.2, speaker: $0.1) }  // 마지막 줄은 더빙(2초)보다 원래 말(4초)이 깁니다.
     var project = VideoEditProject(clips: [VideoClipSegment(sourcePath: CommandLine.arguments[1], sourceDuration: 30)],
                                    subtitleTracks: [EditableSubtitleTrack(cues: cues)])
     project.dubbing = DubbingSettings(originalVolume: 0.1)
@@ -44,6 +44,8 @@ import VideoLingoCore
     let before = level(sound, 440, 1, 3), under = level(sound, 440, 4.4, 5.6), after = level(sound, 440, 11, 13)
     check(under < before * 0.2 && under > before * 0.03, "더빙 동안 원본 소리가 줄어듦 (\(percent(under / before)))")
     check(abs(after / before - 1) < 0.1, "더빙이 끝나면 원본 소리가 돌아옴 (\(percent(after / before)))")
+    let tail = level(sound, 440, 22.4, 23.8), later = level(sound, 440, 25, 27)
+    check(tail < before * 0.2 && abs(later / before - 1) < 0.1, "더빙이 먼저 끝나도 원래 말이 끝날 때까지 조용함 (\(percent(tail / before)) → \(percent(later / before)))")
     check(level(sound, 1000, 4.4, 5.6) > 0.1 && level(sound, 1000, 1, 3) < 0.01, "더빙은 제자리에서만 들림")
 
     // 긴 영상
