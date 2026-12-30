@@ -868,8 +868,16 @@ final class MediaPipeline: @unchecked Sendable {
             guard let folder = request.dubbingFolderURL else { return note }
             // 큰 영상이 내장 디스크에 쌓이지 않게 원본 옆이나 고른 폴더로 옮깁니다.
             do {
+                var shown = -1
                 for language in request.options.targetLanguages {
-                    _ = try DubbedFile.deliver(language: language, video: request.mediaURL, workspace: request.workspaceURL, to: folder)
+                    _ = try DubbedFile.deliver(language: language, video: request.mediaURL, workspace: request.workspaceURL, to: folder) { fraction in
+                        guard Int(fraction * 100) > shown else { return }
+                        shown = Int(fraction * 100)
+                        snapshot.message = "\(language) 더빙 영상을 \(folder.lastPathComponent) 폴더로 옮기는 중 \(shown)%"
+                        snapshot.updatedAt = .now
+                        publish(snapshot)
+                    }
+                    shown = -1
                 }
                 return note
             } catch {

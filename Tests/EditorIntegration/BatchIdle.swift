@@ -38,6 +38,19 @@ import VideoLingoCore
     print("지금 맥: 마우스 \(Int(moved))초 전에 움직임")
     check(moved >= 0 && moved < 1e7, "마지막으로 마우스가 움직인 시각을 읽음")
 
+    // 꺼지며 남은 소리 조각만 지우고, 방금 만든 조각과 다른 파일은 둡니다.
+    let chunks = try AppPaths().workspace(for: UUID()).appending(path: "AudioChunks")
+    try FileManager.default.createDirectory(at: chunks, withIntermediateDirectories: true)
+    let names = ["chunk-enhanced-00001.m4a", "chunk-enhanced-00002.m4a", "mine.m4a"]
+    for name in names {
+      try Data(count: 1000).write(to: chunks.appending(path: name))
+      if name != names[1] {
+        try FileManager.default.setAttributes([.modificationDate: Date.now.addingTimeInterval(-2 * 86_400)], ofItemAtPath: chunks.appending(path: name).path)
+      }
+    }
+    check(RemoteAudioWorkspaceCleaner.removeOldChunks() == 1000, "하루 지난 소리 조각만 정리")
+    check(try FileManager.default.contentsOfDirectory(atPath: chunks.path).sorted() == [names[1], names[2]], "나머지 파일은 그대로")
+
     let batch = BatchProcessor.shared
     var idle = 0.0
     batch.secondsSinceMouseMove = { idle }
