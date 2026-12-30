@@ -2520,8 +2520,12 @@ final class AppModel {
     /// 보고 있는 언어로 만들어 둔 더빙 영상입니다. 만드는 중에는 파일이 덜 됐으므로 없는 것으로 봅니다.
     var dubbedVideoURL: URL? {
         guard canMutateStorage, let currentJobID, let paths = try? AppPaths() else { return nil }
-        let url = paths.workspace(for: currentJobID).appending(path: "dubbed-\(selectedLanguage).mp4")
-        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+        return DubbedFile.latest(language: selectedLanguage, workspace: paths.workspace(for: currentJobID))
+    }
+
+    func saveDubbedVideo(_ source: URL) {
+        guard let mediaURL, let currentJobID, let paths = try? AppPaths() else { return }
+        DubbingCenter.shared.saveAs(source, for: .init(id: currentJobID, video: mediaURL, options: currentProcessingOptions(), paths: paths))
     }
 
     /// 받아쓰기와 번역은 그대로 두고, 저장된 번역으로 음성을 입힌 영상만 만듭니다.

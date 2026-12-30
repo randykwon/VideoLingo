@@ -273,6 +273,7 @@
 		C1981A1EE6324F23D961F2A2 /* SpeakerAudioSeparationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9AD6D8F802399C2E52E6DF4D /* SpeakerAudioSeparationService.swift */; };
 		C2377194C5DF3AA801D312D3 /* PlanAudition.swift in Sources */ = {isa = PBXBuildFile; fileRef = 319571259BB35D296CD4D710 /* PlanAudition.swift */; };
 		C31F095692EEA38DE1B67944 /* CohereSTTEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB96AE550198795EE5E03059 /* CohereSTTEngine.swift */; };
+		C4B4219BE13F16D38F06416B /* DubbedFileTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47168D305BC81D9708F61E26 /* DubbedFileTests.swift */; };
 		C5257550C483933B996AE491 /* OnlineStockMediaService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E07AD58DF8F875695CD37A5 /* OnlineStockMediaService.swift */; };
 		C52851BFF546CA547331E36E /* ClipBankTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF4D079171166B6D1B59EA3F /* ClipBankTests.swift */; };
 		C70421CDB5D4752D780ADB23 /* EditAgentCrewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22BEDE0C06578B56BBBD60BC /* EditAgentCrewTests.swift */; };
@@ -303,6 +304,7 @@
 		D8A4850F9DF561AFE41ADF13 /* SpeakerTimelineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EFA7D7D0E967C2C9F748A013 /* SpeakerTimelineTests.swift */; };
 		D8A984A94D2D9F2C7A34EC04 /* ClipBank.swift in Sources */ = {isa = PBXBuildFile; fileRef = 256B0EFA49324539CA954241 /* ClipBank.swift */; };
 		D93066C29110DD727F476A74 /* WorkerDeployModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A10928AEBEF9B1083D40D0F /* WorkerDeployModels.swift */; };
+		D954786AB25B00CD95D4E76D /* DubbedFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38957CEF88D7412EC5B144FD /* DubbedFile.swift */; };
 		D9CDB379C507BED04E02A4C5 /* CanvasEditing.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F110308E5D369E5F6D2F1C0 /* CanvasEditing.swift */; };
 		DA4C10478F282BF41A9E0C0B /* LibraryMediaInfo.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B9187FB817B466E30ABB80F /* LibraryMediaInfo.swift */; };
 		DAC357F9AA408A83FB9FEE02 /* WhisperKit in Frameworks */ = {isa = PBXBuildFile; productRef = 31297E0EF82C7E7A4D6368C1 /* WhisperKit */; };
@@ -517,6 +519,7 @@
 		36F0445C418CF3CC0C73EEDF /* PersonScanVersionStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PersonScanVersionStore.swift; sourceTree = "<group>"; };
 		383235305103DD52AAAFC355 /* PersonAutoLookup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PersonAutoLookup.swift; sourceTree = "<group>"; };
 		386ABEB9400395753C2C0DD3 /* VideoEditorModel+Creator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "VideoEditorModel+Creator.swift"; sourceTree = "<group>"; };
+		38957CEF88D7412EC5B144FD /* DubbedFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DubbedFile.swift; sourceTree = "<group>"; };
 		396806AFA632033674A04C66 /* WorkerSelectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkerSelectionTests.swift; sourceTree = "<group>"; };
 		39FF2396699DD36C192757A7 /* PersonInfoFinder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PersonInfoFinder.swift; sourceTree = "<group>"; };
 		3A538A7C46B884BC78E206D4 /* VideoEditModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoEditModels.swift; sourceTree = "<group>"; };
@@ -535,6 +538,7 @@
 		45F5D328BCCFF44DB68B115B /* RemoteWorkerPool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteWorkerPool.swift; sourceTree = "<group>"; };
 		46546950666544E955B03C39 /* EmbeddedAPIServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EmbeddedAPIServer.swift; sourceTree = "<group>"; };
 		46A4E7731B6179DCD661AA9A /* HubGGUFPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HubGGUFPicker.swift; sourceTree = "<group>"; };
+		47168D305BC81D9708F61E26 /* DubbedFileTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DubbedFileTests.swift; sourceTree = "<group>"; };
 		4A14B444585205085F771932 /* JobStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JobStore.swift; sourceTree = "<group>"; };
 		4AF3E7072D21501D3FE5E3EE /* MultiEngineClients.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MultiEngineClients.swift; sourceTree = "<group>"; };
 		4B5CA03129456DF44AEC88F4 /* FoundationModels.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = FoundationModels.framework; path = System/Library/Frameworks/FoundationModels.framework; sourceTree = SDKROOT; };
@@ -1102,6 +1106,7 @@
 				C429AAE4CEDDAFFD844AE56D /* CohereSTTModel.swift */,
 				35C71D8B38BE0CD1CADBF8E3 /* CreatorEffects.swift */,
 				BBF712A0909CA545D75736FA /* DiskFreeFileURL.swift */,
+				38957CEF88D7412EC5B144FD /* DubbedFile.swift */,
 				6E4DD5D7147F8959B3738FDB /* DubbingPlan.swift */,
 				9171A956ED5C6A9B02FC57B4 /* EditAgentCatalog.swift */,
 				143C35AFD0DFA90F54BCB0BD /* EditAgentCrew.swift */,
@@ -1253,6 +1258,7 @@
 				EDA0A44C4B24523B90FA6C49 /* CohereSTTModelTests.swift */,
 				67CE1BDE736A8F3EB54AA09A /* CreatorEffectsTests.swift */,
 				FFE50CBDA0961CB912AAC59D /* DiskFreeFileURLTests.swift */,
+				47168D305BC81D9708F61E26 /* DubbedFileTests.swift */,
 				A685268FD767F0D3E810D793 /* DubbingPlanTests.swift */,
 				52CD41247EEDD78B7CE839A6 /* EditAgentCrewPlanningTests.swift */,
 				22BEDE0C06578B56BBBD60BC /* EditAgentCrewTests.swift */,
@@ -1510,6 +1516,7 @@
 				94F52675C9D9B010F90892C3 /* CohereSTTModelTests.swift in Sources */,
 				57D177863DEC95E1B98D4638 /* CreatorEffectsTests.swift in Sources */,
 				22DD2B2FF5286A212E9B69D4 /* DiskFreeFileURLTests.swift in Sources */,
+				C4B4219BE13F16D38F06416B /* DubbedFileTests.swift in Sources */,
 				EFFE33294FB2410F9CDE3AE6 /* DubbingPlanTests.swift in Sources */,
 				F392C6D9BD143845B59EFABD /* EditAgentCrewPlanningTests.swift in Sources */,
 				C70421CDB5D4752D780ADB23 /* EditAgentCrewTests.swift in Sources */,
@@ -1570,6 +1577,7 @@
 				74D5E22F294C69BB621D196F /* CohereSTTModel.swift in Sources */,
 				9CB41A7CF31031866F701827 /* CreatorEffects.swift in Sources */,
 				A4C83275AA6D0052FED91CE2 /* DiskFreeFileURL.swift in Sources */,
+				D954786AB25B00CD95D4E76D /* DubbedFile.swift in Sources */,
 				6870A08E1A3E0EEE9BC6B0BD /* DubbingPlan.swift in Sources */,
 				74D8081E75CC220D8EAB6500 /* EditAgentCatalog.swift in Sources */,
 				8375F6D19F1E6339BCB26061 /* EditAgentCrew.swift in Sources */,

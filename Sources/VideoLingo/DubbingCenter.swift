@@ -8,7 +8,7 @@ import VideoLingoCore
 final class DubbingCenter {
     static let shared = DubbingCenter()
 
-    enum Phase: Equatable { case waiting, running, stopping, done, failed }
+    enum Phase: Equatable { case waiting, running, stopping, saving, done, failed }
 
     struct Item: Identifiable {
         /// 번역 작업과 같은 ID입니다. 한 영상의 더빙은 하나뿐입니다.
@@ -16,18 +16,21 @@ final class DubbingCenter {
         let video: URL
         let options: ProcessingOptions
         let paths: AppPaths
+        /// 다 만든 영상을 놓을 폴더입니다. 없으면 원본과 같은 폴더입니다.
+        var folder: URL?
         var phase = Phase.waiting
         var progress = 0.0
         var message = String(localized: "더빙 준비 중")
         /// 다 만든 영상입니다.
         var output: URL?
-        var isActive: Bool { [.waiting, .running, .stopping].contains(phase) }
+        var isActive: Bool { [.waiting, .running, .stopping, .saving].contains(phase) }
         var name: String { video.lastPathComponent }
     }
 
     private(set) var items: [Item] = []
     @ObservationIgnored private var worker: Task<Void, Never>?
     @ObservationIgnored private var connection: NSXPCConnection?
+    @ObservationIgnored private var saves: [UUID: Task<URL?, Error>] = [:]
 
     func item(_ id: UUID?) -> Item? { id.flatMap { id in items.first { $0.id == id } } }
     var isActive: Bool { items.contains(where: \.isActive) }
@@ -35,7 +38,7 @@ final class DubbingCenter {
     func start(jobID: UUID, video: URL, options: ProcessingOptions, paths: AppPaths) {
         guard item(jobID)?.isActive != true else { return }
         items.removeAll { $0.id == jobID || $0.phase == .done }
-        items.append(Item(id: jobID, video: video, options: options, paths: paths))
+        items.append(Item(id: jobID, video: video, options: options, paths: paths, folder: DubbingFolder.chosen))
         guard worker == nil else { return }
         worker = Task {
             while let next = items.first(where: { $0.phase == .waiting }) { await run(next) }
@@ -53,6 +56,7 @@ final class DubbingCenter {
         case .running:
             update(id) { $0.phase = .stopping }
             service { _ in }?.cancelJob(id.uuidString) { _ in }
+        case .saving: saves[id]?.cancel()
         case .stopping, .done, .failed: break
         }
     }
@@ -103,7 +107,8 @@ final class DubbingCenter {
                 }
                 switch snapshot.status {
                 case .completed:
-                    return finish(id, self.item(id)?.phase == .stopping ? .stopping : .done, snapshot.message)
+                    guard self.item(id)?.phase == .running else { return finish(id, .stopping, "") }
+                    return await deliver(item, snapshot.message)
                 case .cancelled: return finish(id, .stopping, snapshot.message)
                 case .failed: return finish(id, .failed, snapshot.error ?? snapshot.message)
                 default:
@@ -118,17 +123,106 @@ final class DubbingCenter {
         }
     }
 
-    private func finish(_ id: UUID, _ phase: Phase, _ message: String) {
+    private func finish(_ id: UUID, _ phase: Phase, _ message: String, output: URL? = nil) {
         // 스스로 중단한 것은 알릴 필요가 없어 막대에서 뺍니다.
         if phase == .stopping { items.removeAll { $0.id == id }; return }
         update(id) {
             $0.phase = phase
             $0.message = message
             $0.progress = 1
-            let folder = $0.paths.workspace(for: id)
-            $0.output = phase == .failed ? nil : $0.options.targetLanguages.map { folder.appending(path: "dubbed-\($0).mp4") }
-                .first { FileManager.default.fileExists(atPath: $0.path) }
+            $0.output = output
         }
+    }
+
+    // MARK: 저장
+
+    /// 만든 영상을 고른 폴더나 원본 옆으로 옮깁니다. 못 옮기면 앱 안에 남겨 두고 다른 곳에 저장할 수 있게 합니다.
+    private func deliver(_ item: Item, _ message: String) async {
+        let workspace = item.paths.workspace(for: item.id), languages = item.options.targetLanguages
+        let folder = item.folder ?? item.video.deletingLastPathComponent()
+        do {
+            let saved = try await save(item.id) { report in
+                var first: URL?
+                for (index, language) in languages.enumerated() {
+                    let url = try DubbedFile.deliver(language: language, video: item.video, workspace: workspace, to: folder) {
+                        report((Double(index) + $0) / Double(languages.count))
+                    }
+                    first = first ?? url
+                }
+                return first
+            }
+            guard let saved else { return finish(item.id, .done, message) }
+            finish(item.id, .done, "\(message) · \(saved.deletingLastPathComponent().lastPathComponent)/\(saved.lastPathComponent)", output: saved)
+        } catch is CancellationError {
+            finish(item.id, .stopping, "")
+        } catch {
+            let made = await Task.detached { languages.lazy.compactMap { DubbedFile.latest(language: $0, workspace: workspace) }.first }.value
+            finish(item.id, .failed, String(localized: "더빙은 끝났지만 \(folder.lastPathComponent) 폴더에 저장하지 못했습니다. 다른 곳에 저장해 주세요: \(error.localizedDescription)"), output: made)
+        }
+    }
+
+    /// 다 만든 더빙 영상을 사용자가 고른 이름으로 한 벌 더 저장합니다.
+    func saveAs(_ source: URL, for item: Item) {
+        guard self.item(item.id)?.isActive != true else { return }
+        let panel = NSSavePanel()
+        panel.title = String(localized: "더빙 영상 저장")
+        panel.nameFieldStringValue = DubbedFile.isDubbed(source) ? source.lastPathComponent
+            : DubbedFile.name(for: item.video, language: source.deletingPathExtension().lastPathComponent.replacing("dubbed-", with: ""))
+        panel.directoryURL = item.video.deletingLastPathComponent()
+        PanelLocationMemory.restore(into: panel, purpose: .dubbing)
+        panel.allowedContentTypes = [.mpeg4Movie]
+        guard panel.runModal() == .OK, let destination = panel.url else { return }
+        PanelLocationMemory.remember(destination, purpose: .dubbing)
+        saveCopy(source, to: destination, for: item)
+    }
+
+    func saveCopy(_ source: URL, to destination: URL, for item: Item) {
+        guard self.item(item.id)?.isActive != true else { return }
+        items.removeAll { $0.id == item.id }
+        items.append(item)
+        Task {
+            do {
+                // 같은 이름을 바꿀지는 저장 창에서 이미 물었습니다.
+                _ = try await save(item.id) { report in
+                    try DubbedFile.place(source, at: destination, moving: false, replacing: true, progress: report)
+                    return destination
+                }
+                finish(item.id, .done, String(localized: "\(destination.lastPathComponent)(으)로 저장했습니다"), output: destination)
+            } catch is CancellationError {
+                finish(item.id, .stopping, "")
+            } catch {
+                finish(item.id, .failed, String(localized: "저장하지 못했습니다: \(error.localizedDescription)"), output: source)
+            }
+        }
+    }
+
+    /// 큰 파일을 외장 드라이브로 옮기면 오래 걸리므로 화면 밖에서 하고 진행을 보여 줍니다.
+    private func save(_ id: UUID, _ work: @escaping @Sendable (@escaping @Sendable (Double) -> Void) throws -> URL?) async throws -> URL? {
+        update(id) {
+            $0.phase = .saving
+            $0.message = String(localized: "더빙 영상 저장 중")
+            $0.progress = 0
+        }
+        let task = Task.detached(priority: .utility) {
+            try work { fraction in
+                Task { @MainActor in self.update(id) { if $0.phase == .saving, fraction > $0.progress { $0.progress = fraction } } }
+            }
+        }
+        saves[id] = task
+        defer { saves[id] = nil }
+        return try await task.value
+    }
+
+    /// 저장한 영상은 사용자가 옮기거나 지웠을 수 있습니다.
+    func open(_ video: URL, inFinder: Bool = false) {
+        guard FileManager.default.fileExists(atPath: video.path) else {
+            let alert = NSAlert()
+            alert.messageText = String(localized: "더빙 영상을 찾을 수 없습니다")
+            alert.informativeText = String(localized: "\(video.path(percentEncoded: false))에 파일이 없습니다. 옮겼거나 지웠다면 더빙을 다시 눌러 만들 수 있습니다. 이미 만든 음성은 다시 씁니다.")
+            alert.runModal()
+            return
+        }
+        if inFinder { NSWorkspace.shared.activateFileViewerSelecting([video]) } else { NSWorkspace.shared.open(video) }
     }
 
     // MARK: 내장 AI 서버
@@ -176,17 +270,39 @@ final class DubbingCenter {
     #endif
 }
 
+/// 더빙 영상을 놓을 폴더입니다. 고르지 않으면 원본과 같은 폴더에 둡니다.
+enum DubbingFolder {
+    static let key = "dubbingFolder"
+    static var chosen: URL? {
+        UserDefaults.standard.string(forKey: key).flatMap { $0.isEmpty ? nil : URL(filePath: $0, directoryHint: .isDirectory) }
+    }
+
+    @MainActor static func choose() {
+        let panel = NSOpenPanel()
+        panel.title = String(localized: "더빙 영상을 저장할 폴더")
+        panel.prompt = String(localized: "이 폴더 사용")
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.directoryURL = chosen
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        UserDefaults.standard.set(url.path(percentEncoded: false), forKey: key)
+    }
+}
+
 struct DubbingStopButton: View {
     let item: DubbingCenter.Item
     var fills = false
 
     var body: some View {
         Button(role: .destructive) { DubbingCenter.shared.stop(item.id) } label: {
-            Label(item.phase == .stopping ? "중단하는 중…" : "더빙 중단", systemImage: "stop.fill")
+            Label(item.phase == .stopping ? "중단하는 중…" : item.phase == .saving ? "저장 중단" : "더빙 중단", systemImage: "stop.fill")
                 .frame(maxWidth: fills ? .infinity : nil)
         }
         .disabled(item.phase == .stopping)
-        .help("지금까지 만든 음성은 남겨 두고 멈춥니다. 번역과 전에 만든 더빙 영상은 그대로입니다")
+        .help(item.phase == .saving
+              ? "저장만 멈춥니다. 다 만든 더빙 영상은 앱 안에 남습니다"
+              : "지금까지 만든 음성은 남겨 두고 멈춥니다. 번역과 전에 만든 더빙 영상은 그대로입니다")
     }
 }
 
@@ -222,7 +338,7 @@ struct DubbingStatusBar: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .help(item.message)
-            if item.phase == .running || item.phase == .stopping {
+            if [.running, .stopping, .saving].contains(item.phase) {
                 ProgressView(value: min(1, max(0, item.progress)))
                     .frame(minWidth: 80, maxWidth: .infinity)
                     .accessibilityLabel("더빙 진행률")
@@ -238,7 +354,11 @@ struct DubbingStatusBar: View {
                     DubbingStopButton(item: item)
                 } else {
                     if let output = item.output {
-                        Button("더빙 영상 보기", systemImage: "play.rectangle") { NSWorkspace.shared.open(output) }
+                        Button("더빙 영상 보기", systemImage: "play.rectangle") { DubbingCenter.shared.open(output) }
+                        Button("다른 이름으로 저장…", systemImage: "square.and.arrow.down") {
+                            DubbingCenter.shared.saveAs(output, for: item)
+                        }
+                        .help("더빙 영상을 원하는 폴더와 이름으로 저장합니다")
                     }
                     Button("닫기", systemImage: "xmark") { DubbingCenter.shared.dismiss(item.id) }
                         .labelStyle(.iconOnly)

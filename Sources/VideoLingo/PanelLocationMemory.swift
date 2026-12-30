@@ -17,6 +17,8 @@ enum PanelLocationMemory {
         case batchResultDirectory
         /// 자막·패키지 내보내기 저장 위치
         case export
+        /// 더빙 영상을 다른 이름으로 저장하는 위치
+        case dubbing
 
         var storageKey: String { "panelLocation.\(rawValue)" }
     }

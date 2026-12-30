@@ -27,6 +27,7 @@ enum DubbingServer: String, CaseIterable, Identifiable {
 struct DubbingControls: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openWindow) private var openWindow
+    @AppStorage(DubbingFolder.key) private var folder = ""
 
     var body: some View {
         @Bindable var model = model
@@ -87,13 +88,26 @@ struct DubbingControls: View {
                 if remote, servers.isEmpty, !checking {
                     Button("워커 관리…") { openWindow(id: "worker-deploy-center") }
                 }
+                Menu {
+                    Button("원본과 같은 폴더") { folder = "" }
+                    Button("폴더 선택…") { DubbingFolder.choose() }
+                } label: {
+                    Label(folder.isEmpty ? String(localized: "저장: 원본과 같은 폴더")
+                          : String(localized: "저장: \(URL(filePath: folder).lastPathComponent)"), systemImage: "folder")
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize(horizontal: false, vertical: true)
+                .help(folder.isEmpty ? String(localized: "다 만든 더빙 영상을 저장할 곳입니다. 다음 더빙부터 적용됩니다") : folder)
                 if let video = model.dubbedVideoURL {
                     HStack(spacing: 8) {
-                        Button("더빙 영상 보기", systemImage: "play.rectangle") { NSWorkspace.shared.open(video) }
+                        Button("더빙 영상 보기", systemImage: "play.rectangle") { DubbingCenter.shared.open(video) }
                             .help("만든 더빙 영상을 기본 플레이어로 엽니다")
-                        Button("Finder에서 보기", systemImage: "folder") { NSWorkspace.shared.activateFileViewerSelecting([video]) }
+                        Button("Finder에서 보기", systemImage: "folder") { DubbingCenter.shared.open(video, inFinder: true) }
                             .labelStyle(.iconOnly)
                             .help("더빙 영상 파일을 Finder에서 봅니다")
+                        Button("다른 이름으로 저장…", systemImage: "square.and.arrow.down") { model.saveDubbedVideo(video) }
+                            .labelStyle(.iconOnly)
+                            .help("더빙 영상을 원하는 폴더와 이름으로 저장합니다")
                     }
                 }
             }

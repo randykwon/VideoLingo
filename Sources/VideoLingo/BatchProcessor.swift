@@ -727,7 +727,7 @@ final class BatchProcessor {
         }
         let cutoff = recentDays.map { Date.now.addingTimeInterval(-Double($0) * 86_400) }
         let matched = libraryItems.filter { item in
-            let matchesTranslation = !onlyUntranslated || !item.hasResults
+            let matchesTranslation = !onlyUntranslated || (!item.hasResults && !DubbedFile.isDubbed(item.videoURL))
             let matchesDate = cutoff.map { cut in item.modifiedAt.map { $0 >= cut } ?? false } ?? true
             return matchesTranslation && matchesDate
         }
@@ -979,7 +979,9 @@ final class BatchProcessor {
                     if values.isDirectory == true { enumerator.skipDescendants() }
                     continue
                 }
-                guard values.isRegularFile == true, isSupportedVideoURL(url, contentType: values.contentType) else { continue }
+                guard values.isRegularFile == true, isSupportedVideoURL(url, contentType: values.contentType),
+                      // 원본 옆에 저장한 더빙 영상을 다시 번역하지 않습니다.
+                      !DubbedFile.isDubbed(url) else { continue }
                 discovered.append(url.diskFreeFileURL)
             }
         }
