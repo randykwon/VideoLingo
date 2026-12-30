@@ -286,6 +286,7 @@ struct PlayerMediaLibraryView: View {
                 LibrarySharingButton(selection: items.map(\.videoURL)).labelStyle(.iconOnly)
                 Menu("라이브러리 폴더", systemImage: "folder") {
                     Button("영상 폴더 열기…", systemImage: "folder.badge.plus") { model.openVideoFolder() }
+                    UnplayableVideosButton()
                     ForEach(library.folders, id: \.path) { folder in
                         Menu(folder.lastPathComponent) {
                             Button("Finder에서 보기", systemImage: "finder") { NSWorkspace.shared.open(folder) }
@@ -992,6 +993,7 @@ struct BatchMediaLibraryView: View {
             .frame(width: 130)
             Spacer(minLength: 8)
             LibrarySharingButton(selection: (selection.isEmpty ? visibleItems : selectedItems).map(\.videoURL)).labelStyle(.iconOnly)
+            UnplayableVideosButton().labelStyle(.iconOnly)
             if library.isScanning { ProgressView().controlSize(.small) }
             Picker("보기", selection: $presentation) {
                 ForEach(LibraryPresentation.allCases) { Label($0.title, systemImage: $0.symbol).tag($0) }

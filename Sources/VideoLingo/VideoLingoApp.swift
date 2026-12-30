@@ -103,6 +103,15 @@ struct VideoLingoApp: App {
         .defaultLaunchBehavior(.suppressed)
         .defaultSize(width: 740, height: 600)
         .restorationBehavior(.disabled)
+        Window("재생 안 되는 영상 찾기", id: "unplayable-videos") {
+            UnplayableVideosView()
+                .environment(\.locale, localization.locale)
+                .tint(theme.accentColor)
+                .preferredColorScheme(theme.colorScheme)
+        }
+        .defaultLaunchBehavior(.suppressed)
+        .defaultSize(width: 760, height: 560)
+        .restorationBehavior(.disabled)
         Window("대량 번역", id: "batch") {
             BatchTranslationView()
                 .environment(batchProcessor)
@@ -238,6 +247,7 @@ private struct VideoLingoCommands: Commands {
                 openWindow(id: "youtube-download")
             }
             .keyboardShortcut("y", modifiers: [.command, .shift])
+            UnplayableVideosButton()
             Button("대량 번역…") {
                 if let model { batchProcessor.configure(options: model.currentProcessingOptions(forNewVideos: true)) }
                 openWindow(id: "batch")
