@@ -6688,7 +6688,8 @@ struct EditorSubtitleLanguageMenu: View {
 
     var body: some View {
         let tracks = editor.project.subtitleTracks.filter { !$0.cues.isEmpty }
-        if tracks.count > 1, editor.showsSubtitles {
+        // 트랙 동시 보기에서는 V1 이름을 가리므로 재생 막대의 자막 메뉴에서 고릅니다.
+        if tracks.count > 1, editor.showsSubtitles, !editor.showsTrackMonitor {
             let visible = tracks.filter(\.isVisible)
             Menu {
                 Section("하나만 보기") {
@@ -6732,6 +6733,7 @@ struct EditorSubtitleLanguageMenu: View {
     }
 
     private static func title(_ track: EditableSubtitleTrack) -> String {
+        if ScreenCaptionModel.owns(track) { return track.name }
         let lang = track.language.isEmpty ? "" : track.language.uppercased()
         if track.name.localizedCaseInsensitiveContains("원문") { return lang.isEmpty ? "원문" : "원문 \(lang)" }
         return lang.isEmpty ? track.name : lang

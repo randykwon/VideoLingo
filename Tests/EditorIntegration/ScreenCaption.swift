@@ -169,7 +169,7 @@ private final class CheckWindow: NSWindow {
         window.orderOut(nil)
       }
       job.sourceLanguage = "auto"
-      try await shot("글자-설정", ScreenCaptionSheet(), NSSize(width: 480, height: 520))
+      try await shot("글자-설정", ScreenCaptionSheet().background(Color(nsColor: .windowBackgroundColor)), NSSize(width: 480, height: 460))
       model.playerMode = .editing
       try await shot("글자-편집", VideoEditorWorkspaceView(), NSSize(width: 1440, height: 900))
     }
