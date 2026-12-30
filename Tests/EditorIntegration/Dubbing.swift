@@ -127,6 +127,27 @@ private final class CheckWindow: NSWindow {
     try await shot("2-로컬", ContentView(), NSSize(width: 1500, height: 1000))
     UserDefaults.standard.set(true, forKey: "simpleSidebar")
     try await shot("3-심플", ContentView(), NSSize(width: 1500, height: 1000))
+    // 번역 중에는 진행률·내보내기 줄이 늘어납니다. 창이 낮아도 위쪽 탭이 창 밖으로 밀리면 안 됩니다.
+    model.snapshot = JobSnapshot(id: job, status: .refining, progress: 1, message: "기존 STT 유지 · 1/43 개선 후보 비교 중")
+    UserDefaults.standard.set("remote", forKey: "dubbingServer")
+    for simple in [false, true] {
+      for height in [949.0, 680.0] {
+        UserDefaults.standard.set(simple, forKey: "simpleSidebar")
+        let frame = NSRect(x: -6000, y: -6000, width: 1440, height: height)
+        let window = CheckWindow(contentRect: frame, styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingController(rootView: ContentView().environment(model).environment(ThemeManager.shared).environment(LocalizationManager.shared).environment(BatchProcessor.shared).environment(ShortcutSettings()))
+        host.sizingOptions = []
+        window.contentViewController = host
+        window.setFrame(frame, display: true)
+        window.orderBack(nil)
+        try await Task.sleep(for: .seconds(1.5))
+        let tabs = window.contentView.flatMap { content in views(in: content).compactMap { $0 as? NSSegmentedControl }.first { $0.segmentCount == 3 } }
+        let top = tabs.map { window.frame.height - $0.convert($0.bounds, to: nil).maxY } ?? -999
+        window.orderOut(nil)
+        check(window.frame.height == height && top >= 30, "높이 \(Int(height))\(simple ? " 심플" : "")에서 탭이 창 안에 있음 (위에서 \(Int(top)))")
+      }
+    }
     print("PASS Dubbing")
     finish(0)
   }
