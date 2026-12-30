@@ -485,6 +485,9 @@ final class VideoEditorModel {
     let personAutoFill = PersonAutoFill()
     let faceFinder = FaceFinderModel()
     let screenCaptions = ScreenCaptionModel()
+    @ObservationIgnored private var projectWithSubtitles: UUID?
+    /// 새 프로젝트의 영상 길이를 재는 중입니다. 자막은 길이를 안 뒤에 찾습니다.
+    @ObservationIgnored private var isMeasuring = false
     var isScanningPeople = false
     var isReclusteringPeople = false
     /// 저장된 인물 스캔 기록을 백그라운드에서 읽는 중인지.
@@ -755,6 +758,11 @@ final class VideoEditorModel {
     @ObservationIgnored private var exportTask: Task<Void, Never>?
     @ObservationIgnored private var activeExporter: VideoEditExporter?
 
+    /// 편집 재생 화면에 자막을 보여 줄지입니다. 내보내는 영상에는 영향이 없습니다.
+    var showsSubtitles = UserDefaults.standard.object(forKey: "editor.showsSubtitles") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(showsSubtitles, forKey: "editor.showsSubtitles") }
+    }
+
     /// 편집 모드 프리뷰 모니터링 볼륨 (0.0 음소거 ~ 1.0, 기본값 0.0 = 묵음). 내보내기 오디오에는 영향 없음.
     var previewVolume: Double = 0.0 {
         didSet {
@@ -1021,7 +1029,7 @@ final class VideoEditorModel {
     }
 
     var activeCuesAtPlayhead: [(track: EditableSubtitleTrack, cue: EditableSubtitleCue)] {
-        guard !project.subtitleTracks.isEmpty else { return [] }
+        guard showsSubtitles, !project.subtitleTracks.isEmpty else { return [] }
         return EditTimelineEngine.activeCues(in: project.subtitleTracks, at: currentTime)
     }
 
@@ -1082,6 +1090,7 @@ final class VideoEditorModel {
     /// 다른 프로젝트를 담기 전에 이전 프로젝트의 상태를 비웁니다.
     private func prepareForProject(file: URL, source: URL?) {
         detachTask?.cancel()
+        isMeasuring = false
         projectFile = file
         historyBase = nil
         primarySourceURL = source
@@ -1126,6 +1135,7 @@ final class VideoEditorModel {
         ensurePrimaryClipInMediaBin()
         refreshOverlayPlayerPool()
         rebuildPreviewComposition(resumeAt: currentTime, autoPlay: false)
+        importExistingSubtitlesIfNone()
     }
 
     /// 새 편집 프로젝트 생성: 현재 영상 + 기존 STT/번역 자막 자동 가져오기
@@ -1167,6 +1177,7 @@ final class VideoEditorModel {
         refreshOverlayPlayerPool()
 
         // 실제 정확한 영상 길이를 비동기로 확정해 클립에 반영합니다. (MKV/WebM 등은 ffprobe 폴백)
+        isMeasuring = true
         measureTask = Task { [weak self] in
             var resolvedDuration: TimeInterval?
             let asset = AVURLAsset(url: mediaURL)
@@ -1199,10 +1210,21 @@ final class VideoEditorModel {
                 }
             }
             guard self?.isRetired == false, self?.project.id == id else { return }
+            self?.isMeasuring = false
             if let self, self.project.clips.first?.id == clip.id, self.project.totalCueCount == 0 {
                 self.importSubtitlesForClips(self.project.clips)
             }
             self?.rebuildPreviewComposition(resumeAt: 0, autoPlay: false)
+        }
+    }
+
+    /// 자막이 없는 프로젝트면 영상에서 이미 뽑아 둔 자막을 찾아 넣습니다. 한 번이라도 자막이 있던 프로젝트는 지운 것으로 보고 두지 않습니다.
+    func importExistingSubtitlesIfNone() {
+        guard !project.clips.isEmpty, !isMeasuring else { return }
+        if project.subtitleTracks.contains(where: { !$0.cues.isEmpty && !ScreenCaptionModel.owns($0) }) {
+            projectWithSubtitles = project.id
+        } else if projectWithSubtitles != project.id {
+            importSubtitlesForClips(project.clips)
         }
     }
 
@@ -1356,6 +1378,7 @@ final class VideoEditorModel {
     func didEnterScreen() {
         isOffScreen = false
         screenEntries += 1
+        importExistingSubtitlesIfNone()
     }
 
     func didLeaveScreen() {
@@ -2480,10 +2503,9 @@ final class VideoEditorModel {
 
                 if !mappedTranslated.isEmpty {
                     let primaryIdx: Int
-                    if let idx = self.project.subtitleTracks.firstIndex(where: { $0.language.lowercased() == preferredLang.lowercased() }) {
+                    let own = self.project.subtitleTracks.indices.filter { !ScreenCaptionModel.owns(self.project.subtitleTracks[$0]) }
+                    if let idx = own.first(where: { self.project.subtitleTracks[$0].language.lowercased() == preferredLang.lowercased() }) ?? own.first {
                         primaryIdx = idx
-                    } else if !self.project.subtitleTracks.isEmpty {
-                        primaryIdx = 0
                     } else {
                         self.project.subtitleTracks.append(EditableSubtitleTrack(
                             name: "\(preferredLang.uppercased()) 번역 자막",
@@ -2491,13 +2513,13 @@ final class VideoEditorModel {
                             isVisible: true,
                             style: SubtitleRenderStyle()
                         ))
-                        primaryIdx = 0
+                        primaryIdx = self.project.subtitleTracks.count - 1
                     }
                     appendUnique(mappedTranslated, to: primaryIdx)
 
                     if !mappedOriginal.isEmpty {
                         let originalIdx: Int
-                        if let idx = self.project.subtitleTracks.indices.first(where: { $0 != primaryIdx }) {
+                        if let idx = self.project.subtitleTracks.indices.first(where: { $0 != primaryIdx && !ScreenCaptionModel.owns(self.project.subtitleTracks[$0]) }) {
                             originalIdx = idx
                         } else {
                             self.project.subtitleTracks.append(EditableSubtitleTrack(
@@ -2512,8 +2534,8 @@ final class VideoEditorModel {
                     }
                 } else if !mappedOriginal.isEmpty {
                     let targetIdx: Int
-                    if !self.project.subtitleTracks.isEmpty {
-                        targetIdx = 0
+                    if let idx = self.project.subtitleTracks.firstIndex(where: { !ScreenCaptionModel.owns($0) }) {
+                        targetIdx = idx
                     } else {
                         self.project.subtitleTracks.append(EditableSubtitleTrack(
                             name: "자막 1",
@@ -2521,7 +2543,7 @@ final class VideoEditorModel {
                             isVisible: true,
                             style: SubtitleRenderStyle()
                         ))
-                        targetIdx = 0
+                        targetIdx = self.project.subtitleTracks.count - 1
                     }
                     appendUnique(mappedOriginal, to: targetIdx)
                 }
@@ -2831,7 +2853,7 @@ final class VideoEditorModel {
                         if hasTranslation {
                             let tIdx: Int
                             if let existing = proj.subtitleTracks.firstIndex(where: {
-                                !$0.name.hasPrefix(ClipIntroSubtitleEngine.trackNamePrefix) && $0.language.lowercased() == targetLang.lowercased()
+                                !$0.name.hasPrefix(ClipIntroSubtitleEngine.trackNamePrefix) && !ScreenCaptionModel.owns($0) && $0.language.lowercased() == targetLang.lowercased()
                             }) {
                                 tIdx = existing
                             } else {
@@ -2851,6 +2873,7 @@ final class VideoEditorModel {
                             let oIdx: Int
                             if let existing = proj.subtitleTracks.indices.first(where: {
                                 $0 != tIdx && !proj.subtitleTracks[$0].name.hasPrefix(ClipIntroSubtitleEngine.trackNamePrefix)
+                                    && !ScreenCaptionModel.owns(proj.subtitleTracks[$0])
                             }) {
                                 oIdx = existing
                             } else {
@@ -2868,7 +2891,7 @@ final class VideoEditorModel {
                         } else {
                             let oIdx: Int
                             if let existing = proj.subtitleTracks.firstIndex(where: {
-                                !$0.name.hasPrefix(ClipIntroSubtitleEngine.trackNamePrefix)
+                                !$0.name.hasPrefix(ClipIntroSubtitleEngine.trackNamePrefix) && !ScreenCaptionModel.owns($0)
                             }) {
                                 oIdx = existing
                             } else {

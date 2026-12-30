@@ -973,3 +973,30 @@
 "메모리 %lldGB 이상인 Apple Silicon Mac에만 설치할 수 있습니다" = "Can only be installed on an Apple silicon Mac with %lldGB of memory or more";
 "시험 음성까지 만들어 본 뒤 켭니다. 하던 일이 끝나면 서버가 잠깐 꺼졌다 켜집니다" = "Turns on after a test recording works. The server restarts briefly once current jobs finish";
 "번역 음성을 만들지 못했습니다(%@)" = "Couldn't make the dubbed speech (%@)";
+
+/* On-screen text captions */
+"화면 글자 번역 자막…" = "On-screen text captions…";
+"화면 글자 번역" = "On-screen text translation";
+"간판·안내문·화면에 박힌 자막을 읽어, 그 글자가 보이는 동안 번역 자막을 띄웁니다." = "Reads signs, notices and burned-in captions, and shows a translated caption while the text is visible.";
+"범위" = "Range";
+"지금 화면" = "Current frame";
+"선택한 클립" = "Selected clip";
+"전체 클립" = "All clips";
+"화면 글자 언어" = "On-screen language";
+"일본어" = "Japanese";
+"중국어" = "Chinese";
+"영어" = "English";
+"한국어" = "Korean";
+"번역 언어" = "Translate to";
+"자막 위치" = "Caption position";
+"위쪽" = "Top";
+"아래쪽" = "Bottom";
+"계속 떠 있는 로고·워터마크 제외" = "Skip logos and watermarks that stay on screen";
+"영상의 대부분에서 같은 자리에 보이는 글자는 번역하지 않습니다." = "Text that stays in the same place for most of the video is not translated.";
+"번역 자막 붙이기" = "Add Captions";
+"중지" = "Stop";
+"영상 화면에 보이는 간판·안내문·글자를 읽어 번역하고, 보이는 동안 자막으로 띄웁니다" = "Reads and translates signs and other text visible in the video, and shows captions while it is visible";
+"이미 뽑은 자막 불러오기" = "Load Existing Captions";
+"보여 줄 자막 (내보내기에도 적용)" = "Captions to Show (Also Applies to Export)";
+"재생 화면의 자막 끄기 (내보내기에는 영향 없음)" = "Hide captions during playback (does not affect export)";
+"재생 화면의 자막 켜기" = "Show captions during playback";

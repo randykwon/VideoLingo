@@ -36,6 +36,7 @@ struct EditorSidebarView: View {
     @State private var isClipListDropTargeted = false
     @State private var showClipIntroSheet = false
     @State private var showClipSTTSheet = false
+    @State private var showScreenCaptionSheet = false
     @SettingStorage(EditorPerspective.storageKey) private var perspectiveRaw = EditorPerspective.defaultValue.rawValue
 
     private var perspective: EditorPerspective { EditorPerspective(storedValue: perspectiveRaw) }
@@ -1545,6 +1546,8 @@ private struct EditorTransportBar: View {
             Divider()
                 .frame(height: 16)
 
+            EditorSubtitleToggle(editor: editor)
+
             PrecisionVolumeControl(
                 volume: $editor.previewVolume,
                 darkOverlayStyle: false,
@@ -1555,6 +1558,49 @@ private struct EditorTransportBar: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(.bar)
+    }
+}
+
+/// 편집 재생 화면의 자막을 켜고 끕니다. 화살표를 누르면 어떤 자막을 볼지 고릅니다.
+struct EditorSubtitleToggle: View {
+    let editor: VideoEditorModel
+
+    var body: some View {
+        let tracks = editor.project.subtitleTracks.filter { !$0.cues.isEmpty }
+        let on = editor.showsSubtitles
+        Menu {
+            if tracks.isEmpty {
+                Button("이미 뽑은 자막 불러오기", systemImage: "square.and.arrow.down") {
+                    editor.showsSubtitles = true
+                    editor.importSubtitlesForClips(editor.project.clips)
+                }
+                .disabled(editor.project.clips.isEmpty)
+            } else {
+                Section("보여 줄 자막 (내보내기에도 적용)") {
+                    ForEach(tracks) { track in
+                        Toggle(track.name, isOn: Binding(
+                            get: { track.isVisible },
+                            set: { visible in
+                                editor.updateTrack(id: track.id) { $0.isVisible = visible }
+                                if visible { editor.showsSubtitles = true }
+                            }
+                        ))
+                    }
+                }
+            }
+        } label: {
+            Label(on ? "자막 끄기" : "자막 켜기", systemImage: on ? "captions.bubble.fill" : "captions.bubble")
+                .labelStyle(.iconOnly)
+                .foregroundStyle(on ? Color.accentColor : Color.secondary)
+        } primaryAction: {
+            editor.showsSubtitles.toggle()
+        }
+        .menuStyle(.button)
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .fixedSize()
+        .help(on ? "재생 화면의 자막 끄기 (내보내기에는 영향 없음)" : "재생 화면의 자막 켜기")
+        .accessibilityLabel(on ? "자막 끄기" : "자막 켜기")
     }
 }
 
@@ -6642,7 +6688,7 @@ struct EditorSubtitleLanguageMenu: View {
 
     var body: some View {
         let tracks = editor.project.subtitleTracks.filter { !$0.cues.isEmpty }
-        if tracks.count > 1 {
+        if tracks.count > 1, editor.showsSubtitles {
             let visible = tracks.filter(\.isVisible)
             Menu {
                 Section("하나만 보기") {

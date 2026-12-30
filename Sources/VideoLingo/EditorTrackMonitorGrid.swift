@@ -59,6 +59,8 @@ private struct TrackMonitorTile: View {
         ZStack(alignment: .topLeading) {
             Color(white: 0.06)
             content(active)
+            // 이 칸이 편집 결과의 바탕 화면이므로 자막도 여기에 보여 줍니다.
+            if lane == nil { EditorSubtitlePreviewOverlay(editor: editor).allowsHitTesting(false) }
             HStack(spacing: 5) {
                 Text(name).font(.caption.weight(.bold)).foregroundStyle(lane == nil ? Color.white : Color.teal)
                 Text(caption(active)).font(.caption2).foregroundStyle(.white.opacity(0.75)).lineLimit(1).truncationMode(.middle)

@@ -26,6 +26,11 @@ final class ScreenCaptionModel {
     static let originalTrackName = "화면 글자 원문"
     static func translatedTrackName(_ language: String) -> String { "\(language.uppercased()) 화면 글자 번역" }
 
+    /// 화면 글자 자막인지입니다. 말 자막을 찾거나 바꾸는 기능은 이 트랙을 건너뜁니다.
+    static func owns(_ track: EditableSubtitleTrack) -> Bool {
+        track.name == originalTrackName || track.name.hasSuffix(" 화면 글자 번역")
+    }
+
     func cancel() {
         guard running else { return }
         run = UUID()
