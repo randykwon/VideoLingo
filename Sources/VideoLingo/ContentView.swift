@@ -97,7 +97,7 @@ struct ContentView: View {
 
                     TranslationLanguageStrip()
 
-                    if isCurrentJobRunning, !model.isDubbing {
+                    if isCurrentJobRunning {
                         Button(role: .destructive) {
                             model.cancel()
                         } label: {
@@ -113,14 +113,13 @@ struct ContentView: View {
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
-                        .disabled(!model.canStart || model.isDubbing)
+                        .disabled(!model.canStart)
                         .help(model.isDubbing ? "더빙이 끝나거나 중단된 뒤에 시작할 수 있습니다" : model.mediaURL == nil ? "먼저 영상을 열어 주세요" : "현재 설정으로 STT·번역을 시작하거나 저장된 지점부터 재개")
                     }
 
                     DubbingControls()
 
-                    // 더빙 진행률은 창 아래 막대에 나옵니다.
-                    if let snapshot = model.snapshot, !model.isDubbing {
+                    if let snapshot = model.snapshot {
                         HStack(spacing: 8) {
                             ProgressView(value: snapshot.progress)
                             Text(snapshot.progress, format: .percent.precision(.fractionLength(0)))
@@ -596,13 +595,13 @@ private struct SimpleSidebarView: View {
             Divider()
             VStack(alignment: .leading, spacing: 8) {
                 SidebarModelQuickCard()
-                if isRunning, !model.isDubbing {
+                if isRunning {
                     Button("STT·번역 중지", systemImage: "stop.fill", role: .destructive) { model.cancel() }
                         .buttonStyle(.bordered)
                 } else {
                     Button("STT·번역 시작/재개", systemImage: "waveform.and.magnifyingglass") { model.startOrResume() }
                         .buttonStyle(.borderedProminent)
-                        .disabled(!model.canStart || model.isDubbing)
+                        .disabled(!model.canStart)
                 }
                 DubbingControls()
                 if FeatureVisibility.showDemosaicFeature {
@@ -613,7 +612,7 @@ private struct SimpleSidebarView: View {
                     .disabled(!model.canOpenDemosaicSheet)
                     .help(model.mediaURL == nil ? "먼저 영상을 열어 주세요" : "모자이크 제거 · 영상 복원 테스트 창 열기 (⌘⇧M)")
                 }
-                if let snapshot = model.snapshot, !model.isDubbing {
+                if let snapshot = model.snapshot {
                     ProgressView(value: snapshot.progress)
                     Text(snapshot.message)
                         .font(.caption).foregroundStyle(.secondary).lineLimit(2)

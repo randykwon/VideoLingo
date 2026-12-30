@@ -1211,17 +1211,17 @@ final class AppModel {
     }
 
     var canStart: Bool {
-        guard let mediaURL, !MediaLibrary.shared.isMovingVideo(mediaURL) else { return false }
+        guard let mediaURL, !isDubbing, !MediaLibrary.shared.isMovingVideo(mediaURL) else { return false }
         guard let status = snapshot?.status else { return true }
         return ![.queued, .extracting, .transcribing, .translating, .synthesizing, .refining].contains(status)
     }
 
-    var canMutateStorage: Bool {
-        snapshot.map { !activeStatuses.contains($0.status) } ?? true
-    }
+    /// 이 영상의 결과를 고치거나 새로 만들어도 되는지입니다. 같은 영상을 더빙하는 동안에는 음성과 자막이 어긋나지 않게 막습니다.
+    var canMutateStorage: Bool { !isProcessing && !isDubbing }
+    private var isProcessing: Bool { snapshot.map { activeStatuses.contains($0.status) } ?? false }
 
     /// 받아쓰기·번역 설정은 다음 작업부터 쓰입니다. 더빙은 저장된 번역만 읽으므로 그동안 바꿔도 됩니다.
-    var canChangeSettings: Bool { canMutateStorage || isDubbing }
+    var canChangeSettings: Bool { !isProcessing }
 
     var canRegenerate: Bool {
         mediaURL != nil && canMutateStorage
@@ -1234,7 +1234,7 @@ final class AppModel {
     /// 첫 STT 추출이 끝나(전사 결과가 있으면) 초기 STT/번역 진행 중이 아니라면,
     /// 품질 개선 등 후속 작업 중에도 특정 구간 재추출을 허용합니다.
     var canRegenerateSegment: Bool {
-        guard mediaURL != nil, !transcript.isEmpty else { return false }
+        guard mediaURL != nil, !isDubbing, !transcript.isEmpty else { return false }
         guard let status = snapshot?.status else { return true }
         // 초기 추출/번역 중에는 실행 파이프라인과 충돌 위험이 커서 막습니다.
         let initialStatuses: Set<JobStatus> = [.queued, .extracting, .transcribing, .translating, .synthesizing]
@@ -1965,7 +1965,6 @@ final class AppModel {
 
     func cancel() {
         guard let id = currentJobID, let service = remoteService() else { return }
-        if isDubbing { stoppingDubbingJobID = id }
         service.cancelJob(id.uuidString) { _ in }
     }
 
@@ -2511,20 +2510,12 @@ final class AppModel {
     /// 저장된 번역이 있고 이 영상이 처리 중이 아닐 때만 만듭니다.
     var canDub: Bool { canEditSpeakers && !translations.isEmpty }
 
-    var isDubbing: Bool { !canMutateStorage && currentRequest?.speechOnly == true }
-
-    /// 중단을 누른 더빙입니다. 만들던 줄이 끝날 때까지 잠깐 걸릴 수 있어 그동안 중단 중이라고 알립니다.
-    private var stoppingDubbingJobID: UUID?
-    var isStoppingDubbing: Bool { isDubbing && stoppingDubbingJobID == currentJobID }
-
-    #if DEBUG
-    /// 음성을 만들지 않고 더빙 중인 화면만 보기 위한 검사용 상태입니다.
-    func pretendDubbing(_ value: JobSnapshot) {
-        guard let mediaURL, let currentJobID, let paths = try? AppPaths() else { return }
-        currentRequest = try? makeRequest(jobID: currentJobID, mediaURL: mediaURL, paths: paths, options: currentProcessingOptions(), speechOnly: true)
-        snapshot = value
+    /// 지금 연 영상을 더빙하는 중이면 그 작업입니다. 더빙은 `DubbingCenter`가 영상과 따로 만듭니다.
+    var dubbing: DubbingCenter.Item? {
+        guard mediaURL != nil, let item = DubbingCenter.shared.item(currentJobID), item.isActive else { return nil }
+        return item
     }
-    #endif
+    var isDubbing: Bool { dubbing != nil }
 
     /// 보고 있는 언어로 만들어 둔 더빙 영상입니다. 만드는 중에는 파일이 덜 됐으므로 없는 것으로 봅니다.
     var dubbedVideoURL: URL? {
@@ -2538,12 +2529,7 @@ final class AppModel {
         guard canDub, let mediaURL, let currentJobID else { return }
         errorMessage = nil
         do {
-            let request = try makeRequest(jobID: currentJobID, mediaURL: mediaURL, paths: AppPaths(),
-                                          options: currentProcessingOptions(), speechOnly: true)
-            currentRequest = request
-            stoppingDubbingJobID = nil
-            snapshot = JobSnapshot(id: currentJobID, status: .queued, message: String(localized: "더빙 준비 중"))
-            sendStart(request)
+            DubbingCenter.shared.start(jobID: currentJobID, video: mediaURL, options: currentProcessingOptions(), paths: try AppPaths())
         } catch {
             errorMessage = String(localized: "더빙을 시작하지 못했습니다: \(error.localizedDescription)")
         }
@@ -2871,7 +2857,7 @@ final class AppModel {
                     flushPendingSegmentRetries()   // 대기 중인 구간 재추출을 우선 처리
                 } else if value.status == .completed {
                     refreshResults()
-                    if currentRequest?.speakerTask == nil, currentRequest?.speechOnly != true { autoRetryUntranslatedAfterCompletionIfNeeded() }
+                    if currentRequest?.speakerTask == nil { autoRetryUntranslatedAfterCompletionIfNeeded() }
                 }
             }
         case .failure(let error):
@@ -3514,8 +3500,7 @@ final class AppModel {
         paths: AppPaths,
         options: ProcessingOptions,
         retryChunkIndices: [Int] = [],
-        speakerTask: SpeakerTask? = nil,
-        speechOnly: Bool = false
+        speakerTask: SpeakerTask? = nil
     ) throws -> StartJobRequest {
         databaseURL = paths.database
         let workspace = paths.workspace(for: jobID)
@@ -3537,8 +3522,7 @@ final class AppModel {
             workspaceURL: workspace,
             retryChunkIndices: retryChunkIndices,
             speakerTask: speakerTask,
-            speechWorkers: options.synthesizeSpeech || speechOnly ? DubbingServer.workers() : [],
-            speechOnly: speechOnly
+            speechWorkers: options.synthesizeSpeech ? DubbingServer.workers() : []
         )
     }
 

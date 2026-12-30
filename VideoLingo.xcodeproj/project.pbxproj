@@ -213,6 +213,7 @@
 		94F52675C9D9B010F90892C3 /* CohereSTTModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EDA0A44C4B24523B90FA6C49 /* CohereSTTModelTests.swift */; };
 		95CD126A2E3FC320F24AFA73 /* CaptionPhrasing.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5351538E9446C8E9D1F7037E /* CaptionPhrasing.swift */; };
 		96D173351507CA322D5DBE16 /* VideoLingoApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9DD89FEABFD63CD5DDE25032 /* VideoLingoApp.swift */; };
+		9720F0047ADACFCE5C41955E /* DubbingCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 23462BA5958C2474B9B448C9 /* DubbingCenter.swift */; };
 		979FCFF4B80122BF61360AD8 /* EngineConfiguration.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8EC51A820D92F89E1CC481FC /* EngineConfiguration.swift */; };
 		9987EA793D5AC0300EA7D1FE /* VideoEditorModel+MultimodalAgent.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB71E2F3DBD11142F18AAAC3 /* VideoEditorModel+MultimodalAgent.swift */; };
 		9A7BD16EC78F90492E0343C3 /* FootageIndexService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27FE5E837454997D011EA68F /* FootageIndexService.swift */; };
@@ -488,6 +489,7 @@
 		22BEDE0C06578B56BBBD60BC /* EditAgentCrewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditAgentCrewTests.swift; sourceTree = "<group>"; };
 		232466A220D3D4E206B23C28 /* PictureDirection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PictureDirection.swift; sourceTree = "<group>"; };
 		233B7B12F8AE65BF8299F967 /* CentralModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CentralModel.swift; sourceTree = "<group>"; };
+		23462BA5958C2474B9B448C9 /* DubbingCenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DubbingCenter.swift; sourceTree = "<group>"; };
 		235966333DA048953FB6F93F /* ModelFolderMoveTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelFolderMoveTests.swift; sourceTree = "<group>"; };
 		2487691E3A520CDD89C03160 /* VideoLingoCoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoLingoCoreTests.swift; sourceTree = "<group>"; };
 		251F41FF88391DBF04DD4A1E /* XPCProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XPCProtocol.swift; sourceTree = "<group>"; };
@@ -877,6 +879,7 @@
 				917E28FBB3CD4CAC89F3EDE2 /* CreatorToolsViews.swift */,
 				618C4FA36612AF61F5BE5F0B /* DeskMedia.swift */,
 				A09C199C3F8F17F05A09ABC2 /* DistributedWorkerCenterSheetView.swift */,
+				23462BA5958C2474B9B448C9 /* DubbingCenter.swift */,
 				BEABE6582E49CAACC582934A /* DubbingControls.swift */,
 				31ADB75F052CB9CFF27B4166 /* DynamicTrackingService.swift */,
 				27E6F04E1E254D71C3A1C4C0 /* EditAgentOrchestrator.swift */,
@@ -1709,6 +1712,7 @@
 				5CA46CEF8018ED164D7320DC /* CreatorToolsViews.swift in Sources */,
 				28784AC1D7FCFCACCA0E3AF7 /* DeskMedia.swift in Sources */,
 				870C3C9845C98EEF49EFF966 /* DistributedWorkerCenterSheetView.swift in Sources */,
+				9720F0047ADACFCE5C41955E /* DubbingCenter.swift in Sources */,
 				F2FE1FC779B4824A606E7F3E /* DubbingControls.swift in Sources */,
 				4B3F187E55B569361D9E7AEE /* DynamicTrackingService.swift in Sources */,
 				8CE0CB6A6BE519352C432FEF /* EditAgentOrchestrator.swift in Sources */,

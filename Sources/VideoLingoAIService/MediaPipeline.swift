@@ -55,7 +55,10 @@ final class MediaPipeline: @unchecked Sendable {
             }
 
             let store = try JobStore(url: request.databaseURL)
-            try store.createJob(id: request.jobID, mediaURL: mediaURL, options: request.options)
+            // 더빙은 끝난 번역에 덧붙이는 일이라 저장된 작업 상태와 설정을 바꾸지 않습니다. 도중에 꺼져도 번역은 끝난 그대로입니다.
+            if request.speechOnly != true || (try store.snapshot(jobID: request.jobID)) == nil {
+                try store.createJob(id: request.jobID, mediaURL: mediaURL, options: request.options)
+            }
             snapshot = try store.snapshot(jobID: request.jobID) ?? snapshot
             snapshot.error = nil
             // 이전 실행의 종료 상태를 물려받으면 배치가 첫 폴링에서 곧바로 실패로 판단합니다.
@@ -109,12 +112,14 @@ final class MediaPipeline: @unchecked Sendable {
             }
 
             if request.speechOnly == true {
-                // 더빙은 끝난 번역에 덧붙이는 일입니다. 도중에 앱이 꺼져도 번역이 덜 끝난 작업으로 되살아나지 않게 합니다.
-                var translated = snapshot
-                translated.status = .completed
-                translated.progress = 1
-                translated.message = "STT와 번역 완료"
-                try store.save(snapshot: translated)
+                // 영상 옆 파일에서만 찾은 번역이라 방금 만든 기록이면 '대기 중'으로 남지 않게 끝난 것으로 적습니다.
+                if let saved = try store.snapshot(jobID: request.jobID), ![.completed, .failed, .cancelled].contains(saved.status) {
+                    var translated = snapshot
+                    translated.status = .completed
+                    translated.progress = 1
+                    translated.message = "STT와 번역 완료"
+                    try store.save(snapshot: translated)
+                }
                 // 번역을 끝낸 뒤의 100%를 물려받지 않고 더빙만 0부터 셉니다.
                 snapshot.progress = 0
                 let note = try await makeSpeech(request: request, asset: asset, duration: duration, speechFolder: speechFolder, modelsURL: modelsURL,
@@ -123,7 +128,6 @@ final class MediaPipeline: @unchecked Sendable {
                 snapshot.progress = 1
                 snapshot.message = note ?? "번역 음성 MP4 완료"
                 snapshot.updatedAt = .now
-                try store.save(snapshot: snapshot)
                 publish(snapshot)
                 return
             }
@@ -409,14 +413,14 @@ final class MediaPipeline: @unchecked Sendable {
                 snapshot.message = "작업이 취소되었습니다. 저장된 청크부터 다시 시작할 수 있습니다."
             }
             snapshot.updatedAt = .now
-            try? JobStore(url: request.databaseURL).save(snapshot: snapshot)
+            if request.speechOnly != true { try? JobStore(url: request.databaseURL).save(snapshot: snapshot) }
             publish(snapshot)
         } catch {
             snapshot.status = .failed
             snapshot.message = "처리 실패"
             snapshot.error = error.localizedDescription
             snapshot.updatedAt = .now
-            try? JobStore(url: request.databaseURL).save(snapshot: snapshot)
+            if request.speechOnly != true { try? JobStore(url: request.databaseURL).save(snapshot: snapshot) }
             publish(snapshot)
         }
     }

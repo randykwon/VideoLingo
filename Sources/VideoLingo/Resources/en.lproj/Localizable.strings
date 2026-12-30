@@ -943,6 +943,8 @@
 "더빙" = "Dub";
 "더빙 중단" = "Stop Dubbing";
 "중단하는 중…" = "Stopping…";
+"앞의 더빙이 끝나면 시작합니다" = "Starts when the current dubbing finishes";
+"이 알림을 닫습니다" = "Dismisses this notice";
 "더빙 진행률" = "Dubbing progress";
 "지금까지 만든 음성은 남겨 두고 멈춥니다. 번역과 전에 만든 더빙 영상은 그대로입니다" = "Stops and keeps the speech made so far. The translation and any earlier dubbed video stay as they are";
 "더빙이 끝나거나 중단된 뒤에 시작할 수 있습니다" = "You can start this after dubbing finishes or is stopped";

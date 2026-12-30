@@ -34,8 +34,8 @@ struct DubbingControls: View {
         let remote = model.dubbingServer == .remote, checking = RemoteWorkerPool.shared.isCheckingServers
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
-                if model.isDubbing {
-                    DubbingStopButton(fills: true)
+                if let item = model.dubbing {
+                    DubbingStopButton(item: item, fills: true)
                 } else {
                     Button { model.startDubbing() } label: {
                         Label("더빙", systemImage: "person.wave.2")
@@ -102,57 +102,6 @@ struct DubbingControls: View {
         }
         .task(id: model.dubbingServer) {
             if model.dubbingServer == .remote { await RemoteWorkerPool.shared.refreshUnchecked() }
-        }
-    }
-}
-
-struct DubbingStopButton: View {
-    @Environment(AppModel.self) private var model
-    var fills = false
-
-    var body: some View {
-        Button(role: .destructive) { model.cancel() } label: {
-            Label(model.isStoppingDubbing ? "중단하는 중…" : "더빙 중단", systemImage: "stop.fill")
-                .frame(maxWidth: fills ? .infinity : nil)
-        }
-        .disabled(model.isStoppingDubbing)
-        .help("지금까지 만든 음성은 남겨 두고 멈춥니다. 번역과 전에 만든 더빙 영상은 그대로입니다")
-    }
-}
-
-/// 더빙하는 동안 창 아래에 나오는 진행 막대입니다. 감상·번역·편집 어느 모드에서나 보입니다.
-struct DubbingStatusBar: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        if model.isDubbing, let snapshot = model.snapshot {
-            VStack(spacing: 0) {
-                Divider()
-                HStack(spacing: 12) {
-                    Label("더빙", systemImage: "person.wave.2")
-                        .font(.callout.weight(.semibold))
-                        .fixedSize()
-                    Text(snapshot.message)
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    ProgressView(value: min(1, max(0, snapshot.progress)))
-                        .frame(minWidth: 80, maxWidth: .infinity)
-                        .accessibilityLabel("더빙 진행률")
-                    Text(snapshot.progress, format: .percent.precision(.fractionLength(0)))
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .fixedSize()
-                    DubbingStopButton()
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .fixedSize()
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-            }
-            .background(.bar)
         }
     }
 }

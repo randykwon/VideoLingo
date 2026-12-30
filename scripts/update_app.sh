@@ -70,6 +70,9 @@ busy_reasons() {
       || print -- "작업 목록을 읽지 못해 쉬는 중인지 알 수 없음"
   fi
   (( ${recent:-0} == 0 )) || print -- "번역 작업 ${recent}건 진행 중"
+  # 더빙은 번역 작업 상태를 바꾸지 않고, 다른 컴퓨터가 음성을 만들면 CPU도 거의 쓰지 않습니다.
+  [[ -z "$(find "${DATABASE:h}"/Jobs/*(N) -maxdepth 2 \( -path '*/TranslatedSpeech/line-*' -o -name 'dubbed-*.partial.mp4' \) -mmin -2 2>/dev/null | head -1)" ]] \
+    || print -- "더빙 진행 중"
   sleep 2
   cpu=$(ps -o %cpu= -p "${(j:,:)pids}" | awk '{s += $1} END {print int(s)}')
   (( cpu <= 20 )) || print -- "앱이 CPU ${cpu}%를 쓰는 중(재생·분석·내보내기 등)"
