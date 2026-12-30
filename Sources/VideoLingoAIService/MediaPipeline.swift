@@ -56,7 +56,7 @@ final class MediaPipeline: @unchecked Sendable {
 
             let store = try JobStore(url: request.databaseURL)
             // 더빙은 끝난 번역에 덧붙이는 일이라 저장된 작업 상태와 설정을 바꾸지 않습니다. 도중에 꺼져도 번역은 끝난 그대로입니다.
-            if request.speechOnly != true || (try store.snapshot(jobID: request.jobID)) == nil {
+            if try request.speechOnly != true || store.snapshot(jobID: request.jobID) == nil {
                 try store.createJob(id: request.jobID, mediaURL: mediaURL, options: request.options)
             }
             snapshot = try store.snapshot(jobID: request.jobID) ?? snapshot

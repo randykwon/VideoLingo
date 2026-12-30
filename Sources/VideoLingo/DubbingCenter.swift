@@ -137,8 +137,9 @@ final class DubbingCenter {
         if connection == nil {
             let new = NSXPCConnection(serviceName: "com.vvv.VideoLingo.AIService")
             new.remoteObjectInterface = NSXPCInterface(with: VideoLingoAIServiceProtocol.self)
-            new.invalidationHandler = { @Sendable [weak self, weak new] in
-                Task { @MainActor in if let self, self.connection === new { self.connection = nil } }
+            let mark = ObjectIdentifier(new)
+            new.invalidationHandler = { @Sendable [weak self] in
+                Task { @MainActor in if let self, self.connection.map(ObjectIdentifier.init) == mark { self.connection = nil } }
             }
             new.resume()
             connection = new
