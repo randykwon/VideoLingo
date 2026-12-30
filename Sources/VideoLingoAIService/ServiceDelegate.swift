@@ -189,7 +189,7 @@ final class VideoLingoAIService: NSObject, VideoLingoAIServiceProtocol, @uncheck
                 reply(try WireCodec.encode(active), nil)
                 return
             }
-            var initial = (try? JobStore(url: request.databaseURL).snapshot(jobID: request.jobID))
+            var initial = (request.speechLines == nil ? try? JobStore(url: request.databaseURL).snapshot(jobID: request.jobID) : nil)
                 ?? JobSnapshot(id: request.jobID)
             // 전에 끝난 작업을 다시 시작할 때 '완료'를 그대로 알리면, 앱이 첫 확인에서 끝난 줄 알고 진행을 더 보지 않습니다.
             if [.completed, .failed, .cancelled].contains(initial.status) {

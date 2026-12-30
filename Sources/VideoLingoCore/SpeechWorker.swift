@@ -1,9 +1,22 @@
 import Foundation
 
-/// 분산 워커가 읽는 목소리입니다(tools/RemoteWorker/tts_server.py의 VOICES). 실제 사람이 아닌 만들어 낸 목소리입니다.
+/// 더빙 목소리입니다. 실제 사람이 아닌 만들어 낸 목소리입니다.
+/// 분산 워커는 `base` 두 가지만 읽고(tools/RemoteWorker/tts_server.py의 VOICES), 나머지는 받은 음성의 높이와 음색을 바꿔 만듭니다.
 public enum SpeechVoice: String, Codable, Sendable, CaseIterable, Identifiable {
-    case woman, man
+    case woman, man, womanBright, manBright, womanLow, manLow
     public var id: String { rawValue }
+
+    public var base: SpeechVoice { [.woman, .womanBright, .womanLow].contains(self) ? .woman : .man }
+    /// 반음의 1/100 단위입니다.
+    public var cents: Double {
+        switch self {
+        case .woman, .man: 0
+        case .womanBright: 220
+        case .womanLow: -240
+        case .manBright: 260
+        case .manLow: -200
+        }
+    }
 }
 
 /// 번역 음성을 만들 수 있는 분산 워커입니다.
@@ -29,7 +42,7 @@ public struct SpeechWorker: Codable, Sendable, Equatable {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if !token.isEmpty { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
-        request.httpBody = try JSONEncoder().encode(Body(text: String(text.prefix(Self.maximumText)), language: language, voice: voice.rawValue))
+        request.httpBody = try JSONEncoder().encode(Body(text: String(text.prefix(Self.maximumText)), language: language, voice: voice.base.rawValue))
         return request
     }
 }

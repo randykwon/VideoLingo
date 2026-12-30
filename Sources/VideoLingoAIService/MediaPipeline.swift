@@ -763,6 +763,61 @@ final class MediaPipeline: @unchecked Sendable {
         }
     }
 
+    /// 편집 모드가 맡긴 줄들의 음성만 만듭니다. 못 만든 줄은 파일이 없는 채로 두고 앱이 셉니다.
+    private func speak(_ lines: [SpeechLine], request: StartJobRequest) async {
+        do {
+            let fm = FileManager.default, workers = request.speechWorkers ?? []
+            var asked = Set<URL>()
+            let missing = lines.filter { !fm.fileExists(atPath: $0.file.path) && asked.insert($0.file).inserted }
+            for folder in Set(missing.map { $0.file.deletingLastPathComponent() }) { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
+            snapshot.status = .synthesizing
+            snapshot.message = "더빙 음성 준비 중"
+            publish(snapshot)
+            if !workers.isEmpty {
+                let started = snapshot
+                try await RemoteSpeech.make(missing.map { .init(text: $0.text, language: $0.language, voice: $0.voice, url: $0.file) }, on: workers) { [onSnapshot] done, name in
+                    var current = started
+                    current.message = "더빙 음성 \(done)/\(missing.count) · \(name)"
+                    current.progress = Double(done) / Double(max(1, missing.count))
+                    current.updatedAt = .now
+                    onSnapshot(current)
+                }
+            } else {
+                let modelsURL = request.databaseURL.deletingLastPathComponent().appending(path: "Models", directoryHint: .isDirectory)
+                var made = 0, failed = 0
+                for (index, line) in missing.enumerated() {
+                    try Task.checkCancellation()
+                    snapshot.message = "더빙 음성 \(index + 1)/\(missing.count) 만드는 중"
+                    snapshot.progress = Double(index) / Double(missing.count)
+                    snapshot.updatedAt = .now
+                    publish(snapshot)
+                    do {
+                        try await tts.synthesize(line.text, languageCode: line.language, voice: line.voice, outputURL: line.file, modelsURL: modelsURL)
+                        made += 1
+                    } catch {
+                        try? fm.removeItem(at: line.file)
+                        if error is CancellationError || Task.isCancelled { throw CancellationError() }
+                        failed += 1
+                        if made == 0, failed >= 2 { throw error }
+                    }
+                }
+            }
+            try Task.checkCancellation()
+            snapshot.status = .completed
+            snapshot.progress = 1
+            snapshot.message = "더빙 음성 완료"
+        } catch is CancellationError {
+            snapshot.status = .cancelled
+            snapshot.message = "더빙을 중단했습니다. 다시 누르면 이어서 만듭니다."
+        } catch {
+            snapshot.status = .failed
+            snapshot.message = "더빙 실패"
+            snapshot.error = error.localizedDescription
+        }
+        snapshot.updatedAt = .now
+        publish(snapshot)
+    }
+
     /// 자막 줄마다 음성을 만들어 말하는 때에 맞춰 넣은 영상을 만듭니다. 빠진 줄이 있으면 알릴 말을 돌려줍니다.
     private func makeSpeech(
         request: StartJobRequest, asset: AVURLAsset, duration: TimeInterval, speechFolder: URL, modelsURL: URL,
@@ -783,10 +838,13 @@ final class MediaPipeline: @unchecked Sendable {
         transcripts: [TranscriptSegment], translations: [String: [UUID: TranslationSegment]], snapshot: inout JobSnapshot
     ) async throws -> String? {
         var used = Set<String>(), failed = 0, spoken = 0
-        let workers = request.speechWorkers ?? [], voice = request.options.speechVoice ?? .woman
+        let workers = request.speechWorkers ?? [], standard = request.options.speechVoice ?? .woman, chosen = request.options.speakerVoices ?? [:]
+        func voice(_ line: DubbingLine) -> SpeechVoice { line.speaker.flatMap { chosen[$0] } ?? standard }
+        /// 화자별로 고른 적이 없으면 전과 같은 목소리라 만들어 둔 음성을 그대로 씁니다.
+        func localVoice(_ line: DubbingLine) -> SpeechVoice? { chosen.isEmpty ? nil : voice(line) }
         func file(_ line: DubbingLine, _ language: String) -> URL {
             // 글이 그대로인 줄은 전에 만든 음성을 다시 씁니다.
-            let voiceID = workers.isEmpty ? LocalTTSEngine.voiceID(for: language) : "\(SpeechWorker.modelID)-\(voice.rawValue)"
+            let voiceID = workers.isEmpty ? LocalTTSEngine.voiceID(for: language, localVoice(line)) : "\(SpeechWorker.modelID)-\(voice(line).rawValue)"
             let key = SHA256.hash(data: Data("\(voiceID)|\(language)|\(line.text)".utf8))
             return speechFolder.appending(path: "line-" + key.prefix(12).map { String(format: "%02x", $0) }.joined() + (workers.isEmpty ? ".m4a" : ".wav"))
         }
@@ -801,14 +859,14 @@ final class MediaPipeline: @unchecked Sendable {
                 let missing = lines.compactMap { line -> RemoteSpeech.Line? in
                     let url = file(line, language)
                     guard !FileManager.default.fileExists(atPath: url.path), asked.insert(url).inserted else { return nil }
-                    return .init(text: line.text, language: language, url: url)
+                    return .init(text: line.text, language: language, voice: voice(line), url: url)
                 }
                 snapshot.status = .synthesizing
                 snapshot.message = "\(language) 번역 음성 준비 중 · \(workers.map(\.name).joined(separator: ", "))"
                 snapshot.updatedAt = .now
                 publish(snapshot)
                 let started = snapshot
-                try await RemoteSpeech.make(missing, voice: voice, on: workers) { [onSnapshot] done, name in
+                try await RemoteSpeech.make(missing, on: workers) { [onSnapshot] done, name in
                     var current = started
                     current.message = "\(language) 번역 음성 \(done)/\(missing.count) · \(name)"
                     if request.speechOnly == true { current.progress = overall(Double(done) / Double(max(1, missing.count)) * 0.9) }
@@ -838,7 +896,7 @@ final class MediaPipeline: @unchecked Sendable {
                 publish(snapshot)
                 do {
                     if !FileManager.default.fileExists(atPath: url.path) {
-                        try await tts.synthesize(line.text, languageCode: language, outputURL: url, modelsURL: modelsURL)
+                        try await tts.synthesize(line.text, languageCode: language, voice: localVoice(line), outputURL: url, modelsURL: modelsURL)
                     }
                     clips.append((url, try await AVURLAsset(url: url).load(.duration).seconds))
                     spoken += 1

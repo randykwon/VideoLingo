@@ -1298,7 +1298,7 @@ actor LocalTTSEngine {
         kit = nil
     }
 
-    func synthesize(_ text: String, languageCode: String, outputURL: URL, modelsURL: URL) async throws {
+    func synthesize(_ text: String, languageCode: String, voice: SpeechVoice? = nil, outputURL: URL, modelsURL: URL) async throws {
         if kit == nil {
             kit = try await TTSKit(downloadBase: modelsURL)
             if let folder = kit?.modelFolder {
@@ -1308,7 +1308,7 @@ actor LocalTTSEngine {
         guard let kit else { throw VideoLingoError.modelUnavailable("TTSKit 초기화 실패") }
         let result = try await kit.generate(
             text: text,
-            voice: Self.voiceID(for: languageCode),
+            voice: Self.voiceID(for: languageCode, voice),
             language: languageName(for: languageCode)
         )
         _ = try await AudioOutput.saveAudio(
@@ -1336,8 +1336,18 @@ actor LocalTTSEngine {
     }
 
     /// 목소리가 바뀌면 전에 만든 음성을 다시 쓰지 않도록 파일 이름에도 들어갑니다.
-    static func voiceID(for code: String) -> String {
-        switch code {
+    /// 화자별로 고르지 않았으면 그 언어를 가장 잘 읽는 목소리입니다.
+    static func voiceID(for code: String, _ voice: SpeechVoice? = nil) -> String {
+        switch voice {
+        case nil: break
+        case .woman: return code == "ja" ? "ono-anna" : code == "zh" ? "vivian" : "sohee"
+        case .womanBright: return code == "zh" ? "sohee" : "vivian"
+        case .womanLow: return "serena"
+        case .man: return "ryan"
+        case .manBright: return "aiden"
+        case .manLow: return "uncle-fu"
+        }
+        return switch code {
         case "ko": "sohee"
         case "ja": "ono-anna"
         case "zh": "vivian"

@@ -36,6 +36,8 @@ public struct VideoEditProject: Codable, Sendable, Equatable, Identifiable {
     public var bgmTrack: AudioBGMTrack?
     /// 기능 #1: 번역 자막 기반 AI 다국어 더빙 오디오 트랙입니다.
     public var dubbingTrack: AudioDubbingTrack?
+    /// 화자별 목소리와 원본 소리 크기입니다. 더빙 음성은 `audioTracks`의 클립입니다.
+    public var dubbing: DubbingSettings?
     /// 기능 #3: Apple Vision 기반 얼굴·화면 개인정보 프라이버시 블러/모자이크 설정입니다.
     public var privacyBlur: PrivacyBlurConfig
     public var colorEffect: VideoEditColorEffect
@@ -98,7 +100,7 @@ public struct VideoEditProject: Codable, Sendable, Equatable, Identifiable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, clips, sourceMarks, mediaBin, overlayClips, multicamSession, useProxiesForPreview, subtitleTracks, audioTracks, bgmTrack, dubbingTrack, privacyBlur, colorEffect, aspectPreset, cropFocusX, resolutionPreset, exportOptions, dynamicReframe, graphicLayers, trackedAttachments, footageIndex, mixedSourceFit, updatedAt
+        case id, title, clips, sourceMarks, mediaBin, overlayClips, multicamSession, useProxiesForPreview, subtitleTracks, audioTracks, bgmTrack, dubbingTrack, dubbing, privacyBlur, colorEffect, aspectPreset, cropFocusX, resolutionPreset, exportOptions, dynamicReframe, graphicLayers, trackedAttachments, footageIndex, mixedSourceFit, updatedAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -115,6 +117,7 @@ public struct VideoEditProject: Codable, Sendable, Equatable, Identifiable {
         audioTracks = try c.decodeIfPresent([AudioBGMTrack].self, forKey: .audioTracks) ?? []
         bgmTrack = try c.decodeIfPresent(AudioBGMTrack.self, forKey: .bgmTrack)
         dubbingTrack = try c.decodeIfPresent(AudioDubbingTrack.self, forKey: .dubbingTrack)
+        dubbing = try? c.decodeIfPresent(DubbingSettings.self, forKey: .dubbing)
         privacyBlur = try c.decodeIfPresent(PrivacyBlurConfig.self, forKey: .privacyBlur) ?? PrivacyBlurConfig()
         colorEffect = try c.decodeIfPresent(VideoEditColorEffect.self, forKey: .colorEffect) ?? VideoEditColorEffect()
         aspectPreset = try c.decodeIfPresent(VideoEditAspectPreset.self, forKey: .aspectPreset) ?? .original
@@ -334,6 +337,8 @@ public struct AudioBGMTrack: Codable, Sendable, Equatable, Identifiable {
     /// 분리한 음성을 원본 영상에 맞춰 편집합니다. 이전 프로젝트는 독립 상태를 유지합니다.
     public var linkedVideoID: UUID?
     public var segment: AudioSourceRange?
+    /// 있으면 더빙 한 줄입니다.
+    public var dub: DubClipInfo?
     public var sourceStart: Double { segment?.start ?? 0 }
     public var sourceEnd: Double { segment?.end ?? sourceDuration }
     public var playbackRate: Double { min(4, max(0.25, segment?.rate ?? 1)) }

@@ -6,6 +6,7 @@ enum RemoteSpeech {
     struct Line: Sendable {
         let text: String
         let language: String
+        let voice: SpeechVoice
         let url: URL
     }
 
@@ -36,7 +37,7 @@ enum RemoteSpeech {
     }
 
     /// 끝까지 못 만든 줄은 파일이 없는 채로 남습니다. 맡길 수 있는 워커가 모두 사라졌을 때만 오류를 던지고, 만든 줄은 남아 다음에 이어서 합니다.
-    static func make(_ lines: [Line], voice: SpeechVoice, on workers: [SpeechWorker],
+    static func make(_ lines: [Line], on workers: [SpeechWorker],
                      progress: @escaping @Sendable (_ done: Int, _ worker: String) -> Void) async throws {
         guard !lines.isEmpty else { return }
         let queue = Queue(count: lines.count)
@@ -46,7 +47,7 @@ enum RemoteSpeech {
             let lost = try await withThrowingTaskGroup(of: Int?.self) { group in
                 for index in alive {
                     group.addTask {
-                        try await work(index, workers[index], lines, voice, queue, progress) ? nil : index
+                        try await work(index, workers[index], lines, queue, progress) ? nil : index
                     }
                 }
                 return try await group.reduce(into: Set<Int>()) { if let index = $1 { $0.insert(index) } }
@@ -61,19 +62,20 @@ enum RemoteSpeech {
     }
 
     /// 이 워커가 맡을 수 있는 줄이 없으면 true, 워커를 더 쓸 수 없으면 false입니다.
-    private static func work(_ index: Int, _ worker: SpeechWorker, _ lines: [Line], _ voice: SpeechVoice, _ queue: Queue,
+    private static func work(_ index: Int, _ worker: SpeechWorker, _ lines: [Line], _ queue: Queue,
                              _ progress: @Sendable (Int, String) -> Void) async throws -> Bool {
         var unreachable = 0, busySince: ContinuousClock.Instant?
         while let number = await queue.next(for: index) {
             try Task.checkCancellation()
             let line = lines[number]
             do {
-                let (data, response) = try await URLSession.shared.data(for: worker.request(text: line.text, language: line.language, voice: voice))
+                let (data, response) = try await URLSession.shared.data(for: worker.request(text: line.text, language: line.language, voice: line.voice))
                 let status = (response as? HTTPURLResponse)?.statusCode ?? 0
                 unreachable = 0
                 switch status {
                 case 200 where data.starts(with: Data("RIFF".utf8)):
-                    try data.write(to: line.url, options: .atomic)
+                    if line.voice.cents == 0 { try data.write(to: line.url, options: .atomic) }
+                    else { try VoiceShift.write(data, cents: line.voice.cents, to: line.url) }
                     busySince = nil
                     progress(await queue.finish(), worker.name)
                 case 503:

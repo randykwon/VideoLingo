@@ -44,6 +44,8 @@ public struct ProcessingOptions: Codable, Sendable, Equatable {
     public var synthesizeSpeech: Bool
     /// 분산 워커가 읽을 목소리입니다. nil이면 여성 목소리입니다.
     public var speechVoice: SpeechVoice?
+    /// 화자마다 다른 목소리로 더빙합니다. 없는 화자는 `speechVoice`로 읽습니다.
+    public var speakerVoices: [String: SpeechVoice]?
     public var qualityMode: ProcessingQualityMode?
     public var glossary: [GlossaryEntry]?
     public var continuousImprovement: Bool?
@@ -188,8 +190,10 @@ public struct StartJobRequest: Codable, Sendable {
     public let speechWorkers: [SpeechWorker]?
     /// 받아쓰기·번역 없이 저장된 번역으로 음성만 만듭니다.
     public let speechOnly: Bool?
+    /// 있으면 영상과 저장된 번역은 보지 않고 이 줄들의 음성만 만듭니다.
+    public let speechLines: [SpeechLine]?
 
-    public init(jobID: UUID, mediaURL: URL, securityScopedBookmark: Data?, options: ProcessingOptions, databaseURL: URL, workspaceURL: URL, alternateResultDirectoryURL: URL? = nil, alternateResultDirectoryBookmark: Data? = nil, retryChunkIndices: [Int] = [], speakerTask: SpeakerTask? = nil, speechWorkers: [SpeechWorker] = [], speechOnly: Bool = false) {
+    public init(jobID: UUID, mediaURL: URL, securityScopedBookmark: Data?, options: ProcessingOptions, databaseURL: URL, workspaceURL: URL, alternateResultDirectoryURL: URL? = nil, alternateResultDirectoryBookmark: Data? = nil, retryChunkIndices: [Int] = [], speakerTask: SpeakerTask? = nil, speechWorkers: [SpeechWorker] = [], speechOnly: Bool = false, speechLines: [SpeechLine]? = nil) {
         self.jobID = jobID
         self.mediaURL = mediaURL
         self.securityScopedBookmark = securityScopedBookmark
@@ -202,6 +206,7 @@ public struct StartJobRequest: Codable, Sendable {
         self.speakerTask = speakerTask
         self.speechWorkers = speechWorkers.isEmpty ? nil : speechWorkers
         self.speechOnly = speechOnly ? true : nil
+        self.speechLines = speechLines
     }
 }
 
