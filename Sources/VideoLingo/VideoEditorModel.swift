@@ -419,6 +419,8 @@ final class VideoEditorModel {
 
     /// Phase B: 실시간 프리뷰용 V2 오버레이 플레이어 및 이미지 캐시.
     @ObservationIgnored var audioPlayers: [UUID: AVPlayer] = [:]
+    /// 오디오 클립을 마지막으로 제자리에서 재생한 때입니다.
+    @ObservationIgnored var audioStarts: [UUID: TimeInterval] = [:]
     var overlayPlayers: [UUID: AVPlayer] = [:]
     @ObservationIgnored var overlayImageCache: [String: NSImage] = [:]
     @ObservationIgnored var preparedOverlayStarts: [UUID: Double] = [:]

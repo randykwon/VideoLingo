@@ -1052,7 +1052,7 @@
 "원본 소리" = "Original Sound";
 "이 Mac에 음성 모델이 없어 처음 한 번 내려받습니다." = "This Mac has no speech model yet. It downloads once, the first time.";
 "이 구간 지우기" = "Remove in Range";
-"이 자막의 언어(%@)는 더빙할 수 없습니다. 번역 자막을 골라 주세요." = "Captions in this language (%@) cannot be dubbed. Choose translated captions.";
+"이 자막의 언어(%@)는 더빙할 수 없습니다. 다른 자막을 골라 주세요." = "Captions in this language (%@) cannot be dubbed. Choose other captions.";
 "읽을 자막" = "Captions to Read";
 "자막을 읽은 음성을 화자별 오디오 트랙에 넣습니다. 같은 곳의 전 더빙은 바뀌고 ⌘Z로 되돌릴 수 있습니다" = "Adds spoken captions to one audio track per speaker. Earlier dubbing there is replaced, and ⌘Z undoes it";
 "잠긴 트랙이 있어 더빙을 넣지 못했습니다" = "A locked track prevented adding the dubbing";
@@ -1075,3 +1075,9 @@
 "화자마다 다른 목소리로 더빙합니다" = "Dub each speaker in a different voice";
 "화자마다 다른 목소리" = "Different Voice per Speaker";
 "다음 더빙부터 적용됩니다." = "Applies from the next dubbing.";
+"원어" = "Original";
+"읽을 말" = "Speak";
+"번역한 자막을 읽을지, 영상에서 하는 말을 받아쓴 자막을 읽을지 정합니다" = "Choose whether to read the translated captions or the captions transcribed from the video";
+"번역 자막이 없어 원어를 읽습니다." = "No translated captions, so the original language is read.";
+"원어 자막이 없어 번역을 읽습니다." = "No original captions, so the translation is read.";
+"%@ · %lld줄" = "%@ · %lld lines";

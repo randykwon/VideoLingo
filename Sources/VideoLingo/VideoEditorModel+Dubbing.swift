@@ -74,20 +74,39 @@ extension VideoEditorModel {
         EditorDubbing.voices(for: speakers, chosen: project.dubbing?.voices ?? [:])
     }
 
+    /// 더빙이 읽을 자막입니다. 타임라인에서 고른 자막과 따로 정합니다.
+    var dubbingCaptions: EditableSubtitleTrack? { EditorDubbing.track(in: project, selected: selectedTrackID) }
+
+    func setDubbingReading(_ reading: DubbingReading) {
+        changeDubbing { $0.reading = reading; $0.trackID = nil }
+    }
+
+    func setDubbingTrack(_ id: UUID?) {
+        changeDubbing { $0.trackID = id }
+    }
+
+    private func changeDubbing(rebuild: Bool = false, _ change: (inout DubbingSettings) -> Void) {
+        mutateProject(rebuildComposition: rebuild) {
+            var settings = $0.dubbing ?? DubbingSettings()
+            change(&settings)
+            $0.dubbing = settings
+        }
+    }
+
     func setDubbingVoice(_ voice: SpeechVoice, for speaker: String, among speakers: [String]) {
         var voices = (project.dubbing?.voices ?? [:]).merging(dubbingVoices(for: speakers)) { $1 }
         voices[speaker] = voice
-        mutateProject { $0.dubbing = DubbingSettings(voices: voices, originalVolume: $0.dubbing?.originalVolume ?? DubbingSettings().originalVolume) }
+        changeDubbing { $0.voices = voices }
     }
 
     func setOriginalVolumeUnderDubbing(_ volume: Double) {
-        mutateProject(rebuildComposition: !isUsingMPVEngine) { $0.dubbing = DubbingSettings(voices: $0.dubbing?.voices ?? [:], originalVolume: volume) }
+        changeDubbing(rebuild: !isUsingMPVEngine) { $0.originalVolume = volume }
         applyPreviewVolume()
     }
 
-    /// 고른 자막을 읽어 화자별 오디오 트랙에 한 줄씩 놓습니다. 구간을 주면 그 안만 바꿉니다.
+    /// 번역이나 원어 자막을 읽어 화자별 오디오 트랙에 한 줄씩 놓습니다. 구간을 주면 그 안만 바꿉니다.
     func makeDubbing(range: Range<Double>?) {
-        guard dubbingItem == nil, let track = selectedTrack else { return }
+        guard dubbingItem == nil, let track = dubbingCaptions else { return }
         let speakers = EditorDubbing.speakers(in: track.cues).map(\.name), voices = dubbingVoices(for: speakers)
         let lines = EditorDubbing.lines(track.cues, range: range, voices: voices).filter { $0.start < project.totalDuration }
         guard !lines.isEmpty else {
@@ -95,12 +114,10 @@ extension VideoEditorModel {
             return
         }
         // 저장해 두어야 화자 수가 바뀌어도 같은 목소리로 이어서 만듭니다.
-        if project.dubbing?.voices.merging(voices, uniquingKeysWith: { $1 }) != project.dubbing?.voices {
-            mutateProject { $0.dubbing = DubbingSettings(voices: ($0.dubbing?.voices ?? [:]).merging(voices) { $1 },
-                                                         originalVolume: $0.dubbing?.originalVolume ?? DubbingSettings().originalVolume) }
-        }
+        let saved = project.dubbing?.voices ?? [:], merged = saved.merging(voices) { $1 }
+        if merged != saved { changeDubbing { $0.voices = merged } }
         let trackID = track.id
-        speak(lines.map { ($0.text, $0.voice) }, language: track.language) { [weak self] files, language in
+        speak(lines.map { ($0.text, $0.voice) }, language: EditorDubbing.language(of: track)) { [weak self] files, language in
             guard let self else { return "" }
             // 만드는 동안 자막을 고쳤으면 그 줄은 넣지 않습니다. 시각만 바뀌었으면 새 자리에 놓습니다.
             let cues = project.subtitleTracks.first { $0.id == trackID }?.cues ?? []
@@ -153,7 +170,7 @@ extension VideoEditorModel {
                        finish: @escaping @MainActor ([DubFile?], String) -> String) {
         let language = String(code.lowercased().prefix(2)), projectID = project.id
         guard Self.dubbingLanguages.contains(language) else {
-            errorMessage = String(localized: "이 자막의 언어(\(code))는 더빙할 수 없습니다. 번역 자막을 골라 주세요.")
+            errorMessage = String(localized: "이 자막의 언어(\(code))는 더빙할 수 없습니다. 다른 자막을 골라 주세요.")
             return
         }
         guard let video = primarySourceURL ?? project.clips.first?.sourceURL, let paths = try? AppPaths() else { return }
@@ -185,7 +202,8 @@ extension VideoEditorModel {
     func prepareDubPlayer(_ track: AudioBGMTrack) {
         let player = AVPlayer(url: track.sourceURL)
         player.currentItem?.audioTimePitchAlgorithm = .timeDomain
-        player.seek(to: CMTime(seconds: track.sourceStart, preferredTimescale: 600))
+        player.automaticallyWaitsToMinimizeStalling = false
+        player.seek(to: CMTime(seconds: track.sourceStart, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
         audioPlayers[track.id] = player
     }
 }

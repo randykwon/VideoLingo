@@ -95,6 +95,28 @@ struct EditorDubbingTests {
         #expect(split.dubbingTrack == nil && split.audioTracks.first?.dub?.text == "옛것" && split.audioTracks.first?.timelineStart == 3)
     }
 
+    @Test func readsTheChosenLanguage() throws {
+        let spoken = EditableSubtitleTrack(name: "클립 STT 원문 자막", language: "auto", cues: [cue(1, 3, "[화자 1] こんにちは、今日はとても良い天気ですね。")])
+        let translated = EditableSubtitleTrack(name: "KO 번역 자막", language: "ko", cues: [cue(1, 3, "안녕하세요.")])
+        let paired = EditableSubtitleTrack(name: "내 자막", language: "ja", cues: [cue(1, 3, "こんにちは。")])
+        var project = VideoEditProject(clips: [VideoClipSegment(sourcePath: "/v.mp4", sourceDuration: 60)], subtitleTracks: [spoken, translated, paired])
+        // 원어 자막을 눌러 둔 채여도 번역을 읽습니다.
+        #expect(EditorDubbing.track(in: project, selected: spoken.id)?.id == translated.id)
+        project.dubbing = DubbingSettings(voices: ["화자 1": .man], originalVolume: 0)
+        project.dubbing?.reading = .original
+        #expect(EditorDubbing.tracks(.original, in: project).map(\.id) == [spoken.id, paired.id])
+        #expect(EditorDubbing.track(in: project, selected: translated.id)?.id == spoken.id && EditorDubbing.language(of: spoken) == "ja")
+        project.dubbing?.trackID = paired.id
+        #expect(EditorDubbing.track(in: project, selected: spoken.id)?.id == paired.id)
+        let back = try JSONDecoder().decode(VideoEditProject.self, from: JSONEncoder().encode(project))
+        #expect(back.dubbing == project.dubbing)
+        let old = try JSONDecoder().decode(DubbingSettings.self, from: Data(#"{"voices":{},"originalVolume":0}"#.utf8))
+        #expect(old.reading == nil && old.trackID == nil)
+        // 한쪽만 있으면 그쪽을 읽습니다.
+        project.subtitleTracks = [translated]
+        #expect(EditorDubbing.reading(in: project) == .translation && EditorDubbing.track(in: project, selected: nil)?.id == translated.id)
+    }
+
     @Test func oneLineKeepsItsPlace() throws {
         let list = [cue(10, 12, "가", "화자 1"), cue(13, 15, "나", "화자 1")]
         let project = EditorDubbing.placing(made(EditorDubbing.lines(list, range: nil, voices: [:])), language: "ko", range: nil, in: project(list))

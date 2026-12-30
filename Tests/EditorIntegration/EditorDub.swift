@@ -65,6 +65,31 @@ import VideoLingoCore
     e.selectionIn = 7
     e.selectionOut = 17
     check(e.dubbingGain(at: 5) < 0.11 && e.dubbingGain(at: 2) == 1, "미리보기도 같은 구간에서 줄임")
+    // 미리보기에서 더빙이 끊기지 않는지: 재생 중에 자꾸 다시 감으면 말이 토막 납니다.
+    e.previewVolume = 0.002
+    e.setMPVEngineEnabled(true)
+    for _ in 0..<250 where !e.isUsingMPVEngine || e.isBuildingPreview { try await Task.sleep(for: .milliseconds(20)) }
+    if e.isUsingMPVEngine {
+      e.seek(to: 3)
+      try await Task.sleep(for: .milliseconds(500))
+      e.play()
+      let id = project.audioTracks.min { $0.timelineStart < $1.timelineStart }!.id
+      var heard = 0.0, farthest = 0.0, before: (Double, Double)?
+      let begin = CACurrentMediaTime()
+      while CACurrentMediaTime() - begin < 5 {
+        if let player = e.audioPlayers[id], player.rate > 0, let clip = project.audioTracks.first(where: { $0.id == id }), let at = clip.sourceTime(at: e.currentTime) {
+          let now = player.currentTime().seconds
+          // 제 빠르기로 나아간 만큼만 들린 것으로 셉니다.
+          if let before, now > before.1, now - before.1 < (CACurrentMediaTime() - before.0) * 1.5 + 0.005 { heard += now - before.1 }
+          before = (CACurrentMediaTime(), now)
+          if heard > 0.3 { farthest = max(farthest, abs(now - at)) }
+        }
+        try await Task.sleep(for: .milliseconds(10))
+      }
+      e.pause()
+      check(heard > 1.7, "미리보기에서 더빙이 끊기지 않음 (2초 중 \(String(format: "%.2f", heard))초)")
+      check(farthest < 0.2, "더빙이 화면과 맞음 (가장 어긋난 때 \(String(format: "%.2f", farthest))초)")
+    } else { print("참고 재생 엔진이 없어 미리보기 소리는 보지 않음") }
     if let shots = env["SHOTS"] {
       func shot(_ name: String, _ view: some View, _ size: NSSize) async throws {
         let host = NSHostingView(rootView: view.environment(app).environment(ThemeManager.shared).environment(\.colorScheme, .dark)

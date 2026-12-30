@@ -1369,11 +1369,13 @@ extension VideoEditorModel {
         for (id, player) in audioPlayers where !tracks.contains(where: { $0.id == id }) {
             player.pause()
             audioPlayers[id] = nil
+            audioStarts[id] = nil
         }
         for track in tracks {
             let elapsed = time - track.timelineStart
             guard !track.isMuted, time < duration, let position = track.sourceTime(at: time) else {
                 audioPlayers[track.id]?.pause()
+                audioStarts[track.id] = nil
                 // 더빙은 수백 줄이라 곧 나올 것만 준비해 두고 지난 것은 버립니다.
                 if track.dub != nil {
                     if !track.isMuted, playing, (-1.5..<0).contains(elapsed) {
@@ -1385,6 +1387,7 @@ extension VideoEditorModel {
             let player = audioPlayers[track.id] ?? AVPlayer(url: track.sourceURL)
             if audioPlayers[track.id] == nil {
                 player.currentItem?.audioTimePitchAlgorithm = .timeDomain
+                player.automaticallyWaitsToMinimizeStalling = false
                 audioPlayers[track.id] = player
                 Task { @MainActor [weak player, channelBus] in
                     guard let item = player?.currentItem,
@@ -1398,9 +1401,6 @@ extension VideoEditorModel {
                     } catch { NSLog("Channel EQ: %@", error.localizedDescription) }
                 }
             }
-            if forceSeek || abs(player.currentTime().seconds - position) > 0.15 {
-                player.seek(to: CMTime(seconds: position, preferredTimescale: 600))
-            }
             let span = min(duration - track.timelineStart, track.isLooping ? duration : track.effectiveDuration)
             let fadeIn = min(track.fadeInDuration, span * 0.45)
             let fadeOut = min(track.fadeOutDuration, span * 0.45)
@@ -1408,8 +1408,21 @@ extension VideoEditorModel {
             player.isMuted = isPreviewMuted
             let original = track.segment?.detachedID != nil ? dubbingGain(at: time) : 1
             player.volume = Float(min(1, track.volume) * max(0, gain) * original * previewVolume)
-            if playing && player.rate != Float(track.playbackRate) { player.rate = Float(track.playbackRate) }
-            if !playing { player.pause() }
+            let away = abs(player.currentTime().seconds - position) > 0.15
+            guard playing else {
+                player.pause()
+                audioStarts[track.id] = nil
+                if forceSeek || away { player.seek(to: CMTime(seconds: position, preferredTimescale: 600)) }
+                continue
+            }
+            // 재생 중에 자주 다시 감으면 소리가 계속 끊깁니다. 화면과 같은 때에 한 번 맞춰 시작하고, 어긋났을 때만 드물게 고칩니다.
+            let rate = Float(track.playbackRate), now = CACurrentMediaTime(), started = audioStarts[track.id]
+            guard player.currentItem?.status == .readyToPlay,
+                  forceSeek || started == nil || (away || player.rate != rate) && now - (started ?? 0) > 0.6 else { continue }
+            let lead = 0.03
+            audioStarts[track.id] = now
+            player.setRate(rate, time: CMTime(seconds: position + lead * track.playbackRate, preferredTimescale: 48_000),
+                           atHostTime: CMTime(seconds: now + lead, preferredTimescale: 1_000_000_000))
         }
     }
 }

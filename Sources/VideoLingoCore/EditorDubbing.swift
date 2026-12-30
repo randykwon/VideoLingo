@@ -1,4 +1,5 @@
 import Foundation
+import NaturalLanguage
 
 /// 서비스에 맡기는 음성 한 줄입니다. 파일이 이미 있으면 다시 만들지 않습니다.
 public struct SpeechLine: Codable, Sendable, Equatable {
@@ -24,12 +25,21 @@ public struct DubClipInfo: Codable, Sendable, Equatable {
     public var voice: SpeechVoice
 }
 
+/// 더빙으로 읽을 말입니다.
+public enum DubbingReading: String, Codable, Sendable, CaseIterable {
+    case translation, original
+}
+
 /// 프로젝트에 저장하는 더빙 설정입니다.
 public struct DubbingSettings: Codable, Sendable, Equatable {
     /// 화자 표시 → 목소리. 화자가 없는 줄은 빈 글자입니다.
     public var voices: [String: SpeechVoice]
     /// 더빙이 나오는 동안 원본 소리의 크기입니다.
     public var originalVolume: Double
+    /// 고르지 않았으면 번역이 있을 때 번역을 읽습니다.
+    public var reading: DubbingReading?
+    /// 같은 말의 자막이 여럿일 때 고른 트랙입니다.
+    public var trackID: UUID?
 
     public init(voices: [String: SpeechVoice] = [:], originalVolume: Double = 0.12) {
         self.voices = voices
@@ -58,6 +68,40 @@ public enum EditorDubbing {
             self.file = file
             self.duration = duration
         }
+    }
+
+    // MARK: 읽을 자막
+
+    /// 원어를 받아쓴 자막과 번역한 자막을 나눕니다. 이름을 바꿨거나 불러온 자막은 언어로 가립니다.
+    public static func tracks(_ reading: DubbingReading, in project: VideoEditProject) -> [EditableSubtitleTrack] {
+        let filled = project.subtitleTracks.filter { !$0.cues.isEmpty }
+        func marked(_ track: EditableSubtitleTrack) -> DubbingReading? {
+            if track.name.contains("번역") { return .translation }
+            return track.name.contains("원문") || track.name.contains("STT") || track.cues.contains { $0.speech != nil } ? .original : nil
+        }
+        let spoken = Set(filled.filter { marked($0) == .original }.map(language))
+        return filled.filter { (marked($0) ?? (spoken.contains(language(of: $0)) ? .original : .translation)) == reading }
+    }
+
+    /// 고른 말의 자막이 없으면 있는 쪽을 읽습니다.
+    public static func reading(in project: VideoEditProject) -> DubbingReading {
+        let chosen = project.dubbing?.reading ?? .translation
+        return tracks(chosen, in: project).isEmpty ? (chosen == .translation ? .original : .translation) : chosen
+    }
+
+    /// 실제로 읽을 자막입니다. 타임라인에서 다른 말의 자막을 눌러도 읽을 말은 바뀌지 않습니다.
+    public static func track(in project: VideoEditProject, selected: UUID?) -> EditableSubtitleTrack? {
+        let choices = tracks(reading(in: project), in: project)
+        return choices.first { $0.id == project.dubbing?.trackID } ?? choices.first { $0.id == selected } ?? choices.first
+    }
+
+    /// 두 글자 언어 부호입니다. 언어를 모르는 자막(`auto`)은 글을 보고 정합니다.
+    public static func language(of track: EditableSubtitleTrack) -> String {
+        let code = track.language.lowercased()
+        guard code.isEmpty || code == "auto" || code == "und" else { return String(code.prefix(2)) }
+        let labels = labels(in: track.cues), recognizer = NLLanguageRecognizer()
+        recognizer.processString(track.cues.prefix(60).map { DubbingPlan.spokenText($0.text, labels: labels) }.joined(separator: "\n"))
+        return recognizer.dominantLanguage.map { String($0.rawValue.prefix(2)) } ?? code
     }
 
     // MARK: 화자
@@ -180,8 +224,9 @@ public enum EditorDubbing {
             clip.laneID = lane
             return clip
         }
-        next.dubbing = DubbingSettings(voices: project.dubbing?.voices ?? [:],
-                                       originalVolume: track.muteOriginalDuringDub ? 0 : track.originalAudioDuckingFactor)
+        var settings = project.dubbing ?? DubbingSettings()
+        settings.originalVolume = track.muteOriginalDuringDub ? 0 : track.originalAudioDuckingFactor
+        next.dubbing = settings
         next.dubbingTrack = nil
         next.updatedAt = .now
         return next

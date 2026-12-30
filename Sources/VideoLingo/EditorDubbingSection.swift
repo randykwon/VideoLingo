@@ -11,8 +11,7 @@ struct EditorDubbingSection: View {
 
     var body: some View {
         @Bindable var model = model
-        @Bindable var editor = model.editor
-        let cues = editor.selectedTrack?.cues ?? []
+        let track = editor.dubbingCaptions, cues = track?.cues ?? []
         let speakers = EditorDubbing.speakers(in: cues)
         let lines = EditorDubbing.speakers(in: cues, range: range).reduce(0) { $0 + $1.lines }
         let servers = RemoteWorkerPool.shared.speechWorkers()
@@ -21,11 +20,7 @@ struct EditorDubbingSection: View {
             Label("더빙", systemImage: "person.wave.2")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
-            if editor.project.subtitleTracks.count > 1 {
-                Picker("읽을 자막", selection: $editor.selectedTrackID) {
-                    ForEach(editor.project.subtitleTracks) { Text($0.name).tag(Optional($0.id)) }
-                }
-            }
+            readingControls(track)
             Picker("더빙 서버", selection: $model.dubbingServer) {
                 Text("원격").tag(DubbingServer.remote)
                 Text("로컬").tag(DubbingServer.thisMac)
@@ -92,6 +87,36 @@ struct EditorDubbingSection: View {
             if model.dubbingServer == .remote { await RemoteWorkerPool.shared.refreshUnchecked() }
         }
         .onDisappear { VoicePreview.shared.stop() }
+    }
+
+    @ViewBuilder private func readingControls(_ track: EditableSubtitleTrack?) -> some View {
+        let reading = EditorDubbing.reading(in: editor.project), choices = EditorDubbing.tracks(reading, in: editor.project)
+        let missing = DubbingReading.allCases.first { EditorDubbing.tracks($0, in: editor.project).isEmpty }
+        Picker("읽을 말", selection: Binding(get: { reading }, set: { editor.setDubbingReading($0) })) {
+            Text(title("번역", .translation)).tag(DubbingReading.translation)
+            Text(title("원어", .original)).tag(DubbingReading.original)
+        }
+        .pickerStyle(.segmented)
+        .disabled(missing != nil || editor.dubbingItem != nil)
+        .help("번역한 자막을 읽을지, 영상에서 하는 말을 받아쓴 자막을 읽을지 정합니다")
+        if missing != nil, track != nil {
+            Text(missing == .translation ? "번역 자막이 없어 원어를 읽습니다." : "원어 자막이 없어 번역을 읽습니다.")
+                .font(.caption2).foregroundStyle(.secondary)
+        }
+        if choices.count > 1 {
+            Picker("읽을 자막", selection: Binding(get: { track?.id }, set: { editor.setDubbingTrack($0) })) {
+                ForEach(choices) { Text("\($0.name) · \($0.cues.count)줄").tag(Optional($0.id)) }
+            }
+            .disabled(editor.dubbingItem != nil)
+        }
+    }
+
+    /// 읽을 언어를 함께 보여 줍니다.
+    private func title(_ name: LocalizedStringResource, _ reading: DubbingReading) -> String {
+        let name = String(localized: name), choices = EditorDubbing.tracks(reading, in: editor.project)
+        let current = editor.dubbingCaptions.flatMap { now in choices.first { $0.id == now.id } } ?? choices.first
+        guard let code = current.map(EditorDubbing.language), let language = Locale.current.localizedString(forLanguageCode: code) else { return name }
+        return "\(name) · \(language)"
     }
 
     private var rangeControls: some View {
