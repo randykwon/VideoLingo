@@ -164,6 +164,27 @@ private final class CheckWindow: NSWindow {
         check(window.frame.height == height && top >= 30 && top < 120, "높이 \(Int(height))\(simple ? " 심플" : "")\(mpv ? " mpv·편집 다녀온 뒤" : "")·사이드바 \(Int(sidebar))에서 탭이 창 안에 있음 (위에서 \(Int(top)))")
       }
     }
+    model.setMPVEngineEnabled(false)
+    UserDefaults.standard.set(false, forKey: "simpleSidebar")
+    // 더빙하는 척만 합니다. 실제 음성은 만들지 않습니다.
+    func bar() async throws -> CGFloat {
+      let host = NSHostingView(rootView: DubbingStatusBar().environment(model).frame(width: 900))
+      try await Task.sleep(for: .milliseconds(200))
+      return host.fittingSize.height
+    }
+    var height = try await bar()
+    check(!model.isDubbing && height == 0, "번역 작업 중에는 더빙 막대가 없음")
+    model.pretendDubbing(JobSnapshot(id: job, status: .synthesizing, progress: 0.42, message: "ko 번역 음성 18/38 · 거실"))
+    height = try await bar()
+    check(model.isDubbing && !model.isStoppingDubbing && height > 30, "더빙 중에는 막대가 나옴 (높이 \(Int(height)))")
+    for (name, mode) in [("4-막대-번역", PlayerWorkspaceMode.translation), ("5-막대-감상", .viewing), ("6-막대-편집", .editing)] {
+      model.playerMode = mode
+      try await shot(name, ContentView(), NSSize(width: 1500, height: 900))
+    }
+    model.playerMode = .translation
+    model.snapshot = JobSnapshot(id: job, status: .completed, progress: 1)
+    height = try await bar()
+    check(height == 0, "끝나면 막대가 사라짐")
     print("PASS Dubbing")
     finish(0)
   }

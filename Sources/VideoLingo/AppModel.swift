@@ -2513,6 +2513,15 @@ final class AppModel {
     private var stoppingDubbingJobID: UUID?
     var isStoppingDubbing: Bool { isDubbing && stoppingDubbingJobID == currentJobID }
 
+    #if DEBUG
+    /// 음성을 만들지 않고 더빙 중인 화면만 보기 위한 검사용 상태입니다.
+    func pretendDubbing(_ value: JobSnapshot) {
+        guard let mediaURL, let currentJobID, let paths = try? AppPaths() else { return }
+        currentRequest = try? makeRequest(jobID: currentJobID, mediaURL: mediaURL, paths: paths, options: currentProcessingOptions(), speechOnly: true)
+        snapshot = value
+    }
+    #endif
+
     /// 보고 있는 언어로 만들어 둔 더빙 영상입니다. 만드는 중에는 파일이 덜 됐으므로 없는 것으로 봅니다.
     var dubbedVideoURL: URL? {
         guard canMutateStorage, let currentJobID, let paths = try? AppPaths() else { return nil }
