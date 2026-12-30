@@ -189,8 +189,15 @@ final class VideoLingoAIService: NSObject, VideoLingoAIServiceProtocol, @uncheck
                 reply(try WireCodec.encode(active), nil)
                 return
             }
-            let initial = (try? JobStore(url: request.databaseURL).snapshot(jobID: request.jobID))
+            var initial = (try? JobStore(url: request.databaseURL).snapshot(jobID: request.jobID))
                 ?? JobSnapshot(id: request.jobID)
+            // 전에 끝난 작업을 다시 시작할 때 '완료'를 그대로 알리면, 앱이 첫 확인에서 끝난 줄 알고 진행을 더 보지 않습니다.
+            if [.completed, .failed, .cancelled].contains(initial.status) {
+                initial.status = .queued
+                initial.message = request.speechOnly == true ? "더빙 준비 중" : "대기 중"
+                initial.error = nil
+                if request.speechOnly == true { initial.progress = 0 }
+            }
             setSnapshot(initial)
 
             let started = installTaskIfAbsent(for: request.jobID) { [weak self] in
