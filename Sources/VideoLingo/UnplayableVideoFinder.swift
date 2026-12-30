@@ -98,7 +98,7 @@ final class UnplayableVideoFinder {
         guard !isScanning, !isDeleting, !items.isEmpty else { return }
         isDeleting = true
         defer { isDeleting = false }
-        let same = await Task.detached { items.filter { Self.stamp($0.url).map { stamp in stamp.size == $0.size && stamp.modified == $0.modified } ?? false } }.value
+        let same = await Task.detached { items.filter { item in Self.stamp(item.url).map { $0.size == item.size && $0.modified == item.modified } ?? false } }.value
         let outcome = same.isEmpty ? nil : await MediaLibrary.shared.deleteVideos(urls: same.map(\.url), mode: .moveToTrash)
         let gone = Set((outcome?.deletedURLs ?? []).map { $0.path(percentEncoded: false) })
         found.removeAll { gone.contains($0.id) }
