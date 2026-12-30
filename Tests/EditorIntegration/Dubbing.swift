@@ -210,8 +210,8 @@ private final class CheckWindow: NSWindow {
     model.playerMode = .translation
 
     // 다른 영상을 열었다가 돌아옵니다.
+    try fm.copyItem(at: video, to: folder.appending(path: "다른 영상.mp4"))
     let other = folder.appending(path: "다른 영상.mp4").standardizedFileURL, otherJob = UUID()
-    try fm.copyItem(at: video, to: other)
     try store.createJob(id: otherJob, mediaURL: other, options: ProcessingOptions(sourceLanguage: "en", translationModel: model.translationModel))
     let otherSegment = TranscriptSegment(jobID: otherJob, chunkIndex: 0, startTime: 0, endTime: 4, text: "Bye.", language: "en")
     try store.saveSpeakerResolvedResults(
@@ -220,7 +220,6 @@ private final class CheckWindow: NSWindow {
       snapshot: JobSnapshot(id: otherJob, status: .completed, progress: 1))
     model.playLibraryVideo(other)
     try await until { model.transcript.first?.text == "Bye." }
-    print("DBG", model.translations.count, model.transcript.count, try store.translations(jobID: otherJob, language: "ko", modelID: model.translationModel).count, model.translationModel, model.selectedLanguage, model.targetLanguages, try store.allTranslations(jobID: otherJob).map { [$0.modelID, $0.targetLanguage] })
     height = try await bar()
     check(!model.isDubbing && height > 30, "다른 영상을 열어도 막대가 보임")
     check(model.canStart && model.canMutateStorage && model.canDub, "다른 영상은 아무것도 잠기지 않음 (시작 \(model.canStart), 수정 \(model.canMutateStorage), 더빙 \(model.canDub), 번역 \(model.translations.count))")
