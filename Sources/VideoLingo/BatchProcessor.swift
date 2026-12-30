@@ -2801,7 +2801,7 @@ final class BatchProcessor {
 
     /// 번역 음성을 맡길 서버입니다. 음성을 만들지 않으면 비어 있습니다.
     private var speechWorkers: [SpeechWorker] {
-        options.synthesizeSpeech ? RemoteWorkerPool.shared.speechWorkers(in: workerSelection) : []
+        options.synthesizeSpeech ? DubbingServer.workers(in: workerSelection) : []
     }
 
     /// 원격으로 번역한 영상의 번역 음성을 만듭니다. 못 만들어도 자막과 번역은 완료로 남기고, 중지했을 때만 오류를 던집니다.

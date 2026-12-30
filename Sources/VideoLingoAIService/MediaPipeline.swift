@@ -39,7 +39,7 @@ final class MediaPipeline: @unchecked Sendable {
             try FileManager.default.createDirectory(at: chunksFolder, withIntermediateDirectories: true)
             defer { discardAudioChunks(at: chunksFolder) }
             let speechFolder = request.workspaceURL.appending(path: "TranslatedSpeech", directoryHint: .isDirectory)
-            if request.options.synthesizeSpeech {
+            if request.options.synthesizeSpeech || request.speechOnly == true {
                 try FileManager.default.createDirectory(at: speechFolder, withIntermediateDirectories: true)
             }
             let modelsURL = request.databaseURL.deletingLastPathComponent().appending(path: "Models", directoryHint: .isDirectory)

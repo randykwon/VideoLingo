@@ -286,6 +286,12 @@ final class AppModel {
             broadcastSharedPreferences()
         }
     }
+    var dubbingServer = DubbingServer.chosen {
+        didSet {
+            UserDefaults.standard.set(dubbingServer.rawValue, forKey: DubbingServer.key)
+            broadcastSharedPreferences()
+        }
+    }
     var qualityMode = ProcessingQualityMode(rawValue: UserDefaults.standard.string(forKey: "qualityMode") ?? "enhanced") ?? .enhanced {
         didSet {
             UserDefaults.standard.set(qualityMode.rawValue, forKey: "qualityMode")
@@ -943,6 +949,7 @@ final class AppModel {
             if other.externalServerModel != externalServerModel { other.externalServerModel = externalServerModel }
             if other.synthesizeSpeech != synthesizeSpeech { other.synthesizeSpeech = synthesizeSpeech }
             if other.speechVoice != speechVoice { other.speechVoice = speechVoice }
+            if other.dubbingServer != dubbingServer { other.dubbingServer = dubbingServer }
             if other.qualityMode != qualityMode { other.qualityMode = qualityMode }
             if other.glossaryText != glossaryText { other.glossaryText = glossaryText }
             if other.continuousImprovement != continuousImprovement { other.continuousImprovement = continuousImprovement }
@@ -2492,6 +2499,35 @@ final class AppModel {
         }
     }
 
+    // MARK: 더빙
+
+    /// 저장된 번역이 있고 이 영상이 처리 중이 아닐 때만 만듭니다.
+    var canDub: Bool { canEditSpeakers && !translations.isEmpty }
+
+    var isDubbing: Bool { !canMutateStorage && currentRequest?.speechOnly == true }
+
+    /// 보고 있는 언어로 만들어 둔 더빙 영상입니다. 만드는 중에는 파일이 덜 됐으므로 없는 것으로 봅니다.
+    var dubbedVideoURL: URL? {
+        guard canMutateStorage, let currentJobID, let paths = try? AppPaths() else { return nil }
+        let url = paths.workspace(for: currentJobID).appending(path: "dubbed-\(selectedLanguage).mp4")
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    /// 받아쓰기와 번역은 그대로 두고, 저장된 번역으로 음성을 입힌 영상만 만듭니다.
+    func startDubbing() {
+        guard canDub, let mediaURL, let currentJobID else { return }
+        errorMessage = nil
+        do {
+            let request = try makeRequest(jobID: currentJobID, mediaURL: mediaURL, paths: AppPaths(),
+                                          options: currentProcessingOptions(), speechOnly: true)
+            currentRequest = request
+            snapshot = JobSnapshot(id: currentJobID, status: .queued, message: String(localized: "더빙 준비 중"))
+            sendStart(request)
+        } catch {
+            errorMessage = String(localized: "더빙을 시작하지 못했습니다: \(error.localizedDescription)")
+        }
+    }
+
     // MARK: 화자
 
     /// 서비스가 이 영상을 처리하는 동안 고치면 서로 덮어쓰므로 쉴 때만 고칩니다.
@@ -3457,7 +3493,8 @@ final class AppModel {
         paths: AppPaths,
         options: ProcessingOptions,
         retryChunkIndices: [Int] = [],
-        speakerTask: SpeakerTask? = nil
+        speakerTask: SpeakerTask? = nil,
+        speechOnly: Bool = false
     ) throws -> StartJobRequest {
         databaseURL = paths.database
         let workspace = paths.workspace(for: jobID)
@@ -3479,7 +3516,8 @@ final class AppModel {
             workspaceURL: workspace,
             retryChunkIndices: retryChunkIndices,
             speakerTask: speakerTask,
-            speechWorkers: options.synthesizeSpeech ? RemoteWorkerPool.shared.speechWorkers() : []
+            speechWorkers: options.synthesizeSpeech || speechOnly ? DubbingServer.workers() : [],
+            speechOnly: speechOnly
         )
     }
 

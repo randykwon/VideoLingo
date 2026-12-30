@@ -101,7 +101,7 @@ struct ContentView: View {
                         Button(role: .destructive) {
                             model.cancel()
                         } label: {
-                            Label("STT·번역 중지", systemImage: "stop.fill")
+                            Label(model.isDubbing ? "더빙 중지" : "STT·번역 중지", systemImage: "stop.fill")
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.bordered)
@@ -116,6 +116,8 @@ struct ContentView: View {
                         .disabled(!model.canStart)
                         .help(model.mediaURL == nil ? "먼저 영상을 열어 주세요" : "현재 설정으로 STT·번역을 시작하거나 저장된 지점부터 재개")
                     }
+
+                    DubbingControls()
 
                     if let snapshot = model.snapshot {
                         HStack(spacing: 8) {
@@ -263,7 +265,7 @@ struct ContentView: View {
                                 .foregroundStyle(.secondary)
                             Toggle("번역 음성 MP4 생성", isOn: $model.synthesizeSpeech)
                             if model.synthesizeSpeech {
-                                let servers = RemoteWorkerPool.shared.speechWorkers()
+                                let servers = DubbingServer.workers()
                                 Picker("목소리", selection: $model.speechVoice) {
                                     Text("여성").tag(SpeechVoice.woman)
                                     Text("남성").tag(SpeechVoice.man)
@@ -586,13 +588,14 @@ private struct SimpleSidebarView: View {
             VStack(alignment: .leading, spacing: 8) {
                 SidebarModelQuickCard()
                 if isRunning {
-                    Button("STT·번역 중지", systemImage: "stop.fill", role: .destructive) { model.cancel() }
+                    Button(model.isDubbing ? "더빙 중지" : "STT·번역 중지", systemImage: "stop.fill", role: .destructive) { model.cancel() }
                         .buttonStyle(.bordered)
                 } else {
                     Button("STT·번역 시작/재개", systemImage: "waveform.and.magnifyingglass") { model.startOrResume() }
                         .buttonStyle(.borderedProminent)
                         .disabled(!model.canStart)
                 }
+                DubbingControls()
                 if FeatureVisibility.showDemosaicFeature {
                     Button("모자이크 제거…", systemImage: "wand.and.stars") {
                         model.isShowingDemosaicSheet = true
