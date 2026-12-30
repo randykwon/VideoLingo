@@ -222,7 +222,7 @@ private final class CheckWindow: NSWindow {
     try await until { model.transcript.first?.text == "Bye." }
     height = try await bar()
     check(!model.isDubbing && height > 30, "다른 영상을 열어도 막대가 보임")
-    check(model.canStart && model.canMutateStorage && model.canDub, "다른 영상은 아무것도 잠기지 않음")
+    check(model.canStart && model.canMutateStorage && model.canDub, "다른 영상은 아무것도 잠기지 않음 (시작 \(model.canStart), 수정 \(model.canMutateStorage), 더빙 \(model.canDub), 번역 \(model.translations.count))")
     try await shot("7-다른 영상", ContentView(), NSSize(width: 1500, height: 900))
     model.playLibraryVideo(video)
     try await until { model.transcript.first?.text == "Hello." }
