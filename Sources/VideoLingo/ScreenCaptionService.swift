@@ -19,20 +19,14 @@ enum ScreenCaptionService {
     static func read(
         url: URL, times: [Double], step: Double, language: String, onFrame: @escaping @Sendable (Int) -> Void
     ) async throws -> [ScreenCaptions.Frame] {
-        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
-        generator.appliesPreferredTrackTransform = true
-        generator.maximumSize = CGSize(width: 1280, height: 1280)
-        let tolerance = CMTime(seconds: min(0.2, step / 4), preferredTimescale: 600)
-        generator.requestedTimeToleranceBefore = tolerance
-        generator.requestedTimeToleranceAfter = tolerance
-
+        let asset = AVURLAsset(url: url), tolerance = min(0.2, step / 4)
         var frames: [ScreenCaptions.Frame] = [], waiting = times[...], done = 0
         try await withThrowingTaskGroup(of: ScreenCaptions.Frame?.self) { group in
             func next() {
                 guard let time = waiting.popFirst() else { return }
                 group.addTask(priority: .utility) {
                     try Task.checkCancellation()
-                    var image = try? await generator.image(at: CMTime(seconds: time, preferredTimescale: 600)).image
+                    var image = await frame(asset, at: time, tolerance: tolerance)
                     if image == nil { image = await PersonRecognitionService.frame(url: url, at: time, exact: true) }
                     guard let image else { return nil }
                     return .init(time: time, lines: recognize(image, at: time, language: language))
@@ -51,6 +45,15 @@ enum ScreenCaptionService {
             throw VideoLingoError.modelUnavailable("‘\(url.lastPathComponent)’의 화면을 읽을 수 없습니다. 파일이 있는지 확인하세요.")
         }
         return frames.sorted { $0.time < $1.time }
+    }
+
+    private static func frame(_ asset: AVURLAsset, at time: Double, tolerance: Double) async -> CGImage? {
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 1280, height: 1280)
+        generator.requestedTimeToleranceBefore = CMTime(seconds: tolerance, preferredTimescale: 600)
+        generator.requestedTimeToleranceAfter = CMTime(seconds: tolerance, preferredTimescale: 600)
+        return try? await generator.image(at: CMTime(seconds: time, preferredTimescale: 600)).image
     }
 
     private static func recognize(_ image: CGImage, at time: Double, language: String) -> [ScreenTextSample] {
