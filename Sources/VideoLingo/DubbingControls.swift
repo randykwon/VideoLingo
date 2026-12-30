@@ -128,7 +128,7 @@ struct DubbingControls: View {
             .controlSize(.small)
         }
         .sheet(item: $cast) { cast in
-            VoiceCompareView(cast: cast, voices: { model.dubbingVoices }) { model.dubbingVoices[$1] = $0 }
+            VoiceCompareView(cast: cast, voices: { model.voicesInUse(for: cast.speakers.map(\.name)) }) { model.dubbingVoices[$1] = $0 }
         }
         .task(id: model.dubbingServer) {
             if model.dubbingServer == .remote { await RemoteWorkerPool.shared.refreshUnchecked() }

@@ -57,7 +57,8 @@ for check in ${CHECKS:-PhotoChat FaceFinder FaceBank PersonScanLoad PreviewPlayb
     fi
     if [[ "$check" == VoiceCompare ]]; then
         # 높이가 다른 두 목소리가 번갈아 말하는 영상입니다.
-        mkdir -p "$scratch/voice-home"
+        mkdir -p "$scratch/voice-home" "$scratch/RemoteWorker"
+        cp "$d"/VAutoLang.app/Contents/Resources/RemoteWorker/voice_*.wav "$scratch/RemoteWorker/"
         say -v Samantha -o "$scratch/high.aiff" "Good morning everyone, it is a lovely day for a walk outside."
         say -v Daniel -o "$scratch/low.aiff" "Thank you very much, I would like to join you after lunch today."
         ffmpeg -v error -f lavfi -i testsrc2=duration=20:size=640x360:rate=24 -i "$scratch/high.aiff" -i "$scratch/low.aiff" \

@@ -76,6 +76,20 @@ import VideoLingoCore
     app.dubbingVoices["없는 화자"] = .man
     check(app.dubbingVoices == [low: .manLow, "": .womanLow], "고른 목소리를 기억하고 없는 화자는 뺌")
 
+    check(app.voicesInUse(for: [high, low]) == [high: .womanLow, low: .manLow], "고르지 않은 화자는 실제로 쓰일 목소리를 보여 줌")
+
+    // REAL=영상:초,초,초 를 주면 그 때 나온 얼굴 수만 셉니다. 그림은 남기지 않습니다.
+    if let real = env["REAL"], let cut = real.lastIndex(of: ":") {
+      let url = URL(filePath: String(real[..<cut]))
+      let lines = real[real.index(after: cut)...].split(separator: ",").compactMap { Double($0) }.enumerated().map {
+        DubbingLine(start: $1, end: $1 + 4, text: "얼굴을 찾아 보는 문장입니다.", speaker: $0 % 2 == 0 ? high : low)
+      }
+      let real = VoiceCompare(VoiceCast(lines: lines, language: "ko") { (url, $0.start, $0.end) }), begin = Date.now
+      await real.load()
+      print("실제 영상: 얼굴", real.faces.mapValues(\.count), "소리", real.clips.count, "높이", real.pitches.mapValues { Int($0) }, String(format: "%.1f초", Date.now.timeIntervalSince(begin)))
+      real.close()
+    }
+
     if let shots = env["SHOT"] {
       func shot(_ name: String, _ view: some View, dark: Bool) async throws {
         let window = NSWindow(contentRect: .init(x: -4000, y: 0, width: 780, height: 620), styleMask: [.borderless], backing: .buffered, defer: false)

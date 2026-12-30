@@ -97,6 +97,9 @@ final class VoiceCompare {
     }
 
     private func findFaces() async {
+        #if DEBUG
+        if !shownFaces.isEmpty { isFindingFaces = false; return }
+        #endif
         var sightings: [VoiceMatch.Sighting] = [], pictures: [Data] = [], frame = 0
         for speaker in cast.speakers {
             for sample in speaker.samples {

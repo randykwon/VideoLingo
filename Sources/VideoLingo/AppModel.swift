@@ -2541,6 +2541,13 @@ final class AppModel {
         }
     }
 
+    /// 지금 더빙하면 쓰일 목소리입니다. 이 Mac에서는 고르지 않은 화자를 언어에 맞는 기본 목소리로 읽어 비워 둡니다.
+    func voicesInUse(for speakers: [String]) -> [String: SpeechVoice] {
+        let chosen = dubbingVoices
+        guard dubbingServer == .remote || !chosen.isEmpty else { return [:] }
+        return Dictionary(speakers.map { ($0, chosen[$0] ?? chosen[""] ?? speechVoice) }) { first, _ in first }
+    }
+
     /// 원본 목소리와 얼굴을 보며 목소리를 고를 때 쓰는 화자와 대사입니다.
     func voiceCast() -> VoiceCast? {
         guard let mediaURL else { return nil }
