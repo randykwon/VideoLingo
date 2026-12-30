@@ -58,7 +58,7 @@ struct DubbingControls: View {
                 }
             }
             .buttonStyle(.bordered)
-            HStack(spacing: 6) {
+            Group {
                 Group {
                     if !remote {
                         Text(model.managedModel(kind: .tts, modelID: "qwen3-tts-0.6b")?.state == .downloaded
@@ -73,16 +73,17 @@ struct DubbingControls: View {
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
                 if remote, servers.isEmpty {
                     Button("워커 관리…") { openWindow(id: "worker-deploy-center") }
                 }
                 if let video = model.dubbedVideoURL {
-                    Button("더빙 영상 보기", systemImage: "play.rectangle") { NSWorkspace.shared.open(video) }
-                        .help("만든 더빙 영상을 기본 플레이어로 엽니다")
-                    Button("Finder에서 보기", systemImage: "folder") { NSWorkspace.shared.activateFileViewerSelecting([video]) }
-                        .labelStyle(.iconOnly)
-                        .help("더빙 영상 파일을 Finder에서 봅니다")
+                    HStack(spacing: 8) {
+                        Button("더빙 영상 보기", systemImage: "play.rectangle") { NSWorkspace.shared.open(video) }
+                            .help("만든 더빙 영상을 기본 플레이어로 엽니다")
+                        Button("Finder에서 보기", systemImage: "folder") { NSWorkspace.shared.activateFileViewerSelecting([video]) }
+                            .labelStyle(.iconOnly)
+                            .help("더빙 영상 파일을 Finder에서 봅니다")
+                    }
                 }
             }
             .buttonStyle(.borderless)
