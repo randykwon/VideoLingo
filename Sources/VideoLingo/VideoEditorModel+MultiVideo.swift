@@ -1415,7 +1415,7 @@ extension VideoEditorModel {
             player.isMuted = isPreviewMuted
             let original = track.segment?.detachedID != nil ? dubbingGain(at: time) : 1
             player.volume = Float(min(1, track.volume) * max(0, gain) * original * previewVolume)
-            let away = abs(player.currentTime().seconds - position) > 0.15
+            let away = abs(player.currentTime().seconds - position) > 0.25 * max(1, track.playbackRate)
             guard playing else {
                 player.pause()
                 audioStarts[track.id] = nil

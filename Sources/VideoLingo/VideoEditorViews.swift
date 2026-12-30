@@ -647,7 +647,7 @@ struct VideoEditorWorkspaceView: View {
     enum InspectorTab: String, CaseIterable, Identifiable {
         case subtitle = "자막"
         case clip = "클립"
-        case effects = "효과·BGM"
+        case effects = "효과·BGM·더빙"
         case style = "스타일"
         case export = "내보내기"
         var id: Self { self }
@@ -1604,7 +1604,7 @@ struct EditorSubtitleToggle: View {
     }
 }
 
-// MARK: - 오른쪽 인스펙터 (자막 · 클립 · 효과·BGM · 스타일 · 내보내기)
+// MARK: - 오른쪽 인스펙터 (자막 · 클립 · 효과·BGM·더빙 · 스타일 · 내보내기)
 
 private struct EditorInspectorPane: View {
     let editor: VideoEditorModel
@@ -1631,7 +1631,7 @@ private struct EditorInspectorPane: View {
                             Text(tab.rawValue)
                                 .font(.caption2.weight(isSelected ? .semibold : .regular))
                                 .lineLimit(1)
-                                .minimumScaleFactor(0.85)
+                                .fixedSize()
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 5)
