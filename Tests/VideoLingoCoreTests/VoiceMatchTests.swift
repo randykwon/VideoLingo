@@ -1,0 +1,61 @@
+import Foundation
+import Testing
+@testable import VideoLingoCore
+
+@Suite struct VoiceMatchTests {
+    @Test func picksLinesWorthComparing() {
+        let lines = [
+            DubbingLine(start: 0, end: 0.8, text: "네.", speaker: "화자 1"),
+            DubbingLine(start: 10, end: 14, text: "오늘은 날씨가 참 좋네요.", speaker: "화자 1"),
+            DubbingLine(start: 20, end: 25, text: "겹쳐서 말하는 긴 문장입니다.", speaker: "화자 1"),
+            DubbingLine(start: 21, end: 24, text: "제 말 좀 들어 보세요.", speaker: "화자 2"),
+            DubbingLine(start: 30, end: 33, text: "같이 산책하러 갈까요?", speaker: "화자 1"),
+            DubbingLine(start: 40, end: 43, text: "화자가 없는 문장입니다."),
+        ]
+        #expect(VoiceMatch.samples(for: "화자 1", in: lines, limit: 2).map(\.start) == [10, 30])
+        #expect(VoiceMatch.samples(for: "", in: lines).map(\.start) == [40])
+        #expect(VoiceMatch.samples(for: "없는 사람", in: lines).isEmpty)
+    }
+
+    @Test func measuresPitch() throws {
+        func voice(_ hz: Double) -> [Float] {
+            // 배음이 많고 기본음이 약한, 말소리와 닮은 소리입니다.
+            (0..<32_000).map { i in
+                let t = Double(i) / 16_000
+                return Float((1...8).reduce(0.0) { $0 + sin(2 * .pi * hz * Double($1) * t) * ($1 == 1 ? 0.3 : 1 / Double($1)) } * 0.2)
+            }
+        }
+        for hz in [95.0, 130, 210, 320] {
+            let found = try #require(VoiceMatch.pitch(voice(hz), sampleRate: 16_000))
+            #expect(abs(found / hz - 1) < 0.03, "\(hz) → \(found)")
+        }
+        #expect(VoiceMatch.pitch([Float](repeating: 0, count: 32_000), sampleRate: 16_000) == nil)
+        var random = SystemRandomNumberGenerator()
+        #expect(VoiceMatch.pitch((0..<32_000).map { _ in Float.random(in: -0.3...0.3, using: &random) }, sampleRate: 16_000) == nil)
+        #expect(VoiceMatch.pitch([], sampleRate: 16_000) == nil)
+    }
+
+    @Test func findsClosestVoice() {
+        let voices: [SpeechVoice: Double] = [.woman: 220, .womanLow: 190, .man: 120, .manLow: 105]
+        #expect(VoiceMatch.closest(to: 100, among: voices) == .manLow)
+        #expect(VoiceMatch.closest(to: 260, among: voices) == .woman)
+        #expect(VoiceMatch.closest(to: 200, among: [:]) == nil)
+    }
+
+    @Test func ranksFacesBySpeaker() {
+        func seen(_ speaker: String, _ frame: Int, _ face: [Float], _ quality: Double = 0.5) -> VoiceMatch.Sighting {
+            .init(speaker: speaker, frame: frame, embedding: face, quality: quality)
+        }
+        let a: [Float] = [1, 0, 0], b: [Float] = [0, 1, 0], host: [Float] = [0, 0, 1]
+        let list = [
+            seen("1", 0, a, 0.4), seen("1", 0, host), seen("1", 1, a, 0.9), seen("1", 2, host),
+            seen("2", 3, b), seen("2", 3, host), seen("2", 4, b), seen("2", 5, host),
+        ]
+        let faces = VoiceMatch.faces(list, threshold: 0.3)
+        #expect(faces["1"]?.first == 2 && faces["1"]?.count == 2, "가장 잘 나온 얼굴이 앞에")
+        #expect(faces["2"].map { list[$0[0]].embedding } == b)
+        // 한 화면에 함께 나온 두 얼굴은 닮아도 다른 사람입니다.
+        #expect(VoiceMatch.faces([seen("1", 0, a), seen("1", 0, a)], threshold: 0.3)["1"]?.count == 2)
+        #expect(VoiceMatch.faces([], threshold: 0.3).isEmpty)
+    }
+}

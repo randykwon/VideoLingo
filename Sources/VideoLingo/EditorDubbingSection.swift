@@ -5,6 +5,7 @@ import VideoLingoCore
 struct EditorDubbingSection: View {
     @Environment(AppModel.self) private var model
     @State private var onlyRange = false
+    @State private var cast: VoiceCast?
 
     private var editor: VideoEditorModel { model.editor }
     private var range: Range<Double>? { onlyRange ? editor.markedInterval : nil }
@@ -40,7 +41,12 @@ struct EditorDubbingSection: View {
             .pickerStyle(.segmented)
             if onlyRange { rangeControls }
 
-            if !speakers.isEmpty { voices(speakers.map(\.name), counts: speakers.map(\.lines)) }
+            if !speakers.isEmpty { voices(speakers.map(\.name), counts: speakers.map(\.lines))
+                Button("원본과 비교해서 고르기…", systemImage: "person.crop.square.badge.video") { cast = editor.voiceCast() }
+                    .buttonStyle(.borderless)
+                    .disabled(editor.dubbingItem != nil)
+                    .help("화자의 얼굴을 보고 원본 목소리와 더빙 목소리를 번갈아 들으며 고릅니다")
+            }
 
             LabeledContent("원본 소리") {
                 HStack(spacing: 6) {
@@ -87,6 +93,10 @@ struct EditorDubbingSection: View {
             if model.dubbingServer == .remote { await RemoteWorkerPool.shared.refreshUnchecked() }
         }
         .onDisappear { VoicePreview.shared.stop() }
+        .sheet(item: $cast) { cast in
+            let names = cast.speakers.map(\.name)
+            VoiceCompareView(cast: cast, voices: editor.dubbingVoices(for: names)) { editor.setDubbingVoice($0, for: $1, among: names) }
+        }
     }
 
     @ViewBuilder private func readingControls(_ track: EditableSubtitleTrack?) -> some View {

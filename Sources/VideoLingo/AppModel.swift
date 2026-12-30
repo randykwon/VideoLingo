@@ -2529,7 +2529,7 @@ final class AppModel {
             access(keyPath: \.dubbingVoices)
             guard let currentJobID else { return [:] }
             let saved = UserDefaults.standard.dictionary(forKey: "dubbingVoices")?[currentJobID.uuidString] as? [String: String]
-            return (saved ?? [:]).filter { speakerLabels.contains($0.key) }.compactMapValues(SpeechVoice.init)
+            return (saved ?? [:]).filter { $0.key.isEmpty || speakerLabels.contains($0.key) }.compactMapValues(SpeechVoice.init)
         }
         set {
             guard let currentJobID else { return }
@@ -2539,6 +2539,15 @@ final class AppModel {
                 UserDefaults.standard.set(all, forKey: "dubbingVoices")
             }
         }
+    }
+
+    /// 원본 목소리와 얼굴을 보며 목소리를 고를 때 쓰는 화자와 대사입니다.
+    func voiceCast() -> VoiceCast? {
+        guard let mediaURL else { return nil }
+        let cast = VoiceCast(lines: DubbingPlan.lines(transcript: transcript, translations: translations), language: selectedLanguage) {
+            (mediaURL, $0.start, $0.end)
+        }
+        return cast.speakers.isEmpty ? nil : cast
     }
 
     func saveDubbedVideo(_ source: URL) {
@@ -2553,6 +2562,8 @@ final class AppModel {
         do {
             var options = currentProcessingOptions()
             options.speakerVoices = dubbingVoices.isEmpty ? nil : dubbingVoices
+            // 화자가 없는 줄은 빈 이름으로 고릅니다.
+            if let voice = dubbingVoices[""] { options.speechVoice = voice }
             DubbingCenter.shared.start(jobID: currentJobID, video: mediaURL, options: options, paths: try AppPaths())
         } catch {
             errorMessage = String(localized: "더빙을 시작하지 못했습니다: \(error.localizedDescription)")

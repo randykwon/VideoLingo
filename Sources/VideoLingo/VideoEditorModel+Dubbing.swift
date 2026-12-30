@@ -104,6 +104,21 @@ extension VideoEditorModel {
         changeDubbing { $0.voices = voices }
     }
 
+    /// 타임라인의 자막 시각을 원본 파일의 시각으로 바꿔, 원본 목소리와 얼굴을 볼 수 있게 합니다.
+    func voiceCast() -> VoiceCast? {
+        guard let track = dubbingCaptions else { return nil }
+        let placements = EditTimelineEngine.clipPlacements(in: project.clips)
+        let lines = EditorDubbing.lines(track.cues, range: nil, voices: [:]).map { DubbingLine(start: $0.start, end: $0.end, text: $0.text, speaker: $0.speaker) }
+        let cast = VoiceCast(lines: lines, language: EditorDubbing.language(of: track)) { line in
+            // 거꾸로 재생하거나 빠르기가 변하는 클립의 말은 비교하기 어려워 뺍니다.
+            guard let place = placements.first(where: { $0.timelineStart <= line.start && line.start < $0.timelineEnd }),
+                  !place.clip.isReversed, place.clip.speedCurve == nil else { return nil }
+            func source(_ time: Double) -> Double { place.clip.sourceStart + (time - place.timelineStart) * place.clip.playbackRate }
+            return (place.clip.sourceURL, source(line.start), source(min(line.end, place.timelineEnd)))
+        }
+        return cast.speakers.isEmpty ? nil : cast
+    }
+
     func setOriginalVolumeUnderDubbing(_ volume: Double) {
         changeDubbing(rebuild: !isUsingMPVEngine) { $0.originalVolume = volume }
         applyPreviewVolume()

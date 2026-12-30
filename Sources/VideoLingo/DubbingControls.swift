@@ -29,6 +29,7 @@ struct DubbingControls: View {
     @Environment(\.openWindow) private var openWindow
     @AppStorage(DubbingFolder.key) private var folder = ""
     @State private var showVoices = false
+    @State private var cast: VoiceCast?
 
     var body: some View {
         @Bindable var model = model
@@ -97,6 +98,9 @@ struct DubbingControls: View {
                     .help("화자마다 다른 목소리로 더빙합니다")
                     .popover(isPresented: $showVoices, arrowEdge: .trailing) { SpeakerVoicesView() }
                 }
+                Button("원본과 비교해서 목소리 고르기…", systemImage: "person.crop.square.badge.video") { cast = model.voiceCast() }
+                    .disabled(!model.canDub)
+                    .help(model.canDub ? "화자의 얼굴을 보고 원본 목소리와 더빙 목소리를 번갈아 들으며 고릅니다" : "번역이 끝난 영상에서 쓸 수 있습니다")
                 Menu {
                     Button("원본과 같은 폴더") { folder = "" }
                     Button("폴더 선택…") { DubbingFolder.choose() }
@@ -122,6 +126,9 @@ struct DubbingControls: View {
             }
             .buttonStyle(.borderless)
             .controlSize(.small)
+        }
+        .sheet(item: $cast) { cast in
+            VoiceCompareView(cast: cast, voices: model.dubbingVoices) { model.dubbingVoices[$1] = $0 }
         }
         .task(id: model.dubbingServer) {
             if model.dubbingServer == .remote { await RemoteWorkerPool.shared.refreshUnchecked() }
