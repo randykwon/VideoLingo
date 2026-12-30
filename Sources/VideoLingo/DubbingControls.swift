@@ -16,6 +16,11 @@ enum DubbingServer: String, CaseIterable, Identifiable {
     @MainActor static func workers(in selection: WorkerSelection = .all) -> [SpeechWorker] {
         chosen == .thisMac ? [] : RemoteWorkerPool.shared.speechWorkers(in: selection)
     }
+
+    /// 앱을 막 켜서 서버를 아직 모르면 확인을 기다립니다. 기다리지 않으면 원격을 골라도 이 Mac에서 만들게 됩니다.
+    @MainActor static func prepare() async {
+        if chosen == .remote, workers().isEmpty { await RemoteWorkerPool.shared.refreshUnavailable() }
+    }
 }
 
 /// 번역이 끝난 영상에 번역 음성을 입히는 버튼과 만들 곳 선택입니다.
@@ -26,7 +31,7 @@ struct DubbingControls: View {
     var body: some View {
         @Bindable var model = model
         let servers = RemoteWorkerPool.shared.speechWorkers()
-        let remote = model.dubbingServer == .remote
+        let remote = model.dubbingServer == .remote, checking = RemoteWorkerPool.shared.isCheckingServers
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 Button { model.startDubbing() } label: {
@@ -64,6 +69,8 @@ struct DubbingControls: View {
                         Text(model.managedModel(kind: .tts, modelID: "qwen3-tts-0.6b")?.state == .downloaded
                              ? "이 Mac의 기본 목소리로 만듭니다."
                              : "이 Mac의 기본 목소리로 만듭니다. 음성 모델이 없으면 처음 한 번 내려받습니다.")
+                    } else if servers.isEmpty, checking {
+                        Text("음성을 만들 수 있는 서버를 확인하는 중…")
                     } else if servers.isEmpty {
                         Text("음성을 만들 수 있는 서버가 연결되어 있지 않습니다.")
                     } else {
@@ -73,7 +80,7 @@ struct DubbingControls: View {
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-                if remote, servers.isEmpty {
+                if remote, servers.isEmpty, !checking {
                     Button("워커 관리…") { openWindow(id: "worker-deploy-center") }
                 }
                 if let video = model.dubbedVideoURL {
@@ -88,6 +95,9 @@ struct DubbingControls: View {
             }
             .buttonStyle(.borderless)
             .controlSize(.small)
+        }
+        .task(id: model.dubbingServer) {
+            if model.dubbingServer == .remote { await RemoteWorkerPool.shared.refreshUnchecked() }
         }
     }
 }

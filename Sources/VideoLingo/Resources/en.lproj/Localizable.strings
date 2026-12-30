@@ -951,6 +951,7 @@
 "이 Mac의 기본 목소리로 만듭니다." = "Uses this Mac's default voice.";
 "이 Mac의 기본 목소리로 만듭니다. 음성 모델이 없으면 처음 한 번 내려받습니다." = "Uses this Mac's default voice. If the speech model is missing, it downloads once.";
 "음성을 만들 수 있는 서버가 연결되어 있지 않습니다." = "No connected server can make speech.";
+"음성을 만들 수 있는 서버를 확인하는 중…" = "Checking for a server that can make speech…";
 "더빙 영상 보기" = "Play Dubbed Video";
 "만든 더빙 영상을 기본 플레이어로 엽니다" = "Opens the dubbed video in the default player";
 "더빙 영상 파일을 Finder에서 봅니다" = "Shows the dubbed video file in Finder";

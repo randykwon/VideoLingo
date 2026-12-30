@@ -89,6 +89,37 @@ private final class CheckWindow: NSWindow {
       }
       window.orderOut(nil)
     }
+    // 저장된 서버만 있고 아직 확인하지 않은 상태(앱을 막 켠 때)입니다. 가짜 서버라 음성은 만들지 않습니다.
+    let server = Process(), pipe = Pipe()
+    server.executableURL = URL(filePath: "/usr/bin/python3")
+    server.arguments = ["-c", """
+      import http.server, json
+      class H(http.server.BaseHTTPRequestHandler):
+          def log_message(self, *a): pass
+          def do_GET(self):
+              data = json.dumps({"status": "ok", "version": "test", "effective_performance": {"stt_concurrency": 1, "llm_concurrency": 1}, "runtime": {"tts": {}}}).encode()
+              self.send_response(200); self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
+      s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+      print(s.server_address[1], flush=True)
+      s.serve_forever()
+      """]
+    server.standardOutput = pipe
+    try server.run()
+    defer { server.terminate() }
+    let port = String(decoding: pipe.fileHandleForReading.availableData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    let pool = RemoteWorkerPool.shared
+    check(!pool.isCheckingServers, "서버가 없으면 확인 중이 아님")
+    try pool.add(name: "거실", address: "http://127.0.0.1:\(port)", token: "", usesAuthentication: false)
+    check(pool.isCheckingServers && DubbingServer.workers().isEmpty, "막 켰을 때는 아직 모름")
+    let panel = NSWindow(contentViewController: NSHostingController(rootView: DubbingControls().environment(model)))
+    panel.isReleasedWhenClosed = false
+    panel.setFrameOrigin(NSPoint(x: -6000, y: -6000))
+    panel.orderBack(nil)
+    try await until { !DubbingServer.workers().isEmpty }
+    panel.orderOut(nil)
+    let ready = DubbingServer.workers().map(\.name) == ["거실"] && !pool.isCheckingServers
+    if !ready { server.terminate() }
+    check(ready, "더빙 버튼이 보이면 서버를 스스로 확인함")
     try await shot("1-원격", ContentView(), NSSize(width: 1500, height: 1000))
     model.dubbingServer = .thisMac
     check(DubbingServer.chosen == .thisMac && DubbingServer.workers().isEmpty, "로컬을 고르면 서버에 맡기지 않음")

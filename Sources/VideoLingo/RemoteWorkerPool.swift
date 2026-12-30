@@ -448,6 +448,30 @@ final class RemoteWorkerPool {
         }
     }
 
+    /// 앱을 켠 뒤 한 번도 확인하지 않은 서버만 확인합니다. 꺼진 서버는 복구 감시가 이어서 다시 확인합니다.
+    func refreshUnchecked() async {
+        await withTaskGroup(of: Void.self) { group in
+            for worker in workers where worker.isEnabled && isUnchecked(worker.id) {
+                group.addTask { await self.refresh(worker.id) }
+            }
+        }
+    }
+
+    /// 아직 결과를 모르는 서버가 있는지입니다. 이미 꺼진 것으로 확인한 서버를 다시 살피는 동안은 세지 않습니다.
+    var isCheckingServers: Bool {
+        workers.contains { worker in
+            guard worker.isEnabled, !recoveringWorkerIDs.contains(worker.id) else { return false }
+            if case .checking = states[worker.id] { return true }
+            return isUnchecked(worker.id)
+        }
+    }
+
+    private func isUnchecked(_ id: UUID) -> Bool {
+        guard let state = states[id] else { return true }
+        if case .unchecked = state { return true }
+        return false
+    }
+
     func refresh(_ id: UUID) async {
         guard let worker = workers.first(where: { $0.id == id }), worker.isEnabled else { return }
         states[id] = .checking

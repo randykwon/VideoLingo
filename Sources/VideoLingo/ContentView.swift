@@ -5164,7 +5164,7 @@ private func translationModelName(_ modelID: String) -> String {
 }
 
 
-/// 번역·감상·편집 사이드바가 함께 쓰는 모드 전환 버튼.
+/// 감상·번역·편집 사이드바가 함께 쓰는 모드 전환 버튼.
 /// 모드를 바꿔도 같은 자리, 같은 크기에 있어야 손이 헤매지 않는다.
 struct PlayerModePicker: View {
     @Binding var selection: PlayerWorkspaceMode

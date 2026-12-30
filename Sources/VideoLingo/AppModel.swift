@@ -51,8 +51,9 @@ enum VideoAppearancePreset: String, CaseIterable, Identifiable {
 }
 
 enum PlayerWorkspaceMode: String, CaseIterable, Identifiable {
-    case translation
+    // 모드 전환 버튼에 이 순서대로 나옵니다.
     case viewing
+    case translation
     case editing
 
     var id: Self { self }
@@ -1929,6 +1930,7 @@ final class AppModel {
                 currentJobID = jobID
                 var options = currentProcessingOptions()
                 if namesSpeakers { options.forceSpeakerReanalysis = true }
+                if options.synthesizeSpeech { await DubbingServer.prepare() }
                 let request = try makeRequest(jobID: jobID, mediaURL: mediaURL, paths: paths, options: options)
                 currentRequest = request
                 let store = try store(at: paths.database)
