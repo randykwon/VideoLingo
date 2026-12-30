@@ -31,12 +31,14 @@ private final class CheckWindow: NSWindow {
     }
     let fm = FileManager.default, domain = ProcessInfo.processInfo.processName
     let folder = URL(filePath: "/private/tmp/vr-dub-" + UUID().uuidString, directoryHint: .isDirectory)
+    let server = Process(), pipe = Pipe()
     func finish(_ code: Int32) -> Never {
+      if server.isRunning { server.terminate() }
       try? fm.removeItem(at: folder)
       UserDefaults.standard.removePersistentDomain(forName: domain)
       exit(code)
     }
-    func check(_ ok: Bool, _ what: String) { print(ok ? "OK" : "FAIL", what); if !ok { finish(1) } }
+    func check(_ ok: Bool, _ what: String) { print(ok ? "OK" : "FAIL", what); if !ok, env["VERBOSE"] == nil { finish(1) } }
     func until(_ done: () -> Bool) async throws { for _ in 0..<200 where !done() { try await Task.sleep(for: .milliseconds(50)) } }
     try fm.createDirectory(at: folder, withIntermediateDirectories: true)
     try fm.copyItem(at: URL(filePath: CommandLine.arguments[1]), to: folder.appending(path: "대화.mp4"))
@@ -90,7 +92,6 @@ private final class CheckWindow: NSWindow {
       window.orderOut(nil)
     }
     // 저장된 서버만 있고 아직 확인하지 않은 상태(앱을 막 켠 때)입니다. 가짜 서버라 음성은 만들지 않습니다.
-    let server = Process(), pipe = Pipe()
     server.executableURL = URL(filePath: "/usr/bin/python3")
     server.arguments = ["-c", """
       import http.server, json
@@ -105,7 +106,6 @@ private final class CheckWindow: NSWindow {
       """]
     server.standardOutput = pipe
     try server.run()
-    defer { server.terminate() }
     let port = String(decoding: pipe.fileHandleForReading.availableData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
     let pool = RemoteWorkerPool.shared
     check(!pool.isCheckingServers, "서버가 없으면 확인 중이 아님")
@@ -118,7 +118,6 @@ private final class CheckWindow: NSWindow {
     try await until { !DubbingServer.workers().isEmpty }
     panel.orderOut(nil)
     let ready = DubbingServer.workers().map(\.name) == ["거실"] && !pool.isCheckingServers
-    if !ready { server.terminate() }
     check(ready, "더빙 버튼이 보이면 서버를 스스로 확인함")
     try await shot("1-원격", ContentView(), NSSize(width: 1500, height: 1000))
     model.dubbingServer = .thisMac
@@ -130,10 +129,16 @@ private final class CheckWindow: NSWindow {
     // 번역 중에는 진행률·내보내기 줄이 늘어납니다. 창이 낮아도 위쪽 탭이 창 밖으로 밀리면 안 됩니다.
     model.snapshot = JobSnapshot(id: job, status: .refining, progress: 1, message: "기존 STT 유지 · 1/43 개선 후보 비교 중")
     UserDefaults.standard.set("remote", forKey: "dubbingServer")
-    for simple in [false, true] {
-      for height in [949.0, 680.0] {
+    for (simple, mpv) in [(false, false), (true, false), (false, true)] {
+      if mpv {
+        guard MPVLibrary.isAvailable else { continue }
+        model.setMPVEngineEnabled(true)
+        try await until { model.isUsingMPVEngine }
+        check(model.isUsingMPVEngine, "리얼 코덱(mpv)으로 바꿈")
+      }
+      for (height, sidebar) in [(949.0, 560.0), (949, 300), (680, 300)] {
         UserDefaults.standard.set(simple, forKey: "simpleSidebar")
-        let frame = NSRect(x: -6000, y: -6000, width: 1440, height: height)
+        let frame = NSRect(x: -6000, y: -6000, width: sidebar > 500 ? 2092 : 1440, height: height)
         let window = CheckWindow(contentRect: frame, styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         let host = NSHostingController(rootView: ContentView().environment(model).environment(ThemeManager.shared).environment(LocalizationManager.shared).environment(BatchProcessor.shared).environment(ShortcutSettings()))
@@ -141,11 +146,22 @@ private final class CheckWindow: NSWindow {
         window.contentViewController = host
         window.setFrame(frame, display: true)
         window.orderBack(nil)
-        try await Task.sleep(for: .seconds(1.5))
-        let tabs = window.contentView.flatMap { content in views(in: content).compactMap { $0 as? NSSegmentedControl }.first { $0.segmentCount == 3 } }
-        let top = tabs.map { window.frame.height - $0.convert($0.bounds, to: nil).maxY } ?? -999
+        try await Task.sleep(for: .seconds(1))
+        let splits = window.contentView.map { views(in: $0) }?.compactMap { $0 as? NSSplitView } ?? []
+        splits.first { $0.isVertical }?.setPosition(sidebar, ofDividerAt: 0)
+        if mpv {
+          // 편집 화면은 다녀온 뒤에도 뒤에 숨겨 둡니다. 그 높이가 번역 화면을 밀면 안 됩니다.
+          model.playerMode = .editing
+          try await Task.sleep(for: .seconds(1.5))
+          model.playerMode = .translation
+        }
+        try await Task.sleep(for: .seconds(1))
+        if env["VERBOSE"] != nil { splits.forEach { print("  ", $0.isVertical ? "좌우" : "위아래", $0.frame.size, $0.arrangedSubviews.map(\.frame.size)) } }
+        // 왼쪽 사이드바에서 맨 위에 있는 세 칸짜리 버튼이 모드 탭입니다.
+        let places = window.contentView.map { views(in: $0) }?.compactMap { $0 as? NSSegmentedControl }.filter { $0.segmentCount == 3 }.map { $0.convert($0.bounds, to: nil) } ?? []
+        let top = places.filter { $0.minX < 60 }.map { window.frame.height - $0.maxY }.min() ?? -999
         window.orderOut(nil)
-        check(window.frame.height == height && top >= 30, "높이 \(Int(height))\(simple ? " 심플" : "")에서 탭이 창 안에 있음 (위에서 \(Int(top)))")
+        check(window.frame.height == height && top >= 30 && top < 120, "높이 \(Int(height))\(simple ? " 심플" : "")\(mpv ? " mpv·편집 다녀온 뒤" : "")·사이드바 \(Int(sidebar))에서 탭이 창 안에 있음 (위에서 \(Int(top)))")
       }
     }
     print("PASS Dubbing")

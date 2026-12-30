@@ -42,7 +42,7 @@ struct ContentView: View {
             }
         } else {
         NavigationSplitView(columnVisibility: $columnVisibility) {
-            ZStack {
+            ZStack(alignment: .top) {
             ModePanes(selection: model.playerMode == .editing ? PlayerWorkspaceMode.editing : nil, kept: [.editing]) { _ in
                 EditorSidebarView().id(ObjectIdentifier(model.editor))
             }
@@ -157,7 +157,8 @@ struct ContentView: View {
                 VSplitView {
                     PlayerMediaLibraryView()
                         .padding(12)
-                        .frame(minHeight: 240, idealHeight: 420)
+                        .frame(minHeight: 130, idealHeight: 420, maxHeight: .infinity, alignment: .top)
+                        .clipped()
             Form {
                 Section("현재 영상") {
                     if let url = model.mediaURL {
@@ -426,11 +427,13 @@ struct ContentView: View {
             }
             .formStyle(.grouped)
             .scrollContentBackground(theme.translucent ? .hidden : .automatic)
-            .frame(minHeight: 200)
+            .frame(minHeight: 80)
                 }
             }
             }
             }
+            // 내용이 창보다 길어도 아래가 잘릴 뿐, 창 전체가 위로 밀려 탭과 재생 화면이 가려지지 않게 합니다.
+            .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
             .navigationSplitViewColumnWidth(min: 250, ideal: 300, max: 560)
             .background {
                 if theme.translucent {
@@ -449,6 +452,7 @@ struct ContentView: View {
                 case .player: PlayerPane()
                 }
             }
+            .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
         }
         }
         }
@@ -583,7 +587,8 @@ private struct SimpleSidebarView: View {
             }
             Divider()
             PlayerMediaLibraryView()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(maxWidth: .infinity, minHeight: 100, maxHeight: .infinity, alignment: .top)
+                .clipped()
             Divider()
             VStack(alignment: .leading, spacing: 8) {
                 SidebarModelQuickCard()
