@@ -64,7 +64,7 @@ private final class CheckWindow: NSWindow {
     try fm.createDirectory(at: made.deletingLastPathComponent(), withIntermediateDirectories: true)
     try fm.copyItem(at: video, to: made)
     check(model.dubbedVideoURL?.path == made.path, "만든 영상을 찾음")
-    model.snapshot = JobSnapshot(id: job, status: .synthesizing, message: "")
+    model.snapshot = JobSnapshot(id: job, status: .translating, message: "")
     check(!model.canDub && model.dubbedVideoURL == nil, "만드는 중에는 다시 누를 수 없음")
     model.snapshot = JobSnapshot(id: job, status: .completed, progress: 1)
 
@@ -184,26 +184,67 @@ private final class CheckWindow: NSWindow {
 
     model.setMPVEngineEnabled(false)
     UserDefaults.standard.set(false, forKey: "simpleSidebar")
-    // 더빙하는 척만 합니다. 실제 음성은 만들지 않습니다.
+    // 더빙은 영상과 따로 돕니다. 여기서는 하는 척만 하고 실제 음성은 만들지 않습니다.
     func bar() async throws -> CGFloat {
-      let host = NSHostingView(rootView: DubbingStatusBar().environment(model).frame(width: 900))
+      let host = NSHostingView(rootView: DubbingStatusBar().frame(width: 900))
       try await Task.sleep(for: .milliseconds(200))
       return host.fittingSize.height
     }
+    let center = DubbingCenter.shared
     var height = try await bar()
     check(!model.isDubbing && height == 0, "번역 작업 중에는 더빙 막대가 없음")
-    model.pretendDubbing(JobSnapshot(id: job, status: .synthesizing, progress: 0.42, message: "ko 번역 음성 18/38 · 거실"))
+    model.snapshot = JobSnapshot(id: job, status: .completed, progress: 1, message: "STT와 번역 완료")
+    var item = DubbingCenter.Item(id: job, video: video, options: ProcessingOptions(sourceLanguage: "en"), paths: paths)
+    item.phase = .running
+    item.progress = 0.42
+    item.message = "ko 번역 음성 18/38 · 거실"
+    center.pretend([item])
     height = try await bar()
-    check(model.canChangeSettings && !model.canMutateStorage, "더빙 중에는 설정을 바꿀 수 있고, 삭제·재생성은 막음")
-    check(model.isDubbing && !model.isStoppingDubbing && height > 30, "더빙 중에는 막대가 나옴 (높이 \(Int(height)))")
+    check(model.isDubbing && height > 30, "더빙 중에는 막대가 나옴 (높이 \(Int(height)))")
+    check(model.canChangeSettings && !model.canMutateStorage && !model.canStart && !model.canDub && model.snapshot?.status == .completed,
+          "더빙 중: 번역 상태는 완료 그대로, 설정은 바꿀 수 있고 같은 영상의 재생성은 막음")
     for (name, mode) in [("4-막대-번역", PlayerWorkspaceMode.translation), ("5-막대-감상", .viewing), ("6-막대-편집", .editing)] {
       model.playerMode = mode
       try await shot(name, ContentView(), NSSize(width: 1500, height: 900))
     }
     model.playerMode = .translation
-    model.snapshot = JobSnapshot(id: job, status: .completed, progress: 1)
+
+    // 다른 영상을 열었다가 돌아옵니다.
+    let other = folder.appending(path: "다른 영상.mp4").standardizedFileURL, otherJob = UUID()
+    try fm.copyItem(at: video, to: other)
+    try store.createJob(id: otherJob, mediaURL: other, options: ProcessingOptions(sourceLanguage: "en"))
+    let otherSegment = TranscriptSegment(jobID: otherJob, chunkIndex: 0, startTime: 0, endTime: 4, text: "Bye.", language: "en")
+    try store.saveSpeakerResolvedResults(
+      transcripts: [otherSegment],
+      translations: [TranslationSegment(transcriptID: otherSegment.id, jobID: otherJob, targetLanguage: "ko", modelID: model.translationModel, text: "잘 가요.")],
+      snapshot: JobSnapshot(id: otherJob, status: .completed, progress: 1))
+    model.playLibraryVideo(other)
+    try await until { model.transcript.first?.text == "Bye." }
     height = try await bar()
-    check(height == 0, "끝나면 막대가 사라짐")
+    check(!model.isDubbing && height > 30, "다른 영상을 열어도 막대가 보임")
+    check(model.canStart && model.canMutateStorage && model.canDub, "다른 영상은 아무것도 잠기지 않음")
+    try await shot("7-다른 영상", ContentView(), NSSize(width: 1500, height: 900))
+    model.playLibraryVideo(video)
+    try await until { model.transcript.first?.text == "Hello." }
+    height = try await bar()
+    check(model.isDubbing && model.dubbing?.progress == 0.42 && height > 30, "돌아와도 더빙 중으로 보임")
+
+    var waiting = DubbingCenter.Item(id: otherJob, video: other, options: ProcessingOptions(sourceLanguage: "en"), paths: paths)
+    center.pretend([item, waiting])
+    center.stop(otherJob)
+    check(center.items.map(\.id) == [job], "기다리는 더빙은 중단하면 바로 빠짐")
+    item.phase = .done
+    item.output = made
+    item.message = "번역 음성 MP4 완료"
+    waiting.phase = .failed
+    waiting.message = "음성을 만들 수 있는 서버가 연결되어 있지 않습니다."
+    center.pretend([item, waiting])
+    check(!model.isDubbing && model.canMutateStorage && model.dubbedVideoURL != nil, "끝나면 잠금이 풀리고 영상을 볼 수 있음")
+    try await shot("8-끝", ContentView(), NSSize(width: 1500, height: 900))
+    center.dismiss(job)
+    center.dismiss(otherJob)
+    height = try await bar()
+    check(height == 0, "알림을 닫으면 막대가 사라짐")
     print("PASS Dubbing")
     finish(0)
   }
