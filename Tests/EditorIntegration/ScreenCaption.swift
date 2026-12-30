@@ -77,7 +77,7 @@ private final class CheckWindow: NSWindow {
     try (list + "file '2.png'\n").write(to: folder.appending(path: "list.txt"), atomically: true, encoding: .utf8)
     let maker = Process()
     maker.executableURL = URL(filePath: "/usr/bin/env")
-    maker.arguments = ["ffmpeg", "-v", "error", "-f", "concat", "-i", folder.appending(path: "list.txt").path, "-r", "24", "-t", "12", "-pix_fmt", "yuv420p", folder.appending(path: "간판.mp4").path]
+    maker.arguments = ["ffmpeg", "-v", "error", "-f", "concat", "-i", folder.appending(path: "list.txt").path, "-vf", "fps=24,tpad=stop_mode=clone:stop_duration=5", "-t", "12", "-pix_fmt", "yuv420p", folder.appending(path: "간판.mp4").path]
     try maker.run(); maker.waitUntilExit()
     let video = folder.appending(path: "간판.mp4").standardizedFileURL
     check(maker.terminationStatus == 0, "글자가 나오는 영상 준비")
