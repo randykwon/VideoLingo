@@ -192,8 +192,10 @@ public struct StartJobRequest: Codable, Sendable {
     public let speechOnly: Bool?
     /// 있으면 영상과 저장된 번역은 보지 않고 이 줄들의 음성만 만듭니다.
     public let speechLines: [SpeechLine]?
+    /// 다 만든 더빙 영상을 옮겨 놓을 폴더입니다. 없으면 작업 폴더에 남깁니다.
+    public let dubbingFolderURL: URL?
 
-    public init(jobID: UUID, mediaURL: URL, securityScopedBookmark: Data?, options: ProcessingOptions, databaseURL: URL, workspaceURL: URL, alternateResultDirectoryURL: URL? = nil, alternateResultDirectoryBookmark: Data? = nil, retryChunkIndices: [Int] = [], speakerTask: SpeakerTask? = nil, speechWorkers: [SpeechWorker] = [], speechOnly: Bool = false, speechLines: [SpeechLine]? = nil) {
+    public init(jobID: UUID, mediaURL: URL, securityScopedBookmark: Data?, options: ProcessingOptions, databaseURL: URL, workspaceURL: URL, alternateResultDirectoryURL: URL? = nil, alternateResultDirectoryBookmark: Data? = nil, retryChunkIndices: [Int] = [], speakerTask: SpeakerTask? = nil, speechWorkers: [SpeechWorker] = [], speechOnly: Bool = false, speechLines: [SpeechLine]? = nil, dubbingFolderURL: URL? = nil) {
         self.jobID = jobID
         self.mediaURL = mediaURL
         self.securityScopedBookmark = securityScopedBookmark
@@ -207,6 +209,7 @@ public struct StartJobRequest: Codable, Sendable {
         self.speechWorkers = speechWorkers.isEmpty ? nil : speechWorkers
         self.speechOnly = speechOnly ? true : nil
         self.speechLines = speechLines
+        self.dubbingFolderURL = dubbingFolderURL
     }
 }
 

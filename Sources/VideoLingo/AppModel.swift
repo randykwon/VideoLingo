@@ -3546,7 +3546,8 @@ final class AppModel {
             workspaceURL: workspace,
             retryChunkIndices: retryChunkIndices,
             speakerTask: speakerTask,
-            speechWorkers: options.synthesizeSpeech ? DubbingServer.workers() : []
+            speechWorkers: options.synthesizeSpeech ? DubbingServer.workers() : [],
+            dubbingFolderURL: DubbingFolder.destination(for: mediaURL)
         )
     }
 

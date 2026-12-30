@@ -1561,8 +1561,10 @@ final class BatchProcessor {
         checkIdle()
         runTask = Task { [weak self] in
             // 앱이 강제 종료되면 추출 파일 정리가 실행되지 않아 수백 MB가 남습니다. 시작할 때 걷어냅니다.
-            let reclaimed = RemoteAudioWorkspaceCleaner.removeOrphans()
-                + RemoteAudioWorkspaceCleaner.removeStagedCopies()
+            let reclaimed = await Task.detached(priority: .utility) {
+                RemoteAudioWorkspaceCleaner.removeOrphans() + RemoteAudioWorkspaceCleaner.removeStagedCopies()
+                    + RemoteAudioWorkspaceCleaner.removeOldChunks()
+            }.value
             if reclaimed > 0 {
                 await MainActor.run {
                     self?.folderScanMessage = String(
@@ -2233,7 +2235,8 @@ final class BatchProcessor {
                     workspaceURL: workspace,
                     alternateResultDirectoryURL: needsAlternateDirectory ? alternateResultDirectoryURL : nil,
                     alternateResultDirectoryBookmark: needsAlternateDirectory ? alternateResultDirectoryBookmark : nil,
-                    speechWorkers: speechWorkers
+                    speechWorkers: speechWorkers,
+                    dubbingFolderURL: DubbingFolder.destination(for: url)
                 ))
             }
             let payload = try await makePayload()
@@ -2823,7 +2826,7 @@ final class BatchProcessor {
                 databaseURL: paths.database, workspaceURL: paths.workspace(for: jobID),
                 alternateResultDirectoryURL: needsAlternate ? alternateResultDirectoryURL : nil,
                 alternateResultDirectoryBookmark: needsAlternate ? alternateResultDirectoryBookmark : nil,
-                speechWorkers: workers, speechOnly: true
+                speechWorkers: workers, speechOnly: true, dubbingFolderURL: DubbingFolder.destination(for: mediaURL)
             ))
             note = try await runServiceTask(payload, itemID: itemID, jobID: jobID).message
         } catch {

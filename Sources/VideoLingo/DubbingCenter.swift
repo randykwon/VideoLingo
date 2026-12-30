@@ -149,7 +149,7 @@ final class DubbingCenter {
     /// 만든 영상을 고른 폴더나 원본 옆으로 옮깁니다. 못 옮기면 앱 안에 남겨 두고 다른 곳에 저장할 수 있게 합니다.
     private func deliver(_ item: Item, _ message: String) async {
         let workspace = item.paths.workspace(for: item.id), languages = item.options.targetLanguages
-        let folder = item.folder ?? item.video.deletingLastPathComponent()
+        let folder = item.folder ?? DubbingFolder.destination(for: item.video)
         do {
             let saved = try await save(item.id) { report in
                 var first: URL?
@@ -291,6 +291,8 @@ enum DubbingFolder {
     static var chosen: URL? {
         UserDefaults.standard.string(forKey: key).flatMap { $0.isEmpty ? nil : URL(filePath: $0, directoryHint: .isDirectory) }
     }
+
+    static func destination(for video: URL) -> URL { chosen ?? video.deletingLastPathComponent() }
 
     @MainActor static func choose() {
         let panel = NSOpenPanel()

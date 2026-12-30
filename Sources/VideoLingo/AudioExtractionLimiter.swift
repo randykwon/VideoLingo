@@ -285,8 +285,25 @@ actor ExternalMediaStager {
     }
 }
 
-/// 중단된 작업이 남긴 SSD 복사본을 정리합니다.
+/// 중단된 작업이 남긴 SSD 복사본과 받아쓰기용 소리 조각을 정리합니다.
 extension RemoteAudioWorkspaceCleaner {
+    /// 조각은 쓰자마자 지우므로 하루가 지난 것은 앱이 꺼지며 남은 것입니다. 필요하면 원본에서 다시 뽑습니다.
+    static func removeOldChunks(olderThan age: TimeInterval = 86_400) -> Int64 {
+        guard let paths = try? AppPaths() else { return 0 }
+        let fileManager = FileManager.default, keys: Set<URLResourceKey> = [.fileSizeKey, .contentModificationDateKey]
+        var reclaimed: Int64 = 0
+        for job in (try? fileManager.contentsOfDirectory(at: paths.jobs, includingPropertiesForKeys: nil)) ?? [] {
+            let folder = job.appending(path: "AudioChunks", directoryHint: .isDirectory)
+            for file in (try? fileManager.contentsOfDirectory(at: folder, includingPropertiesForKeys: Array(keys))) ?? []
+            where file.pathExtension == "m4a" && ["chunk-", "refine-", "ahead-"].contains(where: file.lastPathComponent.hasPrefix) {
+                guard let values = try? file.resourceValues(forKeys: keys), let changed = values.contentModificationDate,
+                      Date.now.timeIntervalSince(changed) > age, (try? fileManager.removeItem(at: file)) != nil else { continue }
+                reclaimed += Int64(values.fileSize ?? 0)
+            }
+        }
+        return reclaimed
+    }
+
     @discardableResult
     static func removeStagedCopies() -> Int64 {
         guard let paths = try? AppPaths() else { return 0 }

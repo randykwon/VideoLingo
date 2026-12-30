@@ -1,7 +1,12 @@
 import AVFoundation
 import CryptoKit
 import Foundation
+import Synchronization
 import VideoLingoCore
+
+/// 이 서비스에서 도는 모든 작업이 함께 보는 차례입니다.
+private let refinementQueue = Mutex(RefinementQueue())
+private var uptime: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
 final class MediaPipeline: @unchecked Sendable {
     private let stt = WhisperSTTEngine.shared
@@ -22,6 +27,8 @@ final class MediaPipeline: @unchecked Sendable {
     }
 
     func run(_ request: StartJobRequest) async {
+        refinementQueue.withLock { $0.beginWork(request.jobID) }
+        defer { refinementQueue.withLock { $0.endWork(request.jobID, now: uptime) } }
         if let lines = request.speechLines { return await speak(lines, request: request) }
         var snapshot = JobSnapshot(id: request.jobID)
         var accessedURL: URL?
@@ -518,29 +525,58 @@ final class MediaPipeline: @unchecked Sendable {
         var detectedLanguage = await coordinator.currentDetectedLanguage()
         var recentDetectedLanguages: [String] = []
         let retryChunkIndices = Set(request.retryChunkIndices ?? [])
+        let overlap: TimeInterval = qualityMode == .fast ? 0 : (qualityMode == .maximum ? 2 : 1.25)
+        func range(_ index: Int) -> (start: TimeInterval, length: TimeInterval) {
+            let start = Double(index) * chunkDuration
+            let from = max(0, start - overlap)
+            return (from, min(duration, min(duration, start + chunkDuration) + overlap) - from)
+        }
+        func needsWork(_ index: Int) -> Bool {
+            retryChunkIndices.contains(index) || producedTranscripts[index].map { !TranscriptCoverage.hasCompleteCheckpoint($0) } ?? true
+        }
+        // 한 조각을 받아쓰는 동안 다음 조각의 소리를 미리 뽑아 둡니다.
+        var ahead: (index: Int, url: URL, task: Task<Void, Error>)?
         do {
+            defer { ahead?.task.cancel() }
             for index in 0..<total {
                 try Task.checkCancellation()
+                guard needsWork(index) else { continue }
                 let existingTranscript = producedTranscripts[index]
-                if let existingTranscript,
-                   TranscriptCoverage.hasCompleteCheckpoint(existingTranscript),
-                   !retryChunkIndices.contains(index) {
-                    continue
-                }
 
                 let start = Double(index) * chunkDuration
                 let end = min(duration, start + chunkDuration)
 
                 try await coordinator.markStatus(.extracting, index: index, message: "오디오 청크 \(index + 1)/\(total) 추출 중")
 
-                let overlap: TimeInterval = qualityMode == .fast ? 0 : (qualityMode == .maximum ? 2 : 1.25)
-                let extractionStart = max(0, start - overlap)
-                let extractionEnd = min(duration, end + overlap)
+                let (extractionStart, extractionLength) = range(index)
                 let audioURL = chunksFolder.appending(path: String(format: "chunk-%@-%05d.m4a", qualityMode.rawValue, index))
+                if let ready = ahead, ready.index == index {
+                    ahead = nil
+                    // 미리 뽑지 못했으면 아래에서 다시 뽑습니다.
+                    if case .success = await withTaskCancellationHandler(operation: { await ready.task.result }, onCancel: { ready.task.cancel() }),
+                       !FileManager.default.fileExists(atPath: audioURL.path) {
+                        try? FileManager.default.moveItem(at: ready.url, to: audioURL)
+                    }
+                    try? FileManager.default.removeItem(at: ready.url)
+                    try Task.checkCancellation()
+                }
                 if !FileManager.default.fileExists(atPath: audioURL.path) {
-                    try await exportAudio(asset: asset, start: extractionStart, duration: extractionEnd - extractionStart, to: audioURL)
+                    try await exportAudio(asset: asset, start: extractionStart, duration: extractionLength, to: audioURL)
                 }
                 defer { try? FileManager.default.removeItem(at: audioURL) }
+
+                if let next = (index + 1..<max(index + 1, total)).first(where: needsWork) {
+                    let url = chunksFolder.appending(path: "ahead-\(UUID().uuidString).m4a"), (from, length) = range(next)
+                    ahead = (next, url, Task {
+                        do {
+                            try await self.exportAudio(asset: asset, start: from, duration: length, to: url)
+                            try Task.checkCancellation()
+                        } catch {
+                            try? FileManager.default.removeItem(at: url)
+                            throw error
+                        }
+                    })
+                }
 
                 try await coordinator.markStatus(.transcribing, index: index, message: "STT \(index + 1)/\(total) 처리 중")
                 let sttOutput = try await transcribeAudioChunk(
@@ -826,9 +862,20 @@ final class MediaPipeline: @unchecked Sendable {
         transcripts: [TranscriptSegment], translations: [String: [UUID: TranslationSegment]], snapshot: inout JobSnapshot
     ) async throws -> String? {
         do {
-            return try await makeDubbedVideos(
+            let note = try await makeDubbedVideos(
                 request: request, asset: asset, duration: duration, speechFolder: speechFolder, modelsURL: modelsURL,
                 transcripts: transcripts, translations: translations, snapshot: &snapshot)
+            guard let folder = request.dubbingFolderURL else { return note }
+            // 큰 영상이 내장 디스크에 쌓이지 않게 원본 옆이나 고른 폴더로 옮깁니다.
+            do {
+                for language in request.options.targetLanguages {
+                    _ = try DubbedFile.deliver(language: language, video: request.mediaURL, workspace: request.workspaceURL, to: folder)
+                }
+                return note
+            } catch {
+                if error is CancellationError || Task.isCancelled { throw CancellationError() }
+                return [note, "더빙 영상을 \(folder.lastPathComponent) 폴더로 옮기지 못해 앱 안에 두었습니다"].compactMap(\.self).joined(separator: " · ")
+            }
         } catch {
             if error is CancellationError || Task.isCancelled { throw CancellationError() }
             return "번역 음성을 만들지 못했습니다(\(error.localizedDescription))"
@@ -939,6 +986,22 @@ final class MediaPipeline: @unchecked Sendable {
         return failed > 0 ? "번역 음성 \(failed)줄은 만들지 못했습니다" : nil
     }
 
+    /// 받아쓰기나 번역 중인 영상이 있으면 끝날 때까지 다듬기를 쉽니다. 이미 나온 결과는 그대로입니다.
+    private func waitForRefiningTurn(snapshot: inout JobSnapshot, store: JobStore) async throws {
+        let id = snapshot.id
+        var told = false
+        while !refinementQueue.withLock({ $0.mayRefine(id, now: uptime) }) {
+            if !told {
+                told = true
+                snapshot.message = "완료 결과 유지 · 다른 영상 번역이 끝나면 품질 개선"
+                snapshot.updatedAt = .now
+                try store.save(snapshot: snapshot)
+                publish(snapshot)
+            }
+            try await Task.sleep(for: .seconds(1))
+        }
+    }
+
     private func runContinuousRefinement(
         request: StartJobRequest,
         asset: AVURLAsset,
@@ -960,6 +1023,16 @@ final class MediaPipeline: @unchecked Sendable {
         var pass = snapshot.refinementPass ?? 0
         guard pass < maximumPasses else { return }
         var accumulatedImprovements = snapshot.refinementImprovements ?? 0
+
+        // 더빙은 다듬은 뒤에 만들므로, 더빙까지 부탁한 영상은 차례를 양보하지 않습니다.
+        let yields = !request.options.synthesizeSpeech
+        if yields {
+            refinementQueue.withLock {
+                $0.endWork(request.jobID, now: uptime)
+                $0.beginRefining(request.jobID)
+            }
+        }
+        defer { if yields { refinementQueue.withLock { $0.endRefining(request.jobID) } } }
 
         while pass < maximumPasses {
             try Task.checkCancellation()
@@ -985,6 +1058,7 @@ final class MediaPipeline: @unchecked Sendable {
 
             for index in orderedIndices {
                 try Task.checkCancellation()
+                if yields { try await waitForRefiningTurn(snapshot: &snapshot, store: store) }
                 guard var currentTranscript = transcripts[index] else { continue }
                 var transcriptChanged = false
                 let shouldRetrySTT = currentTranscript.qualityStatus != .good || (currentTranscript.confidence ?? 0) < 0.82

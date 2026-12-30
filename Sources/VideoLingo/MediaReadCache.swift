@@ -56,6 +56,18 @@ final class MediaReadCache {
         }
 
         var folderURL: URL? { folderPath.map { URL(fileURLWithPath: $0, isDirectory: true) } }
+        private var speedKey: String { "mediaCache.\(tier.rawValue).speed" }
+        /// 같은 폴더를 일주일 안에 잰 속도.
+        var rememberedSpeed: Double? {
+            guard let saved = UserDefaults.standard.dictionary(forKey: speedKey), let folderPath,
+                  saved["folder"] as? String == URL(fileURLWithPath: folderPath, isDirectory: true).path,
+                  let date = saved["date"] as? Date, (0..<7 * 86_400).contains(Date.now.timeIntervalSince(date)) else { return nil }
+            return saved["mbps"] as? Double
+        }
+        func rememberSpeed(_ mbps: Double?, folder: String) {
+            guard let mbps else { return }
+            UserDefaults.standard.set(["folder": folder, "date": Date.now, "mbps": mbps] as [String: Any], forKey: speedKey)
+        }
         var isReady: Bool { enabled && isLoaded && folderURL != nil }
         var capacityBytes: Int64 { Int64(capacityGB * 1_073_741_824) }
         var usedBytes: Int64 { index.totalBytes }
@@ -278,7 +290,9 @@ final class MediaReadCache {
                 // 목록을 읽는 사이 원본을 이미 살펴봤으면 낡은 사본을 지금 버립니다.
                 for (path, probe) in probes { usb.removeStale(path: path, currentKey: probe.key) }
                 publishLookup()
-                measureTierSpeed(usb)
+                // 켤 때마다 재면 열고 있는 영상과 드라이브를 나눠 쓰게 되어, 최근에 잰 값이 있으면 그대로 씁니다.
+                usb.readMBps = usb.rememberedSpeed
+                if usb.readMBps == nil { measureTierSpeed(usb) }
                 // 원본으로 먼저 연 미리보기는 USB 사본으로 바꿔 끼웁니다.
                 let faster = Self.lookup.withLock { map in Set(map.filter { $0.value.ssd == nil }.keys) }
                 if editor != nil { requestSwap(for: faster) }
@@ -802,6 +816,7 @@ final class MediaReadCache {
             let measured = Self.measureFolder(folder, existing: existing)
             await MainActor.run {
                 tier.readMBps = measured
+                tier.rememberSpeed(measured, folder: folder.path)
                 tier.measuring = false
                 MediaReadCache.shared.kick()
             }
