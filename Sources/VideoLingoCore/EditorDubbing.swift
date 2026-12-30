@@ -203,10 +203,21 @@ public enum EditorDubbing {
 
     static let fade = 0.12
 
-    /// 더빙이 들리는 구간입니다. 짧은 틈은 이어서 소리가 오르내리지 않게 합니다.
+    /// 더빙이 들리거나 더빙한 원래 말이 나오는 구간입니다. 더빙이 먼저 끝나도 원래 말끝이 들리지 않습니다.
+    /// 짧은 틈은 이어서 소리가 오르내리지 않게 합니다.
     public static func quietRanges(in project: VideoEditProject) -> [Range<Double>] {
-        let heard = project.mixTracks.filter { $0.dub != nil && !$0.isMuted && $0.volume > 0.001 && $0.effectiveDuration > 0 }
-            .map { $0.timelineStart..<$0.timelineEnd }.sorted { $0.lowerBound < $1.lowerBound }
+        let clips = project.mixTracks.filter { $0.dub != nil && !$0.isMuted && $0.volume > 0.001 && $0.effectiveDuration > 0 }
+        guard !clips.isEmpty else { return [] }
+        let cues = project.subtitleTracks.flatMap(\.cues)
+        let byID = Dictionary(cues.map { ($0.id, $0) }) { first, _ in first }
+        let heard = clips.flatMap { clip -> [Range<Double>] in
+            let voice = clip.timelineStart..<clip.timelineEnd
+            // 컷 편집으로 자막이 새로 만들어졌으면 같은 자리의 자막을 봅니다.
+            let cue = clip.dub?.cueID.flatMap { byID[$0] }
+                ?? cues.first { $0.startTime - 0.05 <= clip.timelineStart && clip.timelineStart < $0.endTime }
+            guard let cue, cue.endTime > cue.startTime else { return [voice] }
+            return [voice, cue.startTime..<cue.endTime]
+        }.sorted { $0.lowerBound < $1.lowerBound }
         return heard.reduce(into: []) { result, range in
             if let last = result.last, range.lowerBound - last.upperBound < 0.8 {
                 result[result.count - 1] = last.lowerBound..<max(last.upperBound, range.upperBound)

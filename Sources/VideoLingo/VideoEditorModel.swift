@@ -91,6 +91,8 @@ final class VideoEditorModel {
                     self.selectedAudioTrackID = nil
                 }
                 cachedAudioLanes = project.audioLanes
+            }
+            if oldValue.audioTracks != project.audioTracks || oldValue.subtitleTracks != project.subtitleTracks {
                 let quiet = EditorDubbing.quietRanges(in: project)
                 if quiet != dubbingQuiet {
                     dubbingQuiet = quiet

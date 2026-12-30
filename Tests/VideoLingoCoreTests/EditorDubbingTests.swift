@@ -71,6 +71,18 @@ struct EditorDubbingTests {
         #expect(EditorDubbing.quietRanges(in: project).isEmpty)
     }
 
+    @Test func originalStaysQuietUntilItsOwnLineEnds() {
+        // 더빙은 1초인데 원래 말은 4초입니다.
+        let list = [cue(10, 14, "가")]
+        var project = EditorDubbing.placing(made(EditorDubbing.lines(list, range: nil, voices: [:]), 1), language: "ko", range: nil, in: project(list))
+        #expect(EditorDubbing.quietRanges(in: project) == [10..<14])
+        // 컷 편집은 자막에 새 ID를 줍니다.
+        project.subtitleTracks[0].cues[0].id = UUID()
+        #expect(EditorDubbing.quietRanges(in: project) == [10..<14])
+        project.subtitleTracks = []
+        #expect(EditorDubbing.quietRanges(in: project) == [10..<11])
+    }
+
     @Test func savedProjectsKeepDubbingAndOldOnesStillOpen() throws {
         let list = cues.map { cue($0.0, $0.0 + 3, $0.2, $0.1) }
         var project = EditorDubbing.placing(made(EditorDubbing.lines(list, range: nil, voices: [:])), language: "ko", range: nil, in: project(list))
