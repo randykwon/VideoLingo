@@ -333,6 +333,7 @@ public enum EditHistorySummary {
         if old.dubbingTrack != new.dubbingTrack {
             out.append(old.dubbingTrack == nil ? "더빙 추가" : new.dubbingTrack == nil ? "더빙 삭제" : "더빙 변경")
         }
+        if old.dubbing != new.dubbing { out.append("더빙 설정 변경") }
     }
 
     private static func subtitles(_ old: [EditableSubtitleTrack], _ new: [EditableSubtitleTrack], _ out: inout [String]) {

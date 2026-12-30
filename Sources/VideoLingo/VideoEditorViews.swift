@@ -3300,6 +3300,8 @@ private struct EditorTimelineView: View {
     @SettingStorage(TimelinePlayheadFollower.storageKey) private var followPlayhead = true
     @State private var visiblePixels: ClosedRange<CGFloat> = 0...2048
     @State private var isBGMDropTargeted = false
+    /// 눈금자에서 구간을 끌기 시작한 시각입니다.
+    @State private var rangeAnchor: Double?
     @State private var targetedAudioLaneID: UUID?
     @State private var targetedSubtitleTrackID: UUID?
     private let trackHeaderWidth: CGFloat = 132
@@ -3888,15 +3890,26 @@ private struct EditorTimelineView: View {
             DragGesture(minimumDistance: 0)
                 .onChanged { value in
                     let target = max(0, Double(value.location.x / pps))
+                    // ⌥를 누르고 끌면 재생 위치 대신 구간을 정합니다.
+                    if rangeAnchor != nil || (abs(value.translation.width) > 2 && NSEvent.modifierFlags.contains(.option)) {
+                        let anchor = rangeAnchor ?? max(0, Double(value.startLocation.x / pps))
+                        rangeAnchor = anchor
+                        editor.selectionIn = min(anchor, target)
+                        editor.selectionOut = min(editor.duration, max(anchor, target))
+                        return
+                    }
                     editor.seek(to: target, exact: false)
                 }
                 .onEnded { value in
+                    if rangeAnchor != nil { rangeAnchor = nil; return }
                     let target = max(0, Double(value.location.x / pps))
                     let snapped = NSEvent.modifierFlags.contains(.shift) ? editor.snapTimelineTime(target,includePlayhead:false) : target
                     editor.seek(to:snapped,exact:true)
                     editor.clearSnapGuide()
                 }
         )
+        .overlay(alignment: .leading) { TimelineRangeBand(editor: editor, pps: pps) }
+        .help("끌어서 재생 위치 이동 · ⌥ 누르고 끌어 구간 지정")
     }
 
     private func videoClipLane(pps: CGFloat, width: CGFloat) -> some View {
@@ -4044,10 +4057,22 @@ private struct EditorTimelineView: View {
                 .padding(.horizontal, 12)
                 .allowsHitTesting(false)
             }
-            ForEach(lane.items.filter { track in
+            let visible = lane.items.filter { track in
                 track.timelineStart * pps <= visiblePixels.upperBound &&
                     (track.isLooping || track.timelineEnd * pps >= visiblePixels.lowerBound)
-            }) { audioBlock($0, pps: pps, minWidth: lane.items.count > 1 ? 6 : 36, additional: $0) }
+            }
+            // 축소하면 더빙 수백 줄이 한꺼번에 보입니다. 잡을 수 없을 만큼 좁은 것은 그림으로만 그립니다.
+            let small = visible.filter { $0.dub != nil && $0.effectiveDuration * pps < 14 }
+            if !small.isEmpty {
+                Canvas { context, size in
+                    for track in small {
+                        let rect = CGRect(x: track.timelineStart * pps, y: 3, width: max(1.5, track.effectiveDuration * pps - 0.5), height: size.height - 6)
+                        context.fill(Path(rect), with: .color((track.isMuted ? Color.gray : Color.purple).opacity(0.72)))
+                    }
+                }
+                .allowsHitTesting(false)
+            }
+            ForEach(visible.filter { $0.dub == nil || $0.effectiveDuration * pps >= 14 }) { audioBlock($0, pps: pps, minWidth: lane.items.count > 1 ? 6 : 36, additional: $0) }
         }
         .frame(width: width, height: bgmLaneHeight, alignment: .leading)
         .contentShape(Rectangle())
@@ -4068,7 +4093,7 @@ private struct EditorTimelineView: View {
         let span = bgm.isLooping ? max(0, editor.duration - bgm.timelineStart) : min(bgm.effectiveDuration, max(0, editor.duration - bgm.timelineStart))
         let w = max(minWidth, CGFloat(span) * pps)
         return HStack(spacing: 6) {
-            Image(systemName: bgm.isMuted ? "speaker.slash.fill" : (bgm.segment?.detachedID != nil ? "waveform" : "music.note"))
+            Image(systemName: bgm.isMuted ? "speaker.slash.fill" : bgm.dub != nil ? "person.wave.2" : (bgm.segment?.detachedID != nil ? "waveform" : "music.note"))
                 .font(.caption2)
             Text(bgm.displayName)
                 .font(.caption2)
@@ -4727,7 +4752,9 @@ private struct AIEditAssistantSidebarView: View {
                 Divider()
                 recipesSection
                 Divider()
-                aiDubbingSection
+                EditorDubbingSection()
+                DisclosureGroup("macOS 음성으로 더빙(이전 방식)") { aiDubbingSection.padding(.top, 6) }
+                    .font(.caption).controlSize(.small)
                 Divider()
                 privacyBlurSection
                 Divider()
@@ -6636,6 +6663,19 @@ struct AudioTrackActions: View {
     let track: AudioBGMTrack
 
     var body: some View {
+        if let dub = track.dub {
+            Menu("다른 목소리로 다시 더빙", systemImage: "person.wave.2") {
+                ForEach(SpeechVoice.choices) { voice in
+                    Button { editor.remakeDubbing(track, voice: voice) } label: {
+                        if voice == dub.voice { Label(voice.title, systemImage: "checkmark") } else { Text(voice.title) }
+                    }
+                }
+            }
+            .disabled(editor.dubbingItem != nil)
+            Button("고친 자막으로 다시 더빙") { editor.remakeDubbing(track, voice: dub.voice) }
+                .disabled(editor.dubbingItem != nil)
+            Divider()
+        }
         Section(track.isLooping ? "반복을 끄면 자를 수 있습니다" : "재생 헤드에서") {
             Button(track.linkedVideoID == nil ? "음성 분할" : "영상·음성 함께 분할", systemImage: "scissors") { editor.cutAudio(track.id, action: .split) }
             Button("앞부분 자르기") { editor.cutAudio(track.id, action: .trimStart) }

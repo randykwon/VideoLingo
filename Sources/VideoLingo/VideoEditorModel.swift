@@ -91,6 +91,11 @@ final class VideoEditorModel {
                     self.selectedAudioTrackID = nil
                 }
                 cachedAudioLanes = project.audioLanes
+                let quiet = EditorDubbing.quietRanges(in: project)
+                if quiet != dubbingQuiet {
+                    dubbingQuiet = quiet
+                    if isUsingMPVEngine { applyPreviewVolume() }
+                }
             }
             if oldValue.audioTracks != project.audioTracks || oldValue.bgmTrack != project.bgmTrack {
                 channelBus.synchronize(project.audioTracks + [project.bgmTrack].compactMap { $0 })
@@ -152,6 +157,8 @@ final class VideoEditorModel {
     }
 
     let skimmer = SourceSkimmer()
+    /// 더빙이 들려 원본 소리를 줄이는 구간입니다.
+    @ObservationIgnored private(set) var dubbingQuiet: [Range<Double>] = []
     var selectionIn: Double?
     var selectionOut: Double?
     var markedInterval: Range<Double>? {
@@ -3700,6 +3707,7 @@ final class VideoEditorModel {
             || old.audioTracks != new.audioTracks
             || old.bgmTrack != new.bgmTrack
             || old.dubbingTrack != new.dubbingTrack
+            || old.dubbing?.originalVolume != new.dubbing?.originalVolume
             || old.privacyBlur != new.privacyBlur
             || old.colorEffect != new.colorEffect
             || old.colorLayers != new.colorLayers

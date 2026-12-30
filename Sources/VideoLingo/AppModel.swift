@@ -2523,6 +2523,24 @@ final class AppModel {
         return DubbedFile.latest(language: selectedLanguage, workspace: paths.workspace(for: currentJobID))
     }
 
+    /// 이 영상의 화자마다 고른 목소리입니다. 비어 있으면 모두 같은 목소리로 읽습니다.
+    var dubbingVoices: [String: SpeechVoice] {
+        get {
+            access(keyPath: \.dubbingVoices)
+            guard let currentJobID else { return [:] }
+            let saved = UserDefaults.standard.dictionary(forKey: "dubbingVoices")?[currentJobID.uuidString] as? [String: String]
+            return (saved ?? [:]).filter { speakerLabels.contains($0.key) }.compactMapValues(SpeechVoice.init)
+        }
+        set {
+            guard let currentJobID else { return }
+            withMutation(keyPath: \.dubbingVoices) {
+                var all = UserDefaults.standard.dictionary(forKey: "dubbingVoices") ?? [:]
+                all[currentJobID.uuidString] = newValue.isEmpty ? nil : newValue.mapValues(\.rawValue)
+                UserDefaults.standard.set(all, forKey: "dubbingVoices")
+            }
+        }
+    }
+
     func saveDubbedVideo(_ source: URL) {
         guard let mediaURL, let currentJobID, let paths = try? AppPaths() else { return }
         DubbingCenter.shared.saveAs(source, for: .init(id: currentJobID, video: mediaURL, options: currentProcessingOptions(), paths: paths))
@@ -2533,7 +2551,9 @@ final class AppModel {
         guard canDub, let mediaURL, let currentJobID else { return }
         errorMessage = nil
         do {
-            DubbingCenter.shared.start(jobID: currentJobID, video: mediaURL, options: currentProcessingOptions(), paths: try AppPaths())
+            var options = currentProcessingOptions()
+            options.speakerVoices = dubbingVoices.isEmpty ? nil : dubbingVoices
+            DubbingCenter.shared.start(jobID: currentJobID, video: mediaURL, options: options, paths: try AppPaths())
         } catch {
             errorMessage = String(localized: "더빙을 시작하지 못했습니다: \(error.localizedDescription)")
         }

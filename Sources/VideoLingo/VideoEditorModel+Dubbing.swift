@@ -1,0 +1,189 @@
+import AppKit
+import AVFoundation
+import CryptoKit
+import VideoLingoCore
+
+extension SpeechVoice {
+    var title: String {
+        switch self {
+        case .woman: String(localized: "여성")
+        case .womanBright: String(localized: "여성 · 밝은")
+        case .womanLow: String(localized: "여성 · 낮은")
+        case .man: String(localized: "남성")
+        case .manBright: String(localized: "남성 · 밝은")
+        case .manLow: String(localized: "남성 · 낮은")
+        }
+    }
+    /// 고르는 목록의 순서입니다.
+    static let choices: [SpeechVoice] = [.woman, .womanBright, .womanLow, .man, .manBright, .manLow]
+}
+
+/// 고르기 전에 들어 보는 목소리입니다. 앱에 든 견본을 음성 서버와 같은 방법으로 바꿔 들려줍니다.
+@MainActor @Observable
+final class VoicePreview {
+    static let shared = VoicePreview()
+    private(set) var playing: SpeechVoice?
+    @ObservationIgnored private var engine: AVAudioEngine?
+    @ObservationIgnored private var run = 0
+
+    func toggle(_ voice: SpeechVoice) {
+        let wasPlaying = playing
+        stop()
+        guard wasPlaying != voice, let url = Bundle.main.url(forResource: "voice_\(voice.base.rawValue)", withExtension: "wav", subdirectory: "RemoteWorker"),
+              let file = try? AVAudioFile(forReading: url) else { return }
+        let engine = AVAudioEngine(), player = AVAudioPlayerNode(), pitch = AVAudioUnitTimePitch()
+        pitch.pitch = Float(voice.cents)
+        engine.attach(player)
+        engine.attach(pitch)
+        engine.connect(player, to: pitch, format: file.processingFormat)
+        engine.connect(pitch, to: engine.mainMixerNode, format: file.processingFormat)
+        guard (try? engine.start()) != nil else { return }
+        // 첫 문장 남짓이면 충분합니다.
+        let rate = file.processingFormat.sampleRate, frames = AVAudioFrameCount(min(Double(file.length), rate * 5))
+        player.scheduleSegment(file, startingFrame: 0, frameCount: frames, at: nil)
+        player.play()
+        self.engine = engine
+        playing = voice
+        let current = run
+        Task {
+            try? await Task.sleep(for: .seconds(Double(frames) / rate + 0.3))
+            if run == current { stop() }
+        }
+    }
+
+    func stop() {
+        run += 1
+        engine?.stop()
+        engine = nil
+        playing = nil
+    }
+}
+
+extension VideoEditorModel {
+    static let dubbingLanguages: Set<String> = ["ko", "en", "ja", "zh", "de", "fr", "ru", "pt", "es", "it"]
+
+    /// 이 프로젝트의 더빙이 만들어지는 중이면 그 작업입니다.
+    var dubbingItem: DubbingCenter.Item? { DubbingCenter.shared.item(project.id).flatMap { $0.isActive ? $0 : nil } }
+    var dubClips: [AudioBGMTrack] { project.audioTracks.filter { $0.dub != nil } }
+
+    func dubbingGain(at time: Double) -> Double {
+        dubbingQuiet.isEmpty ? 1 : EditorDubbing.gain(at: time, quiet: dubbingQuiet, level: (project.dubbing ?? DubbingSettings()).originalVolume)
+    }
+
+    func dubbingVoices(for speakers: [String]) -> [String: SpeechVoice] {
+        EditorDubbing.voices(for: speakers, chosen: project.dubbing?.voices ?? [:])
+    }
+
+    func setDubbingVoice(_ voice: SpeechVoice, for speaker: String, among speakers: [String]) {
+        var voices = (project.dubbing?.voices ?? [:]).merging(dubbingVoices(for: speakers)) { $1 }
+        voices[speaker] = voice
+        mutateProject { $0.dubbing = DubbingSettings(voices: voices, originalVolume: $0.dubbing?.originalVolume ?? DubbingSettings().originalVolume) }
+    }
+
+    func setOriginalVolumeUnderDubbing(_ volume: Double) {
+        mutateProject(rebuildComposition: !isUsingMPVEngine) { $0.dubbing = DubbingSettings(voices: $0.dubbing?.voices ?? [:], originalVolume: volume) }
+        applyPreviewVolume()
+    }
+
+    /// 고른 자막을 읽어 화자별 오디오 트랙에 한 줄씩 놓습니다. 구간을 주면 그 안만 바꿉니다.
+    func makeDubbing(range: Range<Double>?) {
+        guard dubbingItem == nil, let track = selectedTrack else { return }
+        let speakers = EditorDubbing.speakers(in: track.cues).map(\.name), voices = dubbingVoices(for: speakers)
+        let lines = EditorDubbing.lines(track.cues, range: range, voices: voices).filter { $0.start < project.totalDuration }
+        guard !lines.isEmpty else {
+            errorMessage = String(localized: "더빙할 자막이 없습니다. 구간과 자막을 확인하세요.")
+            return
+        }
+        // 저장해 두어야 화자 수가 바뀌어도 같은 목소리로 이어서 만듭니다.
+        if project.dubbing?.voices.merging(voices, uniquingKeysWith: { $1 }) != project.dubbing?.voices {
+            mutateProject { $0.dubbing = DubbingSettings(voices: ($0.dubbing?.voices ?? [:]).merging(voices) { $1 },
+                                                         originalVolume: $0.dubbing?.originalVolume ?? DubbingSettings().originalVolume) }
+        }
+        let trackID = track.id
+        speak(lines.map { ($0.text, $0.voice) }, language: track.language) { [weak self] files, language in
+            guard let self else { return "" }
+            // 만드는 동안 자막을 고쳤으면 그 줄은 넣지 않습니다. 시각만 바뀌었으면 새 자리에 놓습니다.
+            let cues = project.subtitleTracks.first { $0.id == trackID }?.cues ?? []
+            let now = Dictionary(EditorDubbing.lines(cues, range: nil, voices: voices).map { ($0.cueID, $0) }) { first, _ in first }
+            let made = zip(lines, files).compactMap { line, file -> EditorDubbing.Made? in
+                guard let file, let current = now[line.cueID], current.text == line.text else { return nil }
+                return .init(line: current, file: file.url, duration: file.duration)
+            }
+            guard !made.isEmpty else { return String(localized: "넣을 수 있는 더빙이 없습니다") }
+            let before = project.audioTracks
+            guard commitProject(EditorDubbing.placing(made, language: language, range: range, in: project), rebuildComposition: !isUsingMPVEngine) || project.audioTracks != before
+            else { return String(localized: "잠긴 트랙이 있어 더빙을 넣지 못했습니다") }
+            let missing = lines.count - made.count
+            return missing == 0 ? String(localized: "더빙 \(made.count)줄을 오디오 트랙에 넣었습니다")
+                : String(localized: "더빙 \(made.count)줄을 넣었습니다 · \(missing)줄은 만들지 못했거나 자막이 바뀌었습니다")
+        }
+    }
+
+    /// 한 줄을 다른 목소리로, 또는 고친 자막으로 다시 읽습니다.
+    func remakeDubbing(_ clip: AudioBGMTrack, voice: SpeechVoice) {
+        guard dubbingItem == nil, let dub = clip.dub else { return }
+        let line = project.subtitleTracks.lazy
+            .filter { $0.language == dub.language || $0.cues.contains { $0.id == dub.cueID } }
+            .flatMap { EditorDubbing.lines($0.cues, range: nil, voices: [:]) }.first { $0.cueID == dub.cueID }
+        let text = line?.text ?? dub.text
+        speak([(text, voice)], language: dub.language) { [weak self] files, _ in
+            guard let self else { return "" }
+            guard let file = files.first ?? nil, project.audioTracks.contains(where: { $0.id == clip.id }) else { return String(localized: "넣을 수 있는 더빙이 없습니다") }
+            commitProject(EditorDubbing.replacing(clip.id, with: file.url, duration: file.duration, voice: voice, text: text, in: project),
+                          rebuildComposition: !isUsingMPVEngine)
+            return String(localized: "한 줄을 다시 더빙했습니다")
+        }
+    }
+
+    func removeDubbing(range: Range<Double>?) {
+        commitProject(EditorDubbing.placing([], language: "", range: range, in: project), rebuildComposition: true)
+        statusMessage = String(localized: "더빙을 지웠습니다. ⌘Z로 되돌릴 수 있습니다.")
+    }
+
+    func splitLegacyDubbing() {
+        commitProject(EditorDubbing.splitting(project), rebuildComposition: true)
+    }
+
+    struct DubFile: Sendable { let url: URL; let duration: Double }
+
+    /// 뒤에서 음성을 만들고, 다 되면 `finish`로 넘깁니다. 같은 글과 목소리는 전에 만든 파일을 다시 씁니다.
+    private func speak(_ lines: [(text: String, voice: SpeechVoice)], language code: String,
+                       finish: @escaping @MainActor ([DubFile?], String) -> String) {
+        let language = String(code.lowercased().prefix(2)), projectID = project.id
+        guard Self.dubbingLanguages.contains(language) else {
+            errorMessage = String(localized: "이 자막의 언어(\(code))는 더빙할 수 없습니다. 번역 자막을 골라 주세요.")
+            return
+        }
+        guard let video = primarySourceURL ?? project.clips.first?.sourceURL, let paths = try? AppPaths() else { return }
+        let folder = paths.root.appending(path: "EditorDubbing/\(projectID.uuidString)", directoryHint: .isDirectory)
+        let remote = DubbingServer.chosen == .remote
+        let asked = lines.map { line in
+            let key = SHA256.hash(data: Data("\(remote)|\(line.voice.rawValue)|\(language)|\(line.text)".utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
+            return SpeechLine(text: line.text, language: language, voice: line.voice, file: folder.appending(path: "line-\(key).\(remote ? "wav" : "m4a")"))
+        }
+        errorMessage = nil
+        DubbingCenter.shared.enqueue(.init(
+            id: projectID, video: video, options: ProcessingOptions(targetLanguages: [language]), paths: paths, lines: asked,
+            onLines: { [weak self] in
+                let files = await Task.detached(priority: .utility) {
+                    var made: [URL: DubFile] = [:]
+                    for url in Set(asked.map(\.file)) {
+                        guard let length = try? await AVURLAsset(url: url).load(.duration).seconds, length.isFinite, length > 0.05 else { continue }
+                        made[url] = DubFile(url: url, duration: length)
+                    }
+                    return asked.map { made[$0.file] }
+                }.value
+                guard let self, self.project.id == projectID else {
+                    return String(localized: "편집 프로젝트가 바뀌어 넣지 않았습니다. 그 프로젝트에서 다시 만들면 바로 들어갑니다")
+                }
+                return finish(files, language)
+            }, title: project.title))
+    }
+
+    func prepareDubPlayer(_ track: AudioBGMTrack) {
+        let player = AVPlayer(url: track.sourceURL)
+        player.currentItem?.audioTimePitchAlgorithm = .timeDomain
+        player.seek(to: CMTime(seconds: track.sourceStart, preferredTimescale: 600))
+        audioPlayers[track.id] = player
+    }
+}

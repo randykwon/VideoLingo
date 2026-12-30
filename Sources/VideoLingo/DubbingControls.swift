@@ -28,6 +28,7 @@ struct DubbingControls: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openWindow) private var openWindow
     @AppStorage(DubbingFolder.key) private var folder = ""
+    @State private var showVoices = false
 
     var body: some View {
         @Bindable var model = model
@@ -88,6 +89,14 @@ struct DubbingControls: View {
                 if remote, servers.isEmpty, !checking {
                     Button("워커 관리…") { openWindow(id: "worker-deploy-center") }
                 }
+                if !model.speakerLabels.isEmpty {
+                    Button(model.dubbingVoices.isEmpty ? "화자별 목소리: 모두 같음" : "화자별 목소리: \(model.dubbingVoices.count)명 지정", systemImage: "person.2.wave.2") {
+                        showVoices = true
+                    }
+                    .disabled(!model.canMutateStorage)
+                    .help("화자마다 다른 목소리로 더빙합니다")
+                    .popover(isPresented: $showVoices, arrowEdge: .trailing) { SpeakerVoicesView() }
+                }
                 Menu {
                     Button("원본과 같은 폴더") { folder = "" }
                     Button("폴더 선택…") { DubbingFolder.choose() }
@@ -117,5 +126,35 @@ struct DubbingControls: View {
         .task(id: model.dubbingServer) {
             if model.dubbingServer == .remote { await RemoteWorkerPool.shared.refreshUnchecked() }
         }
+    }
+}
+
+/// 번역 모드에서 화자마다 목소리를 고릅니다.
+private struct SpeakerVoicesView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let speakers = model.speakerLabels, chosen = model.dubbingVoices
+        VStack(alignment: .leading, spacing: 12) {
+            Toggle("화자마다 다른 목소리", isOn: Binding(
+                get: { !chosen.isEmpty },
+                set: { model.dubbingVoices = $0 ? EditorDubbing.voices(for: speakers, chosen: [:]) : [:] }))
+            if !chosen.isEmpty {
+                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
+                    ForEach(speakers, id: \.self) { speaker in
+                        GridRow {
+                            Text(speaker).lineLimit(1).frame(maxWidth: 140, alignment: .leading)
+                            HStack(spacing: 6) {
+                                VoicePicker(voice: Binding(get: { chosen[speaker] ?? model.speechVoice }, set: { model.dubbingVoices[speaker] = $0 }))
+                            }
+                        }
+                    }
+                }
+                Text("다음 더빙부터 적용됩니다.").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .padding(16)
+        .frame(minWidth: 260, alignment: .leading)
+        .onDisappear { VoicePreview.shared.stop() }
     }
 }
