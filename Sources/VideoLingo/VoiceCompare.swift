@@ -125,6 +125,15 @@ final class VoiceCompare {
         faces[speaker]?.swapAt(0, index)
     }
 
+    #if DEBUG
+    /// 얼굴이 있을 때의 화면만 보기 위한 검사용 상태입니다.
+    func pretend(_ pictures: [String: [Data]]) {
+        shownFaces = pictures.mapValues { $0.enumerated().map { Face(id: $0.offset, jpeg: $0.element) } }
+        faces = shownFaces
+    }
+    @ObservationIgnored private var shownFaces: [String: [Face]] = [:]
+    #endif
+
     nonisolated private static func extract(_ sample: VoiceCast.Sample, to file: URL) async -> Bool {
         try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         let length = max(0.3, sample.end - sample.start)
@@ -227,6 +236,7 @@ final class VoiceCompare {
             id: Self.jobID, video: sample.source, options: ProcessingOptions(targetLanguages: [cast.language]), paths: paths, lines: lines,
             onLines: { [weak self] in
                 self?.refresh(sample)
+                if let self, !isMade(sample) { problem = String(localized: "견본을 모두 만들지는 못했습니다. 다시 누르면 남은 것만 만듭니다.") }
                 return String(localized: "목소리 견본을 만들었습니다")
             }, title: String(localized: "목소리 견본")))
     }
@@ -301,14 +311,15 @@ final class VoiceCompare {
 
 /// 화자의 얼굴과 원본 목소리를 더빙 목소리와 견주어 고르는 창입니다.
 struct VoiceCompareView: View {
-    let voices: [String: SpeechVoice]
+    /// 고르면 곧바로 바뀌어 보이도록 그릴 때마다 읽습니다.
+    let voices: () -> [String: SpeechVoice]
     let choose: (SpeechVoice, String) -> Void
     @State private var compare: VoiceCompare
     @State private var speaker: String?
     @State private var chosenSample: [String: VoiceCast.Sample.ID] = [:]
     @Environment(\.dismiss) private var dismiss
 
-    init(cast: VoiceCast, voices: [String: SpeechVoice], choose: @escaping (SpeechVoice, String) -> Void) {
+    init(cast: VoiceCast, voices: @escaping () -> [String: SpeechVoice], choose: @escaping (SpeechVoice, String) -> Void) {
         self.voices = voices
         self.choose = choose
         _compare = State(initialValue: VoiceCompare(cast))
@@ -316,8 +327,9 @@ struct VoiceCompareView: View {
     }
 
     #if DEBUG
+    /// 이미 모은 것으로 화면만 보기 위한 검사용입니다.
     init(compare: VoiceCompare, voices: [String: SpeechVoice]) {
-        self.voices = voices
+        self.voices = { voices }
         choose = { _, _ in }
         _compare = State(initialValue: compare)
         _speaker = State(initialValue: compare.cast.speakers.first?.name)
@@ -366,7 +378,7 @@ struct VoiceCompareView: View {
             picture(compare.faces[item.name]?.first, size: 36)
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.title).lineLimit(1)
-                Text(voices[item.name]?.title ?? String(localized: "고르지 않음")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(voices()[item.name]?.title ?? String(localized: "고르지 않음")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 0)
             Text(item.lines, format: .number).font(.caption.monospacedDigit()).foregroundStyle(.tertiary).help("\(item.lines)줄")
@@ -475,8 +487,8 @@ struct VoiceCompareView: View {
                     HStack(spacing: 8) {
                         Button { choose(voice, item.name) } label: {
                             HStack(spacing: 8) {
-                                Image(systemName: voices[item.name] == voice ? "largecircle.fill.circle" : "circle")
-                                    .foregroundStyle(voices[item.name] == voice ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                                Image(systemName: voices()[item.name] == voice ? "largecircle.fill.circle" : "circle")
+                                    .foregroundStyle(voices()[item.name] == voice ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
                                 Text(voice.title)
                                 if voice == closest {
                                     Label("높이가 가장 비슷함", systemImage: "waveform").font(.caption).foregroundStyle(.secondary)
@@ -486,7 +498,7 @@ struct VoiceCompareView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityAddTraits(voices[item.name] == voice ? .isSelected : [])
+                        .accessibilityAddTraits(voices()[item.name] == voice ? .isSelected : [])
                         if let sample {
                             Button("원본과 이어 듣기", systemImage: compare.playing == "b|\(voice.rawValue)" ? "stop.fill" : "arrow.left.arrow.right") {
                                 compare.playBoth(voice, sample)

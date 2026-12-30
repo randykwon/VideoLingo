@@ -20,7 +20,7 @@ ffmpeg -v error -i "$scratch/PreviewPlayback.mp4" -c copy "$scratch/MPVPlayback.
 ffmpeg -v error -f lavfi -i color=black:s=64x36:r=5:d=2 "$scratch/blank-clip.mp4"
 ffmpeg -v error -f lavfi -i color=black:s=320x180 -frames:v 1 "$scratch/blank.png"
 # CHECKS="ChatTools EditProjects" 처럼 일부만 골라 여러 개를 동시에 돌릴 수 있습니다.
-for check in ${CHECKS:-PhotoChat FaceFinder FaceBank PersonScanLoad PreviewPlayback MPVPlayback LibraryChanges LibraryBrowsing DeleteWhilePlaying UnplayableVideos SlowDisk MultiViewFit FullScreenList SoloPreview RulerScroll ModeSwitch VideoLaneDrag EditHistoryRestart EditProjects SceneCheck RandomCut PersonIndexChat ChatHistory ChatTools AgentReview ModelFolder WorkerSelect AnalysisWorker ReleaseVersions InstallCenter TranslationWorker WorkerManage BatchLocalServer BatchQueue BatchRestore BatchIdle BatchStop WebDownload EditShare EnginePreference SpeakerEdit Dubbing EditorDub ScreenCaption PictureDirection SafeOutputs}; do
+for check in ${CHECKS:-PhotoChat FaceFinder FaceBank PersonScanLoad PreviewPlayback MPVPlayback LibraryChanges LibraryBrowsing DeleteWhilePlaying UnplayableVideos SlowDisk MultiViewFit FullScreenList SoloPreview RulerScroll ModeSwitch VideoLaneDrag EditHistoryRestart EditProjects SceneCheck RandomCut PersonIndexChat ChatHistory ChatTools AgentReview ModelFolder WorkerSelect AnalysisWorker ReleaseVersions InstallCenter TranslationWorker WorkerManage BatchLocalServer BatchQueue BatchRestore BatchIdle BatchStop WebDownload EditShare EnginePreference SpeakerEdit Dubbing EditorDub VoiceCompare ScreenCaption PictureDirection SafeOutputs}; do
     fixture="$scratch/example.mp4"
     if [[ -f "$scratch/$check.mp4" ]]; then fixture="$scratch/$check.mp4"; fi
     if [[ "$check" == MPVPlayback ]]; then fixture="$scratch/MPVPlayback.mkv"; fi
@@ -53,6 +53,17 @@ for check in ${CHECKS:-PhotoChat FaceFinder FaceBank PersonScanLoad PreviewPlayb
     if [[ "$check" == MultiViewFit ]]; then
         mkdir -p "$scratch/multi-home"
         CFFIXED_USER_HOME="$scratch/multi-home" "$scratch/$check" "$scratch/example.mp4" "$scratch/PreviewPlayback.mp4"
+        continue
+    fi
+    if [[ "$check" == VoiceCompare ]]; then
+        # 높이가 다른 두 목소리가 번갈아 말하는 영상입니다.
+        mkdir -p "$scratch/voice-home"
+        say -v Samantha -o "$scratch/high.aiff" "Good morning everyone, it is a lovely day for a walk outside."
+        say -v Daniel -o "$scratch/low.aiff" "Thank you very much, I would like to join you after lunch today."
+        ffmpeg -v error -f lavfi -i testsrc2=duration=20:size=640x360:rate=24 -i "$scratch/high.aiff" -i "$scratch/low.aiff" \
+            -filter_complex '[1:a]apad,atrim=0:8[a];[2:a]apad,atrim=0:12[b];[a][b]concat=n=2:v=0:a=1[v]' \
+            -map 0:v -map '[v]' -c:v libx264 -preset ultrafast -c:a libopus "$scratch/VoiceCompare.mkv"
+        CFFIXED_USER_HOME="$scratch/voice-home" "$scratch/$check" "$scratch/VoiceCompare.mkv"
         continue
     fi
     if [[ "$check" == UnplayableVideos ]]; then

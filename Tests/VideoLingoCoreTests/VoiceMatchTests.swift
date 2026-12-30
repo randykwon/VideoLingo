@@ -22,7 +22,12 @@ import Testing
             // 배음이 많고 기본음이 약한, 말소리와 닮은 소리입니다.
             (0..<32_000).map { i in
                 let t = Double(i) / 16_000
-                return Float((1...8).reduce(0.0) { $0 + sin(2 * .pi * hz * Double($1) * t) * ($1 == 1 ? 0.3 : 1 / Double($1)) } * 0.2)
+                var value = 0.0
+                for n in 1...8 {
+                    let loud = n == 1 ? 0.3 : 1 / Double(n)
+                    value += sin(2 * Double.pi * hz * Double(n) * t) * loud
+                }
+                return Float(value * 0.2)
             }
         }
         for hz in [95.0, 130, 210, 320] {
