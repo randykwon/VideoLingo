@@ -22,10 +22,11 @@ enum VideoEditCompositionBuilder {
 
     static func insertAudio(
         _ tracks: [AudioBGMTrack], into composition: AVMutableComposition,
-        duration totalDurationSec: Double, subtitles: [EditableSubtitleTrack], bus: ChannelBus? = nil
+        duration totalDurationSec: Double, subtitles: [EditableSubtitleTrack], bus: ChannelBus? = nil,
+        quiet: [Range<Double>] = [], quietLevel: Double = 1
     ) async throws -> [AVMutableAudioMixInputParameters] {
         var allInputParameters: [AVMutableAudioMixInputParameters] = []
-        for bgm in tracks where !bgm.isMuted && bgm.volume > 0.001 && bgm.timelineStart < totalDurationSec {
+        for bgm in tracks where bgm.dub == nil && !bgm.isMuted && bgm.volume > 0.001 && bgm.timelineStart < totalDurationSec {
             try Task.checkCancellation()
             guard let compBGMTrack = composition.addMutableTrack(
                 withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid
@@ -73,6 +74,19 @@ enum VideoEditCompositionBuilder {
 
                     let fadeIn = min(bgm.fadeInDuration, bgmSpan * (bgm.segment == nil ? 0.4 : 0.45))
                     let fadeOut = min(bgm.fadeOutDuration, bgmSpan * (bgm.segment == nil ? 0.4 : 0.45))
+
+                    // 영상에서 분리한 원본 음성도 더빙이 나오는 동안 줄입니다.
+                    if bgm.segment?.detachedID != nil, !quiet.isEmpty {
+                        let original = OriginalVolume(params: bgmParams)
+                        func time(_ seconds: Double) -> CMTime { CMTime(seconds: seconds, preferredTimescale: 48_000) }
+                        if fadeIn > 0.05 { original.setVolumeRamp(fromStartVolume: 0, toEndVolume: baseVol, timeRange: CMTimeRange(start: time(bgmStart), end: time(bgmStart + fadeIn))) }
+                        original.setVolumeRamp(fromStartVolume: baseVol, toEndVolume: baseVol,
+                                               timeRange: CMTimeRange(start: time(bgmStart + (fadeIn > 0.05 ? fadeIn : 0)), end: time(bgmEnd - (fadeOut > 0.05 ? fadeOut : 0))))
+                        if fadeOut > 0.05 { original.setVolumeRamp(fromStartVolume: baseVol, toEndVolume: 0, timeRange: CMTimeRange(start: time(bgmEnd - fadeOut), end: time(bgmEnd))) }
+                        original.commit(quiet: quiet, level: quietLevel)
+                        allInputParameters.append(bgmParams)
+                        continue
+                    }
 
                     if fadeIn > 0.05 {
                         bgmParams.setVolumeRamp(
@@ -141,7 +155,75 @@ enum VideoEditCompositionBuilder {
             }
         }
 
+        allInputParameters += try await insertDubbing(tracks, into: composition, duration: totalDurationSec, bus: bus)
         return allInputParameters
+    }
+
+    /// 더빙은 수백 줄이라 클립마다 트랙을 만들지 않고, 타임라인의 한 트랙을 합성 트랙 하나에 모읍니다.
+    private static func insertDubbing(
+        _ tracks: [AudioBGMTrack], into composition: AVMutableComposition, duration total: Double, bus: ChannelBus?
+    ) async throws -> [AVMutableAudioMixInputParameters] {
+        struct Row: Hashable { let lane: UUID; let eq: AudioChannelEQConfig? }
+        let heard = tracks.filter { $0.dub != nil && !$0.isMuted && $0.volume > 0.001 && $0.timelineStart < total && $0.effectiveDuration > 0 }
+        var result: [AVMutableAudioMixInputParameters] = []
+        for (_, clips) in Dictionary(grouping: heard, by: { Row(lane: $0.lane, eq: $0.channelEQ) }) {
+            guard let target = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
+            else { throw VideoLingoError.invalidPayload }
+            let params = AVMutableAudioMixInputParameters(track: target)
+            params.audioTimePitchAlgorithm = .timeDomain
+            try ChannelProcessing.install(clips[0], on: params, bus: bus)
+            func time(_ seconds: Double) -> CMTime { CMTime(seconds: seconds, preferredTimescale: 48_000) }
+            var end = 0.0
+            for clip in clips.sorted(by: { $0.timelineStart < $1.timelineStart }) {
+                try Task.checkCancellation()
+                let asset = AVURLAsset(url: clip.sourceURL)
+                guard let source = try? await asset.loadTracks(withMediaType: .audio).first, let length = try? await asset.load(.duration).seconds
+                else { throw VideoLingoError.modelUnavailable("더빙 음성을 읽을 수 없습니다: \(clip.displayName)") }
+                let start = max(end, clip.timelineStart)
+                let span = min((min(clip.sourceEnd, length) - clip.sourceStart) / clip.playbackRate, total - start)
+                guard span > 0.01 else { continue }
+                let range = CMTimeRange(start: time(clip.sourceStart), duration: time(span * clip.playbackRate))
+                try target.insertTimeRange(range, of: source, at: time(start))
+                if clip.playbackRate != 1 { target.scaleTimeRange(CMTimeRange(start: time(start), duration: range.duration), toDuration: time(span)) }
+                end = start + span
+                let volume = Float(min(1, max(0, clip.volume))), fadeIn = min(clip.fadeInDuration, span * 0.45), fadeOut = min(clip.fadeOutDuration, span * 0.45)
+                if fadeIn > 0.01 { params.setVolumeRamp(fromStartVolume: 0, toEndVolume: volume, timeRange: CMTimeRange(start: time(start), end: time(start + fadeIn))) }
+                params.setVolumeRamp(fromStartVolume: volume, toEndVolume: volume, timeRange: CMTimeRange(start: time(start + fadeIn), end: time(end - fadeOut)))
+                if fadeOut > 0.01 { params.setVolumeRamp(fromStartVolume: volume, toEndVolume: 0, timeRange: CMTimeRange(start: time(end - fadeOut), end: time(end))) }
+            }
+            if end > 0 { result.append(params) } else { composition.removeTrack(target) }
+        }
+        return result
+    }
+
+    /// 원본 소리의 음량을 모아 두었다가 더빙이 나오는 동안만 줄여서 적습니다.
+    private final class OriginalVolume {
+        let params: AVMutableAudioMixInputParameters
+        private var ramps: [(from: Float, to: Float, range: CMTimeRange)] = []
+        init(params: AVMutableAudioMixInputParameters) { self.params = params }
+        convenience init(track: AVAssetTrack) { self.init(params: AVMutableAudioMixInputParameters(track: track)) }
+
+        func setVolumeRamp(fromStartVolume from: Float, toEndVolume to: Float, timeRange: CMTimeRange) { ramps.append((from, to, timeRange)) }
+
+        func commit(quiet: [Range<Double>], level: Double) {
+            for ramp in ramps {
+                let start = ramp.range.start.seconds, end = ramp.range.end.seconds
+                guard !quiet.isEmpty, end > start else {
+                    params.setVolumeRamp(fromStartVolume: ramp.from, toEndVolume: ramp.to, timeRange: ramp.range)
+                    continue
+                }
+                func volume(_ time: Double) -> Float {
+                    let base = ramp.from + (ramp.to - ramp.from) * Float((time - start) / (end - start))
+                    return base * Float(EditorDubbing.gain(at: time, quiet: quiet, level: level))
+                }
+                let turns = EditorDubbing.turns(quiet, from: start, to: end)
+                for (a, b) in zip(turns, turns.dropFirst()) {
+                    let from = CMTime(seconds: a, preferredTimescale: 48_000), to = CMTime(seconds: b, preferredTimescale: 48_000)
+                    guard to > from else { continue }
+                    params.setVolumeRamp(fromStartVolume: volume(a), toEndVolume: volume(b), timeRange: CMTimeRange(start: from, end: to))
+                }
+            }
+        }
     }
 
     /// 클립마다 실제로 쓸 J컷(앞당김)·L컷(늘림) 길이. 원본 여유와 이웃 클립 길이(40%)를 넘지 않게 줄입니다.
@@ -185,14 +267,14 @@ enum VideoEditCompositionBuilder {
         var geometryByURL: [URL: (info: MergeSourceInfo, orientation: CGImagePropertyOrientation)] = [:]
         var frameSegments: [(start: Double, end: Double, url: URL)] = []
         var hasAnyAudio = false
-        var audioParams = compAudioTrack.map { AVMutableAudioMixInputParameters(track: $0) }
+        var audioParams = compAudioTrack.map { OriginalVolume(track: $0) }
         // 방송 마감(J/L컷·크로스페이드): 소리가 겹치도록 클립을 A/B 두 오디오 트랙에 번갈아 놓습니다.
         let splits = Self.audioSplits(for: clips)
         let usesABAudio = splits.contains { $0.lead > 0 || $0.tail > 0 }
         let compAudioTrackB = usesABAudio
             ? composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
             : nil
-        let audioParamsB = compAudioTrackB.map { AVMutableAudioMixInputParameters(track: $0) }
+        let audioParamsB = compAudioTrackB.map { OriginalVolume(track: $0) }
         var usedB = false
 
         // 교차 편집에서 같은 원본을 반복해서 열지 않도록 에셋과 트랙을 함께 보관합니다.
@@ -377,17 +459,20 @@ enum VideoEditCompositionBuilder {
         }
 
         var allInputParameters: [AVMutableAudioMixInputParameters] = []
-        if let params = audioParams, hasAnyAudio {
+        let quiet = EditorDubbing.quietRanges(in: project), quietLevel = (project.dubbing ?? DubbingSettings()).originalVolume
+        audioParams?.commit(quiet: quiet, level: quietLevel)
+        audioParamsB?.commit(quiet: quiet, level: quietLevel)
+        if let params = audioParams?.params, hasAnyAudio {
             allInputParameters.append(params)
         }
         if let audioParamsB, usedB {
-            allInputParameters.append(audioParamsB)
+            allInputParameters.append(audioParamsB.params)
         }
 
         // BGM 오디오 트랙 삽입 + 루프 + 페이드 + 자막 구간 자동 덕킹
         let totalDurationSec = cursor.seconds.isFinite ? max(0, cursor.seconds) : project.totalDuration
         let mixed = try await insertAudio(project.mixTracks, into: composition, duration: totalDurationSec,
-                                          subtitles: project.subtitleTracks, bus: bus)
+                                          subtitles: project.subtitleTracks, bus: bus, quiet: quiet, quietLevel: quietLevel)
         allInputParameters.append(contentsOf: mixed)
 
         // 기능 #1: AI 다국어 더빙 오디오 트랙 삽입 + 원본 대사 자동 덕킹/음소거
@@ -412,7 +497,7 @@ enum VideoEditCompositionBuilder {
                 let atTime = CMTime(seconds: seg.timelineStart, preferredTimescale: 600)
                 if (try? compDubTrack.insertTimeRange(range, of: srcDubAudio, at: atTime)) != nil {
                     insertedDub = true
-                    if let origParams = audioParams, hasAnyAudio {
+                    if let origParams = audioParams?.params, hasAnyAudio {
                         let duckTarget: Float = dub.muteOriginalDuringDub ? 0.0 : Float(min(1.0, max(0.0, dub.originalAudioDuckingFactor)))
                         let dStart = max(0, seg.timelineStart - 0.05)
                         let dEnd = min(totalDurationSec, seg.timelineStart + safeLen + 0.08)

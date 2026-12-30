@@ -18,13 +18,18 @@ final class DubbingCenter {
         let paths: AppPaths
         /// 다 만든 영상을 놓을 폴더입니다. 없으면 원본과 같은 폴더입니다.
         var folder: URL?
+        /// 편집 모드가 맡긴 줄입니다. 있으면 영상을 만들지 않고 이 음성만 만듭니다.
+        var lines: [SpeechLine]?
+        /// 음성이 다 되면 부르고, 막대에 보여 줄 말을 받습니다.
+        var onLines: (@MainActor () async -> String)?
+        var title: String?
         var phase = Phase.waiting
         var progress = 0.0
         var message = String(localized: "더빙 준비 중")
         /// 다 만든 영상입니다.
         var output: URL?
         var isActive: Bool { [.waiting, .running, .stopping, .saving].contains(phase) }
-        var name: String { video.lastPathComponent }
+        var name: String { title ?? video.lastPathComponent }
     }
 
     private(set) var items: [Item] = []
@@ -36,9 +41,13 @@ final class DubbingCenter {
     var isActive: Bool { items.contains(where: \.isActive) }
 
     func start(jobID: UUID, video: URL, options: ProcessingOptions, paths: AppPaths) {
-        guard item(jobID)?.isActive != true else { return }
-        items.removeAll { $0.id == jobID || $0.phase == .done }
-        items.append(Item(id: jobID, video: video, options: options, paths: paths, folder: DubbingFolder.chosen))
+        enqueue(Item(id: jobID, video: video, options: options, paths: paths, folder: DubbingFolder.chosen))
+    }
+
+    func enqueue(_ item: Item) {
+        guard self.item(item.id)?.isActive != true else { return }
+        items.removeAll { $0.id == item.id || $0.phase == .done }
+        items.append(item)
         guard worker == nil else { return }
         worker = Task {
             while let next = items.first(where: { $0.phase == .waiting }) { await run(next) }
@@ -84,7 +93,7 @@ final class DubbingCenter {
                 let bookmark = try? item.video.bookmarkData(options: [.withSecurityScope], includingResourceValuesForKeys: nil, relativeTo: nil)
                 return try WireCodec.encode(StartJobRequest(
                     jobID: id, mediaURL: item.video, securityScopedBookmark: bookmark, options: item.options,
-                    databaseURL: item.paths.database, workspaceURL: workspace, speechWorkers: workers, speechOnly: true))
+                    databaseURL: item.paths.database, workspaceURL: workspace, speechWorkers: workers, speechOnly: true, speechLines: item.lines))
             }.value
             var restarts = 0
             // 준비하는 동안 중단했으면 시작하지 않습니다.
@@ -108,6 +117,7 @@ final class DubbingCenter {
                 switch snapshot.status {
                 case .completed:
                     guard self.item(id)?.phase == .running else { return finish(id, .stopping, "") }
+                    if let onLines = item.onLines { return finish(id, .done, await onLines()) }
                     return await deliver(item, snapshot.message)
                 case .cancelled: return finish(id, .stopping, snapshot.message)
                 case .failed: return finish(id, .failed, snapshot.error ?? snapshot.message)

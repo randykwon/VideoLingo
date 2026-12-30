@@ -1374,6 +1374,12 @@ extension VideoEditorModel {
             let elapsed = time - track.timelineStart
             guard !track.isMuted, time < duration, let position = track.sourceTime(at: time) else {
                 audioPlayers[track.id]?.pause()
+                // 더빙은 수백 줄이라 곧 나올 것만 준비해 두고 지난 것은 버립니다.
+                if track.dub != nil {
+                    if !track.isMuted, playing, (-1.5..<0).contains(elapsed) {
+                        if audioPlayers[track.id] == nil { prepareDubPlayer(track) }
+                    } else { audioPlayers[track.id] = nil }
+                }
                 continue
             }
             let player = audioPlayers[track.id] ?? AVPlayer(url: track.sourceURL)
@@ -1400,7 +1406,8 @@ extension VideoEditorModel {
             let fadeOut = min(track.fadeOutDuration, span * 0.45)
             let gain = min(1, fadeIn > 0.05 ? elapsed / fadeIn : 1, fadeOut > 0.05 ? (span - elapsed) / fadeOut : 1)
             player.isMuted = isPreviewMuted
-            player.volume = Float(min(1, track.volume) * max(0, gain) * previewVolume)
+            let original = track.segment?.detachedID != nil ? dubbingGain(at: time) : 1
+            player.volume = Float(min(1, track.volume) * max(0, gain) * original * previewVolume)
             if playing && player.rate != Float(track.playbackRate) { player.rate = Float(track.playbackRate) }
             if !playing { player.pause() }
         }

@@ -22,6 +22,7 @@ final class MediaPipeline: @unchecked Sendable {
     }
 
     func run(_ request: StartJobRequest) async {
+        if let lines = request.speechLines { return await speak(lines, request: request) }
         var snapshot = JobSnapshot(id: request.jobID)
         var accessedURL: URL?
         var accessedResultDirectoryURL: URL?
@@ -765,6 +766,7 @@ final class MediaPipeline: @unchecked Sendable {
 
     /// 편집 모드가 맡긴 줄들의 음성만 만듭니다. 못 만든 줄은 파일이 없는 채로 두고 앱이 셉니다.
     private func speak(_ lines: [SpeechLine], request: StartJobRequest) async {
+        var snapshot = JobSnapshot(id: request.jobID)
         do {
             let fm = FileManager.default, workers = request.speechWorkers ?? []
             var asked = Set<URL>()
