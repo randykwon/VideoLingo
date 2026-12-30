@@ -2158,6 +2158,8 @@ private struct EditorInspectorPane: View {
 
     private var effectsAndBGMInspector: some View {
         VStack(alignment: .leading, spacing: 14) {
+            GroupBox { EditorDubbingSection().padding(4) }
+
             GroupBox("고급 편집 스튜디오 (LUT · AI음성 · 추적 · 템플릿 · SFX)") {
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
                     Button { studioSheetTab = .colorGrading } label: {
@@ -4095,10 +4097,10 @@ private struct EditorTimelineView: View {
         return HStack(spacing: 6) {
             Image(systemName: bgm.isMuted ? "speaker.slash.fill" : bgm.dub != nil ? "person.wave.2" : (bgm.segment?.detachedID != nil ? "waveform" : "music.note"))
                 .font(.caption2)
-            Text(bgm.displayName)
+            Text(bgm.dub?.text ?? bgm.displayName)
                 .font(.caption2)
                 .lineLimit(1)
-                .truncationMode(.middle)
+                .truncationMode(bgm.dub == nil ? .middle : .tail)
             if bgm.isLooping {
                 Image(systemName: "repeat")
                     .font(.caption2)
@@ -4111,8 +4113,11 @@ private struct EditorTimelineView: View {
                     .background(Color.white.opacity(0.22), in: Capsule())
             }
             Spacer(minLength: 0)
-            Text("\(Int((bgm.volume * 100).rounded()))%")
-                .font(.caption2.monospacedDigit())
+            // 더빙 클립은 짧아서 대사가 먼저 보이게 합니다.
+            if bgm.dub == nil || (w > 140 && bgm.volume != 1) {
+                Text("\(Int((bgm.volume * 100).rounded()))%")
+                    .font(.caption2.monospacedDigit())
+            }
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 8)
@@ -4752,7 +4757,6 @@ private struct AIEditAssistantSidebarView: View {
                 Divider()
                 recipesSection
                 Divider()
-                EditorDubbingSection()
                 DisclosureGroup("macOS 음성으로 더빙(이전 방식)") { aiDubbingSection.padding(.top, 6) }
                     .font(.caption).controlSize(.small)
                 Divider()
