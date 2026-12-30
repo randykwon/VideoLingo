@@ -940,6 +940,22 @@
 
 /* 분산 워커 음성 합성 */
 "목소리" = "Voice";
+"더빙" = "Dub";
+"더빙 중지" = "Stop Dubbing";
+"더빙 서버" = "Dubbing server";
+"원격" = "Remote";
+"로컬" = "Local";
+"번역이 끝난 영상에서 쓸 수 있습니다" = "Available once the video has been translated";
+"저장된 번역을 읽는 음성을 입혀 새 MP4를 만듭니다. 원본 영상은 그대로 둡니다" = "Makes a new MP4 with a voice reading the saved translation. The original video is kept";
+"원격은 음성 합성을 설치한 다른 컴퓨터에서, 로컬은 이 Mac에서 음성을 만듭니다" = "Remote uses another computer with speech synthesis installed; Local uses this Mac";
+"이 Mac의 기본 목소리로 만듭니다." = "Uses this Mac's default voice.";
+"이 Mac의 기본 목소리로 만듭니다. 음성 모델이 없으면 처음 한 번 내려받습니다." = "Uses this Mac's default voice. If the speech model is missing, it downloads once.";
+"음성을 만들 수 있는 서버가 연결되어 있지 않습니다." = "No connected server can make speech.";
+"더빙 영상 보기" = "Play Dubbed Video";
+"만든 더빙 영상을 기본 플레이어로 엽니다" = "Opens the dubbed video in the default player";
+"더빙 영상 파일을 Finder에서 봅니다" = "Shows the dubbed video file in Finder";
+"더빙 준비 중" = "Preparing to dub";
+"더빙을 시작하지 못했습니다: %@" = "Couldn't start dubbing: %@";
 "여성" = "Female";
 "남성" = "Male";
 "실제 사람이 아닌 만들어 낸 목소리입니다" = "These are synthetic voices, not real people";

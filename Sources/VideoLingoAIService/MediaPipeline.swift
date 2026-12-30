@@ -112,6 +112,7 @@ final class MediaPipeline: @unchecked Sendable {
                 let note = try await makeSpeech(request: request, asset: asset, duration: duration, speechFolder: speechFolder, modelsURL: modelsURL,
                                                 transcripts: Array(existingByChunk.values), translations: existingTranslations, snapshot: &snapshot)
                 snapshot.status = .completed
+                snapshot.progress = 1
                 snapshot.message = note ?? "번역 음성 MP4 완료"
                 snapshot.updatedAt = .now
                 try store.save(snapshot: snapshot)
@@ -790,6 +791,7 @@ final class MediaPipeline: @unchecked Sendable {
                 try await RemoteSpeech.make(missing, voice: voice, on: workers) { [onSnapshot] done, name in
                     var current = started
                     current.message = "\(language) 번역 음성 \(done)/\(missing.count) · \(name)"
+                    if request.speechOnly == true { current.progress = Double(done) / Double(max(1, missing.count)) * 0.9 }
                     current.updatedAt = .now
                     onSnapshot(current)
                 }
@@ -811,6 +813,7 @@ final class MediaPipeline: @unchecked Sendable {
                 }
                 snapshot.status = .synthesizing
                 snapshot.message = "\(language) 번역 음성 \(index + 1)/\(lines.count) 만드는 중"
+                if request.speechOnly == true { snapshot.progress = Double(index) / Double(lines.count) * 0.9 }
                 snapshot.updatedAt = .now
                 publish(snapshot)
                 do {
@@ -1549,7 +1552,10 @@ private enum DubbedVideoExporter {
         clips: [(url: URL, place: DubbingPlan.Placement)],
         outputURL: URL
     ) async throws {
-        try? FileManager.default.removeItem(at: outputURL)
+        // 다 만든 뒤에 바꿔 놓아, 중지하거나 실패해도 전에 만든 영상이 남습니다.
+        let partial = outputURL.deletingPathExtension().appendingPathExtension("partial.mp4")
+        try? FileManager.default.removeItem(at: partial)
+        defer { try? FileManager.default.removeItem(at: partial) }
         let composition = AVMutableComposition()
         let duration = try await sourceAsset.load(.duration)
 
@@ -1610,6 +1616,8 @@ private enum DubbedVideoExporter {
         }
         // 빠르게 읽어도 목소리 높이는 그대로 둡니다.
         exporter.audioTimePitchAlgorithm = .spectral
-        try await exporter.export(to: outputURL, as: .mp4)
+        try await exporter.export(to: partial, as: .mp4)
+        try? FileManager.default.removeItem(at: outputURL)
+        try FileManager.default.moveItem(at: partial, to: outputURL)
     }
 }
