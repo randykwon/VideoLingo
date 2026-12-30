@@ -10,7 +10,7 @@ struct SidebarModelQuickCard: View {
     @State private var runtime = ManagedRuntimeManager.shared
 
     var body: some View {
-        let locked = !model.canMutateStorage
+        let locked = !model.canChangeSettings
         let sttWarning = model.sttReadinessWarning
         let trWarning = model.translationReadinessWarning
 
@@ -144,7 +144,7 @@ struct SidebarModelQuickCard: View {
             }
         }
 
-        if CohereSTTInstaller.shared.folder.map(CohereSTTModel.isInstalled(at:)) == true {
+        if CohereSTTInstaller.shared.isInstalled == true {
             Section("설치된 Cohere") {
                 Button { model.sttEngine = .cohere } label: {
                     menuCheckLabel(CohereSTTModel.displayName, checked: model.sttEngine == .cohere)
@@ -358,7 +358,9 @@ struct UnifiedModelManagerSheet: View {
         _tab = State(initialValue: initialSection == "translation" ? .translation : .stt)
     }
 
-    private var isLocked: Bool { !model.canMutateStorage }
+    private var isLocked: Bool { !model.canChangeSettings }
+    /// 받기·삭제·서버 시작은 더빙 중에도 막습니다. 이 Mac에서 음성을 만들고 있을 수 있습니다.
+    private var isStorageLocked: Bool { !model.canMutateStorage }
 
     var body: some View {
         @Bindable var model = model
@@ -938,7 +940,7 @@ struct UnifiedModelManagerSheet: View {
                 }
                 .accessibilityLabel("모델 파일 삭제")
                 .buttonStyle(.borderless)
-                .disabled(isLocked)
+                .disabled(isStorageLocked)
                 .help("모델 파일 삭제")
             case .downloading:
                 ProgressView().controlSize(.small)
@@ -947,7 +949,7 @@ struct UnifiedModelManagerSheet: View {
                     model.downloadModel(kind: kind, modelID: modelID)
                 }
                 .controlSize(.small)
-                .disabled(!model.serviceIsAvailable || isLocked)
+                .disabled(!model.serviceIsAvailable || isStorageLocked)
             }
         }
         .padding(.horizontal, 12)
@@ -980,14 +982,14 @@ struct UnifiedModelManagerSheet: View {
                         startManagedServer(role)
                     }
                     .controlSize(.small)
-                    .disabled(isBusy || isLocked)
+                    .disabled(isBusy || isStorageLocked)
                 }
             }
             Button("로컬 .\(role.customFileExtension) 추가…", systemImage: "plus") {
                 importLocalManagedModel(role: role)
             }
             .controlSize(.small)
-            .disabled(isLocked)
+            .disabled(isStorageLocked)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
@@ -1062,14 +1064,14 @@ struct UnifiedModelManagerSheet: View {
                 }
                 .accessibilityLabel("모델 파일 삭제")
                 .buttonStyle(.borderless)
-                .disabled(isLocked || busyServerRoles.contains(item.role))
+                .disabled(isStorageLocked || busyServerRoles.contains(item.role))
                 .help("모델 파일 삭제")
             } else {
                 Button("다운로드") {
                     Task { try? await runtime.download(item) }
                 }
                 .controlSize(.small)
-                .disabled(isLocked)
+                .disabled(isStorageLocked)
             }
         }
         .padding(.horizontal, 12)
@@ -1098,7 +1100,7 @@ struct UnifiedModelManagerSheet: View {
     private func selectTranslationEngine(_ engine: TranslationEngineKind) {
         model.translationEngine = engine
         model.syncTranslationModelForEngine()
-        if model.canMutateStorage {
+        if model.canChangeSettings {
             model.refreshResults()
         }
     }

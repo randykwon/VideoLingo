@@ -177,14 +177,14 @@ struct ContentView: View {
                 }
                 Section("화자") {
                     Toggle("화자 나누기", isOn: $model.speakerDiarization)
-                        .disabled(!model.canMutateStorage)
+                        .disabled(!model.canChangeSettings)
                         .help("받아쓰기 전에 영상 전체를 한 번 들어 줄마다 말한 사람을 붙입니다")
                     if model.speakerDiarization {
                         Picker("말하는 사람 수", selection: $model.speakerCount) {
                             Text("자동").tag(0)
                             ForEach(1...10, id: \.self) { Text("\($0)명").tag($0) }
                         }
-                        .disabled(!model.canMutateStorage)
+                        .disabled(!model.canChangeSettings)
                         .help("몇 명인지 알면 골라 주세요. 이 영상에만 적용됩니다")
                     }
                     Text(model.speakerDiarization
@@ -203,7 +203,7 @@ struct ContentView: View {
                 }
                 Section {
                     DisclosureGroup(isExpanded: $showAdvancedSettings) {
-                        if !model.canMutateStorage {
+                        if !model.canChangeSettings {
                             Label("작업이 진행 중입니다. 완료 또는 중지 후 엔진·모델 설정을 변경할 수 있습니다.", systemImage: "lock.fill")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
@@ -256,7 +256,7 @@ struct ContentView: View {
                                     .foregroundStyle(.secondary)
                             }
                         }
-                        .disabled(!model.canMutateStorage)
+                        .disabled(!model.canChangeSettings)
 
                         Divider()
 
@@ -305,7 +305,7 @@ struct ContentView: View {
                                 .overlay(RoundedRectangle(cornerRadius: 5).stroke(.separator))
                                 .opacity(model.supportsLLMTranslationControls ? 1 : 0.65)
                         }
-                        .disabled(!model.canMutateStorage)
+                        .disabled(!model.canChangeSettings)
 
                         HStack {
                             Spacer()
@@ -5235,7 +5235,7 @@ private struct TranslationLanguageStrip: View {
             .help("번역 언어 · 언어를 추가한 뒤 시작/재개하면 기존 STT로 추가 번역만 생성합니다")
         }
         .controlSize(.regular)
-        .disabled(!model.canMutateStorage)
+        .disabled(!model.canChangeSettings)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("원어와 번역 언어")
     }

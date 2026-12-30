@@ -9,6 +9,11 @@ final class CohereSTTInstaller {
     enum State: Equatable { case missing, downloading(Double), checking, installed, failed(String) }
     private(set) var state: State = .missing
     private var task: Task<Void, Never>?
+    @ObservationIgnored private var looking: Task<Void, Never>?
+    @ObservationIgnored private var lookAgain = false
+    /// 마지막으로 확인한 결과입니다. 아직 확인하지 않았으면 nil입니다. 화면은 이 값만 봅니다.
+    /// 모델이 외장 드라이브에 있으면 파일을 묻는 것만으로 몇 초씩 걸려, 그리는 중에 물으면 앱 전체가 멈춥니다.
+    private(set) var isInstalled: Bool?
     /// 확인한 판만 받습니다. 저장소가 나중에 바뀌어도 다른 파일을 받지 않습니다.
     private static let revision = "0ef2ae7242ca9a8e4acb9fe9ffaf57afe0de3019"
     private static let weightsSHA256 = "eb0b5e02ea513e6bb7f20fa0c08df49cf7efdf11bcb0765d5e06059e7020f228"
@@ -16,9 +21,29 @@ final class CohereSTTInstaller {
     var folder: URL? { (try? AppPaths().models).map(CohereSTTModel.folder(models:)) }
     var isBusy: Bool { task != nil }
 
+    private init() {
+        // 드라이브를 꽂거나 빼면 다시 확인합니다.
+        for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { _ in
+                Task { @MainActor in CohereSTTInstaller.shared.refresh() }
+            }
+        }
+        refresh()
+    }
+
+    /// 파일은 뒤에서 확인하고 결과만 화면에 알립니다.
     func refresh() {
-        guard task == nil else { return }
-        if folder.map(CohereSTTModel.isInstalled(at:)) == true { state = .installed } else if case .failed = state {} else { state = .missing }
+        guard looking == nil else { lookAgain = true; return }
+        looking = Task {
+            let folder = folder
+            let found = await Task.detached(priority: .utility) { folder.map(CohereSTTModel.isInstalled(at:)) == true }.value
+            looking = nil
+            if lookAgain { lookAgain = false; refresh(); return }
+            if isInstalled != found { isInstalled = found }
+            guard task == nil else { return }
+            let new: State = if found { .installed } else if case .failed = state { state } else { .missing }
+            if state != new { state = new }
+        }
     }
 
     func cancel() { task?.cancel() }
@@ -29,6 +54,7 @@ final class CohereSTTInstaller {
         task = Task {
             do {
                 try await fetch(to: folder)
+                isInstalled = true
                 state = .installed
             } catch {
                 state = Task.isCancelled || error is CancellationError ? .missing : .failed(error.localizedDescription)

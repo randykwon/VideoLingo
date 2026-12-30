@@ -1220,6 +1220,9 @@ final class AppModel {
         snapshot.map { !activeStatuses.contains($0.status) } ?? true
     }
 
+    /// 받아쓰기·번역 설정은 다음 작업부터 쓰입니다. 더빙은 저장된 번역만 읽으므로 그동안 바꿔도 됩니다.
+    var canChangeSettings: Bool { canMutateStorage || isDubbing }
+
     var canRegenerate: Bool {
         mediaURL != nil && canMutateStorage
     }
@@ -1325,7 +1328,8 @@ final class AppModel {
         case .whisperKit, .appleSpeech:
             return nil
         case .cohere:
-            guard let folder = CohereSTTInstaller.shared.folder, CohereSTTModel.isInstalled(at: folder) else {
+            // 아직 확인하는 중이면 경고하지 않습니다.
+            guard CohereSTTInstaller.shared.isInstalled != false else {
                 return "Cohere 음성 인식 모델을 아직 받지 않았거나 모델이 있는 드라이브가 연결되지 않았습니다."
             }
             return CohereSTTModel.language(sourceLanguage) == nil ? "Cohere 음성 인식은 고른 원어를 지원하지 않습니다." : nil

@@ -109,6 +109,12 @@ final class MediaPipeline: @unchecked Sendable {
             }
 
             if request.speechOnly == true {
+                // 더빙은 끝난 번역에 덧붙이는 일입니다. 도중에 앱이 꺼져도 번역이 덜 끝난 작업으로 되살아나지 않게 합니다.
+                var translated = snapshot
+                translated.status = .completed
+                translated.progress = 1
+                translated.message = "STT와 번역 완료"
+                try store.save(snapshot: translated)
                 // 번역을 끝낸 뒤의 100%를 물려받지 않고 더빙만 0부터 셉니다.
                 snapshot.progress = 0
                 let note = try await makeSpeech(request: request, asset: asset, duration: duration, speechFolder: speechFolder, modelsURL: modelsURL,

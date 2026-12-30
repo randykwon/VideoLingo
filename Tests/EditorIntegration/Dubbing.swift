@@ -164,6 +164,24 @@ private final class CheckWindow: NSWindow {
         check(window.frame.height == height && top >= 30 && top < 120, "높이 \(Int(height))\(simple ? " 심플" : "")\(mpv ? " mpv·편집 다녀온 뒤" : "")·사이드바 \(Int(sidebar))에서 탭이 창 안에 있음 (위에서 \(Int(top)))")
       }
     }
+    check(!model.canChangeSettings, "번역 작업 중에는 받아쓰기·번역 설정을 잠금")
+    // 모델 파일은 뒤에서만 확인해야 합니다. 화면이 디스크를 직접 보면 느린 드라이브에서 앱이 멈춥니다.
+    let installer = CohereSTTInstaller.shared
+    model.sttEngine = .cohere
+    installer.refresh()
+    try await until { installer.isInstalled != nil }
+    check(installer.isInstalled == false && model.sttReadinessWarning != nil, "모델이 없으면 알림")
+    let weights = installer.folder!
+    try fm.createDirectory(at: weights, withIntermediateDirectories: true)
+    for name in CohereSTTModel.files { fm.createFile(atPath: weights.appending(path: name).path, contents: Data()) }
+    let handle = try FileHandle(forWritingTo: weights.appending(path: CohereSTTModel.weightsFile))
+    try handle.truncate(atOffset: UInt64(CohereSTTModel.weightsBytes))
+    try handle.close()
+    check(CohereSTTModel.isInstalled(at: weights) && model.sttReadinessWarning != nil, "화면은 디스크를 직접 보지 않음")
+    installer.refresh()
+    try await until { installer.isInstalled == true }
+    check(model.sttReadinessWarning == nil && installer.state == .installed, "뒤에서 확인하면 화면에 반영")
+
     model.setMPVEngineEnabled(false)
     UserDefaults.standard.set(false, forKey: "simpleSidebar")
     // 더빙하는 척만 합니다. 실제 음성은 만들지 않습니다.
@@ -176,6 +194,7 @@ private final class CheckWindow: NSWindow {
     check(!model.isDubbing && height == 0, "번역 작업 중에는 더빙 막대가 없음")
     model.pretendDubbing(JobSnapshot(id: job, status: .synthesizing, progress: 0.42, message: "ko 번역 음성 18/38 · 거실"))
     height = try await bar()
+    check(model.canChangeSettings && !model.canMutateStorage, "더빙 중에는 설정을 바꿀 수 있고, 삭제·재생성은 막음")
     check(model.isDubbing && !model.isStoppingDubbing && height > 30, "더빙 중에는 막대가 나옴 (높이 \(Int(height)))")
     for (name, mode) in [("4-막대-번역", PlayerWorkspaceMode.translation), ("5-막대-감상", .viewing), ("6-막대-편집", .editing)] {
       model.playerMode = mode
