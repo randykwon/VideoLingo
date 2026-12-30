@@ -484,6 +484,7 @@ final class VideoEditorModel {
     var personThumbnails: [UUID: NSImage] = [:]
     let personAutoFill = PersonAutoFill()
     let faceFinder = FaceFinderModel()
+    let screenCaptions = ScreenCaptionModel()
     var isScanningPeople = false
     var isReclusteringPeople = false
     /// 저장된 인물 스캔 기록을 백그라운드에서 읽는 중인지.
@@ -2948,6 +2949,7 @@ final class VideoEditorModel {
         if isTrackingPrivacy { cancelPrivacyTracking() }
         if isDetectingSceneCuts { cancelSceneCutDetection() }
         if isGeneratingClipSTT { cancelClipSTTGeneration() }
+        screenCaptions.cancel()
         if isGeneratingClipIntroSubtitles { cancelClipIntroSubtitleGeneration() }
         if isRunningMultimodalAgent { cancelMultimodalAgent() }
         if isRunningVLMVerification { cancelVLMVerification() }

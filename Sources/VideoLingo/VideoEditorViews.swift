@@ -146,6 +146,10 @@ struct EditorSidebarView: View {
             ClipIntroSubtitleSheetView().backgroundWhenStarted(editor.isGeneratingClipIntroSubtitles)
                 .environment(model)
         }
+        .sheet(isPresented: $showScreenCaptionSheet) {
+            ScreenCaptionSheet().backgroundWhenStarted(editor.screenCaptions.running)
+                .environment(model)
+        }
         .sheet(isPresented: $showClipSTTSheet) {
             EditorClipSTTSheetView().backgroundWhenStarted(editor.isGeneratingClipSTT)
                 .environment(model)
@@ -258,6 +262,27 @@ struct EditorSidebarView: View {
                 .controlSize(.small)
                 .disabled(editor.project.clips.isEmpty)
                 .help("편집 타임라인 클립(전체 또는 선택 클립)의 음성을 새로 인식해 STT 원문 및 번역 자막 생성")
+
+                Button {
+                    showScreenCaptionSheet = true
+                } label: {
+                    HStack(spacing: 5) {
+                        if editor.screenCaptions.running {
+                            ProgressView()
+                                .controlSize(.mini)
+                        } else {
+                            Image(systemName: "text.viewfinder")
+                        }
+                        Text(editor.screenCaptions.running ? "화면 글자 번역 중 (\(Int((editor.screenCaptions.progress * 100).rounded()))%)…" : "화면 글자 번역 자막…")
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(editor.project.clips.isEmpty)
+                .help("영상 화면에 보이는 간판·안내문·글자를 읽어 번역하고, 보이는 동안 자막으로 띄웁니다")
 
                 // 일괄 싱크 보정 + 겹침 경고
                 if activeTrack != nil {

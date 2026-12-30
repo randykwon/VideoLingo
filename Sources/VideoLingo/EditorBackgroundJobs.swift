@@ -4,6 +4,7 @@ import VideoLingoCore
 enum EditorJob: String, CaseIterable, Identifiable {
     case cuts = "자동 컷"
     case speech = "음성 인식·번역"
+    case screenText = "화면 글자 번역"
     case intro = "소개 자막"
     case themes = "멀티모달 분석·테마"
     case stems = "화자 음성 분리"
@@ -22,11 +23,12 @@ enum EditorJob: String, CaseIterable, Identifiable {
     case export = "내보내기"
     case proxies = "프록시 변환"
     var id: Self { self }
-    var hasSheet: Bool { [Self.cuts, .speech, .intro, .themes, .stems, .faces, .search, .tracking].contains(self) }
+    var hasSheet: Bool { [Self.cuts, .speech, .screenText, .intro, .themes, .stems, .faces, .search, .tracking].contains(self) }
     @MainActor func state(_ e: VideoEditorModel) -> JobInfo {
         switch self {
         case .cuts: .init(e.isDetectingSceneCuts, e.sceneCutProgress, e.sceneCutStatus, e.sceneCutError)
         case .speech: .init(e.isGeneratingClipSTT, e.clipSTTProgress, e.clipSTTStatus, e.clipSTTError)
+        case .screenText: .init(e.screenCaptions.running, e.screenCaptions.progress, e.screenCaptions.status, e.screenCaptions.error)
         case .intro: .init(e.isGeneratingClipIntroSubtitles, nil, e.clipIntroSubtitleStatus, e.clipIntroSubtitleError)
         case .themes:
             .init(
@@ -62,6 +64,7 @@ enum EditorJob: String, CaseIterable, Identifiable {
         switch self {
         case .cuts: e.cancelSceneCutDetection()
         case .speech: e.cancelClipSTTGeneration()
+        case .screenText: e.screenCaptions.cancel()
         case .intro: e.cancelClipIntroSubtitleGeneration()
         case .themes: e.cancelMultimodalAgent()
         case .stems: e.cancelSpeakerAudioSeparation()
@@ -184,6 +187,7 @@ struct EditorJobsButton: View {
                     ProEnhancementStudioSheetView(editor: editor, initialTab: .tracking)
                         .backgroundWhenStarted(editor.isRunningDynamicTracking)
                 case .speech: EditorClipSTTSheetView().backgroundWhenStarted(editor.isGeneratingClipSTT)
+                case .screenText: ScreenCaptionSheet().backgroundWhenStarted(editor.screenCaptions.running)
                 case .intro: ClipIntroSubtitleSheetView().backgroundWhenStarted(editor.isGeneratingClipIntroSubtitles)
                 case .stems:
                     SpeakerAudioSeparationSheetView(editor: editor).backgroundWhenStarted(

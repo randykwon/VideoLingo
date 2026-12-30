@@ -318,10 +318,11 @@ actor EditorClipSTTService {
 
     // MARK: - LLM 배치 번역
 
-    private func batchTranslateCues(
+    func batchTranslateCues(
         _ cues: [EditableSubtitleCue],
         targetLanguage: String,
         llm: ResolvedAIEditLLM,
+        note: String = "",
         onBatchProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> [EditableSubtitleCue] {
         struct BatchPayload: Decodable {
@@ -337,7 +338,7 @@ actor EditorClipSTTService {
         Keep each line crisp for on-screen reading. Do not merge or skip indices.
         Return ONLY valid raw JSON (no markdown fences, no commentary):
         {"translations":[{"i":0,"t":"..."}]}
-        """
+        """ + (note.isEmpty ? "" : "\n" + note)
 
         let batches = stride(from: 0, to: cues.count, by: batchSize).map { Array(cues[$0..<min(cues.count, $0 + batchSize)]) }
         let parts = try await EditLLMPool.shared.map(batches, client: client, onProgress: { done, total in
