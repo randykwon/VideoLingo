@@ -113,9 +113,11 @@ extension VideoEditorModel {
             let before = project.audioTracks
             guard commitProject(EditorDubbing.placing(made, language: language, range: range, in: project), rebuildComposition: !isUsingMPVEngine) || project.audioTracks != before
             else { return String(localized: "잠긴 트랙이 있어 더빙을 넣지 못했습니다") }
-            let missing = lines.count - made.count
-            return missing == 0 ? String(localized: "더빙 \(made.count)줄을 오디오 트랙에 넣었습니다")
-                : String(localized: "더빙 \(made.count)줄을 넣었습니다 · \(missing)줄은 만들지 못했거나 자막이 바뀌었습니다")
+            // 앞줄이 길어 들어갈 자리가 없던 줄도 빠진 것으로 셉니다.
+            let old = Set(before.map(\.id)), added = dubClips.filter { !old.contains($0.id) }.count
+            let missing = lines.count - added
+            return missing == 0 ? String(localized: "더빙 \(added)줄을 오디오 트랙에 넣었습니다")
+                : String(localized: "더빙 \(added)줄을 넣었습니다 · \(missing)줄은 만들지 못했거나, 자막이 바뀌었거나, 자리가 없었습니다")
         }
     }
 

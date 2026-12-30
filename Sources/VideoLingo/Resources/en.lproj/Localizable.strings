@@ -1035,7 +1035,7 @@
 "여성 · 낮은" = "Female · Low";
 "여성 · 밝은" = "Female · Bright";
 "넣을 수 있는 더빙이 없습니다" = "There is no dubbing to insert";
-"더빙 %lld줄을 넣었습니다 · %lld줄은 만들지 못했거나 자막이 바뀌었습니다" = "Added %lld dubbed lines · %lld could not be made or their captions changed";
+"더빙 %lld줄을 넣었습니다 · %lld줄은 만들지 못했거나, 자막이 바뀌었거나, 자리가 없었습니다" = "Added %lld dubbed lines · %lld could not be made, had changed captions, or did not fit";
 "더빙 %lld줄을 오디오 트랙에 넣었습니다" = "Added %lld dubbed lines to the audio tracks";
 "더빙 만들기 · %lld줄" = "Dub %lld Lines";
 "이 구간 더빙 · %lld줄" = "Dub This Range · %lld Lines";

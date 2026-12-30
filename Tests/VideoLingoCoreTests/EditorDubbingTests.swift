@@ -42,7 +42,7 @@ struct EditorDubbingTests {
         #expect(all.audioLanes.count == 3)
         #expect(Set(all.audioLanes.dropFirst().map { $0.items.map { $0.dub?.text } }) == [["하나", "셋"], ["둘", "넷"]])
         let range = 8.0..<24.0
-        let again = EditorDubbing.placing(made(EditorDubbing.lines(list, range: range, voices: ["화자 1": .manLow]), 40), language: "ko", range: range, in: all)
+        let again = EditorDubbing.placing(made(EditorDubbing.lines(list, range: range, voices: ["화자 1": .manLow]), 16), language: "ko", range: range, in: all)
         let old = Dictionary(uniqueKeysWithValues: all.audioTracks.map { ($0.dub?.text ?? "음악", $0) })
         let new = Dictionary(uniqueKeysWithValues: again.audioTracks.map { ($0.dub?.text ?? "음악", $0) })
         #expect(new["하나"] == old["하나"] && new["넷"] == old["넷"] && new["음악"] == old["음악"])
@@ -50,6 +50,10 @@ struct EditorDubbingTests {
         // 길어도 구간 밖의 더빙을 침범하지 않습니다.
         #expect(again.audioTracks.filter { $0.dub != nil }.allSatisfy { $0.dub?.text == "넷" || $0.timelineEnd <= 30.001 })
         #expect(again.audioLanes.count == 3)
+        // 앞줄이 구간을 다 채우면 뒷줄은 빠지고, 그래도 구간 밖은 그대로입니다.
+        let full = EditorDubbing.placing(made(EditorDubbing.lines(list, range: range, voices: [:]), 40), language: "ko", range: range, in: all)
+        #expect(full.audioTracks.compactMap { $0.dub?.text }.sorted() == ["넷", "둘", "하나"])
+        #expect(full.audioTracks.first { $0.dub?.text == "넷" } == old["넷"])
         let none = EditorDubbing.placing([], language: "", range: nil, in: again)
         #expect(none.audioTracks.map(\.sourcePath) == ["/music.m4a"])
     }
