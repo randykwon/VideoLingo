@@ -1,0 +1,123 @@
+import AVFoundation
+import AppKit
+import SwiftUI
+import VideoLingoCore
+
+@testable import VAutoLang
+
+/// 편집 모드의 더빙 클립을 봅니다: 원본 소리가 더빙 동안만 줄어드는지, 수백 줄이어도 트랙이 늘지 않는지, 화면.
+/// 음성은 만들지 않고 정해진 높이의 소리를 대신 씁니다.
+@main struct EditorDubCheck {
+  @MainActor static func main() async throws {
+    setvbuf(stdout, nil, _IONBF, 0)
+    _ = NSApplication.shared
+    NSApp.setActivationPolicy(.prohibited)
+    let env = ProcessInfo.processInfo.environment
+    var failed = false
+    func check(_ ok: Bool, _ what: String) { print(ok ? "OK" : "FAIL", what); if !ok { failed = true } }
+    let folder = FileManager.default.temporaryDirectory.appending(path: "editor-dub-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let speech = folder.appending(path: "speech.wav")
+    try tone(1000, seconds: 2, to: speech)
+
+    let app = AppModel(autoloadLastVideo: false), e = app.editor
+    defer { e.teardown() }
+    let cues = [(4.0, "화자 1", "안녕하세요."), (8, "화자 2", "반갑습니다."), (14, "화자 1", "날씨가 좋네요."), (20, "화자 2", "그러게요.")]
+      .map { EditableSubtitleCue(startTime: $0.0, endTime: $0.0 + 2, text: $0.2, speaker: $0.1) }
+    var project = VideoEditProject(clips: [VideoClipSegment(sourcePath: CommandLine.arguments[1], sourceDuration: 30)],
+                                   subtitleTracks: [EditableSubtitleTrack(cues: cues)])
+    project.dubbing = DubbingSettings(originalVolume: 0.1)
+    let voices = e.dubbingVoices(for: ["화자 1", "화자 2"])
+    func made(_ cues: [EditableSubtitleCue]) -> [EditorDubbing.Made] {
+      EditorDubbing.lines(cues, range: nil, voices: voices).map { .init(line: $0, file: speech, duration: 2) }
+    }
+    project = EditorDubbing.placing(made(cues), language: "ko", range: nil, in: project)
+
+    // 내보내는 소리
+    let built = try await VideoEditCompositionBuilder.build(project: project)
+    let out = folder.appending(path: "mix.m4a")
+    let session = AVAssetExportSession(asset: built.composition, presetName: AVAssetExportPresetAppleM4A)!
+    session.audioMix = built.audioMix
+    try await session.export(to: out, as: .m4a)
+    let sound = try samples(out)
+    let before = level(sound, 440, 1, 3), under = level(sound, 440, 4.4, 5.6), after = level(sound, 440, 11, 13)
+    check(under < before * 0.2 && under > before * 0.03, "더빙 동안 원본 소리가 줄어듦 (\(percent(under / before)))")
+    check(abs(after / before - 1) < 0.1, "더빙이 끝나면 원본 소리가 돌아옴 (\(percent(after / before)))")
+    check(level(sound, 1000, 4.4, 5.6) > 0.1 && level(sound, 1000, 1, 3) < 0.01, "더빙은 제자리에서만 들림")
+
+    // 긴 영상
+    let many = (0..<600).map { EditableSubtitleCue(startTime: Double($0) * 3, endTime: Double($0) * 3 + 2, text: "줄 \($0)", speaker: "화자 \($0 % 3 + 1)") }
+    var long = project
+    long.clips = (0..<60).map { _ in VideoClipSegment(sourcePath: CommandLine.arguments[1], sourceDuration: 30) }
+    long = EditorDubbing.placing(made(many), language: "ko", range: nil, in: long)
+    let start = Date.now
+    let big = try await VideoEditCompositionBuilder.build(project: long)
+    let tracks = try await big.composition.loadTracks(withMediaType: .audio).count
+    check(long.audioTracks.count == 600 && tracks == 4, "600줄도 오디오 트랙 \(tracks)개로 합침 (\(String(format: "%.1f", Date.now.timeIntervalSince(start)))초)")
+
+    // 화면
+    e.project = project
+    e.duration = 30
+    e.selectedTrackID = project.subtitleTracks[0].id
+    e.selectionIn = 7
+    e.selectionOut = 17
+    check(e.dubbingGain(at: 5) < 0.11 && e.dubbingGain(at: 2) == 1, "미리보기도 같은 구간에서 줄임")
+    if let shots = env["SHOTS"] {
+      func shot(_ name: String, _ view: some View, _ size: NSSize) async throws {
+        let host = NSHostingView(rootView: view.environment(app).environment(ThemeManager.shared).environment(\.colorScheme, .dark)
+          .frame(width: size.width, height: size.height).background(Color(nsColor: .windowBackgroundColor)))
+        let window = NSWindow(contentRect: NSRect(origin: NSPoint(x: -6000, y: 0), size: size), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.contentView = host
+        window.orderBack(nil)
+        try await Task.sleep(for: .seconds(2))
+        if let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+          host.cacheDisplay(in: host.bounds, to: rep)
+          try rep.representation(using: .png, properties: [:])?.write(to: URL(filePath: shots).appending(path: name + ".png"))
+        }
+        window.orderOut(nil)
+      }
+      try await shot("dub-panel", EditorDubbingSection().padding(12), NSSize(width: 340, height: 460))
+      try await shot("dub-editor", VideoEditorWorkspaceView(), NSSize(width: 1500, height: 1000))
+      e.project = long
+      e.duration = 1800
+      e.fitTimelineToView()
+      let begin = Date.now
+      try await shot("dub-long", VideoEditorWorkspaceView(), NSSize(width: 1500, height: 1000))
+      print("참고 600줄 화면", String(format: "%.1f초(기다림 2초 포함)", Date.now.timeIntervalSince(begin)))
+    }
+    print(failed ? "FAIL EditorDub" : "PASS EditorDub")
+    if failed { exit(1) }
+  }
+
+  static func percent(_ value: Double) -> String { "\(Int((value * 100).rounded()))%" }
+
+  static func tone(_ hertz: Double, seconds: Double, to url: URL) throws {
+    let format = AVAudioFormat(standardFormatWithSampleRate: 24_000, channels: 1)!
+    let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(seconds * 24_000))!
+    buffer.frameLength = buffer.frameCapacity
+    for i in 0..<Int(buffer.frameLength) { buffer.floatChannelData![0][i] = Float(0.4 * sin(2 * .pi * hertz * Double(i) / 24_000)) }
+    try AVAudioFile(forWriting: url, settings: format.settings).write(from: buffer)
+  }
+
+  static func samples(_ url: URL) throws -> (rate: Double, values: [Float]) {
+    let file = try AVAudioFile(forReading: url)
+    let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length))!
+    try file.read(into: buffer)
+    return (file.processingFormat.sampleRate, Array(UnsafeBufferPointer(start: buffer.floatChannelData![0], count: Int(buffer.frameLength))))
+  }
+
+  /// 이 구간에서 한 높이의 소리 크기입니다.
+  static func level(_ sound: (rate: Double, values: [Float]), _ hertz: Double, _ from: Double, _ to: Double) -> Double {
+    var real = 0.0, imaginary = 0.0
+    let range = Int(from * sound.rate)..<min(sound.values.count, Int(to * sound.rate))
+    for i in range {
+      let angle = 2 * Double.pi * hertz * Double(i) / sound.rate
+      real += Double(sound.values[i]) * cos(angle)
+      imaginary += Double(sound.values[i]) * sin(angle)
+    }
+    return 2 * hypot(real, imaginary) / Double(max(1, range.count))
+  }
+}
