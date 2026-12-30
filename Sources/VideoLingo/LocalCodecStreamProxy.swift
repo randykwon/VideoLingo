@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import Synchronization
 import VideoLingoCore
 
 /// 로컬 환경(앱 번들 · Application Support · Homebrew)에서 ffmpeg / ffprobe 실행 파일을 찾습니다.
@@ -8,8 +9,17 @@ enum FFmpegToolLocator {
         MediaToolLocator.executable(named: tool)
     }
 
+    private static let checked = Mutex<(at: TimeInterval, found: Bool)?>(nil)
+
+    /// 화면을 그릴 때마다 묻는 값이라 매번 디스크를 뒤지지 않고 5초 동안 기억합니다.
     static var isAvailable: Bool {
-        executable(named: "ffmpeg") != nil && executable(named: "ffprobe") != nil
+        let now = ProcessInfo.processInfo.systemUptime
+        return checked.withLock { last in
+            if let last, now - last.at < 5 { return last.found }
+            let found = executable(named: "ffmpeg") != nil && executable(named: "ffprobe") != nil
+            last = (now, found)
+            return found
+        }
     }
 }
 
