@@ -97,11 +97,11 @@ struct ContentView: View {
 
                     TranslationLanguageStrip()
 
-                    if isCurrentJobRunning {
+                    if isCurrentJobRunning, !model.isDubbing {
                         Button(role: .destructive) {
                             model.cancel()
                         } label: {
-                            Label(model.isDubbing ? "더빙 중지" : "STT·번역 중지", systemImage: "stop.fill")
+                            Label("STT·번역 중지", systemImage: "stop.fill")
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.bordered)
@@ -113,13 +113,14 @@ struct ContentView: View {
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
-                        .disabled(!model.canStart)
-                        .help(model.mediaURL == nil ? "먼저 영상을 열어 주세요" : "현재 설정으로 STT·번역을 시작하거나 저장된 지점부터 재개")
+                        .disabled(!model.canStart || model.isDubbing)
+                        .help(model.isDubbing ? "더빙이 끝나거나 중단된 뒤에 시작할 수 있습니다" : model.mediaURL == nil ? "먼저 영상을 열어 주세요" : "현재 설정으로 STT·번역을 시작하거나 저장된 지점부터 재개")
                     }
 
                     DubbingControls()
 
-                    if let snapshot = model.snapshot {
+                    // 더빙 진행률은 창 아래 막대에 나옵니다.
+                    if let snapshot = model.snapshot, !model.isDubbing {
                         HStack(spacing: 8) {
                             ProgressView(value: snapshot.progress)
                             Text(snapshot.progress, format: .percent.precision(.fractionLength(0)))
@@ -441,6 +442,7 @@ struct ContentView: View {
                 }
             }
         } detail: {
+            VStack(spacing: 0) {
             ModePanes(
                 selection: DetailPane(model),
                 kept: model.isViewingMultiView ? [.player, .multiView, .editor] : [.player, .editor]
@@ -453,6 +455,8 @@ struct ContentView: View {
                 }
             }
             .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
+            DubbingStatusBar()
+            }
         }
         }
         }
@@ -592,13 +596,13 @@ private struct SimpleSidebarView: View {
             Divider()
             VStack(alignment: .leading, spacing: 8) {
                 SidebarModelQuickCard()
-                if isRunning {
-                    Button(model.isDubbing ? "더빙 중지" : "STT·번역 중지", systemImage: "stop.fill", role: .destructive) { model.cancel() }
+                if isRunning, !model.isDubbing {
+                    Button("STT·번역 중지", systemImage: "stop.fill", role: .destructive) { model.cancel() }
                         .buttonStyle(.bordered)
                 } else {
                     Button("STT·번역 시작/재개", systemImage: "waveform.and.magnifyingglass") { model.startOrResume() }
                         .buttonStyle(.borderedProminent)
-                        .disabled(!model.canStart)
+                        .disabled(!model.canStart || model.isDubbing)
                 }
                 DubbingControls()
                 if FeatureVisibility.showDemosaicFeature {
@@ -609,7 +613,7 @@ private struct SimpleSidebarView: View {
                     .disabled(!model.canOpenDemosaicSheet)
                     .help(model.mediaURL == nil ? "먼저 영상을 열어 주세요" : "모자이크 제거 · 영상 복원 테스트 창 열기 (⌘⇧M)")
                 }
-                if let snapshot = model.snapshot {
+                if let snapshot = model.snapshot, !model.isDubbing {
                     ProgressView(value: snapshot.progress)
                     Text(snapshot.message)
                         .font(.caption).foregroundStyle(.secondary).lineLimit(2)

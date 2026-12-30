@@ -1961,6 +1961,7 @@ final class AppModel {
 
     func cancel() {
         guard let id = currentJobID, let service = remoteService() else { return }
+        if isDubbing { stoppingDubbingJobID = id }
         service.cancelJob(id.uuidString) { _ in }
     }
 
@@ -2508,6 +2509,10 @@ final class AppModel {
 
     var isDubbing: Bool { !canMutateStorage && currentRequest?.speechOnly == true }
 
+    /// 중단을 누른 더빙입니다. 만들던 줄이 끝날 때까지 잠깐 걸릴 수 있어 그동안 중단 중이라고 알립니다.
+    private var stoppingDubbingJobID: UUID?
+    var isStoppingDubbing: Bool { isDubbing && stoppingDubbingJobID == currentJobID }
+
     /// 보고 있는 언어로 만들어 둔 더빙 영상입니다. 만드는 중에는 파일이 덜 됐으므로 없는 것으로 봅니다.
     var dubbedVideoURL: URL? {
         guard canMutateStorage, let currentJobID, let paths = try? AppPaths() else { return nil }
@@ -2523,6 +2528,7 @@ final class AppModel {
             let request = try makeRequest(jobID: currentJobID, mediaURL: mediaURL, paths: AppPaths(),
                                           options: currentProcessingOptions(), speechOnly: true)
             currentRequest = request
+            stoppingDubbingJobID = nil
             snapshot = JobSnapshot(id: currentJobID, status: .queued, message: String(localized: "더빙 준비 중"))
             sendStart(request)
         } catch {
@@ -2852,7 +2858,7 @@ final class AppModel {
                     flushPendingSegmentRetries()   // 대기 중인 구간 재추출을 우선 처리
                 } else if value.status == .completed {
                     refreshResults()
-                    if currentRequest?.speakerTask == nil { autoRetryUntranslatedAfterCompletionIfNeeded() }
+                    if currentRequest?.speakerTask == nil, currentRequest?.speechOnly != true { autoRetryUntranslatedAfterCompletionIfNeeded() }
                 }
             }
         case .failure(let error):

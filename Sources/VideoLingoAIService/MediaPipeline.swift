@@ -109,6 +109,8 @@ final class MediaPipeline: @unchecked Sendable {
             }
 
             if request.speechOnly == true {
+                // 번역을 끝낸 뒤의 100%를 물려받지 않고 더빙만 0부터 셉니다.
+                snapshot.progress = 0
                 let note = try await makeSpeech(request: request, asset: asset, duration: duration, speechFolder: speechFolder, modelsURL: modelsURL,
                                                 transcripts: Array(existingByChunk.values), translations: existingTranslations, snapshot: &snapshot)
                 snapshot.status = .completed
@@ -388,7 +390,12 @@ final class MediaPipeline: @unchecked Sendable {
             try store.save(snapshot: snapshot)
             publish(snapshot)
         } catch is CancellationError {
-            if snapshot.status == .refining, snapshot.progress >= 1 {
+            if request.speechOnly == true {
+                // 받아쓰기와 번역은 이미 끝난 영상입니다. 만든 음성은 남아 있어 다음 더빙에서 다시 씁니다.
+                snapshot.status = .completed
+                snapshot.progress = 1
+                snapshot.message = "더빙을 중단했습니다. 다시 누르면 이어서 만듭니다."
+            } else if snapshot.status == .refining, snapshot.progress >= 1 {
                 snapshot.status = .completed
                 snapshot.message = "STT와 번역 결과 유지 · 백그라운드 품질 개선 중지"
             } else {
@@ -773,7 +780,10 @@ final class MediaPipeline: @unchecked Sendable {
             let key = SHA256.hash(data: Data("\(voiceID)|\(language)|\(line.text)".utf8))
             return speechFolder.appending(path: "line-" + key.prefix(12).map { String(format: "%02x", $0) }.joined() + (workers.isEmpty ? ".m4a" : ".wav"))
         }
-        for language in request.options.targetLanguages {
+        let languages = request.options.targetLanguages
+        for (turn, language) in languages.enumerated() {
+            // 음성이 90%, 영상으로 합치는 일이 10%입니다. 언어가 여럿이면 똑같이 나눕니다.
+            let overall: @Sendable (Double) -> Double = { (Double(turn) + $0) / Double(max(1, languages.count)) }
             let lines = DubbingPlan.lines(transcript: transcripts, translations: translations[language] ?? [:])
             var clips: [(url: URL, duration: TimeInterval)?] = []
             if !workers.isEmpty {
@@ -791,7 +801,7 @@ final class MediaPipeline: @unchecked Sendable {
                 try await RemoteSpeech.make(missing, voice: voice, on: workers) { [onSnapshot] done, name in
                     var current = started
                     current.message = "\(language) 번역 음성 \(done)/\(missing.count) · \(name)"
-                    if request.speechOnly == true { current.progress = Double(done) / Double(max(1, missing.count)) * 0.9 }
+                    if request.speechOnly == true { current.progress = overall(Double(done) / Double(max(1, missing.count)) * 0.9) }
                     current.updatedAt = .now
                     onSnapshot(current)
                 }
@@ -813,7 +823,7 @@ final class MediaPipeline: @unchecked Sendable {
                 }
                 snapshot.status = .synthesizing
                 snapshot.message = "\(language) 번역 음성 \(index + 1)/\(lines.count) 만드는 중"
-                if request.speechOnly == true { snapshot.progress = Double(index) / Double(lines.count) * 0.9 }
+                if request.speechOnly == true { snapshot.progress = overall(Double(index) / Double(lines.count) * 0.9) }
                 snapshot.updatedAt = .now
                 publish(snapshot)
                 do {
@@ -835,12 +845,21 @@ final class MediaPipeline: @unchecked Sendable {
             }
             guard clips.contains(where: { $0 != nil }) else { continue }
             snapshot.message = "\(language) 번역 음성 MP4 조합 중"
+            if request.speechOnly == true { snapshot.progress = overall(0.9) }
             snapshot.updatedAt = .now
             publish(snapshot)
+            let combining = snapshot
             let placed = DubbingPlan.place(lines, durations: clips.map { $0?.duration }, total: duration)
             try await DubbedVideoExporter.export(
                 sourceAsset: asset, clips: placed.compactMap { place in clips[place.line].map { ($0.url, place) } },
-                outputURL: request.workspaceURL.appending(path: "dubbed-\(language).mp4"))
+                outputURL: request.workspaceURL.appending(path: "dubbed-\(language).mp4")
+            ) { [onSnapshot] fraction in
+                guard request.speechOnly == true else { return }
+                var current = combining
+                current.progress = overall(0.9 + fraction * 0.1)
+                current.updatedAt = .now
+                onSnapshot(current)
+            }
         }
         for file in (try? FileManager.default.contentsOfDirectory(atPath: speechFolder.path)) ?? []
         where file.hasPrefix("line-") && !used.contains(file) {
@@ -1550,7 +1569,8 @@ private enum DubbedVideoExporter {
     static func export(
         sourceAsset: AVAsset,
         clips: [(url: URL, place: DubbingPlan.Placement)],
-        outputURL: URL
+        outputURL: URL,
+        progress: @escaping @Sendable (Double) -> Void
     ) async throws {
         // 다 만든 뒤에 바꿔 놓아, 중지하거나 실패해도 전에 만든 영상이 남습니다.
         let partial = outputURL.deletingPathExtension().appendingPathExtension("partial.mp4")
@@ -1616,7 +1636,15 @@ private enum DubbedVideoExporter {
         }
         // 빠르게 읽어도 목소리 높이는 그대로 둡니다.
         exporter.audioTimePitchAlgorithm = .spectral
+        nonisolated(unsafe) let watched = exporter
+        let watching = Task {
+            for await state in watched.states(updateInterval: 1) {
+                if case .exporting(let done) = state { progress(done.fractionCompleted) }
+            }
+        }
+        defer { watching.cancel() }
         try await exporter.export(to: partial, as: .mp4)
+        try Task.checkCancellation()
         try? FileManager.default.removeItem(at: outputURL)
         try FileManager.default.moveItem(at: partial, to: outputURL)
     }
