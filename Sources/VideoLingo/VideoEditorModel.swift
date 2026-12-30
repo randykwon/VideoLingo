@@ -811,7 +811,7 @@ final class VideoEditorModel {
         if let engine = mpvEngine, isUsingMPVEngine {
             let clipVol: Double
             if let located = EditTimelineEngine.locate(timelineTime: currentTime, placements: clipPlacements) {
-                clipVol = located.placement.clip.monitorGain(at: currentTime - located.placement.timelineStart) * dubbingGain(at: currentTime)
+                clipVol = located.placement.clip.monitorGain(at: currentTime - located.placement.timelineStart) * upcomingDubbingGain(at: currentTime)
             } else {
                 clipVol = 1.0
             }
@@ -4055,7 +4055,7 @@ final class VideoEditorModel {
                 let offset = max(0, sourceTime - placement.clip.sourceStart) / max(0.1, placement.clip.playbackRate)
                 let mapped = min(self.duration, max(0, placement.timelineStart + offset))
                 if placement.clip.hasAudioEnvelope || !self.dubbingQuiet.isEmpty {
-                    let volume = self.isPreviewMuted ? 0 : placement.clip.monitorGain(at: offset) * self.dubbingGain(at: mapped) * self.previewVolume
+                    let volume = self.isPreviewMuted ? 0 : placement.clip.monitorGain(at: offset) * self.upcomingDubbingGain(at: mapped) * self.previewVolume
                     if abs(volume - self.activeMPVAppliedVolume) > 0.005 {
                         self.activeMPVAppliedVolume = volume
                         self.mpvEngine?.setVolume(volume)
@@ -4113,7 +4113,7 @@ final class VideoEditorModel {
         activeMPVClipIndex = placement.clipIndex
 
         applyMPVColor(at: timelineTime)
-        let rawClipVolume = placement.clip.monitorGain(at: timelineTime - placement.timelineStart) * dubbingGain(at: timelineTime)
+        let rawClipVolume = placement.clip.monitorGain(at: timelineTime - placement.timelineStart) * upcomingDubbingGain(at: timelineTime)
         let clipVolume = isPreviewMuted ? 0.0 : rawClipVolume * previewVolume
         let clipSpeed = min(3.0, max(0.1, placement.clip.playbackRate))
 

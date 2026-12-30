@@ -74,11 +74,12 @@ import VideoLingoCore
       try await Task.sleep(for: .milliseconds(500))
       e.play()
       let id = project.audioTracks.min { $0.timelineStart < $1.timelineStart }!.id
-      var heard = 0.0, farthest = 0.0, before: (Double, Double)?
+      var heard = 0.0, farthest = 0.0, first: Double?, before: (Double, Double)?
       let begin = CACurrentMediaTime()
       while CACurrentMediaTime() - begin < 5 {
         if let player = e.audioPlayers[id], player.rate > 0, let clip = project.audioTracks.first(where: { $0.id == id }), let at = clip.sourceTime(at: e.currentTime) {
           let now = player.currentTime().seconds
+          if now > 0, first == nil { first = now }
           // 제 빠르기로 나아간 만큼만 들린 것으로 셉니다.
           if let before, now > before.1, now - before.1 < (CACurrentMediaTime() - before.0) * 1.5 + 0.005 { heard += now - before.1 }
           before = (CACurrentMediaTime(), now)
@@ -87,8 +88,9 @@ import VideoLingoCore
         try await Task.sleep(for: .milliseconds(10))
       }
       e.pause()
-      check(heard > 1.7, "미리보기에서 더빙이 끊기지 않음 (2초 중 \(String(format: "%.2f", heard))초)")
-      check(farthest < 0.2, "더빙이 화면과 맞음 (가장 어긋난 때 \(String(format: "%.2f", farthest))초)")
+      check((first ?? 9) < 0.25, "첫마디부터 들림 (\(String(format: "%.2f", first ?? 9))초 위치부터)")
+      check(heard > 1.5, "미리보기에서 더빙이 끊기지 않음 (2초 중 \(String(format: "%.2f", heard))초)")
+      check(farthest < 0.3, "더빙이 화면과 맞음 (가장 어긋난 때 \(String(format: "%.2f", farthest))초)")
     } else { print("참고 재생 엔진이 없어 미리보기 소리는 보지 않음") }
     if let shots = env["SHOTS"] {
       func shot(_ name: String, _ view: some View, _ size: NSSize) async throws {

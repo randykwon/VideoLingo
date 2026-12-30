@@ -1374,14 +1374,21 @@ extension VideoEditorModel {
         for track in tracks {
             let elapsed = time - track.timelineStart
             guard !track.isMuted, time < duration, let position = track.sourceTime(at: time) else {
-                audioPlayers[track.id]?.pause()
-                audioStarts[track.id] = nil
-                // 더빙은 수백 줄이라 곧 나올 것만 준비해 두고 지난 것은 버립니다.
-                if track.dub != nil {
-                    if !track.isMuted, playing, (-1.5..<0).contains(elapsed) {
-                        if audioPlayers[track.id] == nil { prepareDubPlayer(track) }
-                    } else { audioPlayers[track.id] = nil }
+                let soon = track.dub != nil && !track.isMuted && playing && (-1.5..<0).contains(elapsed)
+                if !soon || forceSeek {
+                    audioPlayers[track.id]?.pause()
+                    audioStarts[track.id] = nil
                 }
+                // 더빙은 수백 줄이라 곧 나올 것만 준비해 두고 지난 것은 버립니다.
+                if soon {
+                    if audioPlayers[track.id] == nil { prepareDubPlayer(track) }
+                    // 시각은 0.2초쯤마다 오므로 시작을 미리 맞춰 두어야 첫마디가 잘리지 않습니다.
+                    if elapsed > -0.6, audioStarts[track.id] == nil, let player = audioPlayers[track.id], player.currentItem?.status == .readyToPlay {
+                        player.isMuted = isPreviewMuted
+                        player.volume = Float(min(1, track.volume) * previewVolume)
+                        startAudio(track, player, from: track.sourceStart, after: -elapsed)
+                    }
+                } else if track.dub != nil { audioPlayers[track.id] = nil }
                 continue
             }
             let player = audioPlayers[track.id] ?? AVPlayer(url: track.sourceURL)
@@ -1419,11 +1426,15 @@ extension VideoEditorModel {
             let rate = Float(track.playbackRate), now = CACurrentMediaTime(), started = audioStarts[track.id]
             guard player.currentItem?.status == .readyToPlay,
                   forceSeek || started == nil || (away || player.rate != rate) && now - (started ?? 0) > 0.6 else { continue }
-            let lead = 0.03
-            audioStarts[track.id] = now
-            player.setRate(rate, time: CMTime(seconds: position + lead * track.playbackRate, preferredTimescale: 48_000),
-                           atHostTime: CMTime(seconds: now + lead, preferredTimescale: 1_000_000_000))
+            startAudio(track, player, from: position + 0.03 * track.playbackRate, after: 0.03)
         }
+    }
+
+    private func startAudio(_ track: AudioBGMTrack, _ player: AVPlayer, from position: Double, after delay: Double) {
+        let start = CACurrentMediaTime() + delay
+        audioStarts[track.id] = start
+        player.setRate(Float(track.playbackRate), time: CMTime(seconds: position, preferredTimescale: 48_000),
+                       atHostTime: CMTime(seconds: start, preferredTimescale: 1_000_000_000))
     }
 }
 

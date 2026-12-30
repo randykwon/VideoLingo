@@ -74,6 +74,11 @@ extension VideoEditorModel {
         EditorDubbing.voices(for: speakers, chosen: project.dubbing?.voices ?? [:])
     }
 
+    /// 미리보기는 0.2초쯤마다 음량을 바꾸므로 조금 앞을 보고 원본을 미리 줄입니다.
+    func upcomingDubbingGain(at time: Double) -> Double {
+        dubbingQuiet.isEmpty ? 1 : min(dubbingGain(at: time), dubbingGain(at: time + 0.2))
+    }
+
     /// 더빙이 읽을 자막입니다. 타임라인에서 고른 자막과 따로 정합니다.
     var dubbingCaptions: EditableSubtitleTrack? { EditorDubbing.track(in: project, selected: selectedTrackID) }
 
