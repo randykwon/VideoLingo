@@ -180,6 +180,7 @@ final class DubbingCenter {
         guard self.item(item.id)?.isActive != true else { return }
         items.removeAll { $0.id == item.id }
         items.append(item)
+        beginSaving(item.id)
         Task {
             do {
                 // 같은 이름을 바꿀지는 저장 창에서 이미 물었습니다.
@@ -196,13 +197,17 @@ final class DubbingCenter {
         }
     }
 
-    /// 큰 파일을 외장 드라이브로 옮기면 오래 걸리므로 화면 밖에서 하고 진행을 보여 줍니다.
-    private func save(_ id: UUID, _ work: @escaping @Sendable (@escaping @Sendable (Double) -> Void) throws -> URL?) async throws -> URL? {
+    private func beginSaving(_ id: UUID) {
         update(id) {
             $0.phase = .saving
             $0.message = String(localized: "더빙 영상 저장 중")
             $0.progress = 0
         }
+    }
+
+    /// 큰 파일을 외장 드라이브로 옮기면 오래 걸리므로 화면 밖에서 하고 진행을 보여 줍니다.
+    private func save(_ id: UUID, _ work: @escaping @Sendable (@escaping @Sendable (Double) -> Void) throws -> URL?) async throws -> URL? {
+        beginSaving(id)
         let task = Task.detached(priority: .utility) {
             try work { fraction in
                 Task { @MainActor in self.update(id) { if $0.phase == .saving, fraction > $0.progress { $0.progress = fraction } } }

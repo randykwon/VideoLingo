@@ -31,6 +31,10 @@ public enum DubbedFile {
         let fm = FileManager.default
         guard source.standardizedFileURL != destination.standardizedFileURL else { return }
         if !replacing, fm.fileExists(atPath: destination.path) { throw CocoaError(.fileWriteFileExists) }
+        // 임시 파일이 아니라 고른 폴더를 가리키는 오류를 냅니다.
+        let folder = destination.deletingLastPathComponent().path
+        guard fm.fileExists(atPath: folder) else { throw CocoaError(.fileNoSuchFile, userInfo: [NSFilePathErrorKey: folder]) }
+        guard fm.isWritableFile(atPath: folder) else { throw CocoaError(.fileWriteNoPermission, userInfo: [NSFilePathErrorKey: destination.path]) }
         // 같은 드라이브면 이름만 바꾸면 됩니다.
         if moving, rename(source.path, destination.path) == 0 { return }
         let partial = destination.deletingLastPathComponent().appending(path: ".videolingo-dubbing-\(UUID().uuidString).partial")
