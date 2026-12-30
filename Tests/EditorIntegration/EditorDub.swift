@@ -67,6 +67,11 @@ import VideoLingoCore
     check(e.dubbingGain(at: 5) < 0.11 && e.dubbingGain(at: 2) == 1, "미리보기도 같은 구간에서 줄임")
     // 미리보기에서 더빙이 끊기지 않는지: 재생 중에 자꾸 다시 감으면 말이 토막 납니다.
     e.previewVolume = 0.002
+    // 재생 엔진은 화면이 있어야 움직입니다.
+    let stage = NSWindow(contentRect: NSRect(x: -6000, y: 0, width: 1400, height: 900), styleMask: [.borderless], backing: .buffered, defer: false)
+    stage.isReleasedWhenClosed = false
+    stage.contentView = NSHostingView(rootView: VideoEditorWorkspaceView().environment(app).environment(ThemeManager.shared))
+    stage.orderBack(nil)
     e.setMPVEngineEnabled(true)
     for _ in 0..<250 where !e.isUsingMPVEngine || e.isBuildingPreview { try await Task.sleep(for: .milliseconds(20)) }
     if e.isUsingMPVEngine {
@@ -76,7 +81,7 @@ import VideoLingoCore
       let id = project.audioTracks.min { $0.timelineStart < $1.timelineStart }!.id
       var heard = 0.0, farthest = 0.0, first: Double?, before: (Double, Double)?
       let begin = CACurrentMediaTime()
-      while CACurrentMediaTime() - begin < 5 {
+      while e.currentTime < 6.3, CACurrentMediaTime() - begin < 12 {
         if let player = e.audioPlayers[id], player.rate > 0, let clip = project.audioTracks.first(where: { $0.id == id }), let at = clip.sourceTime(at: e.currentTime) {
           let now = player.currentTime().seconds
           if now > 0, first == nil { first = now }
@@ -92,6 +97,20 @@ import VideoLingoCore
       check(heard > 1.5, "미리보기에서 더빙이 끊기지 않음 (2초 중 \(String(format: "%.2f", heard))초)")
       check(farthest < 0.3, "더빙이 화면과 맞음 (가장 어긋난 때 \(String(format: "%.2f", farthest))초)")
     } else { print("참고 재생 엔진이 없어 미리보기 소리는 보지 않음") }
+    stage.orderOut(nil)
+    stage.contentView = nil
+
+    // 읽을 말
+    project = e.project
+    project.subtitleTracks[0].name = "KO 번역 자막"
+    project.subtitleTracks.append(EditableSubtitleTrack(name: "원문 STT 자막", language: "ja", cues: cues.map {
+      EditableSubtitleCue(startTime: $0.startTime, endTime: $0.endTime, text: "こんにちは。", speaker: $0.speaker) }))
+    e.project = project
+    e.selectedTrackID = project.subtitleTracks[1].id
+    check(e.dubbingCaptions?.language == "ko", "원어 자막을 눌러 둬도 번역을 읽음")
+    e.setDubbingReading(.original)
+    check(e.dubbingCaptions?.language == "ja" && e.project.dubbing?.originalVolume == 0.1, "원어를 고르면 원어 자막을 읽고 다른 설정은 그대로")
+    e.seek(to: 0)
     if let shots = env["SHOTS"] {
       func shot(_ name: String, _ view: some View, _ size: NSSize) async throws {
         let host = NSHostingView(rootView: view.environment(app).environment(ThemeManager.shared).environment(\.colorScheme, .dark)
