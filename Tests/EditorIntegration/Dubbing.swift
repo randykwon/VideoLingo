@@ -220,6 +220,7 @@ private final class CheckWindow: NSWindow {
       snapshot: JobSnapshot(id: otherJob, status: .completed, progress: 1))
     model.playLibraryVideo(other)
     try await until { model.transcript.first?.text == "Bye." }
+    print("DBG", model.translationModel, model.selectedLanguage, model.targetLanguages, try store.allTranslations(jobID: otherJob).map { [$0.modelID, $0.targetLanguage] })
     height = try await bar()
     check(!model.isDubbing && height > 30, "다른 영상을 열어도 막대가 보임")
     check(model.canStart && model.canMutateStorage && model.canDub, "다른 영상은 아무것도 잠기지 않음 (시작 \(model.canStart), 수정 \(model.canMutateStorage), 더빙 \(model.canDub), 번역 \(model.translations.count))")
