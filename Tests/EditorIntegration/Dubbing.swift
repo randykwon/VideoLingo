@@ -212,7 +212,7 @@ private final class CheckWindow: NSWindow {
     // 다른 영상을 열었다가 돌아옵니다.
     let other = folder.appending(path: "다른 영상.mp4").standardizedFileURL, otherJob = UUID()
     try fm.copyItem(at: video, to: other)
-    try store.createJob(id: otherJob, mediaURL: other, options: ProcessingOptions(sourceLanguage: "en"))
+    try store.createJob(id: otherJob, mediaURL: other, options: ProcessingOptions(sourceLanguage: "en", translationModel: model.translationModel))
     let otherSegment = TranscriptSegment(jobID: otherJob, chunkIndex: 0, startTime: 0, endTime: 4, text: "Bye.", language: "en")
     try store.saveSpeakerResolvedResults(
       transcripts: [otherSegment],
