@@ -3228,6 +3228,7 @@ struct TimelineClipTools: View {
                             controls.labelStyle(.iconOnly)
                         }.padding(12)
                     }
+                EditorSpeakerMatchButton(editor: editor, title: "인물 등록").labelStyle(.titleAndIcon).fixedSize()
             }.labelStyle(.iconOnly).controlSize(.small)
         }
     }
