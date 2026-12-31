@@ -285,6 +285,10 @@ struct EditorSidebarView: View {
                 .disabled(editor.project.clips.isEmpty)
                 .help("영상 화면에 보이는 간판·안내문·글자를 읽어 번역하고, 보이는 동안 자막으로 띄웁니다")
 
+                EditorSpeakerMatchButton(editor: editor, fills: true, alignment: .leading)
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+
                 // 일괄 싱크 보정 + 겹침 경고
                 if activeTrack != nil {
                     HStack(spacing: 4) {
