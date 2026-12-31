@@ -2763,13 +2763,28 @@ final class AppModel {
             if let problem = errorMessage { errorMessage = failure; return problem }
             errorMessage = failure
         }
-        // 한 이름으로 합친 화자는 창에서 같은 목소리를 줍니다. 옛 이름의 목소리를 남겨 두면 실행 취소한 뒤에도 그대로입니다.
+        // 한 이름으로 합친 화자는 창에서 같은 목소리를 줍니다.
         var voices = old
         for (speaker, voice) in choice.voices where names[speaker] == nil { voices[speaker] = voice }
         for (speaker, name) in names { voices[name] = choice.voices[speaker] }
         for speaker in old.keys where choice.voices[speaker] == nil && names[speaker] == nil { voices[speaker] = nil }
-        if voices != old { dubbingVoices = voices }
+        if voices != old {
+            dubbingVoices = voices
+            registerVoiceUndo(undo, back: old, forward: voices)
+        }
         return nil
+    }
+
+    private func registerVoiceUndo(_ undo: UndoManager?, back: [String: SpeechVoice], forward: [String: SpeechVoice]) {
+        guard let undo, let job = currentJobID else { return }
+        undo.registerUndo(withTarget: self) { [weak undo] model in
+            MainActor.assumeIsolated {
+                guard model.currentJobID == job else { return }
+                model.dubbingVoices = back
+                model.registerVoiceUndo(undo, back: forward, forward: back)
+            }
+        }
+        undo.setActionName(String(localized: "화자 맞추기"))
     }
 
     /// 이 문장이 든 자막 줄이 말한 사람을 바꿉니다.
