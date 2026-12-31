@@ -117,6 +117,16 @@ private final class CheckWindow: NSWindow {
     undo.redo()
     check(try stored().allSatisfy { $0.contains("[민수]") }, "다시 실행도 됨")
 
+    // 받아쓰기 다듬기 설정은 창끼리 같고, 작업 설정에 담깁니다.
+    check(model.voiceRefinement && model.currentProcessingOptions().refinesByVoice, "화자를 나누면 받아쓰기도 다듬음(기본값)")
+    model.voiceRefinement = false
+    check(!model.currentProcessingOptions().refinesByVoice, "끄면 다듬지 않음")
+    check(!AppModel(autoloadLastVideo: false).voiceRefinement, "끈 것을 기억함")
+    model.voiceRefinement = true
+    model.speakerDiarization = false
+    check(!model.currentProcessingOptions().refinesByVoice, "화자를 나누지 않으면 다듬지 않음")
+    model.speakerDiarization = true
+
     // 껐다 켠 것처럼 새 모델로 다시 엽니다.
     let again = AppModel(autoloadLastVideo: false)
     again.playLibraryVideo(video)

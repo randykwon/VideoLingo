@@ -39,6 +39,8 @@ public enum SpeakerPeople {
         public var candidates: [Candidate]
         /// 살펴본 대사 수입니다.
         public var checked: Int
+        /// 그 가운데 누구든 얼굴이 보인 대사 수입니다. 화면 밖에서 하는 말이 많아 확신은 이것으로 정합니다.
+        public var visible: Int
         public var confidence: Confidence
         /// 얼굴도 목소리 높이도 비슷해 같은 사람이 둘로 나뉘었을 수 있는 화자입니다.
         public var sameAs: String?
@@ -65,8 +67,9 @@ public enum SpeakerPeople {
         }
 
         let speakers = checked.keys.sorted()
+        let visible = Dictionary(grouping: sightings, by: \.face.speaker).mapValues { Set($0.map(\.face.frame)) }
         func rate(_ group: [Int], _ speaker: String) -> Double {
-            group.filter { sightings[$0].face.speaker == speaker }.reduce(0) { $0 + weight[$1] } / Double(max(1, checked[speaker] ?? 1))
+            group.filter { sightings[$0].face.speaker == speaker }.reduce(0) { $0 + weight[$1] } / Double(max(1, visible[speaker]?.count ?? 1))
         }
         var options: [(speaker: String, group: Int, candidate: Candidate)] = []
         for (number, group) in groups.enumerated() {
@@ -93,7 +96,8 @@ public enum SpeakerPeople {
             let own = options.filter { $0.speaker == speaker }
             let first = own.filter { $0.group == chosen[speaker] }
             let ordered = first + own.filter { $0.group != chosen[speaker] }
-            var match = Match(candidates: ordered.map(\.candidate), checked: checked[speaker] ?? 0, confidence: .none)
+            var match = Match(candidates: ordered.map(\.candidate), checked: checked[speaker] ?? 0,
+                              visible: visible[speaker]?.count ?? 0, confidence: .none)
             if let best = own.first, let holder = owner[best.group], holder != speaker,
                best.candidate.lines >= 2, best.candidate.score > (own.dropFirst().first?.candidate.score ?? 0) * 2,
                let mine = tones[speaker], let theirs = tones[holder], !mine.isMixed, !theirs.isMixed,
@@ -102,17 +106,17 @@ public enum SpeakerPeople {
             }
             if let pick = first.first?.candidate {
                 let next = own.first { $0.group != chosen[speaker] }?.candidate.score ?? 0
-                match.confidence = confidence(pick, next: next, checked: match.checked, isMixed: tones[speaker]?.isMixed == true, isShared: match.sameAs != nil)
+                match.confidence = confidence(pick, next: next, visible: match.visible, isMixed: tones[speaker]?.isMixed == true, isShared: match.sameAs != nil)
             }
             result[speaker] = match
         }
         return result
     }
 
-    private static func confidence(_ pick: Candidate, next: Double, checked: Int, isMixed: Bool, isShared: Bool) -> Confidence {
+    private static func confidence(_ pick: Candidate, next: Double, visible: Int, isMixed: Bool, isShared: Bool) -> Confidence {
         // 두 사람의 목소리가 섞인 화자는 얼굴이 뚜렷해도 한 사람의 이름을 붙이면 틀립니다.
         guard !isMixed, !isShared, pick.lines >= 2 else { return .low }
-        let often = Double(pick.lines) / Double(max(1, checked))
+        let often = Double(pick.lines) / Double(max(1, visible))
         if pick.lines >= 3, often >= 0.5, pick.share >= 0.65, pick.score >= next * 1.8 { return .high }
         if often >= 0.3, pick.share >= 0.5, pick.score >= next * 1.3 { return .medium }
         return .low

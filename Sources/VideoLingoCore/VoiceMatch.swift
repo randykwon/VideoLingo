@@ -103,13 +103,38 @@ public enum VoiceMatch {
 
     /// 같은 사람으로 보이는 얼굴끼리 묶습니다. 한 화면의 두 얼굴은 다른 사람이고, 묶음의 첫 번호가 가장 잘 나온 얼굴입니다.
     static func groups(_ sightings: [Sighting], threshold: Float) -> [[Int]] {
-        var groups: [[Int]] = []
+        var groups: [[Int]] = [], sums: [[Float]] = []
+        func add(_ a: [Float], _ b: [Float]) -> [Float] { a.count == b.count ? zip(a, b).map(+) : a }
         for index in sightings.indices.sorted(by: { sightings[$0].quality > sightings[$1].quality }) {
             let item = sightings[index]
+            // 각도가 다른 얼굴도 모이도록 한 장이 아니라 지금까지 모인 얼굴의 평균과 견줍니다.
             let near = groups.indices.filter { group in !groups[group].contains { sightings[$0].frame == item.frame } }
-                .map { ($0, PersonStoryEngine.cosineDistance(sightings[groups[$0][0]].embedding, item.embedding)) }
+                .map { ($0, PersonStoryEngine.cosineDistance(sums[$0], item.embedding)) }
                 .min { $0.1 < $1.1 }
-            if let near, near.1 <= threshold { groups[near.0].append(index) } else { groups.append([index]) }
+            if let near, near.1 <= threshold {
+                groups[near.0].append(index)
+                sums[near.0] = add(sums[near.0], item.embedding)
+            } else {
+                groups.append([index])
+                sums.append(item.embedding)
+            }
+        }
+        // 먼저 온 얼굴이 애매해 따로 생긴 묶음을 가장 가까운 것부터 합칩니다. 한 화면에 함께 나온 적이 있으면 다른 사람입니다.
+        while true {
+            var best: (Int, Int, Float)?
+            for a in groups.indices {
+                let frames = Set(groups[a].map { sightings[$0].frame })
+                for b in groups.indices where b > a {
+                    let distance = PersonStoryEngine.cosineDistance(sums[a], sums[b])
+                    guard distance <= threshold, distance < best?.2 ?? .infinity, !groups[b].contains(where: { frames.contains(sightings[$0].frame) }) else { continue }
+                    best = (a, b, distance)
+                }
+            }
+            guard let best else { break }
+            groups[best.0] = (groups[best.0] + groups[best.1]).sorted { sightings[$0].quality > sightings[$1].quality }
+            sums[best.0] = add(sums[best.0], sums[best.1])
+            groups.remove(at: best.1)
+            sums.remove(at: best.1)
         }
         return groups
     }

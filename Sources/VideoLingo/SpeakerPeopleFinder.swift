@@ -22,30 +22,49 @@ final class SpeakerPeopleFinder {
     private(set) var faces: [String: [Face]] = [:]
     private(set) var tones: [String: VoiceTone] = [:]
 
+    /// 화자마다 얼굴이 보이는 대사를 이만큼 찾으면 그만 찾습니다.
+    private static let enough = 10
+
     init(_ cast: VoiceCast) { self.cast = cast }
 
     func load() async {
         var sightings: [SpeakerPeople.Sighting] = [], references: [PersonRecognitionService.Reference] = [], checked: [String: Int] = [:]
-        let total = Double(max(1, cast.speakers.reduce(0) { $0 + $1.samples.count })), video = cast.speakers.lazy.flatMap(\.samples).first?.source
-        let frames = video.map(SpeechFrames.init)
+        let video = cast.speakers.lazy.flatMap(\.samples).first?.source, frames = video.map(SpeechFrames.init)
         var frame = 0
-        for speaker in cast.speakers {
-            for sample in speaker.samples {
+        for (number, speaker) in cast.speakers.enumerated() {
+            var visible = 0
+            for (index, sample) in Self.spread(speaker.samples).enumerated() where visible < Self.enough {
                 guard !Task.isCancelled else { return }
                 frame += 1
                 if let shot = await frames?.shot(from: sample.start, to: sample.end) {
                     checked[speaker.name, default: 0] += 1
+                    if !shot.isEmpty { visible += 1 }
                     for (reference, lips) in shot {
                         sightings.append(.init(face: .init(speaker: speaker.name, frame: frame, embedding: reference.sample.embedding, quality: reference.sample.captureQuality), lips: lips))
                         references.append(reference)
                     }
                 }
-                progress = Double(frame) / total * 0.75
+                let part = max(Double(index + 1) / Double(speaker.samples.count), Double(visible) / Double(Self.enough))
+                progress = (Double(number) + part) / Double(cast.speakers.count) * 0.75
             }
         }
-        let heard = await VoiceCompare.tones(of: cast, among: Set(cast.speakers.map(\.name))) { self.progress = 0.75 + $0 * 0.25 }
+        // 목소리 높이는 대사 여덟 줄이면 충분합니다.
+        let voices = VoiceCast(cast, limit: 8)
+        let heard = await VoiceCompare.tones(of: voices, among: Set(cast.speakers.map(\.name))) { self.progress = 0.75 + $0 * 0.25 }
         guard !Task.isCancelled else { return }
         await show(sightings, references: references, checked: checked, tones: heard)
+    }
+
+    /// 앞부분만 보고 끝나지 않도록 영상 곳곳에 멀리 떨어진 대사부터 봅니다.
+    static func spread<T>(_ items: [T]) -> [T] {
+        var order: [Int] = [], step = max(1, items.count)
+        var seen = Set<Int>()
+        while order.count < items.count {
+            for index in stride(from: step / 2, to: items.count, by: step) where seen.insert(index).inserted { order.append(index) }
+            if step == 1 { for index in items.indices where seen.insert(index).inserted { order.append(index) } }
+            step = max(1, step / 2)
+        }
+        return order.map { items[$0] }
     }
 
     /// 모은 것으로 화자마다 인물을 고릅니다.
@@ -65,6 +84,14 @@ final class SpeakerPeopleFinder {
         self.faces = faces
         matches = found
         progress = nil
+    }
+}
+
+@MainActor extension VoiceCast {
+    /// 화자마다 대사를 `limit`줄까지만 남깁니다.
+    init(_ other: VoiceCast, limit: Int) {
+        speakers = other.speakers.map { Speaker(name: $0.name, lines: $0.lines, samples: Array(SpeakerPeopleFinder.spread($0.samples).prefix(limit))) }
+        language = other.language
     }
 }
 

@@ -22,13 +22,25 @@ import VideoLingoCore
       let url = URL(filePath: real[0])
       let timeline = try WireCodec.decode(SpeakerTimeline.self, from: Data(contentsOf: URL(filePath: real[1])))
       let lines = timeline.turns.filter { $0.end - $0.start > 0.8 }.map { DubbingLine(start: $0.start, end: $0.end, text: "시각만 쓰는 문장입니다.", speaker: "화자 \($0.speaker + 1)") }
-      let start = Date.now, finder = SpeakerPeopleFinder(VoiceCast(lines: lines, language: "ja", limit: 8) { (url, $0.start, $0.end) })
-      await finder.load()
-      for speaker in finder.cast.speakers {
-        guard let match = finder.matches[speaker.name] else { continue }
-        print(speaker.name, "대사", speaker.lines, "살펴봄", match.checked, "확신", match.confidence, "같은 사람", match.sameAs ?? "-",
-              "높이", finder.tones[speaker.name].map { "\(Int($0.pitch))\($0.isMixed ? " 섞임" : "")" } ?? "-",
-              "얼굴", match.candidates.prefix(4).map { String(format: "%d줄 점수%.2f 비율%.2f%@", $0.lines, $0.score, $0.share, $0.isTalking ? " 입" : "") })
+      // 서로 다른 대사로 두 번 추정해 같은 얼굴이 나오는지 봅니다. 정답은 아니지만 우연히 고른 얼굴은 어긋납니다.
+      let start = Date.now
+      var halves: [SpeakerPeopleFinder] = []
+      for half in 0..<2 {
+        let part = Dictionary(grouping: lines) { $0.speaker ?? "" }.values.flatMap { $0.enumerated().filter { $0.offset % 2 == half }.map(\.element) }
+        let finder = SpeakerPeopleFinder(VoiceCast(lines: part, language: "ja", limit: 30) { (url, $0.start, $0.end) })
+        await finder.load()
+        halves.append(finder)
+      }
+      for speaker in halves[0].cast.speakers {
+        let centers = halves.map { $0.faces[speaker.name]?.first.flatMap { FaceBank.center($0.references.map(\.sample.embedding)) } }
+        let distance = centers[0].flatMap { one in centers[1].map { PersonStoryEngine.cosineDistance(one, $0) } }
+        print(speaker.name, "대사", speaker.lines * 2, "두 추정의 거리", distance.map { String(format: "%.2f", $0) } ?? "-")
+        for finder in halves {
+          guard let match = finder.matches[speaker.name] else { continue }
+          print("   살펴봄", match.checked, "얼굴 보임", match.visible, "확신", match.confidence, "같은 사람", match.sameAs ?? "-",
+                "높이", finder.tones[speaker.name].map { "\(Int($0.pitch))\($0.isMixed ? " 섞임" : "")" } ?? "-",
+                match.candidates.prefix(3).map { String(format: "%d줄 점수%.2f 비율%.2f%@", $0.lines, $0.score, $0.share, $0.isTalking ? " 입" : "") })
+        }
       }
       print(String(format: "걸린 시간 %.1f초", Date.now.timeIntervalSince(start)))
       finish(0)
