@@ -41,6 +41,8 @@ final class SpeakerDraft: Identifiable {
         var tones: [String: VoiceTone] = [:]
         /// 이름을 이어받을 스캔한 인물입니다.
         var people: [UUID: String] = [:]
+        /// 같은 사람으로 확인해 합칠 스캔 인물입니다.
+        var joins: [FaceMerge.Join] = []
     }
 
     /// 대사마다 다시 맞춘 결과입니다.
@@ -49,6 +51,9 @@ final class SpeakerDraft: Identifiable {
         var changed = 0
         /// AI가 대화 흐름으로 가린 줄입니다.
         var decided = 0
+        /// AI에 물어본 얼굴 짝과, 같은 사람이라 합친 얼굴 묶음 수입니다.
+        var asked = 0
+        var joined = 0
         var unsure = 0
         var note: String?
     }
@@ -62,6 +67,15 @@ final class SpeakerDraft: Identifiable {
         var voices: [String: SpeechVoice] = [:]
         var summary: Summary?
         var isReassigned = false
+        var joins: [FaceMerge.Join] = []
+    }
+
+    /// 마지막으로 살펴본 얼굴입니다. 모델을 견줄 때 다시 씁니다.
+    struct Studied {
+        let faces: [CastEngine.Face]
+        let jpegs: [Data?]
+        let groups: [[Int]]
+        var exam: [FaceMerge.Exam] { FaceMerge.exam(faces, groups: groups) }
     }
 
     let id = UUID()
@@ -71,6 +85,8 @@ final class SpeakerDraft: Identifiable {
     private(set) var problem: String?
     /// 다시 맞추는 동안의 할 일과 진행 정도입니다.
     private(set) var working: (stage: String, progress: Double)?
+    private(set) var studied: Studied?
+    private(set) var scores: [FaceJudgeScore] = []
     private var history: [State] = []
     @ObservationIgnored private var typing: String?
     @ObservationIgnored private var task: Task<Void, Never>?
@@ -170,7 +186,7 @@ final class SpeakerDraft: Identifiable {
 
     /// 등록할 사람 수입니다. 바꿀 것이 없어도 이미 이름이 있는 화자는 등록할 수 있습니다.
     var namedCount: Int { Set(speakers.compactMap { finalName($0.name) }).count }
-    var hasChanges: Bool { state.isReassigned || !changes.isEmpty || state.voices != opened }
+    var hasChanges: Bool { state.isReassigned || !state.joins.isEmpty || !changes.isEmpty || state.voices != opened }
     var canRegister: Bool { registers && namedCount > 0 && !bank.isLocked && finder.progress == nil }
     var canSave: Bool { working == nil && (hasChanges || canRegister) }
 
@@ -301,7 +317,7 @@ final class SpeakerDraft: Identifiable {
     func save() -> Bool {
         guard working == nil else { return false }
         let changes = changes
-        var choice = Choice(names: changes, voices: state.voices, tones: finder.tones)
+        var choice = Choice(names: changes, voices: state.voices, tones: finder.tones, joins: state.joins)
         for person in voiceCast.speakers {
             let voice = voice(ofPerson: person.name)
             for speaker in members(person.name) { choice.voices[speaker] = voice }
@@ -345,14 +361,14 @@ final class SpeakerDraft: Identifiable {
     /// 짧은 답 하나를 받는 LLM입니다.
     typealias Ask = @Sendable (_ instructions: String, _ prompt: String, _ schema: LLMResponseSchema) async throws -> String
 
-    /// 목소리, 입 움직임, 대화 흐름으로 대사마다 누구인지 다시 정합니다. `connect`는 편집용 LLM을 준비합니다.
-    func rematch(count: Int?, connect: (@MainActor () async throws -> Ask)?) {
+    /// 목소리, 입 움직임, 대화 흐름으로 대사마다 누구인지 다시 정합니다. `connect`는 편집용 LLM을 준비하고, `judge`는 같은 얼굴인지 가립니다.
+    func rematch(count: Int?, connect: (@MainActor () async throws -> Ask)?, judge: FaceJudge? = nil) {
         guard working == nil, !source.lines.isEmpty else { return }
         problem = nil
         task?.cancel()
         working = (String(localized: "대사마다 목소리를 듣는 중…"), 0)
         task = Task {
-            do { try await run(count: count, connect: connect) } catch {
+            do { try await run(count: count, connect: connect, judge: judge) } catch {
                 if !Task.isCancelled { problem = error.localizedDescription }
             }
             let stopped = Task.isCancelled
@@ -370,7 +386,7 @@ final class SpeakerDraft: Identifiable {
         Task { await last?.value; load() }
     }
 
-    private func run(count: Int?, connect: (@MainActor () async throws -> Ask)?) async throws {
+    private func run(count: Int?, connect: (@MainActor () async throws -> Ask)?, judge: FaceJudge?) async throws {
         let source = source, all = source.lines
         // 1. 목소리
         var lines = all.map { CastEngine.Line(start: $0.start, end: $0.end, text: $0.text, label: $0.speaker) }
@@ -394,13 +410,36 @@ final class SpeakerDraft: Identifiable {
         working = (String(localized: "말하는 사람의 얼굴을 찾는 중…"), 0.3)
         let seen = await look(at: Self.lookup(first, all), in: all)
         try Task.checkCancellation()
-        var faces: [CastEngine.Face] = []
-        for (line, shot) in seen { for (reference, lips) in shot { faces.append(.init(line: line, embedding: reference.sample.embedding, quality: reference.sample.captureQuality, lips: lips)) } }
+        var faces: [CastEngine.Face] = [], jpegs: [Data?] = []
+        for (line, shot) in seen.sorted(by: { $0.key < $1.key }) { for (reference, lips) in shot { jpegs.append(reference.sample.thumbnailJPEGData); faces.append(.init(line: line, embedding: reference.sample.embedding, quality: reference.sample.captureQuality, lips: lips)) } }
         let threshold = FaceBank.grouping(seen.values.lazy.compactMap { $0.first?.0.backend }.first ?? "CoreML"), shown = faces
-        var result = await Task.detached { CastEngine.match(heard, faces: shown, count: count, threshold: threshold) }.value ?? first
+        let groups = await Task.detached { CastEngine.faceGroups(shown, threshold: threshold) }.value
+        studied = Studied(faces: faces, jpegs: jpegs, groups: groups)
+        scores = []
 
-        // 3. 그래도 헷갈리는 줄만 앞뒤 대화를 보고 가립니다.
-        var summary = Summary()
+        // 3. 얼굴 검색이 둘로 나눈 같은 사람을 합칩니다.
+        var summary = Summary(), same = groups.map { [$0] }, joins: [FaceMerge.Join] = []
+        if let judge {
+            working = (String(localized: "같은 사람의 얼굴인지 AI가 견주는 중…"), 0.7)
+            let end = Date.now.addingTimeInterval(180)
+            let kept = groups.filter { $0.count > 1 }, centers = kept.map { group in FaceBank.center(group.map { faces[$0].embedding }) ?? [] }
+            let lines = kept.map { Set($0.map { faces[$0].line }) }
+            let found = try await tidy(centers, pictures: kept.map { group in group.sorted { faces[$0].quality > faces[$1].quality }.compactMap { jpegs[$0] } },
+                                       within: threshold * 1.6, judge: judge, until: end, from: 0.7, summary: &summary) { !lines[$0].isDisjoint(with: lines[$1]) }
+            same = found.map { $0.map { kept[$0] } } + groups.filter { $0.count == 1 }.map { [$0] }
+
+            let people = source.match?.people ?? [], backends = Set(people.map(\.faceBackend))
+            if people.count > 1, backends.count == 1, summary.note == nil {
+                let limit = FaceBank.grouping(people[0].faceBackend ?? "CoreML") * 1.6
+                let found = try await tidy(people.map(\.centroidEmbedding), pictures: people.map { [$0.thumbnailJPEGData].compactMap { $0 } }, within: limit, judge: judge,
+                                           until: end, from: 0.78, summary: &summary) { FaceMerge.appearTogether(people[$0], people[$1]) }
+                joins = FaceMerge.joins(people, groups: found)
+            }
+        }
+        let tidied = same
+        var result = await Task.detached { CastEngine.match(heard, faces: shown, count: count, threshold: threshold, groups: tidied.map { $0.flatMap { $0 } }) }.value ?? first
+
+        // 4. 그래도 헷갈리는 줄만 앞뒤 대화를 보고 가립니다.
         if let connect, !result.unsure.isEmpty, result.count > 1 {
             working = (String(localized: "헷갈리는 대사를 AI가 읽는 중…"), 0.85)
             do {
@@ -415,7 +454,7 @@ final class SpeakerDraft: Identifiable {
                 summary.decided = before - result.unsure.count
             } catch {
                 try Task.checkCancellation()
-                summary.note = String(localized: "편집용 AI를 쓸 수 없어 목소리와 얼굴로만 맞췄습니다.")
+                summary.note = summary.note ?? String(localized: "편집용 AI를 쓸 수 없어 목소리와 얼굴로만 맞췄습니다.")
             }
         }
         summary.people = result.count
@@ -423,23 +462,86 @@ final class SpeakerDraft: Identifiable {
         summary.changed = all.indices.count { result.label($0) != all[$0].speaker }
         if let count, result.count < count { summary.note = String(localized: "목소리로는 \(result.count)명까지만 구별됩니다.") }
 
-        guard let next = source.assign(Dictionary(uniqueKeysWithValues: all.indices.map { ($0, result.label($0)) })) else {
+        guard var next = source.assign(Dictionary(uniqueKeysWithValues: all.indices.map { ($0, result.label($0)) })) else {
             throw VideoLingoError.modelUnavailable(String(localized: "그사이 자막이 바뀌어 화자를 맞추지 못했습니다. 창을 닫고 다시 열어 보세요."))
         }
         try Task.checkCancellation()
         remember()
+        let allJoins = state.joins + joins
+        if let people = next.match?.people { next.match?.people = FaceMerge.apply(allJoins, to: people) }
         let kept = Set(next.people.speakers.map(\.name))
         // 이미 본 장면은 다시 보지 않습니다.
         var links: [String: SpeakerPeopleFinder.Link] = [:]
         for (person, match) in result.faces.enumerated() {
-            guard let match, let center = FaceBank.center(match.faces.map { faces[$0].embedding }),
+            guard let match else { continue }
+            // 합친 얼굴은 묶음마다 따로 기억해야, 각도가 다른 얼굴도 모두 이 사람으로 찾습니다.
+            let own = Set(match.faces), centers = tidied.flatMap { $0 }.filter { !own.isDisjoint(with: $0) }.compactMap { group in FaceBank.center(group.map { faces[$0].embedding }) }
+            guard !centers.isEmpty,
                   let line = all.indices.first(where: { result.person($0) == person }), next.lines.indices.contains(line) else { continue }
-            links[next.lines[line].speaker] = .init(center: center, confidence: match.confidence)
+            links[next.lines[line].speaker] = .init(centers: centers, confidence: match.confidence)
         }
         let shots = Dictionary(seen.map { ("\(all[$0.key].url.path)|\(all[$0.key].start)", $0.value) }) { first, _ in first }
         state = State(source: next, finder: SpeakerPeopleFinder(next.people, people: next.match?.people ?? [], seen: shots, links: links),
                       names: state.names.filter { kept.contains($0.key) }, voices: state.voices.filter { kept.contains($0.key) || $0.key.isEmpty },
-                      summary: summary, isReassigned: state.isReassigned || summary.changed > 0)
+                      summary: summary, isReassigned: state.isReassigned || summary.changed > 0, joins: allJoins)
+    }
+
+    /// 애매한 얼굴 짝만 AI에 묻고, 같은 사람끼리 묶은 번호를 돌려줍니다. 답을 못 얻으면 얼굴 검색 결과를 그대로 씁니다.
+    private func tidy(_ centers: [[Float]], pictures: [[Data]], within limit: Float, judge: FaceJudge, until end: Date, from start: Double, summary: inout Summary,
+                      together: (Int, Int) -> Bool) async throws -> [[Int]] {
+        let strips = pictures.map { FaceJudge.strip($0) }
+        let pairs = FaceMerge.pairs(centers, within: limit, count: 12, together: together).filter { strips[$0.a] != nil && strips[$0.b] != nil }
+        var answers = [Bool?](repeating: nil, count: pairs.count)
+        do {
+            for (number, pair) in pairs.enumerated() {
+                guard Date.now < end else { summary.note = String(localized: "AI 답이 늦어 일부만 물어봤습니다."); break }
+                try Task.checkCancellation()
+                answers[number] = try await judge.isSame(strips[pair.a]!, strips[pair.b]!)
+                summary.asked += 1
+                working?.progress = start + 0.07 * Double(number + 1) / Double(pairs.count)
+            }
+        } catch {
+            try Task.checkCancellation()
+            summary.note = String(localized: "워커의 얼굴 비교 모델이 답하지 않아, 얼굴 검색 결과를 그대로 썼습니다.")
+        }
+        let groups = FaceMerge.merged(centers.count, pairs: pairs, answers: answers, together: together)
+        summary.joined += centers.count - groups.count
+        return groups
+    }
+
+    // MARK: 모델 견주기
+
+    /// 이 영상에서 답을 아는 얼굴 짝을 모델마다 똑같이 묻습니다. 화자 정리는 바꾸지 않습니다.
+    func compare(_ judges: [FaceJudge]) {
+        guard working == nil, let studied else { return }
+        problem = nil
+        scores = []
+        working = (String(localized: "얼굴 비교 모델을 견주는 중…"), 0)
+        task?.cancel()
+        task = Task {
+            let questions = studied.exam, total = Double(max(1, questions.count * judges.count))
+            var done = 0.0
+            for judge in judges {
+                var score = FaceJudgeScore(title: judge.title)
+                do {
+                    for question in questions {
+                        try Task.checkCancellation()
+                        guard let a = studied.jpegs[question.a].flatMap({ FaceJudge.strip([$0]) }), let b = studied.jpegs[question.b].flatMap({ FaceJudge.strip([$0]) }) else { continue }
+                        let begin = Date.now, answer = try await judge.isSame(a, b)
+                        score.seconds.append(Date.now.timeIntervalSince(begin))
+                        if question.same { score.same.total += 1; if answer == true { score.same.right += 1 } }
+                        else { score.different.total += 1; if answer != true { score.different.right += 1 } }
+                        done += 1
+                        working?.progress = done / total
+                    }
+                } catch {
+                    if Task.isCancelled { break }
+                    score.problem = error.localizedDescription
+                }
+                scores.append(score)
+            }
+            working = nil
+        }
     }
 
     /// 얼굴을 볼 줄입니다.

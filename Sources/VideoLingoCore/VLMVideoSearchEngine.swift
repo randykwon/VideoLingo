@@ -153,7 +153,7 @@ public enum VLMVideoSearchEngine {
         return Array(candidates.sorted { $0.embeddingDistance < $1.embeddingDistance }.prefix(max(1, maxPairs)))
     }
 
-    private static func coOccurInSameFrame(_ a: RecognizedPerson, _ b: RecognizedPerson) -> Bool {
+    static func coOccurInSameFrame(_ a: RecognizedPerson, _ b: RecognizedPerson) -> Bool {
         for segA in a.appearances {
             for segB in b.appearances where segA.sourcePath == segB.sourcePath {
                 let overlap = min(segA.endTime, segB.endTime) - max(segA.startTime, segB.startTime)

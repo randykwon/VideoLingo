@@ -7,6 +7,9 @@ struct SpeakerMatchView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(AppModel.self) private var app: AppModel?
     @AppStorage("speakerMatch.usesLLM") private var usesLLM = true
+    @AppStorage("speakerMatch.usesVision") private var usesVision = true
+    /// 비어 있으면 설치된 모델을 알아서 고릅니다.
+    @AppStorage("speakerMatch.visionModel") private var visionModel = ""
     @State private var draft: SpeakerDraft
     @State private var compare: VoiceCompare
     /// 0이면 목소리로 몇 명인지도 정합니다.
@@ -92,19 +95,54 @@ struct SpeakerMatchView: View {
                 .help("영상에서 말하는 사람이 몇 명인지 알면 골라 주세요")
                 Button("대사마다 다시 맞추기", systemImage: "person.2.wave.2") {
                     let app = app
-                    draft.rematch(count: count == 0 ? nil : count, connect: usesLLM ? app.map { app in { try await SpeakerDraft.editingLLM(app) } } : nil)
+                    draft.rematch(count: count == 0 ? nil : count, connect: usesLLM ? app.map { app in { try await SpeakerDraft.editingLLM(app) } } : nil,
+                                  judge: usesVision ? FaceJudge.ready(preferring: VisionModel(rawValue: visionModel)) : nil)
                 }
                 .help("모든 대사의 목소리를 듣고 입 움직임을 견줘, 줄마다 누가 말했는지 다시 정합니다. 저장하기 전에는 자막을 바꾸지 않습니다")
                 Toggle("헷갈리는 대사는 AI로 가리기", isOn: $usesLLM)
                     .help("목소리와 얼굴로 가릴 수 없는 대사만 앞뒤 대화와 함께 편집용 AI에 묻습니다. 편집용 AI로 외부 서비스를 골랐다면 그 대사가 그곳으로 전송됩니다")
                 Spacer(minLength: 0)
+                faceMenu
             }
             if let summary = draft.state.summary { result(summary) }
+            ForEach(draft.scores) { score($0) }
+        }
+    }
+
+    /// 얼굴 비교는 워커에 모델을 설치했을 때만 쓸 수 있습니다.
+    private var faceMenu: some View {
+        let installed = VisionModel.allCases.filter { !RemoteWorkerPool.shared.visionServers($0).isEmpty }
+        return Menu("얼굴 비교", systemImage: "person.crop.rectangle.stack") {
+            if installed.isEmpty {
+                Text("워커 관리에서 얼굴 비교 모델을 설치하면 쓸 수 있습니다")
+            } else {
+                Toggle("같은 사람의 얼굴은 AI로 합치기", isOn: $usesVision)
+                Picker("모델", selection: $visionModel) {
+                    Text("자동").tag("")
+                    ForEach(installed) { Text($0.title).tag($0.rawValue) }
+                }
+                Divider()
+                Button("이 영상으로 모델 견주기") { draft.compare(FaceJudge.all()) }
+                    .disabled(draft.studied?.exam.isEmpty != false)
+                if draft.studied == nil { Text("‘대사마다 다시 맞추기’를 한 뒤에 견줄 수 있습니다") }
+            }
+        }
+        .fixedSize()
+        .help("얼굴 검색이 둘로 나눈 같은 사람을 분산 워커의 그림 읽는 모델로 합칩니다. 얼굴 사진은 등록한 워커에만 보냅니다")
+    }
+
+    private func score(_ score: FaceJudgeScore) -> some View {
+        let pace = score.pace.map { String(localized: " · 한 번에 \($0.formatted(.number.precision(.fractionLength(1))))초") } ?? ""
+        return VStack(alignment: .leading, spacing: 4) {
+            Label("\(score.title): 같은 사람 \(score.same.right)/\(score.same.total) · 다른 사람 \(score.different.right)/\(score.different.total) 맞힘\(pace)", systemImage: "chart.bar")
+                .font(.callout.monospacedDigit())
+            if let problem = score.problem { warning(verbatim: problem) }
         }
     }
 
     private func result(_ summary: SpeakerDraft.Summary) -> some View {
         var parts = [String(localized: "\(summary.people)명"), summary.changed == 0 ? String(localized: "바뀐 줄 없음") : String(localized: "\(summary.changed)줄의 화자를 바로잡음")]
+        if summary.asked > 0 { parts.append(summary.joined > 0 ? String(localized: "AI가 같은 얼굴 \(summary.joined)묶음을 합침") : String(localized: "합칠 얼굴 없음")) }
         if summary.decided > 0 { parts.append(String(localized: "AI가 가린 대사 \(summary.decided)줄")) }
         if summary.unsure > 0 { parts.append(String(localized: "확실하지 않은 대사 \(summary.unsure)줄")) }
         return VStack(alignment: .leading, spacing: 4) {

@@ -29,6 +29,13 @@ public enum SpeakerPeople {
         /// 이 화자의 대사 때 입이 움직인 것이 보였습니다.
         public let isTalking: Bool
         public var id: Int { faces[0] }
+
+        /// 같은 사람으로 확인한 얼굴들을 하나로 모읍니다. 첫 얼굴을 대표로 씁니다.
+        public static func joined(_ all: [Candidate]) -> Candidate? {
+            guard let first = all.first else { return nil }
+            return .init(faces: all.flatMap(\.faces), lines: all.reduce(0) { $0 + $1.lines }, score: all.reduce(0) { $0 + $1.score },
+                         share: all.map(\.share).max() ?? first.share, isTalking: all.contains(where: \.isTalking))
+        }
     }
 
     public enum Confidence: Int, Sendable, Comparable {

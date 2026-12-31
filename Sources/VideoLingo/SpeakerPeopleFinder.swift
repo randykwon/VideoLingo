@@ -33,7 +33,8 @@ final class SpeakerPeopleFinder {
     @ObservationIgnored private let seen: [String: [(PersonRecognitionService.Reference, Double?)]]
 
     /// 대사마다 다시 맞추며 입 움직임으로 확인한 얼굴입니다. 모두가 늘 함께 나오는 영상에서는 이것이 더 정확합니다.
-    struct Link { let center: [Float]; let confidence: SpeakerPeople.Confidence }
+    /// 같은 사람의 얼굴이 여러 묶음이면 `centers`도 여럿입니다.
+    struct Link { let centers: [[Float]]; let confidence: SpeakerPeople.Confidence }
     @ObservationIgnored private let links: [String: Link]
 
     init(_ cast: VoiceCast, people: [RecognizedPerson] = [], seen: [String: [(PersonRecognitionService.Reference, Double?)]] = [:], links: [String: Link] = [:]) {
@@ -94,10 +95,13 @@ final class SpeakerPeopleFinder {
         for (speaker, link) in links {
             guard var match = found[speaker] else { continue }
             let far = match.candidates.map { candidate in
-                FaceBank.center(candidate.faces.map { references[$0].sample.embedding }).map { PersonStoryEngine.cosineDistance($0, link.center) } ?? .infinity
+                FaceBank.center(candidate.faces.map { references[$0].sample.embedding }).flatMap { center in link.centers.map { PersonStoryEngine.cosineDistance(center, $0) }.min() } ?? .infinity
             }
             guard let best = far.indices.min(by: { far[$0] < far[$1] }), far[best] <= threshold else { continue }
-            match.candidates.insert(match.candidates.remove(at: best), at: 0)
+            // AI가 같은 사람이라고 확인한 얼굴은 하나로 보여 줍니다.
+            let same = link.centers.count > 1 ? far.indices.filter { $0 != best && far[$0] <= threshold } : []
+            let first = SpeakerPeople.Candidate.joined(([best] + same).map { match.candidates[$0] })
+            match.candidates = [first].compactMap { $0 } + match.candidates.indices.filter { $0 != best && !same.contains($0) }.map { match.candidates[$0] }
             match.confidence = tones[speaker]?.isMixed == true ? .low : max(link.confidence, best == 0 ? match.confidence : .none)
             match.sameAs = nil
             found[speaker] = match

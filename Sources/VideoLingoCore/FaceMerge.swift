@@ -38,6 +38,29 @@ public enum FaceMerge {
         return groups
     }
 
+    /// 인물 스캔이 둘로 나눈 같은 사람을 합치는 차례입니다. 사용자가 서로 다른 이름을 붙인 두 사람은 합치지 않고, 이름이 있거나 오래 나온 쪽을 남깁니다.
+    public static func joins(_ people: [RecognizedPerson], groups: [[Int]]) -> [Join] {
+        groups.flatMap { group -> [Join] in
+            let all = group.map { people[$0] }
+            guard all.count > 1, Set(all.map(\.name).filter { !PersonIndex.isAutomaticName($0) }).count <= 1,
+                  let keep = all.max(by: { (PersonIndex.isAutomaticName($0.name) ? 0 : 1, $0.totalScreenTime) < (PersonIndex.isAutomaticName($1.name) ? 0 : 1, $1.totalScreenTime) })
+            else { return [] }
+            return all.filter { $0.id != keep.id }.map { Join(source: $0.id, target: keep.id) }
+        }
+    }
+
+    public struct Join: Sendable, Equatable {
+        public let source, target: UUID
+        public init(source: UUID, target: UUID) { self.source = source; self.target = target }
+    }
+
+    public static func apply(_ joins: [Join], to people: [RecognizedPerson]) -> [RecognizedPerson] {
+        joins.reduce(people) { PersonStoryEngine.mergePeople(sourceID: $1.source, into: $1.target, in: $0) }
+    }
+
+    /// 같은 때 화면에 함께 나온 두 사람인지입니다.
+    public static func appearTogether(_ a: RecognizedPerson, _ b: RecognizedPerson) -> Bool { VLMVideoSearchEngine.coOccurInSameFrame(a, b) }
+
     // MARK: 묻기
 
     public static let instructions = """

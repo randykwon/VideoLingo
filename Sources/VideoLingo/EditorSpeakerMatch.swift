@@ -9,7 +9,7 @@ struct EditorSpeakerMatch: Identifiable {
     let trackID: UUID?
     let speakers: EditorSpeakers
     let cast: VoiceCast
-    let people: [RecognizedPerson]
+    var people: [RecognizedPerson]
     /// 스캔한 인물을 직접 고르면 뱅크에 등록할 얼굴입니다.
     let faces: [FaceSample]
     /// 창을 열 때 이미 골라 둔 더빙 목소리입니다.
@@ -116,16 +116,18 @@ extension VideoEditorModel {
             errorMessage = statusMessage
             return false
         }
+        if !choice.joins.isEmpty { joinPeople(choice.joins) }
         let names = speakers.names(choice.names)
         // 사용자가 이미 이름을 붙인 인물은 바꾸지 않습니다.
         let renamed = recognizedPeople.filter { person in
             choice.people[person.id].map { $0 != person.name } == true && PersonIndex.isAutomaticName(person.name)
         }
         if !renamed.isEmpty {
-            pushPersonEditUndoSnapshot(actionLabel: String(localized: "화자와 맞추기"))
+            if choice.joins.isEmpty { pushPersonEditUndoSnapshot(actionLabel: String(localized: "화자와 맞추기")) }
             for person in renamed { renamePerson(person.id, to: SpeakerLabelRewriter.sanitizedSpeakerName(choice.people[person.id] ?? person.name)) }
             savePersonScanVersion(isAutoSaved: true)
         }
+        if renamed.isEmpty, !choice.joins.isEmpty { savePersonScanVersion(isAutoSaved: true) }
         let count = speakers.speakers.count { names[$0.id] != $0.label }
         if isChanged { statusMessage = count > 0 ? String(localized: "화자 \(count)명의 이름과 목소리를 맞췄습니다. ⌘Z로 되돌릴 수 있습니다.")
             : String(localized: "화자와 더빙 목소리를 맞췄습니다. ⌘Z로 되돌릴 수 있습니다.") }

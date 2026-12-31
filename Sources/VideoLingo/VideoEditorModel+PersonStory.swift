@@ -520,6 +520,15 @@ extension VideoEditorModel {
         if personStoryDraft != nil { buildLocalPersonStoryDraft() }
     }
 
+    /// 화자 맞추기에서 같은 사람으로 확인한 인물들을 합칩니다. 인물 탭의 되돌리기 한 번으로 돌아갑니다.
+    func joinPeople(_ joins: [FaceMerge.Join]) {
+        let merged = FaceMerge.apply(joins, to: recognizedPeople)
+        pushPersonEditUndoSnapshot(actionLabel: String(localized: "화자와 맞추기"))
+        guard merged.count != recognizedPeople.count else { return }
+        applyRecognizedPeople(merged, preserveSelection: true)
+        if personStoryDraft != nil { buildLocalPersonStoryDraft() }
+    }
+
     /// 체크박스로 선택한 2명 이상의 동일인물을 하나로 일괄 병합합니다.
     func mergeSelectedPeople() {
         let ids = selectedPersonIDs
