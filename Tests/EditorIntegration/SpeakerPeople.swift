@@ -18,6 +18,35 @@ import VideoLingoCore
     func finish(_ code: Int32) -> Never { UserDefaults.standard.removePersistentDomain(forName: domain); exit(code) }
     func check(_ ok: Bool, _ what: String) { print(ok ? "OK" : "FAIL", what); if !ok { finish(1) } }
 
+    // 실제 영상의 앞 몇 분을 편집 화면처럼 스캔하고, 화자마다 말할 때 본 얼굴이 스캔한 인물과 이어지는지 셉니다.
+    if let real = env["REALEDIT"]?.split(separator: "|").map(String.init), real.count == 4, let from = Double(real[2]), let length = Double(real[3]) {
+      let timeline = try WireCodec.decode(SpeakerTimeline.self, from: Data(contentsOf: URL(filePath: real[1])))
+      let app = AppModel(autoloadLastVideo: false), e = app.editor
+      var clip = VideoClipSegment(sourcePath: real[0], sourceDuration: from + length)
+      clip.sourceStart = from
+      clip.sourceEnd = from + length
+      let cues = timeline.turns.filter { $0.end - $0.start > 0.8 && $0.start >= from && $0.end <= from + length }
+        .map { EditableSubtitleCue(startTime: $0.start - from, endTime: $0.end - from, text: "시각만 쓰는 문장입니다.", speaker: "화자 \($0.speaker + 1)") }
+      e.project = VideoEditProject(clips: [clip], subtitleTracks: [EditableSubtitleTrack(cues: cues)])
+      var start = Date.now
+      e.scanPeopleInProject(timelineOnly: true, faceOnly: true)
+      while e.isScanningPeople { try await Task.sleep(for: .milliseconds(200)) }
+      print("스캔한 인물", e.recognizedPeople.count, e.personScanError ?? "", String(format: "%.0f초", Date.now.timeIntervalSince(start)))
+      start = .now
+      guard let match = e.speakerMatch() else { print("화자 없음"); finish(1) }
+      let finder = SpeakerPeopleFinder(match.cast, people: match.people)
+      await finder.load()
+      for speaker in match.speakers.speakers {
+        let faces = finder.faces[speaker.id] ?? []
+        print(speaker.id, "\(speaker.lines)줄 확신 \(finder.matches[speaker.id]?.confidence ?? .none) 높이 \(finder.tones[speaker.id].map { Int($0.pitch) } ?? 0)",
+              faces.map { "\($0.candidate.lines)줄→\($0.scanned?.name ?? "없음")" })
+      }
+      let all = finder.faces.values.joined()
+      print("스캔한 인물과 이어진 얼굴 \(all.count { $0.scanned != nil })/\(all.count)", String(format: "%.0f초", Date.now.timeIntervalSince(start)))
+      e.teardown()
+      finish(0)
+    }
+
     if let real = env["REAL"]?.split(separator: "|").map(String.init), real.count == 2 {
       let url = URL(filePath: real[0])
       let timeline = try WireCodec.decode(SpeakerTimeline.self, from: Data(contentsOf: URL(filePath: real[1])))

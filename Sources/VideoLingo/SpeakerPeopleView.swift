@@ -117,7 +117,7 @@ struct SpeakerPeopleView: View {
     }
 
     private var changes: [String: String] {
-        names.mapValues { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.value.isEmpty && $0.value != label($0.key) }
+        names.mapValues { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { name in !name.value.isEmpty && (name.value != label(name.key) || match?.speakers.speakers.first { $0.id == name.key }?.source != nil) }
     }
 
     private func face(_ speaker: String) -> SpeakerPeopleFinder.Face? {
@@ -234,7 +234,13 @@ struct SpeakerPeopleView: View {
         if let other = match?.sameAs {
             HStack(spacing: 8) {
                 warning("‘\(other)’와 얼굴과 목소리가 비슷합니다. 같은 사람일 수 있습니다.")
-                Button("합치기") { names[name] = changes[other] ?? other }.controlSize(.small)
+                Button("합치기") {
+                    let shared = changes[other] ?? self.match?.speakers.names(changes)[other] ?? other
+                    // 여러 영상에 같은 번호가 있으면 상대에게도 이름을 적어야 같은 사람으로 남습니다.
+                    if shared != other, changes[other] == nil { names[other] = shared }
+                    names[name] = shared
+                }
+                .controlSize(.small)
             }
         }
         if let face, let known = self.name(face), names[name] != known, label(name) != known {
