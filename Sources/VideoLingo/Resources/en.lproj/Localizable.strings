@@ -1146,8 +1146,6 @@
 "영상 전체를 한 번 들어 줄마다 말한 사람을 붙입니다" = "Listens to the whole video once and labels who spoke each line";
 "영상 전체를 한 번 들어 줄마다 말한 사람을 붙입니다. 이 Mac 안에서만 처리합니다." = "Listens to the whole video once and labels who spoke each line. Processed only on this Mac.";
 "영상마다 전체 소리를 들어 줄마다 말한 사람을 붙입니다. 다른 컴퓨터가 받아써도 화자는 이 Mac이 나눕니다." = "Listens to each whole video and labels who spoke each line. This Mac separates speakers even when another computer transcribes.";
-"화자를 인물과 연결" = "Link Speakers to People";
-"인물과 연결…" = "Link to People…";
 "말할 때 나온 얼굴과 입 움직임, 목소리로 추정했습니다. 얼굴을 보고 이름을 확인하세요." = "Estimated from the faces, lip movement, and voices while each line is spoken. Check each face and confirm the name.";
 "화자마다 대사 몇 줄을 살펴보는 중…" = "Checking a few lines for each speaker…";
 "이름 붙이기" = "Apply Names";
