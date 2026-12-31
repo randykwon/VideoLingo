@@ -154,20 +154,6 @@ public struct EditorSpeakers: Sendable {
         return next
     }
 
-    /// 같은 사람으로 확인한 화자들을 한 이름으로 합칩니다. 나머지 화자의 이름, 목소리, 높이는 건드리지 않습니다.
-    public func merging(_ labels: [String], into keep: String, in project: VideoEditProject) -> VideoEditProject {
-        let joined = Set(labels + [keep]), chosen = project.dubbing?.voices ?? [:], tones = project.dubbing?.tones ?? [:]
-        let voice = chosen[keep] ?? labels.lazy.compactMap { chosen[$0] }.first
-        var names: [String: String] = [:], voices: [String: SpeechVoice] = [:], heard: [String: VoiceTone] = [:]
-        for speaker in speakers {
-            let joins = joined.contains(speaker.label)
-            names[speaker.id] = joins ? keep : speaker.label
-            voices[speaker.id] = joins ? voice : chosen[speaker.label]
-            heard[speaker.id] = tones[speaker.label]
-        }
-        return applying(names: names, voices: voices, tones: heard, to: project)
-    }
-
     /// 말할 때 본 얼굴이 이미 찾아 둔 인물 가운데 누구인지 찾습니다. 비슷한 사람이 둘이면 고르지 않습니다.
     public static func person(like faces: [[Float]], backend: String, among people: [RecognizedPerson]) -> RecognizedPerson? {
         guard let center = FaceBank.center(faces) else { return nil }

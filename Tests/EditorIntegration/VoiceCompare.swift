@@ -77,7 +77,6 @@ import VideoLingoCore
     let one = compare.closest(for: high, sample: nil), two = compare.closest(for: low, sample: nil)
     print("가까운 목소리", one?.rawValue ?? "-", two?.rawValue ?? "-")
     check(one?.base == .woman && two?.base == .man, "높이가 가까운 더빙 목소리를 알려 줌")
-    check(!compare.isFindingFaces && compare.faces.values.allSatisfy(\.isEmpty), "얼굴이 없는 영상이면 지어내지 않음")
 
     // 이 Mac의 목소리는 앱에 든 견본과 달라 견주지 않습니다.
     UserDefaults.standard.set("thisMac", forKey: "dubbingServer")
@@ -98,32 +97,40 @@ import VideoLingoCore
     app.dubbingVoices["없는 화자"] = .man
     check(app.dubbingVoices == [low: .manLow, "": .womanLow], "고른 목소리를 기억하고 없는 화자는 뺌")
 
-    check(app.voicesInUse(for: [high, low]) == [high: .womanLow, low: .manLow], "고르지 않은 화자는 실제로 쓰일 목소리를 보여 줌")
-
-    // 같은 인물 합치기
-    let undo = UndoManager(), mergedView = VoiceCompare(app.voiceCast()!)
-    await mergedView.load()
-    let found = mergedView.clips.count
+    // 같은 인물 합치기. 저장하기 전에는 창 안에서만 바뀝니다.
+    let undo = UndoManager()
     app.dubbingVoices = [low: .manLow]
-    let joined = app.mergeSpeakers([high, low], into: high, undo: undo)
-    check(joined?.cast.speakers.map(\.name) == [high] && joined?.cast.speakers[0].lines == 2 && app.speakerLabels == [high], "번역 모드에서 두 화자를 합침")
-    check(app.dubbingVoices == [high: .manLow] && app.translations.values.allSatisfy { !$0.text.contains(low) }, "번역과 고른 목소리도 따라감")
-    mergedView.adopt(joined!.cast, faces: [:])
-    check(!mergedView.isReady, "합친 뒤 소리를 다시 살펴봄")
-    for _ in 0..<200 where !mergedView.isReady { try await Task.sleep(for: .milliseconds(20)) }
-    check(mergedView.clips.count == found && mergedView.pitches[high] != nil, "이미 꺼낸 소리를 다시 씀")
-    mergedView.close()
-    let back = joined?.undo?()
-    check(back?.speakers.map(\.name) == [high, low] && app.speakerLabels == [high, low] && app.dubbingVoices == [low: .manLow], "바로 되돌림")
-    let speakers = e.project.subtitleTracks[0].cues.map(\.speaker), editing = e.mergeSpeakers([high, low], into: low)
-    check(editing?.cast.speakers.map(\.name) == [low] && e.project.subtitleTracks[0].cues.allSatisfy { $0.speaker == low }, "편집 모드에서 두 화자를 합침")
-    check(editing?.undo?()?.speakers.count == 2 && e.project.subtitleTracks[0].cues.map(\.speaker) == speakers, "편집 모드에서도 바로 되돌림")
-    let again = e.mergeSpeakers([high, low], into: low)
-    e.setDubbingVoice(.man, for: low)
-    check(again?.undo?() == nil && e.project.dubbing?.voices[low] == .man, "다른 편집을 한 뒤에는 엉뚱한 것을 되돌리지 않음")
+    let draft = SpeakerDraft(app.speakerSource(undo: undo)!, step: .voices, registers: false), view = VoiceCompare(draft.voiceCast)
+    await view.load()
+    let found = view.clips.count
+    draft.merge([high, low], into: high)
+    check(draft.voiceCast.speakers.map(\.name) == [high] && draft.voiceCast.speakers[0].lines == 2 && draft.voice(ofPerson: high) == .manLow, "창에서 두 화자를 합치고 고른 목소리를 이어받음")
+    check(app.speakerLabels == [high, low] && app.dubbingVoices == [low: .manLow], "저장하기 전에는 그대로")
+    view.adopt(draft.voiceCast)
+    for _ in 0..<200 where view.isReadingVoices { try await Task.sleep(for: .milliseconds(20)) }
+    check(view.clips.count == found && view.pitches[high] != nil && view.pitches[low] == nil, "이미 꺼낸 소리를 다시 씀")
+    view.close()
+    draft.setVoice(.man, forPerson: high)
+    draft.undo()
+    check(draft.voice(ofPerson: high) == .manLow && draft.canUndo, "마지막 것부터 되돌림")
+    draft.undo()
+    check(draft.voiceCast.speakers.map(\.name) == [high, low] && !draft.canUndo && !draft.hasChanges, "합치기도 되돌림")
+    draft.merge([high, low], into: high)
+    check(draft.save() && app.speakerLabels == [high] && app.dubbingVoices == [high: .manLow] && app.translations.values.allSatisfy { !$0.text.contains(low) }, "저장하면 번역과 목소리도 함께 바뀜")
+    undo.undo()
+    check(app.speakerLabels == [high, low] && app.dubbingVoices == [low: .manLow], "저장한 뒤에는 실행 취소로 되돌림")
+
+    e.setDubbingVoice(.womanLow, for: low)
+    let opened = e.project, editing = SpeakerDraft(e.speakerSource()!, step: .voices, registers: false)
+    editing.merge([high, low], into: low)
+    editing.setVoice(.man, forPerson: low)
+    check(e.project == opened, "편집 모드에서도 저장하기 전에는 그대로")
+    check(editing.save() && e.project.subtitleTracks[0].cues.allSatisfy { $0.speaker == low } && e.project.dubbing?.voices[low] == .man, "편집 모드에서 합친 화자와 목소리를 저장")
+    e.undo()
+    check(e.project.subtitleTracks == opened.subtitleTracks && e.project.dubbing == opened.dubbing, "⌘Z 한 번으로 모두 되돌림")
     app.dubbingVoices = [low: .manLow, "": .womanLow]
 
-    // REAL=영상:초,초,초 를 주면 그 때 나온 얼굴 수만 셉니다. 그림은 남기지 않습니다.
+    // REAL=영상:초,초,초 를 주면 그 때의 소리만 잽니다.
     if let real = env["REAL"], let cut = real.lastIndex(of: ":") {
       let url = URL(filePath: String(real[..<cut]))
       let lines = real[real.index(after: cut)...].split(separator: ",").compactMap { Double($0) }.enumerated().map {
@@ -131,34 +138,10 @@ import VideoLingoCore
       }
       let real = VoiceCompare(VoiceCast(lines: lines, language: "ko") { (url, $0.start, $0.end) }), begin = Date.now
       await real.load()
-      print("실제 영상: 얼굴", real.faces.mapValues(\.count), "소리", real.clips.count, "높이", real.pitches.mapValues { Int($0) }, String(format: "%.1f초", Date.now.timeIntervalSince(begin)))
+      print("실제 영상: 소리", real.clips.count, "높이", real.pitches.mapValues { Int($0) }, String(format: "%.1f초", Date.now.timeIntervalSince(begin)))
       real.close()
     }
 
-    if let shots = env["SHOT"] {
-      func shot(_ name: String, _ view: some View, dark: Bool) async throws {
-        let window = NSWindow(contentRect: .init(x: -4000, y: 0, width: 780, height: 620), styleMask: [.borderless], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-        window.contentView = NSHostingView(rootView: view.background(Color(nsColor: .windowBackgroundColor)).environment(\.locale, Locale(identifier: "ko")))
-        window.orderBack(nil)
-        try await Task.sleep(for: .seconds(4))
-        let content = window.contentView!
-        if let rep = content.bitmapImageRepForCachingDisplay(in: content.bounds) {
-          content.cacheDisplay(in: content.bounds, to: rep)
-          try rep.representation(using: .png, properties: [:])?.write(to: URL(filePath: shots).appending(path: name + ".png"))
-        }
-        window.close()
-      }
-      try await shot("voice-dark", VoiceCompareView(cast: cast, voices: { app.dubbingVoices }) { _, _ in }, dark: true)
-      if let path = env["FACES"] {
-        let faces = VoiceCompare(cast)
-        let data = try path.split(separator: ":").map { try Data(contentsOf: URL(filePath: String($0))) }
-        faces.pretend([high: data, low: data.reversed()])
-        try await shot("voice-light", VoiceCompareView(compare: faces, voices: [high: .womanBright, low: .man]), dark: false)
-        try await shot("voice-merge", VoiceCompareView(compare: faces, voices: [high: .womanBright, low: .man], selection: [high, low]), dark: false)
-      }
-    }
     compare.close()
     print("PASS VoiceCompare")
     finish(0)

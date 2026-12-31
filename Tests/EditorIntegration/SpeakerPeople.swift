@@ -47,6 +47,32 @@ import VideoLingoCore
       finish(0)
     }
 
+    // 실제 영상에서 창과 같은 길로 다시 맞춥니다. 글은 쓰지 않고 시각과 화자만 봅니다.
+    if let real = env["REALCAST"]?.split(separator: "|").map(String.init), real.count == 3 {
+      struct Real: Decodable { let lines: [[Double]] }
+      let url = URL(filePath: real[0]), rows = try JSONDecoder().decode(Real.self, from: Data(contentsOf: URL(filePath: real[1]))).lines
+      let lines = rows.map { DubbingLine(start: $0[0], end: $0[1], text: "시각만 쓰는 문장입니다.", speaker: "화자 \(Int($0[2]) + 1)") }
+      func source(_ lines: [DubbingLine]) -> SpeakerSource {
+        let cast = VoiceCast(lines: lines, language: "ko", limit: 40) { (url, $0.start, $0.end) }
+        var made = SpeakerSource(people: cast, voices: cast, lines: lines.map { .init(url: url, start: $0.start, end: $0.end, text: $0.text, speaker: $0.speaker!) })
+        made.assign = { labels in source(lines.enumerated().map { DubbingLine(start: $1.start, end: $1.end, text: $1.text, speaker: labels[$0]) }) }
+        return made
+      }
+      let draft = SpeakerDraft(source(lines), registers: false), start = Date.now
+      draft.rematch(count: Int(real[2]).flatMap { $0 == 0 ? nil : $0 }, connect: nil)
+      var stage = ""
+      while let now = draft.working { if now.stage != stage { stage = now.stage; print(String(format: "%.0f초", Date.now.timeIntervalSince(start)), stage) }; try await Task.sleep(for: .milliseconds(100)) }
+      print(String(format: "%.0f초 맞춤", Date.now.timeIntervalSince(start)), draft.problem ?? "", draft.state.summary.map { "\($0)" } ?? "-")
+      await draft.waitUntilLoaded()
+      print(String(format: "%.0f초 끝", Date.now.timeIntervalSince(start)))
+      for s in draft.speakers {
+        let match = draft.finder.matches[s.name]
+        print(s.name, "\(s.lines)줄 확신 \(match?.confidence ?? .none) 높이 \(draft.finder.tones[s.name].map { "\(Int($0.pitch))\($0.isMixed ? " 섞임" : "")" } ?? "-") 목소리 \(draft.state.voices[s.name]?.rawValue ?? "-")",
+              (draft.finder.faces[s.name] ?? []).map { "\($0.candidate.lines)줄 x\(String(format: "%.2f", $0.references[0].sample.faceCenterX))\($0.candidate.isTalking ? " 입" : "")" })
+      }
+      finish(0)
+    }
+
     if let real = env["REAL"]?.split(separator: "|").map(String.init), real.count == 2 {
       let url = URL(filePath: real[0])
       let timeline = try WireCodec.decode(SpeakerTimeline.self, from: Data(contentsOf: URL(filePath: real[1])))
@@ -102,7 +128,7 @@ import VideoLingoCore
     try SpeakerTimeline(turns: who.enumerated().map { .init(speaker: Int($1.dropFirst(3))! - 1, start: Double($0) * 2.4, end: Double($0) * 2.4 + 2) }).save(to: paths.workspace(for: job))
     app.playLibraryVideo(video)
     for _ in 0..<200 where app.speakerLabels.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
-    let cast = app.speakerCast(limit: 8)!
+    let cast = app.speakerSource(undo: nil)!.people
     check(cast.speakers.map(\.name) == ["화자 1", "화자 2", "화자 3"] && cast.speakers.map(\.samples.count) == [2, 2, 1], "화자마다 살펴볼 대사를 고름")
 
     let empty = SpeakerPeopleFinder(cast)
@@ -115,8 +141,17 @@ import VideoLingoCore
     let before = try stored(), undo = UndoManager()
     undo.groupsByEvent = false
     app.dubbingVoices = ["화자 1": .manLow, "화자 2": .womanBright]
+    let draft = SpeakerDraft(app.speakerSource(undo: undo)!, registers: false)
+    check(!draft.canSave && !draft.canUndo && draft.state.voices == ["화자 1": .manLow, "화자 2": .womanBright], "바꾼 것이 없으면 저장할 것도 없음")
+    for (speaker, name) in ["화자 1": "화자 2", "화자 2": " 지수 ", "화자 3": "지수"].sorted(by: { $0.key < $1.key }) { draft.type(name, for: speaker) }
+    draft.type("지수님", for: "화자 3"); draft.type("지수", for: "화자 3")
+    check(draft.voiceCast.speakers.map(\.name) == ["화자 2", "지수"] && draft.voiceCast.speakers.map(\.lines) == [2, 3], "목소리 단계에서는 합친 화자가 한 사람")
+    check(try stored() == before, "저장하기 전에는 자막을 바꾸지 않음")
+    draft.undo()
+    check(draft.state.names["화자 3"] == nil && draft.state.names["화자 2"] == " 지수 ", "한 칸에 이어 쓴 이름을 한 번에 되돌림")
+    draft.type("지수", for: "화자 3")
     undo.beginUndoGrouping()
-    check(app.renameSpeakers(["화자 1": "화자 2", "화자 2": " 지수 ", "화자 3": "지수"], undo: undo), "이름을 붙임")
+    check(draft.save(), "저장")
     undo.endUndoGrouping()
     check(try stored().count == 3 && stored().allSatisfy { labels($0) == ["화자 2", "지수", "지수", "화자 2", "지수"] }, "원문과 두 언어 번역의 이름을 섞이지 않게 바꾸고 합침")
     check(SpeakerTimeline.load(from: paths.workspace(for: job)).map { t in (0..<3).map(t.label) } == ["화자 2", "지수", "지수"], "다시 받아써도 쓸 이름을 남김")
@@ -124,7 +159,23 @@ import VideoLingoCore
     check(app.dubbingVoices == ["화자 2": .manLow, "지수": .womanBright], "고른 더빙 목소리가 사람을 따라감 \(app.dubbingVoices)")
     undo.undo()
     check(try stored() == before, "실행 취소 한 번으로 모두 되돌림")
-    check(!app.renameSpeakers(["화자 1": "화자 1", "화자 2": "  "], undo: undo), "바꿀 것이 없으면 아무것도 하지 않음")
+    for _ in 0..<100 where app.speakerLabels.count != 3 { try await Task.sleep(for: .milliseconds(50)) }
+    let same = SpeakerDraft(app.speakerSource(undo: undo)!, registers: false)
+    same.type("화자 1", for: "화자 1"); same.type("  ", for: "화자 2")
+    check(!same.hasChanges, "바꿀 것이 없으면 아무것도 하지 않음")
+
+    // 줄마다 다시 맞춘 것도 저장해야 바뀝니다.
+    let recast = app.speakerSource(undo: undo)!
+    let after = recast.assign([0: "화자 1", 1: "화자 2", 2: "화자 1", 3: "화자 1", 4: "화자 1"])!
+    check(after.people.speakers.map(\.lines) == [4, 1] && after.voices.speakers.count == 2, "다시 맞춘 화자를 창에서 먼저 보여 줌")
+    check(try stored() == before, "다시 맞춰도 저장하기 전에는 그대로")
+    undo.beginUndoGrouping()
+    check(after.save(.init(names: ["화자 2": "지수"], voices: ["화자 1": .man])) == nil, "다시 맞춘 줄과 이름을 함께 저장")
+    undo.endUndoGrouping()
+    check(try stored().allSatisfy { labels($0) == ["화자 1", "지수", "화자 1", "화자 1", "화자 1"] }, "원문과 번역이 줄마다 바뀜")
+    check(after.save(.init()) != nil, "그사이 자막이 바뀌었으면 덮어쓰지 않음")
+    undo.undo()
+    check(try stored() == before, "한 번에 되돌림")
 
     // 얼굴을 알아보고 기억하는 흐름은 만든 특징값으로 봅니다.
     let backend = await PersonRecognitionService.shared.activeBackendName()
@@ -192,12 +243,21 @@ import VideoLingoCore
                        tones: ["화자 1": VoiceTone(pitch: 118), "화자 2": VoiceTone(pitch: 226), "화자 3": VoiceTone(pitch: 231)])
     check(editing.faces["화자 1"]?.first?.scanned?.name == "하늘" && editing.faces["화자 2"]?.first?.scanned?.name == "인물 2", "말할 때 나온 얼굴로 스캔한 인물을 찾음")
     let original = e.project
-    var choice = SpeakerPeopleView.Choice(names: ["화자 1": "하늘", "화자 2": "지수", "화자 3": "지수"], voices: ["화자 1": .manLow, "화자 2": .womanBright], tones: editing.tones)
+    var choice = SpeakerDraft.Choice(names: ["화자 1": "하늘", "화자 2": "지수", "화자 3": "지수"], voices: ["화자 1": .manLow, "화자 2": .womanBright], tones: editing.tones)
     choice.people = [e.recognizedPeople[0].id: "다른 이름", e.recognizedPeople[1].id: "지수"]
     check(e.applySpeakerMatch(choice, match), "맞춘 결과를 적용")
     check(e.project.subtitleTracks.allSatisfy { $0.cues.map(\.speaker) == ["하늘", "지수", "지수", "하늘", "지수"] }, "번역과 원문 자막의 화자가 함께 바뀜")
     check(e.project.dubbing?.voices == ["하늘": .manLow, "지수": .womanBright] && e.project.dubbing?.tones?["하늘"]?.pitch == 118, "더빙 목소리가 사람을 따라감")
     check(e.recognizedPeople.map(\.name) == ["하늘", "지수", "인물 3"], "번호뿐인 인물에만 이름을 옮김")
+    e.undo()
+    check(e.project.subtitleTracks == original.subtitleTracks && e.project.dubbing == original.dubbing, "⌘Z 한 번으로 되돌림")
+    // 편집 모드도 저장 전에는 그대로이고, 저장은 ⌘Z 한 번입니다.
+    let source = e.speakerSource()!, moved = source.assign([0: "화자 1", 1: "화자 1", 2: "화자 2", 3: "화자 1", 4: "화자 2"])!
+    check(e.project == original && moved.people.speakers.map(\.lines) == [3, 2], "편집 모드에서도 창에서만 먼저 바뀜")
+    let twice = moved.assign([0: "화자 2", 1: "화자 1", 2: "화자 2", 3: "화자 1", 4: "화자 2"])!
+    check(twice.save(.init(names: ["화자 2": "지수"], voices: ["화자 1": .manLow])) == nil && e.project.subtitleTracks.allSatisfy { $0.cues.map(\.speaker) == ["지수", "화자 1", "지수", "화자 1", "지수"] }
+          && e.project.dubbing?.voices == ["화자 1": .manLow], "두 번 다시 맞춘 것과 이름, 목소리를 함께 저장 \(e.project.subtitleTracks.map { $0.cues.map(\.speaker) })")
+    check(moved.save(.init()) != nil, "그사이 자막이 바뀌었으면 저장하지 않고 알려 줌")
     e.undo()
     check(e.project.subtitleTracks == original.subtitleTracks && e.project.dubbing == original.dubbing, "⌘Z 한 번으로 되돌림")
     // 맞춘 결과를 뱅크에 등록하면 다른 영상의 더빙과 채팅이 씁니다.
@@ -240,11 +300,15 @@ import VideoLingoCore
     check(e.speakerMatch() == nil && e.errorMessage != nil, "화자가 없으면 할 일을 알려 줌")
 
     if let shots = env["SHOTS"] {
-      func shot(_ name: String, _ finder: SpeakerPeopleFinder, match: EditorSpeakerMatch? = nil, dark: Bool, language: String = "ko") async throws {
-        let window = NSWindow(contentRect: .init(x: -4000, y: 0, width: 640, height: 600), styleMask: [.borderless], backing: .buffered, defer: false)
+      func shot(_ name: String, _ finder: SpeakerPeopleFinder, match: EditorSpeakerMatch? = nil, dark: Bool, language: String = "ko", step: SpeakerDraft.Step = .people, merging: Bool = false) async throws {
+        var source = SpeakerSource(people: finder.cast, voices: finder.cast, match: match, chosen: match?.voices ?? [:])
+        source.lines = finder.cast.speakers.flatMap { s in s.samples.map { .init(url: $0.source, start: $0.start, end: $0.end, text: $0.text, speaker: s.name) } }
+        let draft = SpeakerDraft(source, step: step, registers: true, finder: finder)
+        if merging { draft.merge(["화자 2", "화자 3"], into: "화자 2") }
+        let window = NSWindow(contentRect: .init(x: -4000, y: 0, width: 780, height: 660), styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-        window.contentView = NSHostingView(rootView: SpeakerPeopleView(finder: finder, match: match) { _ in true }.background(Color(nsColor: .windowBackgroundColor)).environment(\.locale, Locale(identifier: language)))
+        window.contentView = NSHostingView(rootView: SpeakerMatchView(draft: draft, count: 3).background(Color(nsColor: .windowBackgroundColor)).environment(\.locale, Locale(identifier: language)))
         window.orderBack(nil)
         try await Task.sleep(for: .seconds(2))
         let content = window.contentView!
@@ -260,6 +324,9 @@ import VideoLingoCore
       try await shot("edit-light", editing, match: match, dark: false)
       try await shot("edit-dark", editing, match: match, dark: true)
       try await shot("edit-bank", again, match: match, dark: false)
+      try await shot("edit-voices", editing, match: match, dark: false, step: .voices)
+      try await shot("edit-merged", editing, match: match, dark: true, step: .voices, merging: true)
+      try await shot("edit-en", editing, match: match, dark: false, language: "en")
       func part(_ name: String, _ view: some View) async throws {
         let host = NSHostingView(rootView: view.environment(e).background(Color(nsColor: .windowBackgroundColor)))
         host.frame = NSRect(origin: .zero, size: host.fittingSize)
@@ -275,7 +342,7 @@ import VideoLingoCore
         window.close()
       }
       try await part("bank-section", FaceBankSection(editor: e).frame(width: 296).padding(12))
-      try await part("bar-button", HStack { Button("분할", systemImage: "scissors") {}; EditorSpeakerMatchButton(editor: e, title: "인물 등록").labelStyle(.titleAndIcon).fixedSize() }.labelStyle(.iconOnly).controlSize(.small).padding(12))
+      try await part("bar-button", HStack { Button("분할", systemImage: "scissors") {}; EditorSpeakerMatchButton(editor: e, title: "화자 맞추기").labelStyle(.titleAndIcon).fixedSize() }.labelStyle(.iconOnly).controlSize(.small).padding(12))
       if let known = bank.bank.person(named: "지수") {
         let window = NSWindow(contentRect: .init(x: -4000, y: 0, width: 760, height: 560), styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false

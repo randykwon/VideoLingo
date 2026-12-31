@@ -2607,13 +2607,6 @@ final class AppModel {
         }
     }
 
-    /// 지금 더빙하면 쓰일 목소리입니다. 이 Mac에서는 고르지 않은 화자를 언어에 맞는 기본 목소리로 읽어 비워 둡니다.
-    func voicesInUse(for speakers: [String]) -> [String: SpeechVoice] {
-        let chosen = dubbingVoices
-        guard dubbingServer == .remote || !chosen.isEmpty else { return [:] }
-        return Dictionary(speakers.map { ($0, chosen[$0] ?? chosen[""] ?? speechVoice) }) { first, _ in first }
-    }
-
     /// 원본 목소리와 얼굴을 보며 목소리를 고를 때 쓰는 화자와 대사입니다.
     func voiceCast(limit: Int = 3) -> VoiceCast? {
         guard let mediaURL else { return nil }
@@ -2710,33 +2703,6 @@ final class AppModel {
             translations = translations.map { SpeakerLabelRewriter.rewrite($0, using: [old: new]) }
             timeline?.rename(old, to: new)
         }
-    }
-
-    /// 화자를 화면 속 인물과 이을 때 살펴볼 대사입니다. 번역이 없어도 됩니다.
-    func speakerCast(limit: Int) -> VoiceCast? {
-        guard let mediaURL, let currentJobID else { return nil }
-        let timeline = (try? AppPaths()).flatMap { SpeakerTimeline.load(from: $0.workspace(for: currentJobID)) }
-        let cast = VoiceCast(lines: SpeakerPeople.lines(in: transcript, timeline: timeline), language: sourceLanguage, limit: limit) { (mediaURL, $0.start, $0.end) }
-        return cast.speakers.isEmpty ? nil : cast
-    }
-
-    /// 여러 화자의 이름을 한 번에 바꾸고, 실행 취소 한 번으로 모두 되돌립니다. 골라 둔 더빙 목소리도 따라갑니다.
-    @discardableResult
-    func renameSpeakers(_ names: [String: String], undo: UndoManager?, action: String = String(localized: "화자를 인물과 연결")) -> Bool {
-        let names = names.mapValues { SpeakerLabelRewriter.sanitizedSpeakerName($0.replacingOccurrences(of: "\n", with: " ")) }
-            .filter { !$0.value.isEmpty && $0.value.count <= 40 && $0.value != $0.key }
-        guard !names.isEmpty else { return false }
-        let old = dubbingVoices, before = transcript
-        editSpeakers(undo: undo, action: action) { segments, translations, timeline in
-            SpeakerPeople.rename(names, segments: &segments, translations: &translations, timeline: &timeline)
-        }
-        guard transcript != before else { return false }
-        // 옛 이름도 남겨 두면 실행 취소한 뒤에도 고른 목소리가 그대로입니다. 지금 없는 화자는 쓰이지 않습니다.
-        var voices = old
-        for (from, to) in names where old[from] != nil && names[to] == nil && old[to] == nil { voices[to] = old[from] }
-        for (from, to) in names where names[to] != nil { voices[to] = old[from] }
-        if voices != old { dubbingVoices = voices }
-        return true
     }
 
     /// 화자 맞추기 창이 다룰 내용입니다.

@@ -65,18 +65,4 @@ import Testing
         #expect(EditorSpeakers.person(like: [], backend: "CoreML", among: people) == nil)
     }
 
-    @Test func mergingLeavesOtherSpeakersAlone() {
-        func cue(_ t: Double, _ who: String) -> EditableSubtitleCue { .init(startTime: t, endTime: t + 1, text: "말", speaker: who) }
-        let clips = ["/a.mp4", "/b.mp4"].map { VideoClipSegment(sourcePath: $0, sourceDuration: 10) }
-        // ‘화자 1’은 두 영상에 있지만 합치지 않으므로 이름이 바뀌면 안 됩니다.
-        let cues = [cue(0, "화자 1"), cue(2, "화자 2"), cue(4, "화자 3"), cue(6, "화자 3"), cue(12, "화자 1")]
-        var project = VideoEditProject(clips: clips, subtitleTracks: [EditableSubtitleTrack(cues: cues), EditableSubtitleTrack(cues: cues)])
-        project.dubbing = DubbingSettings()
-        project.dubbing?.voices = ["화자 1": .man, "화자 3": .womanLow]
-        project.dubbing?.tones = ["화자 1": VoiceTone(pitch: 110), "화자 3": VoiceTone(pitch: 210)]
-        let next = EditorSpeakers(project).merging(["화자 2", "화자 3"], into: "화자 2", in: project)
-        for track in next.subtitleTracks { #expect(track.cues.map(\.speaker) == ["화자 1", "화자 2", "화자 2", "화자 2", "화자 1"]) }
-        #expect(next.dubbing?.voices == ["화자 1": .man, "화자 2": .womanLow])
-        #expect(next.dubbing?.tones == ["화자 1": VoiceTone(pitch: 110), "화자 2": VoiceTone(pitch: 210)])
-    }
 }
