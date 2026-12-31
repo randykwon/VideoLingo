@@ -53,6 +53,14 @@ public struct ProcessingOptions: Codable, Sendable, Equatable {
     public var forceSpeakerReanalysis: Bool?
     /// 영상 전체를 한 번에 듣고 줄마다 말한 사람을 붙입니다. nil이나 false이면 엔진이 원래 주던 표시를 그대로 둡니다.
     public var speakerDiarization: Bool?
+    /// 받아쓰기가 끝나면 목소리 분석과 견줘 놓친 말과 섞인 줄을 다시 듣습니다. 화자를 나눌 때만 쓰며, nil이면 켠 것입니다.
+    public var voiceRefinement: Bool?
+    public var refinesByVoice: Bool { speakerDiarization == true && voiceRefinement != false }
+    public func refiningByVoice(_ on: Bool) -> ProcessingOptions {
+        var options = self
+        options.voiceRefinement = on
+        return options
+    }
     /// 말하는 사람 수를 알면 더 정확하게 나눕니다. nil이면 알아서 셉니다.
     public var speakerCount: Int?
     /// 외부 LLM 서버의 기본 주소입니다. 예: http://localhost:11434/v1
@@ -171,6 +179,8 @@ public enum SpeakerTask: String, Codable, Sendable {
     case label
     /// 처음부터 다시 나눠 모든 줄에 새로 붙입니다.
     case redo
+    /// 이미 번역한 구간까지 목소리 분석과 견줘 다듬고, 글이 바뀐 구간만 다시 번역합니다.
+    case refine
 }
 
 public struct StartJobRequest: Codable, Sendable {

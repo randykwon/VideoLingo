@@ -177,8 +177,11 @@ struct ContentView: View {
                 Section("화자") {
                     Toggle("화자 나누기", isOn: $model.speakerDiarization)
                         .disabled(!model.canChangeSettings)
-                        .help("받아쓰기 전에 영상 전체를 한 번 들어 줄마다 말한 사람을 붙입니다")
+                        .help("영상 전체를 한 번 들어 줄마다 말한 사람을 붙입니다")
                     if model.speakerDiarization {
+                        Toggle("목소리와 견줘 받아쓰기 다듬기", isOn: $model.voiceRefinement)
+                            .disabled(!model.canChangeSettings)
+                            .help("받아쓰기를 마친 뒤 놓친 말, 두 사람이 섞인 줄, 자신 없는 구간만 다시 듣고 더 나을 때만 바꿉니다. 번역은 그다음에 시작합니다")
                         Picker("말하는 사람 수", selection: $model.speakerCount) {
                             Text("자동").tag(0)
                             ForEach(1...10, id: \.self) { Text("\($0)명").tag($0) }
@@ -3395,8 +3398,10 @@ private enum ResultGroupingMode: String, CaseIterable, Identifiable {
 private struct TranscriptInspector: View {
     @State private var showRegenerateConfirmation = false
     @State private var showSeparateConfirmation = false
+    @State private var showRefineConfirmation = false
     @State private var renamedSpeaker: String?
     @State private var speakerName = ""
+    @State private var peopleCast: VoiceCast?
 
     @Environment(\.undoManager) private var undoManager
     @Environment(AppModel.self) private var model
@@ -3606,10 +3611,14 @@ private struct TranscriptInspector: View {
             ForEach(model.speakerLabels, id: \.self) { label in
                 Button("‘\(label)’ 이름 바꾸기…") { beginRenaming(label) }
             }
-            if !model.speakerLabels.isEmpty { Divider() }
+            if !model.speakerLabels.isEmpty {
+                Divider()
+                Button("인물과 연결…", systemImage: "person.crop.rectangle.stack") { peopleCast = model.speakerCast(limit: 8) }
+            }
             Button(model.speakerLabels.isEmpty ? "화자 나누기" : "화자 다시 나누기…", systemImage: "person.2.wave.2") {
                 if model.speakerLabels.isEmpty { model.separateSpeakersAgain() } else { showSeparateConfirmation = true }
             }
+            Button("목소리와 견줘 받아쓰기 다듬기…", systemImage: "waveform.badge.magnifyingglass") { showRefineConfirmation = true }
         } label: {
             Label("화자", systemImage: "person.2.wave.2")
         }
@@ -3618,11 +3627,20 @@ private struct TranscriptInspector: View {
         .disabled(!model.canEditSpeakers)
         .help(model.canEditSpeakers || model.transcript.isEmpty
               ? "화자 이름을 바꾸거나 화자를 다시 나눕니다" : "이 영상을 처리하는 중에는 화자를 고칠 수 없습니다")
+        .sheet(item: $peopleCast) { cast in
+            SpeakerPeopleView(cast: cast) { model.renameSpeakers($0, undo: undoManager) }
+        }
         .confirmationDialog("화자를 처음부터 다시 나눌까요?", isPresented: $showSeparateConfirmation, titleVisibility: .visible) {
             Button("다시 나누기", role: .destructive) { model.separateSpeakersAgain() }
             Button("취소", role: .cancel) {}
         } message: {
             Text("지금 붙은 화자와 바꾼 이름이 사라집니다. 되돌릴 수 없습니다. 글과 번역은 그대로입니다.")
+        }
+        .confirmationDialog("목소리와 견줘 받아쓰기를 다듬을까요?", isPresented: $showRefineConfirmation, titleVisibility: .visible) {
+            Button("다듬기") { model.refineTranscriptByVoice() }
+            Button("취소", role: .cancel) {}
+        } message: {
+            Text("놓친 말, 두 사람이 섞인 줄, 자신 없는 구간만 다시 듣고 더 나을 때만 바꿉니다. 글이 바뀐 구간은 옛 번역을 지우고 지금 고른 언어로 다시 번역합니다. 되돌릴 수 없습니다.")
         }
         .alert("화자 이름 바꾸기", isPresented: Binding(get: { renamedSpeaker != nil }, set: { if !$0 { renamedSpeaker = nil } })) {
             TextField("이름", text: $speakerName)
@@ -4219,8 +4237,13 @@ private struct GeneralSettingsView: View {
             Section("화자") {
                 Toggle(isOn: $model.speakerDiarization) {
                     Text("화자 나누기")
-                    Text("받아쓰기 전에 영상 전체를 한 번 들어 줄마다 말한 사람을 붙입니다. 이 Mac 안에서만 처리합니다.")
+                    Text("영상 전체를 한 번 들어 줄마다 말한 사람을 붙입니다. 이 Mac 안에서만 처리합니다.")
                 }
+                Toggle(isOn: $model.voiceRefinement) {
+                    Text("목소리와 견줘 받아쓰기 다듬기")
+                    Text("받아쓰기를 마친 뒤 놓친 말, 두 사람이 섞인 줄, 자신 없는 구간만 다시 듣고 더 나을 때만 바꿉니다. 번역은 그다음에 시작합니다.")
+                }
+                .disabled(!model.speakerDiarization)
             }
             Section("번역 품질 개선") {
                 Toggle("완료 후 자동 품질 개선", isOn: $model.continuousImprovement)

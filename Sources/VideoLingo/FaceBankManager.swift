@@ -200,6 +200,24 @@ final class FaceBankManager {
         return links
     }
 
+    /// 사용자가 이름을 확인한 얼굴들을 저장합니다. 이름이 같거나 닮은 사람이 있으면 그 사람에게 더하고, 다른 이름이 붙은 사람과는 섞지 않습니다.
+    func remember(_ refs: [PersonRecognitionService.Reference], name: String, video: String) async {
+        let backend = await prepare(), name = FaceBank.cleanName(name)
+        let refs = refs.filter { $0.backend == backend && $0.sample.thumbnailJPEGData != nil }
+        guard !isLocked, !refs.isEmpty, !name.isEmpty else { return }
+        var new = bank
+        let id: UUID = if case .existing(let found) = new.destination(for: refs.map(\.sample.embedding), backend: backend, name: name, asked: true) { found } else { UUID() }
+        let photos = Self.add(refs, to: id, name: name, videos: [video], in: &new)
+        commit(new, photos: photos)
+    }
+
+    /// 이 얼굴들이 뱅크의 누구인지 찾습니다. 닮은 사람이 둘 이상이면 고르지 않습니다.
+    func person(like refs: [PersonRecognitionService.Reference]) async -> FaceBank.Person? {
+        let backend = await prepare(), same = refs.filter { $0.backend == backend }
+        guard !same.isEmpty, let id = bank.match(same.map(\.sample.embedding), backend: backend).id else { return nil }
+        return bank[id]
+    }
+
     private static func videos(_ person: RecognizedPerson) -> [String] {
         var seen = Set<String>()
         return person.appearances.map(\.sourcePath).filter { seen.insert($0).inserted }

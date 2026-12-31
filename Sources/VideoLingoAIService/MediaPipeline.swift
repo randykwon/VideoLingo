@@ -140,13 +140,24 @@ final class MediaPipeline: @unchecked Sendable {
                 return
             }
 
-            let timeline = try await prepareSpeakers(
+            // 다듬기를 켰으면 받아쓰기를 마친 뒤 목소리를 분석하고, 다듬은 글을 번역합니다.
+            let refinesAfterSTT = (request.retryChunkIndices ?? []).isEmpty
+                && (request.speakerTask == .refine || (request.speakerTask == nil && request.options.refinesByVoice))
+            var refinedCount = 0
+            var timeline = refinesAfterSTT ? nil : try await prepareSpeakers(
                 request: request, mediaURL: mediaURL, duration: duration, modelsURL: modelsURL, store: store, sidecar: sidecar,
                 snapshot: &snapshot, transcripts: &existingByChunk, translations: &existingTranslations
             )
-            if request.speakerTask != nil {
+            if let task = request.speakerTask, task != .refine {
+                // 다른 컴퓨터가 받아쓴 글입니다. 이 Mac에 받아쓰기 모델이 있을 때만 다시 듣습니다.
+                if task == .label, request.options.refinesByVoice, let timeline, hasLocalSTT(request.options, modelsURL: modelsURL) {
+                    refinedCount = try await refineByVoice(
+                        request: request, asset: asset, duration: duration, chunksFolder: chunksFolder, modelsURL: modelsURL, timeline: timeline,
+                        store: store, sidecar: sidecar, snapshot: &snapshot, transcripts: &existingByChunk, translations: &existingTranslations)
+                }
                 snapshot.status = .completed
                 snapshot.message = snapshot.speakerNote ?? "화자를 나눴습니다"
+                if refinedCount > 0 { snapshot.message += " · 받아쓰기 \(refinedCount)곳 다듬음" }
                 snapshot.liveTranscriptText = nil
                 snapshot.updatedAt = .now
                 try store.save(snapshot: snapshot)
@@ -207,7 +218,33 @@ final class MediaPipeline: @unchecked Sendable {
             )
 
             let retryChunkIndices = Set(request.retryChunkIndices ?? [])
-            if retryChunkIndices.isEmpty {
+            var finished = coordinator
+            if refinesAfterSTT {
+                try await runSTTStage(
+                    coordinator: coordinator, request: request, mediaURL: mediaURL, duration: duration, chunkDuration: chunkDuration,
+                    total: total, chunksFolder: chunksFolder, modelsURL: modelsURL, qualityMode: qualityMode, timeline: nil)
+                snapshot = await coordinator.currentSnapshot()
+                existingByChunk = await coordinator.currentTranscripts()
+                timeline = try await prepareSpeakers(
+                    request: request, mediaURL: mediaURL, duration: duration, modelsURL: modelsURL, store: store, sidecar: sidecar,
+                    snapshot: &snapshot, transcripts: &existingByChunk, translations: &existingTranslations)
+                if let timeline {
+                    refinedCount = try await refineByVoice(
+                        request: request, asset: asset, duration: duration, chunksFolder: chunksFolder, modelsURL: modelsURL, timeline: timeline,
+                        store: store, sidecar: sidecar, snapshot: &snapshot, transcripts: &existingByChunk, translations: &existingTranslations)
+                }
+                let ids = Set(existingByChunk.values.map(\.id))
+                completedTranslations = existingTranslations.values.reduce(into: 0) { $0 += $1.keys.filter(ids.contains).count }
+                if targetCount > 0 { snapshot.translationProgress = stageProgress(completed: completedTranslations, total: total * targetCount) }
+                finished = PipelineCoordinator(
+                    snapshot: snapshot, transcripts: existingByChunk, translations: existingTranslations, completedTranslations: completedTranslations,
+                    detectedLanguage: await coordinator.currentDetectedLanguage(), total: total, targetCount: targetCount,
+                    translationModelID: request.options.translationModel, store: store, sidecar: sidecar, publish: onSnapshot)
+                await finished.markSTTFinished()
+                try await runTranslationStage(
+                    coordinator: finished, request: request, total: total, modelsURL: modelsURL, glossary: glossary, qualityMode: qualityMode, targetCount: targetCount)
+            } else if retryChunkIndices.isEmpty {
+                let timeline = timeline
                 try await withThrowingTaskGroup(of: Void.self) { group in
                     group.addTask {
                         try await self.runSTTStage(
@@ -261,11 +298,11 @@ final class MediaPipeline: @unchecked Sendable {
                 )
             }
 
-            snapshot = await coordinator.currentSnapshot()
-            existingByChunk = await coordinator.currentTranscripts()
-            existingTranslations = await coordinator.currentTranslations()
-            completedTranslations = await coordinator.currentCompletedTranslations()
-            detectedLanguage = await coordinator.currentDetectedLanguage()
+            snapshot = await finished.currentSnapshot()
+            existingByChunk = await finished.currentTranscripts()
+            existingTranslations = await finished.currentTranslations()
+            completedTranslations = await finished.currentCompletedTranslations()
+            detectedLanguage = await finished.currentDetectedLanguage()
 
             // 번역 대상이 없는 STT 전용 작업(대량 번역의 STT 레인)은 화자 분석까지 하지 않고 바로 끝냅니다.
             // 여기서 LLM 작업을 계속하면 같은 jobID의 번역 요청이 '이미 실행 중'으로 무시됩니다.
@@ -403,7 +440,8 @@ final class MediaPipeline: @unchecked Sendable {
                 : (improved > 0
                     ? "STT와 번역 완료 · 백그라운드에서 \(improved)건 품질 개선"
                     : "STT와 번역 완료")
-            for note in [snapshot.speakerNote, speechNote].compactMap(\.self) { snapshot.message += " · \(note)" }
+            let refinedNote = refinedCount > 0 ? "목소리 분석으로 받아쓰기 \(refinedCount)곳 다듬음" : nil
+            for note in [snapshot.speakerNote, refinedNote, speechNote].compactMap(\.self) { snapshot.message += " · \(note)" }
             snapshot.updatedAt = .now
             try store.save(snapshot: snapshot)
             publish(snapshot)
@@ -505,6 +543,105 @@ final class MediaPipeline: @unchecked Sendable {
         } catch {
             snapshot.speakerNote = "화자를 나누지 못했습니다(\(error.localizedDescription))"
             return nil
+        }
+    }
+
+    /// 받아쓴 글을 목소리 분석과 견줘 놓친 말, 두 사람이 섞인 줄, 아무도 말하지 않은 곳의 글, 자신 없는 구간만 다시 듣습니다.
+    /// 다시 들은 글이 나을 때만 바꾸고 바꾼 곳의 수를 돌려줍니다. 실패해도 받아쓴 글은 그대로 둡니다.
+    private func refineByVoice(
+        request: StartJobRequest,
+        asset: AVURLAsset,
+        duration: TimeInterval,
+        chunksFolder: URL,
+        modelsURL: URL,
+        timeline: SpeakerTimeline,
+        store: JobStore,
+        sidecar: MediaSidecarStore,
+        snapshot: inout JobSnapshot,
+        transcripts: inout [Int: TranscriptSegment],
+        translations: inout [String: [UUID: TranslationSegment]]
+    ) async throws -> Int {
+        // Deepgram은 다시 들을 때마다 요금이 듭니다.
+        guard !timeline.turns.isEmpty, request.options.effectiveSTTEngine != .deepgram else { return 0 }
+        let chunkDuration = max(10, request.options.chunkDuration), again = request.speakerTask == .refine
+        var changes = 0
+        do {
+            let translated = Dictionary(grouping: try store.allTranslations(jobID: request.jobID), by: \.transcriptID)
+            let work = transcripts.values.sorted { $0.chunkIndex < $1.chunkIndex }.compactMap { segment -> (TranscriptSegment, [VoiceRefinement.Listen])? in
+                // 번역까지 끝난 구간은 사용자가 다듬기를 부탁했을 때만 다시 봅니다.
+                guard again || (translated[segment.id] == nil && segment.qualityNotes?.contains(VoiceRefinement.note) != true) else { return nil }
+                let start = Double(segment.chunkIndex) * chunkDuration
+                let plan = VoiceRefinement.plan(segment, timeline: timeline, from: start, to: min(duration, start + chunkDuration))
+                return plan.isEmpty ? nil : (segment, plan)
+            }
+            let places = work.reduce(0) { $0 + $1.1.count }
+            var done = 0
+            for (segment, plan) in work {
+                var heard: [VoiceRefinement.Heard?] = []
+                for listen in plan {
+                    try Task.checkCancellation()
+                    done += 1
+                    snapshot.status = .transcribing
+                    snapshot.message = "목소리와 견줘 받아쓰기 다듬는 중 \(done)/\(places)" + (changes > 0 ? " · \(changes)곳 고침" : "")
+                    snapshot.updatedAt = .now
+                    publish(snapshot)
+                    heard.append(try await listenAgain(listen, segment: segment, request: request, asset: asset, duration: duration, chunksFolder: chunksFolder, modelsURL: modelsURL))
+                }
+                guard let better = VoiceRefinement.apply(heard, for: plan, to: segment, timeline: timeline) else { continue }
+                changes += better.changes
+                transcripts[segment.chunkIndex] = better.segment
+                snapshot.lastTranscriptText = better.segment.text
+                // 줄이 달라져 옛 번역과 맞지 않습니다. 지워 두면 이 구간만 다시 번역합니다.
+                for old in translated[segment.id] ?? [] {
+                    try store.deleteTranslation(transcriptID: old.transcriptID, language: old.targetLanguage, modelID: old.modelID)
+                    translations[old.targetLanguage]?[old.transcriptID] = nil
+                }
+                try store.saveTranscript(better.segment, snapshot: snapshot)
+                try sidecar.saveTranscripts(Array(transcripts.values))
+                publish(snapshot)
+            }
+            if changes > 0, again {
+                let ordered = transcripts.values.sorted { $0.chunkIndex < $1.chunkIndex }
+                struct Kind: Hashable { let language: String, model: String }
+                let left = Dictionary(grouping: try store.allTranslations(jobID: request.jobID)) { Kind(language: $0.targetLanguage, model: $0.modelID) }
+                for kind in Set(translated.values.joined().map { Kind(language: $0.targetLanguage, model: $0.modelID) }) {
+                    try sidecar.saveTranslations(left[kind] ?? [], language: kind.language, modelID: kind.model, transcripts: ordered)
+                }
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            snapshot.speakerNote = "받아쓰기를 더 다듬지 못했습니다(\(error.localizedDescription))"
+        }
+        return changes
+    }
+
+    private func listenAgain(
+        _ listen: VoiceRefinement.Listen, segment: TranscriptSegment, request: StartJobRequest,
+        asset: AVURLAsset, duration: TimeInterval, chunksFolder: URL, modelsURL: URL
+    ) async throws -> VoiceRefinement.Heard? {
+        // 말의 첫소리와 끝소리가 잘리지 않게 앞뒤를 조금 더 듣습니다.
+        let from = max(0, listen.start - 0.25), to = min(duration, listen.end + 0.25)
+        let audio = chunksFolder.appending(path: "refine-voice-\(UUID().uuidString).m4a")
+        defer { try? FileManager.default.removeItem(at: audio) }
+        try await exportAudio(asset: asset, start: from, duration: to - from, to: audio)
+        let output = try await transcribeAudioChunk(
+            audioURL: audio, options: request.options, language: segment.language ?? request.options.sourceLanguage,
+            modelsURL: modelsURL, qualityMode: .maximum, onPartialText: { _ in })
+        // 말은 들렸는데 글로 확정하지 못했거나 시각이 없으면 비어 있다고 보지 않습니다.
+        if output.cues.isEmpty, !output.text.isEmpty || output.qualityNotes.contains(where: { $0.contains("검토 권장") }) { return nil }
+        let cues = TranscriptTextSanitizer.assignChunkCues(output.cues, extractionStart: from, chunkStart: from, chunkEnd: to, isLastChunk: true)
+        return .init(cues: cues, confidence: output.confidence)
+    }
+
+    /// 다시 듣느라 큰 모델을 새로 내려받지 않습니다.
+    private func hasLocalSTT(_ options: ProcessingOptions, modelsURL: URL) -> Bool {
+        switch options.effectiveSTTEngine {
+        case .appleSpeech: true
+        case .whisperKit:
+            ((try? FileManager.default.contentsOfDirectory(atPath: modelsURL.appending(path: "models/argmaxinc/whisperkit-coreml").path)) ?? [])
+                .contains { $0.hasSuffix(options.sttModel) }
+        default: false
         }
     }
 

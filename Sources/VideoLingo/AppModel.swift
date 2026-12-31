@@ -331,6 +331,13 @@ final class AppModel {
     }
     /// 지금 연 영상에서 말하는 사람 수. 0이면 알아서 셉니다. 영상마다 다르므로 저장하지 않습니다.
     var speakerCount = 0
+    /// 받아쓰기가 끝나면 목소리 분석과 견줘 놓친 말과 섞인 줄을 다시 듣습니다. 화자를 나눌 때만 씁니다.
+    var voiceRefinement = UserDefaults.standard.object(forKey: "voiceRefinement") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(voiceRefinement, forKey: "voiceRefinement")
+            broadcastSharedPreferences()
+        }
+    }
     var autoRetryUntranslated = UserDefaults.standard.object(forKey: "autoRetryUntranslated") as? Bool
         ?? UserDefaults.standard.object(forKey: "autoRetryReviewedAndUntranslated") as? Bool
         ?? true {
@@ -935,6 +942,11 @@ final class AppModel {
 
     /// 설정 창(⌘,)이나 다른 플레이어 창에서 바꾼 STT·번역·품질 설정을 열려 있는 모든 창에 즉시 동기화합니다.
     /// 대량 번역 창에서 바꾼 값을 저장하고 열린 창에도 알립니다.
+    static func setVoiceRefinement(_ enabled: Bool) {
+        UserDefaults.standard.set(enabled, forKey: "voiceRefinement")
+        for box in liveModels { if let model = box.model, model.voiceRefinement != enabled { model.voiceRefinement = enabled } }
+    }
+
     static func setSpeakerDiarization(_ enabled: Bool) {
         UserDefaults.standard.set(enabled, forKey: "speakerDiarization")
         for box in liveModels { if let model = box.model, model.speakerDiarization != enabled { model.speakerDiarization = enabled } }
@@ -967,6 +979,7 @@ final class AppModel {
             if other.glossaryText != glossaryText { other.glossaryText = glossaryText }
             if other.continuousImprovement != continuousImprovement { other.continuousImprovement = continuousImprovement }
             if other.speakerDiarization != speakerDiarization { other.speakerDiarization = speakerDiarization }
+            if other.voiceRefinement != voiceRefinement { other.voiceRefinement = voiceRefinement }
             if other.maximumRefinementPasses != maximumRefinementPasses { other.maximumRefinementPasses = maximumRefinementPasses }
             if other.autoRetryUntranslated != autoRetryUntranslated { other.autoRetryUntranslated = autoRetryUntranslated }
             if translationChanged && other.canMutateStorage {
@@ -2615,6 +2628,22 @@ final class AppModel {
         return BatchProcessor.shared.queueState(for: mediaURL)?.isActive != true
     }
 
+    /// 저장된 자막을 목소리 분석과 견줘 다듬고, 글이 바뀐 구간만 다시 번역합니다. 화자 이름은 그대로 둡니다.
+    func refineTranscriptByVoice() {
+        guard canEditSpeakers, let mediaURL, let currentJobID else { return }
+        errorMessage = nil
+        do {
+            var options = currentProcessingOptions().refiningByVoice(true)
+            options.speakerDiarization = true
+            let request = try makeRequest(jobID: currentJobID, mediaURL: mediaURL, paths: AppPaths(), options: options, speakerTask: .refine)
+            currentRequest = request
+            snapshot = JobSnapshot(id: currentJobID, status: .queued, message: String(localized: "받아쓰기 다듬기 준비 중"))
+            sendStart(request)
+        } catch {
+            errorMessage = String(localized: "받아쓰기를 다듬지 못했습니다: \(error.localizedDescription)")
+        }
+    }
+
     /// 저장된 자막에서 화자만 처음부터 다시 나눕니다. 글과 번역은 그대로 둡니다.
     func separateSpeakersAgain() {
         guard canEditSpeakers, let mediaURL, let currentJobID else { return }
@@ -2638,6 +2667,33 @@ final class AppModel {
             translations = translations.map { SpeakerLabelRewriter.rewrite($0, using: [old: new]) }
             timeline?.rename(old, to: new)
         }
+    }
+
+    /// 화자를 화면 속 인물과 이을 때 살펴볼 대사입니다. 번역이 없어도 됩니다.
+    func speakerCast(limit: Int) -> VoiceCast? {
+        guard let mediaURL, let currentJobID else { return nil }
+        let timeline = (try? AppPaths()).flatMap { SpeakerTimeline.load(from: $0.workspace(for: currentJobID)) }
+        let cast = VoiceCast(lines: SpeakerPeople.lines(in: transcript, timeline: timeline), language: sourceLanguage, limit: limit) { (mediaURL, $0.start, $0.end) }
+        return cast.speakers.isEmpty ? nil : cast
+    }
+
+    /// 여러 화자의 이름을 한 번에 바꾸고, 실행 취소 한 번으로 모두 되돌립니다. 골라 둔 더빙 목소리도 따라갑니다.
+    @discardableResult
+    func renameSpeakers(_ names: [String: String], undo: UndoManager?) -> Bool {
+        let names = names.mapValues { SpeakerLabelRewriter.sanitizedSpeakerName($0.replacingOccurrences(of: "\n", with: " ")) }
+            .filter { !$0.value.isEmpty && $0.value.count <= 40 && $0.value != $0.key }
+        guard !names.isEmpty else { return false }
+        let old = dubbingVoices, before = transcript
+        editSpeakers(undo: undo, action: String(localized: "화자를 인물과 연결")) { segments, translations, timeline in
+            SpeakerPeople.rename(names, segments: &segments, translations: &translations, timeline: &timeline)
+        }
+        guard transcript != before else { return false }
+        // 옛 이름도 남겨 두면 실행 취소한 뒤에도 고른 목소리가 그대로입니다. 지금 없는 화자는 쓰이지 않습니다.
+        var voices = old
+        for (from, to) in names where old[from] != nil && names[to] == nil && old[to] == nil { voices[to] = old[from] }
+        for (from, to) in names where names[to] != nil { voices[to] = old[from] }
+        if voices != old { dubbingVoices = voices }
+        return true
     }
 
     /// 이 문장이 든 자막 줄이 말한 사람을 바꿉니다.
@@ -3563,7 +3619,7 @@ final class AppModel {
             speakerDiarization: speakerDiarization ? true : nil,
             speakerCount: !forNewVideos && speakerCount > 0 ? speakerCount : nil,
             speechVoice: speechVoice
-        )
+        ).refiningByVoice(voiceRefinement)
     }
 
     private func makeRequest(

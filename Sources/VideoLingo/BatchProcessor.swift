@@ -584,6 +584,16 @@ final class BatchProcessor {
         }
     }
 
+    /// 화자를 나눈 뒤 받아쓰기를 다듬을지. 메인 창의 설정과 같은 값입니다.
+    var refinesByVoice: Bool {
+        get { options.voiceRefinement != false }
+        set {
+            guard !isRunning else { return }
+            options.voiceRefinement = newValue
+            AppModel.setVoiceRefinement(newValue)
+        }
+    }
+
     func setBatchSourceLanguage(_ language: String) {
         guard !isRunning, availableSourceLanguages.contains(language) else { return }
         options.sourceLanguage = language.isEmpty ? nil : language
@@ -3811,9 +3821,14 @@ struct BatchProcessingSettingsView: View {
                 Section {
                     Toggle(isOn: $processor.separatesSpeakers) {
                         Text("화자 나누기")
-                        Text("영상마다 전체 소리를 먼저 들어 줄마다 말한 사람을 붙입니다. 다른 컴퓨터가 받아써도 화자는 이 Mac이 나눕니다.")
+                        Text("영상마다 전체 소리를 들어 줄마다 말한 사람을 붙입니다. 다른 컴퓨터가 받아써도 화자는 이 Mac이 나눕니다.")
                     }
                     .disabled(processor.isRunning)
+                    Toggle(isOn: $processor.refinesByVoice) {
+                        Text("목소리와 견줘 받아쓰기 다듬기")
+                        Text("받아쓰기를 마친 뒤 놓친 말과 두 사람이 섞인 줄을 다시 듣고, 그다음 번역합니다.")
+                    }
+                    .disabled(processor.isRunning || !processor.separatesSpeakers)
                 }
 
                 Section("다른 컴퓨터와 나누기") {
