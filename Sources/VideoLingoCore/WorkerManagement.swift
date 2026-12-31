@@ -59,7 +59,13 @@ public struct STTServerReport: Decodable, Sendable, Equatable {
         public var waiting: Int?
         public var installed: [VisionModel] { (models ?? []).compactMap(VisionModel.init) }
     }
+    public struct Voiceprint: Decodable, Sendable, Equatable {
+        public var loaded: Bool?
+        public var waiting: Int?
+    }
     public struct Runtime: Decodable, Sendable, Equatable {
+        /// 성문 모델을 설치한 서버만 알려 줍니다.
+        public var voiceprint: Voiceprint?
         /// 그림 읽는 모델을 설치한 서버만 알려 줍니다.
         public var vision: Vision?
         /// 음성 합성을 설치한 서버만 알려 줍니다.
@@ -80,7 +86,7 @@ public struct STTServerReport: Decodable, Sendable, Equatable {
     public var runtime: Runtime?
     public var storage: Storage?
 
-    public var activeJobs: Int { (runtime?.inFlight?.sttWaiting ?? 0) + (runtime?.inFlight?.llmWaiting ?? 0) + (runtime?.tts?.waiting ?? 0) + (runtime?.vision?.waiting ?? 0) }
+    public var activeJobs: Int { (runtime?.inFlight?.sttWaiting ?? 0) + (runtime?.inFlight?.llmWaiting ?? 0) + (runtime?.tts?.waiting ?? 0) + (runtime?.vision?.waiting ?? 0) + (runtime?.voiceprint?.waiting ?? 0) }
     public func isLoaded(_ model: String) -> Bool { runtime?.loadedModels?.contains { $0.modelId == model } ?? false }
 
     public static var decoder: JSONDecoder {

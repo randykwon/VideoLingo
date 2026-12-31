@@ -371,6 +371,7 @@ private struct WorkerServerSection: View {
                 if let node = worker.node, node.platform != .windowsX64 {
                     ForEach(SpeechEngine.allCases) { speechRow($0, node, report) }
                     ForEach(VisionModel.allCases) { visionRow($0, node, report) }
+                    voiceprintRow(node, report)
                 }
                 Button("모델 추가…", systemImage: "plus") { addsModel = true }
                     .disabled(isWorking || state.models.isEmpty)
@@ -426,6 +427,25 @@ private struct WorkerServerSection: View {
     }
 
     static func size(_ gb: Double) -> String { gb.formatted(.number.precision(.fractionLength(0...1))) + "GB" }
+
+    private func voiceprintRow(_ node: PairedWorkerNode, _ report: STTServerReport) -> some View {
+        let isInstalled = report.runtime?.voiceprint != nil, fits = TranslationServerSetup.shared.canMakeVoiceprints(node)
+        return LabeledContent {
+            if isInstalled {
+                Label("설치됨", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+            } else {
+                Button("설치") { manager.installVoiceprint(on: worker) }
+                    .disabled(isWorking || !fits)
+                    .help(fits ? "두 사람의 목소리를 제대로 구별하는지 시험한 뒤 켭니다. 하던 일이 끝나면 서버가 잠깐 꺼졌다 켜집니다"
+                               : "Apple Silicon Mac에만 설치할 수 있습니다")
+            }
+        } label: {
+            Text("목소리 구별 (ReDimNet2)")
+            if isInstalled { Text("성문으로 말한 사람 가리기 · 쓸 때만 메모리에 올립니다") }
+            else if fits { Text("‘화자 맞추기’에서 누구 목소리인지 더 정확히 가립니다 · 약 30MB와 실행 도구를 내려받음") }
+            else { Text("Apple Silicon Mac이 필요합니다") }
+        }
+    }
 
     private func visionRow(_ model: VisionModel, _ node: PairedWorkerNode, _ report: STTServerReport) -> some View {
         let vision = report.runtime?.vision, isInstalled = vision?.installed.contains(model) == true, fits = TranslationServerSetup.shared.canReadImages(node)

@@ -35,20 +35,43 @@ actor VoicePrints {
                       maskShape: mask.shape, soundType: wave.dataType, maskType: mask.dataType)
     }
 
+    /// 워커의 성문 모델로 `prints(of:spans:)`와 같은 일을 합니다. 대사마다 가운데 6초까지만 보냅니다.
+    static func prints(of url: URL, spans: [(start: Double, end: Double)], on server: VoiceprintServer) async throws -> [[Float]] {
+        guard !spans.isEmpty else { return [] }
+        let (source, rescued) = try await readable(url, spans)
+        defer { if let rescued { try? FileManager.default.removeItem(at: rescued) } }
+        var result: [[Float]] = []
+        for from in stride(from: 0, to: spans.count, by: VoiceprintServer.batch) {
+            var clips: [Data] = []
+            for span in spans[from..<min(spans.count, from + VoiceprintServer.batch)] {
+                try Task.checkCancellation()
+                let length = min(VoiceprintServer.seconds, max(0.1, span.end - span.start)), start = max(0, (span.start + span.end - length) / 2)
+                let heard = try await read(source, from: start, length: length).map { Int16(max(-1, min(1, $0)) * 32767).littleEndian }
+                clips.append(heard.withUnsafeBufferPointer { Data(buffer: $0) })
+            }
+            result += try await server.prints(clips)
+        }
+        return result
+    }
+
+    /// macOS가 못 읽는 소리는 ffmpeg로 한 번만 꺼냅니다. 꺼낸 파일은 부른 쪽이 지웁니다.
+    private static func readable(_ url: URL, _ spans: [(start: Double, end: Double)]) async throws -> (source: URL, rescued: URL?) {
+        if (try? await read(url, from: max(0, spans[0].start), length: 1)) != nil { return (url, nil) }
+        let file = FileManager.default.temporaryDirectory.appending(path: "voice-prints-\(UUID().uuidString).m4a")
+        do { try await AudioRescue.extract(from: url, start: 0, duration: (spans.map(\.end).max() ?? 0) + 1, to: file) } catch {
+            try? FileManager.default.removeItem(at: file)
+            throw error
+        }
+        return (file, file)
+    }
+
     /// `spans`의 순서대로 특징을 돌려줍니다. 듣지 못한 대사는 빈 배열입니다.
     func prints(of url: URL, spans: [(start: Double, end: Double)], progress: @MainActor (Double) -> Void) async throws -> [[Float]] {
         guard !spans.isEmpty else { return [] }
         let models = try await Self.load()
         let window = Double(models.samples) / Double(Self.rate)
-        var source = url, rescued: URL?
+        let (source, rescued) = try await Self.readable(url, spans)
         defer { if let rescued { try? FileManager.default.removeItem(at: rescued) } }
-        if (try? await Self.read(url, from: max(0, spans[0].start), length: 1)) == nil {
-            // macOS가 못 읽는 소리는 ffmpeg로 한 번만 꺼냅니다.
-            let file = FileManager.default.temporaryDirectory.appending(path: "voice-prints-\(UUID().uuidString).m4a")
-            rescued = file
-            try await AudioRescue.extract(from: url, start: 0, duration: (spans.map(\.end).max() ?? 0) + 1, to: file)
-            source = file
-        }
         var result = [[Float]](repeating: [], count: spans.count)
         let order = spans.indices.sorted { spans[$0].start < spans[$1].start }
         var next = 0
@@ -112,5 +135,32 @@ actor VoicePrints {
         }
         guard reader.status == .completed else { throw reader.error ?? VideoLingoError.mediaHasNoAudio }
         return samples
+    }
+}
+
+/// 목소리를 구별하는 성문 모델(ReDimNet2)이 켜진 분산 워커입니다. tools/RemoteWorker/voiceprint_server.py와 짝입니다.
+struct VoiceprintServer: Sendable {
+    /// 서버가 한 번에 받는 조각은 32개, 12초까지입니다.
+    static let batch = 16
+    static let seconds = 6.0
+
+    let name: String
+    let baseURL: URL
+    let token: String
+
+    /// 16kHz 모노 16비트 소리마다 성문 하나를 돌려줍니다. 소리가 없으면 빈 배열입니다.
+    func prints(_ clips: [Data]) async throws -> [[Float]] {
+        struct Reply: Decodable { let prints: [[Float]] }
+        // 처음에는 서버가 모델을 올리느라 오래 걸립니다.
+        var request = URLRequest(url: baseURL.appending(path: "v1/audio/voiceprints"), timeoutInterval: 130)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if !token.isEmpty { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        request.httpBody = try JSONEncoder().encode(["clips": clips])
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+        let prints = try JSONDecoder().decode(Reply.self, from: data).prints
+        guard prints.count == clips.count, prints.allSatisfy({ ($0.isEmpty || $0.count == 192) && $0.allSatisfy(\.isFinite) }) else { throw URLError(.cannotParseResponse) }
+        return prints
     }
 }

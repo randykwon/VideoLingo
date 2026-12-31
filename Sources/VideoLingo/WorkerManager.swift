@@ -340,15 +340,28 @@ final class WorkerManager {
         }
     }
 
+    /// 번역 서버에 목소리를 구별하는 성문 모델을 더합니다. 나머지 모델은 그대로 둡니다.
+    func installVoiceprint(on worker: ManagedWorker) {
+        guard let node = worker.node else { return }
+        run(worker, String(localized: "성문 모델을 설치하는 중")) { [self] in
+            try await reinstall(node, model: nil, voiceprint: true, worker)
+            await refresh(worker, detail: true)
+            guard worker.servers.contains(where: { servers[$0.id]?.report?.runtime?.voiceprint != nil }) else {
+                throw Failure(String(localized: "설치는 끝났지만 성문 모델이 켜지지 않았습니다. 서버 기록을 확인하세요."))
+            }
+            log(worker, .action, String(localized: "성문 모델을 설치함"))
+        }
+    }
+
     /// 서버가 잠깐 꺼지므로 하던 일이 끝나기를 기다렸다가 합니다.
-    private func reinstall(_ node: PairedWorkerNode, model: STTServerModel?, speech: SpeechEngine? = nil, vision: VisionModel? = nil, _ worker: ManagedWorker) async throws {
+    private func reinstall(_ node: PairedWorkerNode, model: STTServerModel?, speech: SpeechEngine? = nil, vision: VisionModel? = nil, voiceprint: Bool = false, _ worker: ManagedWorker) async throws {
         let ids = worker.servers.map(\.id)
         defer { ids.forEach { pool.setPaused(false, for: $0) } }
         ids.forEach { pool.setPaused(true, for: $0) }
         try await waitUntilIdle(worker)
         activities[worker.id] = .working(String(localized: "서버를 준비하는 중"))
         let setup = TranslationServerSetup.shared
-        await setup.install(on: node, model: model, speech: speech, vision: vision)
+        await setup.install(on: node, model: model, speech: speech, vision: vision, voiceprint: voiceprint)
         if case .failed(let reason) = setup.states[node.id] {
             setup.dismiss(node)
             throw Failure(reason)

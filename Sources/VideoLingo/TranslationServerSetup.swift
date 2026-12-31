@@ -35,6 +35,7 @@ final class TranslationServerSetup {
     /// 음성 합성을 함께 설치할 컴퓨터입니다. 설치를 마치면 그 컴퓨터가 스스로 기억합니다.
     @ObservationIgnored private var wantsSpeech: [UUID: SpeechEngine] = [:]
     @ObservationIgnored private var wantsVision: [UUID: VisionModel] = [:]
+    @ObservationIgnored private var wantsVoiceprint: Set<UUID> = []
     @ObservationIgnored private var tasks: [UUID: Task<Void, Never>] = [:]
     private var deploy: WorkerDeployServer { .shared }
     private var pool: RemoteWorkerPool { .shared }
@@ -68,19 +69,23 @@ final class TranslationServerSetup {
         node.platform == .macosArm64 && node.ramGB >= STTServerVision.minimumRAM
     }
 
+    /// 성문 모델은 작아서 메모리를 따지지 않습니다.
+    func canMakeVoiceprints(_ node: PairedWorkerNode) -> Bool { node.platform == .macosArm64 }
+
     /// 실패 안내를 지웁니다. 쓰던 서버는 그대로 둡니다.
     func dismiss(_ node: PairedWorkerNode) { if tasks[node.id] == nil { states[node.id] = nil } }
 
-    func start(_ node: PairedWorkerNode, model: STTServerModel? = nil, speech: SpeechEngine? = nil, vision: VisionModel? = nil) {
+    func start(_ node: PairedWorkerNode, model: STTServerModel? = nil, speech: SpeechEngine? = nil, vision: VisionModel? = nil, voiceprint: Bool = false) {
         if let model { models[node.id] = model }
         if let speech { wantsSpeech[node.id] = speech }
         if let vision { wantsVision[node.id] = vision }
+        if voiceprint { wantsVoiceprint.insert(node.id) }
         run(node, first: String(localized: "준비하는 중")) { try await self.install(on: node) }
     }
 
     /// 서버 파일을 새로 깔거나 모델을 바꾸고, 끝날 때까지 기다립니다.
-    func install(on node: PairedWorkerNode, model: STTServerModel? = nil, speech: SpeechEngine? = nil, vision: VisionModel? = nil) async {
-        start(node, model: model, speech: speech, vision: vision)
+    func install(on node: PairedWorkerNode, model: STTServerModel? = nil, speech: SpeechEngine? = nil, vision: VisionModel? = nil, voiceprint: Bool = false) async {
+        start(node, model: model, speech: speech, vision: vision, voiceprint: voiceprint)
         await tasks[node.id]?.value
     }
 
@@ -136,7 +141,7 @@ final class TranslationServerSetup {
 
     private func install(on node: PairedWorkerNode) async throws {
         // 음성 합성을 못 까는 컴퓨터가 다음 설치까지 막지 않도록 한 번만 부탁합니다.
-        defer { wantsSpeech[node.id] = nil; wantsVision[node.id] = nil }
+        defer { wantsSpeech[node.id] = nil; wantsVision[node.id] = nil; wantsVoiceprint.remove(node.id) }
         let now: Health
         do { now = try await health(of: node) } catch {
             throw Failure(String(localized: "연결할 수 없습니다. 그 컴퓨터가 켜져 있는지 확인하세요."))
@@ -151,7 +156,7 @@ final class TranslationServerSetup {
         guard deploy.sttPackage != nil, !deploy.sttPackageIsOutdated else {
             throw Failure(deploy.lastError ?? String(localized: "서버 파일을 받지 못했습니다."))
         }
-        try await post("/v1/translation/setup", body: ["url": deploy.sttInstallURL(model: models[node.id], speech: wantsSpeech[node.id], vision: wantsVision[node.id])], to: node, timeout: 15)
+        try await post("/v1/translation/setup", body: ["url": deploy.sttInstallURL(model: models[node.id], speech: wantsSpeech[node.id], vision: wantsVision[node.id], voiceprint: wantsVoiceprint.contains(node.id))], to: node, timeout: 15)
         try await waitUntilReady(node)
     }
 

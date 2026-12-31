@@ -164,6 +164,15 @@ final class RemoteWorkerPool {
         }
     }
 
+    /// 성문 모델이 켜진 서버입니다. 대사의 소리는 이 서버에만 보냅니다.
+    var voiceprintServer: VoiceprintServer? {
+        workers.lazy.compactMap { worker in
+            guard worker.isEnabled, !self.pausedWorkerIDs.contains(worker.id), case let .available(status) = self.states[worker.id],
+                  status.capabilities.makesVoiceprints == true, let ready = self.authorized(worker.id) else { return nil }
+            return VoiceprintServer(name: ready.displayName, baseURL: ready.baseURL, token: ready.usesAuthentication ? ready.authenticationToken : "")
+        }.first
+    }
+
     /// CPU만 쓰는 서버는 번역이 수십 배 느려(실측) 따로 켜지 않으면 받아쓰기만 맡깁니다.
     func handlesTranslation(_ worker: RemoteWorkerConfiguration, status: RemoteWorkerStatus) -> Bool {
         worker.translates ?? !status.version.lowercased().hasSuffix("cpu")
@@ -566,7 +575,8 @@ final class RemoteWorkerPool {
                 translationModels: [defaults["llm_model"] as? String].compactMap { $0 },
                 makesSpeech: runtime["tts"] != nil,
                 speechEngines: (runtime["tts"] as? [String: Any]).map { SpeechEngine.installed($0["models"] as? [String]) },
-                visionModels: ((runtime["vision"] as? [String: Any])?["models"] as? [String])?.compactMap(VisionModel.init)
+                visionModels: ((runtime["vision"] as? [String: Any])?["models"] as? [String])?.compactMap(VisionModel.init),
+                makesVoiceprints: runtime["voiceprint"] != nil
             )
         )
     }
