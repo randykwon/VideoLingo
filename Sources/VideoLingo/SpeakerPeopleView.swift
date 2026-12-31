@@ -37,7 +37,7 @@ struct SpeakerPeopleView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                List(finder.cast.speakers) { row($0).padding(.vertical, 8) }
+                List(finder.cast.speakers) { row($0).padding(.vertical, 8).alignmentGuide(.listRowSeparatorLeading) { _ in 0 } }
                     .listStyle(.inset)
             }
             Divider()
