@@ -24,22 +24,25 @@ struct SpeakerPeopleView: View {
     private let match: EditorSpeakerMatch?
     /// 이름을 붙였으면 true입니다.
     private let apply: (Choice) -> Bool
+    /// 인물 뱅크에 저장한 뒤 등록한 사람 수를 받습니다.
+    private let registered: (Int) -> Void
 
     init(cast: VoiceCast, apply: @escaping (Choice) -> Bool) {
         self.init(finder: SpeakerPeopleFinder(cast), apply: apply)
     }
 
-    init(finder: SpeakerPeopleFinder, match: EditorSpeakerMatch? = nil, apply: @escaping (Choice) -> Bool) {
+    init(finder: SpeakerPeopleFinder, match: EditorSpeakerMatch? = nil, registered: @escaping (Int) -> Void = { _ in }, apply: @escaping (Choice) -> Bool) {
         _finder = State(initialValue: finder)
         _voices = State(initialValue: match?.voices ?? [:])
         self.match = match
         self.apply = apply
+        self.registered = registered
     }
 
     var body: some View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(match == nil ? "화자를 인물과 연결" : "화자 · 목소리 · 인물 맞추기").font(.title3.weight(.semibold))
+                Text(match == nil ? "화자를 인물과 연결" : "얼굴 · 목소리 · 화자 맞춰 등록").font(.title3.weight(.semibold))
                 Text("말할 때 나온 얼굴과 입 움직임, 목소리로 추정했습니다. 얼굴을 보고 이름을 확인하세요.").font(.callout).foregroundStyle(.secondary)
                 if let match {
                     if finder.people.isEmpty {
@@ -65,15 +68,30 @@ struct SpeakerPeopleView: View {
             }
             Divider()
             HStack(spacing: 12) {
-                Toggle("인물 뱅크에 등록", isOn: $remembers)
+                if match != nil {
+                    Text(namedCount == 0 ? "이름을 적은 사람만 인물 뱅크에 등록됩니다." : "\(namedCount)명을 등록합니다.")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else { Toggle("인물 뱅크에 등록", isOn: $remembers)
                     .help("이름을 붙인 사람의 얼굴과 목소리를 이 Mac에 저장해, 다음 영상의 인물 찾기와 더빙, AI 편집 채팅에서 씁니다")
                     .disabled(finder.progress != nil)
+                }
                 Spacer()
                 Button("취소", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(match == nil ? "이름 붙이기" : "적용") { save() }
-                    .keyboardShortcut(.defaultAction)
-                    .buttonStyle(.borderedProminent)
-                    .disabled(finder.progress != nil || (changes.isEmpty && voices == match?.voices ?? [:] && !canRegister))
+                if match != nil {
+                    Button("등록 없이 적용") { save(registering: false) }
+                        .disabled(finder.progress != nil || !hasChanges)
+                        .help("이 프로젝트의 화자 이름과 더빙 목소리만 바꿉니다")
+                    Button("인물 뱅크에 등록", systemImage: "person.crop.circle.badge.plus") { save(registering: true) }
+                        .keyboardShortcut(.defaultAction)
+                        .buttonStyle(.borderedProminent)
+                        .disabled(finder.progress != nil || namedCount == 0 || bank.isLocked)
+                        .help(bank.isLocked ? bank.error ?? "" : String(localized: "이름과 더빙 목소리를 적용하고, 이름을 적은 사람의 얼굴과 목소리를 인물 뱅크에 등록합니다"))
+                } else {
+                    Button("이름 붙이기") { save(registering: remembers) }
+                        .keyboardShortcut(.defaultAction)
+                        .buttonStyle(.borderedProminent)
+                        .disabled(finder.progress != nil || !hasChanges)
+                }
             }
             .padding(12)
         }
@@ -118,8 +136,9 @@ struct SpeakerPeopleView: View {
         return name.isEmpty || SpeakerLines.isGeneric(name) || PersonIndex.isAutomaticName(name) ? nil : name
     }
 
-    /// 바꿀 것이 없어도 이미 이름이 있는 화자는 등록할 수 있습니다.
-    private var canRegister: Bool { match != nil && remembers && finder.cast.speakers.contains { finalName($0.name) != nil } }
+    /// 등록할 사람 수입니다. 바꿀 것이 없어도 이미 이름이 있는 화자는 등록할 수 있습니다.
+    private var namedCount: Int { Set(finder.cast.speakers.compactMap { finalName($0.name) }).count }
+    private var hasChanges: Bool { !changes.isEmpty || voices != match?.voices ?? [:] }
 
     /// 자막에 붙어 있는 화자 표시입니다.
     private func label(_ speaker: String) -> String { match?.speakers.speakers.first { $0.id == speaker }?.label ?? speaker }
@@ -147,12 +166,12 @@ struct SpeakerPeopleView: View {
         return faces.first { $0.id == id }
     }
 
-    private func save() {
+    private func save(registering: Bool) {
         let changes = changes
         var choice = Choice(names: changes, voices: voices, tones: finder.tones)
         for (speaker, name) in changes { if let person = person(speaker) { choice.people[person.id] = name } }
         guard apply(choice) else { return dismiss() }
-        if remembers { register() }
+        if registering { register() }
         dismiss()
     }
 
@@ -177,7 +196,8 @@ struct SpeakerPeopleView: View {
                 if let person { entry.references = await PersonRecognitionService.shared.lookupReferences(person, samples: samples) }
                 all.append(entry)
             }
-            await FaceBankManager.shared.register(all)
+            let count = await FaceBankManager.shared.register(all)
+            if count > 0 { registered(count) }
         }
     }
 

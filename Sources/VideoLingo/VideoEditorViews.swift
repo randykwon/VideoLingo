@@ -3272,6 +3272,10 @@ struct TimelineClipTools: View {
 
             TimelineManualEditTools(editor: editor)
                 .editorPerspective(atLeast: .standard)
+            // 아이콘만으로는 뜻을 알기 어려워 이름을 늘 보여 줍니다.
+            EditorSpeakerMatchButton(editor: editor, title: "인물 등록")
+                .labelStyle(.titleAndIcon)
+                .fixedSize()
 
             Menu(editor.selectedClipIDs.count > 1 ? "\(editor.selectedClipIDs.count)개 선택" : "컷 붙이기", systemImage: "link") {
                 if let selected = editor.selectedClipID,

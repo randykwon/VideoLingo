@@ -63,23 +63,39 @@ extension VideoEditorModel {
     }
 }
 
-/// 더빙과 인물 탭에서 같은 창을 엽니다.
+/// 얼굴·목소리·받아쓰기 화자를 맞춰 인물 뱅크에 등록하는 창을 엽니다. 타임라인 막대, 인물 탭, 더빙에서 같은 창을 씁니다.
 struct EditorSpeakerMatchButton: View {
     let editor: VideoEditorModel
+    var title: LocalizedStringKey = "얼굴·목소리·화자 맞춰 등록…"
     var fills = false
+    /// 누를 수 없는 까닭을 버튼 아래에도 적습니다.
+    var explains = false
     @State private var match: EditorSpeakerMatch?
 
+    private var obstacle: String? {
+        if !editor.project.subtitleTracks.contains(where: { !$0.cues.isEmpty }) { return String(localized: "받아쓴 자막이 있어야 화자를 맞출 수 있습니다.") }
+        if editor.isScanningPeople { return String(localized: "인물 스캔이 끝나면 등록할 수 있습니다.") }
+        if editor.dubbingItem != nil || editor.voiceMatching != nil { return String(localized: "더빙 작업이 끝나면 등록할 수 있습니다.") }
+        return nil
+    }
+
     var body: some View {
-        Button {
-            editor.pause()
-            match = editor.speakerMatch()
-        } label: {
-            Label("화자·목소리·인물 맞추기…", systemImage: "person.crop.rectangle.stack").frame(maxWidth: fills ? .infinity : nil)
+        let obstacle = obstacle
+        VStack(alignment: .leading, spacing: 4) {
+            Button {
+                editor.pause()
+                match = editor.speakerMatch()
+            } label: {
+                Label(title, systemImage: "person.crop.circle.badge.plus").frame(maxWidth: fills ? .infinity : nil)
+            }
+            .disabled(obstacle != nil)
+            .help(obstacle ?? String(localized: "받아쓰기의 화자를 얼굴과 목소리에 맞춰 확인하고, 이름·얼굴·목소리를 인물 뱅크에 등록합니다"))
+            if explains, let obstacle { Text(obstacle).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
         }
-        .disabled(editor.dubbingItem != nil || editor.voiceMatching != nil || editor.isScanningPeople || !editor.project.subtitleTracks.contains { !$0.cues.isEmpty })
-        .help("받아쓰기의 화자가 화면의 누구인지 얼굴과 목소리로 찾아, 이름과 더빙 목소리를 한 번에 맞춥니다")
         .sheet(item: $match) { match in
-            SpeakerPeopleView(finder: SpeakerPeopleFinder(match.cast, people: match.people), match: match) { editor.applySpeakerMatch($0, match) }
+            SpeakerPeopleView(finder: SpeakerPeopleFinder(match.cast, people: match.people), match: match, registered: { count in
+                editor.statusMessage = String(localized: "\(count)명의 얼굴과 목소리를 인물 뱅크에 등록했습니다.")
+            }) { editor.applySpeakerMatch($0, match) }
         }
     }
 }

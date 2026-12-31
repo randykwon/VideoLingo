@@ -19,6 +19,8 @@ struct FaceBankSection: View {
                     Text("\(bank.bank.people.count)명").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
             }
+            EditorSpeakerMatchButton(editor: editor, fills: true, explains: true)
+                .buttonStyle(.borderedProminent)
             HStack(spacing: 8) {
                 Button { isOpen = true } label: { Label("열기…", systemImage: "square.grid.2x2").frame(maxWidth: .infinity) }
                     .help("저장한 얼굴을 보고 이름을 붙이거나 합치고, 사진을 추가합니다.")

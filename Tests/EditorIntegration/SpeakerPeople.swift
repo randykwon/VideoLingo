@@ -201,11 +201,12 @@ import VideoLingoCore
     e.undo()
     check(e.project.subtitleTracks == original.subtitleTracks && e.project.dubbing == original.dubbing, "⌘Z 한 번으로 되돌림")
     // 맞춘 결과를 뱅크에 등록하면 다른 영상의 더빙과 채팅이 씁니다.
-    await bank.register([
+    let saved = await bank.register([
       .init(name: "지수", references: [reference(1)], tone: VoiceTone(pitch: 226), dubbing: .womanBright, videos: [video.path]),
       .init(name: "해설", tone: VoiceTone(pitch: 105), dubbing: .manLow),
       .init(name: "인물 3", references: [reference(2)], dubbing: .man),
     ])
+    check(saved == 2, "등록한 사람 수를 알려 줌")
     await bank.waitForWrites()
     let reopened = FaceBankManager(folder: bank.folder)
     await reopened.load()
@@ -259,6 +260,22 @@ import VideoLingoCore
       try await shot("edit-light", editing, match: match, dark: false)
       try await shot("edit-dark", editing, match: match, dark: true)
       try await shot("edit-bank", again, match: match, dark: false)
+      func part(_ name: String, _ view: some View) async throws {
+        let host = NSHostingView(rootView: view.environment(e).background(Color(nsColor: .windowBackgroundColor)))
+        host.frame = NSRect(origin: .zero, size: host.fittingSize)
+        let window = NSWindow(contentRect: host.frame.offsetBy(dx: -4000, dy: 0), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        try await Task.sleep(for: .seconds(1))
+        if let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+          host.cacheDisplay(in: host.bounds, to: rep)
+          try rep.representation(using: .png, properties: [:])?.write(to: URL(filePath: shots).appending(path: name + ".png"))
+        }
+        window.close()
+      }
+      try await part("bank-section", FaceBankSection(editor: e).frame(width: 296).padding(12))
+      try await part("bar-button", HStack { Button("분할", systemImage: "scissors") {}; EditorSpeakerMatchButton(editor: e, title: "인물 등록").labelStyle(.titleAndIcon).fixedSize() }.labelStyle(.iconOnly).controlSize(.small).padding(12))
       if let known = bank.bank.person(named: "지수") {
         let window = NSWindow(contentRect: .init(x: -4000, y: 0, width: 760, height: 560), styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false

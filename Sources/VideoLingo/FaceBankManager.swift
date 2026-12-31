@@ -215,9 +215,11 @@ final class FaceBankManager {
     }
 
     /// 이름을 확인한 사람들의 얼굴과 목소리를 등록합니다. 얼굴이 없으면 이름으로 찾아 목소리만 더합니다.
-    func register(_ entries: [Registration]) async {
+    /// 등록한 사람 수를 돌려줍니다.
+    @discardableResult
+    func register(_ entries: [Registration]) async -> Int {
         let backend = await prepare()
-        guard !isLocked else { return }
+        guard !isLocked else { return 0 }
         var new = bank, photos: [UUID: Data] = [:], saved = Set<UUID>()
         for entry in entries {
             let name = FaceBank.cleanName(entry.name)
@@ -237,6 +239,7 @@ final class FaceBankManager {
         }
         commit(new, photos: photos)
         if !saved.isEmpty { status = "\(saved.count)명의 얼굴과 목소리를 등록했습니다." }
+        return saved.count
     }
 
     /// 이 얼굴들이 뱅크의 누구인지 찾습니다. 닮은 사람이 둘 이상이면 고르지 않습니다.
