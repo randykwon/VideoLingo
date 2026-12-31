@@ -29,9 +29,13 @@ final class SpeakerPeopleFinder {
     /// 화자마다 얼굴이 보이는 대사를 이만큼 찾으면 그만 찾습니다.
     private static let enough = 16
 
-    init(_ cast: VoiceCast, people: [RecognizedPerson] = []) {
+    /// 이미 본 대사입니다. 열쇠는 `VoiceCast.Sample.id`입니다.
+    @ObservationIgnored private let seen: [String: [(PersonRecognitionService.Reference, Double?)]]
+
+    init(_ cast: VoiceCast, people: [RecognizedPerson] = [], seen: [String: [(PersonRecognitionService.Reference, Double?)]] = [:]) {
         self.cast = cast
         self.people = people
+        self.seen = seen
     }
 
     func load() async {
@@ -41,10 +45,13 @@ final class SpeakerPeopleFinder {
         var frame = 0
         for (number, speaker) in cast.speakers.enumerated() {
             var visible = 0
-            for (index, sample) in Self.spread(speaker.samples).enumerated() where visible < Self.enough {
+            let samples = Self.spread(speaker.samples), known = samples.filter { seen[$0.id] != nil }
+            for (index, sample) in (known + samples.filter { seen[$0.id] == nil }).enumerated() where visible < Self.enough {
                 guard !Task.isCancelled else { return }
                 frame += 1
-                if let shot = await frames[sample.source]?.shot(from: sample.start, to: sample.end) {
+                var shot = seen[sample.id]
+                if shot == nil { shot = await frames[sample.source]?.shot(from: sample.start, to: sample.end) }
+                if let shot {
                     checked[speaker.name, default: 0] += 1
                     if !shot.isEmpty { visible += 1 }
                     for (reference, lips) in shot {

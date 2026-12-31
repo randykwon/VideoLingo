@@ -26,6 +26,11 @@ struct VoiceCast: Identifiable, Sendable {
     let speakers: [Speaker]
     let language: String
 
+    init(speakers: [Speaker], language: String) {
+        self.speakers = speakers
+        self.language = language
+    }
+
     /// `locate`는 대사의 시각을 원본 파일과 그 안의 시각으로 바꿉니다. 바꿀 수 없는 대사는 뺍니다.
     init(lines: [DubbingLine], language: String, limit: Int = 3, locate: (DubbingLine) -> (url: URL, start: Double, end: Double)?) {
         let counts = Dictionary(lines.map { ($0.speaker ?? "", 1) }, uniquingKeysWith: +)
