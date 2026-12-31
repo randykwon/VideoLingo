@@ -284,6 +284,15 @@ final class SpeakerDraft: Identifiable {
         }
     }
 
+    /// 비슷한 화자로 권한 상대와 이름을 같게 합니다.
+    func join(_ speaker: String, with other: String) {
+        let shared = changes[other] ?? match?.speakers.names(changes)[other] ?? other
+        remember()
+        // 여러 영상에 같은 번호가 있으면 상대에게도 이름을 적어야 같은 사람으로 남습니다.
+        if shared != other, changes[other] == nil { state.names[other] = shared }
+        state.names[speaker] = shared
+    }
+
     // MARK: 저장
 
     /// 저장했으면 true입니다. 저장하지 못하면 정리한 내용은 창에 그대로 남습니다.
