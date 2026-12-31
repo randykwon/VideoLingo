@@ -205,6 +205,8 @@ func speechInstallKeepsTheServerUntilTheVoiceWorks(asked: SpeechEngine?, before:
     #expect(body == ["text": "안녕하세요", "language": "ko", "voice": "man", "model": "qwen3-tts-1.7b"])
     let vox = SpeechWorker(name: "a", baseURL: worker.baseURL, token: "k", engine: .vox)
     #expect(try JSONDecoder().decode([String: String].self, from: try #require(vox.request(text: "a", language: "ko", voice: .womanLow).httpBody))["model"] == "voxcpm2")
+    let again = try #require(worker.request(text: "a", language: "ko", voice: .man, take: 2).httpBody)
+    #expect(String(decoding: again, as: UTF8.self).contains("\"take\":2"))
     let url = URL(filePath: "/tmp/a"), options = ProcessingOptions(synthesizeSpeech: true, speechVoice: .man)
     let job = StartJobRequest(jobID: UUID(), mediaURL: url, securityScopedBookmark: nil, options: options, databaseURL: url, workspaceURL: url,
                               speechWorkers: [worker], speechOnly: true)

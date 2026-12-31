@@ -35,8 +35,8 @@ public enum SpeechEngine: String, Codable, Sendable, CaseIterable, Identifiable 
     public var title: String { self == .qwen ? "Qwen3-TTS" : "VoxCPM2" }
     /// 받는 양은 tools/RemoteWorker/tts.sh와 같습니다.
     public var downloadGB: Double { self == .qwen ? 3.1 : 3.2 }
-    /// 엔진이 하나뿐이던 때 만든 음성을 그대로 다시 쓰도록 Qwen의 파일 이름은 바꾸지 않습니다.
-    public var cachePrefix: String { self == .qwen ? "" : "\(rawValue)|" }
+    /// 만들어 둔 음성을 다시 쓸지 가르는 이름입니다. 소리를 만드는 방법이 바뀌면 숫자를 올려 새로 만들게 합니다(2: 줄마다 높이를 맞춤).
+    public var cacheID: String { "\(rawValue)-2" }
 }
 
 /// 번역 음성을 만들 수 있는 분산 워커입니다.
@@ -57,14 +57,15 @@ public struct SpeechWorker: Codable, Sendable, Equatable {
         self.engine = engine
     }
 
-    public func request(text: String, language: String, voice: SpeechVoice) throws -> URLRequest {
-        struct Body: Encodable { let text, language, voice, model: String }
+    /// `take`를 바꾸면 같은 글을 다르게 다시 말합니다. 예전 서버는 이 값을 몰라 늘 같은 음성을 줍니다.
+    public func request(text: String, language: String, voice: SpeechVoice, take: Int = 0) throws -> URLRequest {
+        struct Body: Encodable { let text, language, voice, model: String; let take: Int? }
         // 처음에는 서버가 모델을 올리느라 오래 걸립니다. 서버가 스스로 포기하는 시간(300초)보다 길게 기다립니다.
         var request = URLRequest(url: baseURL.appending(path: "v1/audio/speech"), timeoutInterval: 330)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if !token.isEmpty { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
-        request.httpBody = try JSONEncoder().encode(Body(text: String(text.prefix(Self.maximumText)), language: language, voice: voice.base.rawValue, model: engine.rawValue))
+        request.httpBody = try JSONEncoder().encode(Body(text: String(text.prefix(Self.maximumText)), language: language, voice: voice.base.rawValue, model: engine.rawValue, take: take == 0 ? nil : take))
         return request
     }
 }

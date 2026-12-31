@@ -23,6 +23,7 @@
 `./tts.sh`가 Qwen3-TTS 1.7B(약 3.1GB)를 받아 시험 음성까지 만들어 봅니다. 메모리 16GB 이상이 필요합니다.
 `./tts.sh voxcpm2`는 VoxCPM2(약 3.2GB)를 받습니다. 둘 다 설치해도 메모리에는 쓰는 엔진 하나만 올립니다.
 그다음 `.env`에 `VAUTOLANG_TTS=1`(VoxCPM2는 `VAUTOLANG_TTS_VOX=1`)을 넣고 서버를 다시 켜면 `POST /v1/audio/speech`가 열립니다. 배포 센터로 설치한 컴퓨터는 앱의 워커 관리에서 설치합니다.
+앱은 받은 줄마다 목소리 높이를 재고, 크게 벗어난 줄은 `take`(0~9)를 바꿔 두 번까지 다시 말하게 합니다. `take`를 모르는 예전 서버에서는 앱이 높이만 맞춥니다.
 
 ## Windows PowerShell
 

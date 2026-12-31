@@ -3,6 +3,16 @@ import VideoLingoCore
 
 /// 만들어진 음성의 높이와 음색을 함께 바꿔 다른 사람처럼 들리게 합니다. 길이는 그대로입니다.
 enum VoiceShift {
+    /// 음성의 대표 높이(Hz)입니다. 너무 짧거나 읽을 수 없으면 nil입니다.
+    static func pitch(_ wav: Data) -> Double? {
+        let url = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).wav")
+        defer { try? FileManager.default.removeItem(at: url) }
+        guard (try? wav.write(to: url)) != nil, let file = try? AVAudioFile(forReading: url),
+              let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)),
+              (try? file.read(into: buffer)) != nil, let samples = buffer.floatChannelData?[0] else { return nil }
+        return VoiceMatch.pitch(Array(UnsafeBufferPointer(start: samples, count: Int(buffer.frameLength))), sampleRate: file.processingFormat.sampleRate)
+    }
+
     static func write(_ wav: Data, cents: Double, to url: URL) throws {
         let folder = FileManager.default.temporaryDirectory, name = UUID().uuidString
         let input = folder.appending(path: "\(name)-in.wav"), output = folder.appending(path: "\(name)-out.wav")

@@ -61,6 +61,21 @@ enum RemoteSpeech {
         throw Rejected(errorDescription: "음성 합성 서버를 쓸 수 없습니다: \(await queue.lastProblem ?? "")")
     }
 
+    /// 엔진은 같은 목소리도 줄마다 다른 높이로 냅니다. 크게 벗어난 줄은 두 번까지 다시 말하게 해 가장 가까운 것을 고릅니다.
+    /// 다시 만들지 못해도 처음 받은 음성이 있으므로 실패로 치지 않습니다.
+    private static func steadiest(_ first: Data, _ line: Line, _ worker: SpeechWorker) async throws -> (data: Data, drift: Double?) {
+        var best = (data: first, drift: VoiceMatch.drift(VoiceShift.pitch(first), from: line.voice))
+        for take in 1...2 {
+            guard let drift = best.drift, abs(drift) > VoiceMatch.farDrift else { break }
+            try Task.checkCancellation()
+            guard let (data, response) = try? await URLSession.shared.data(for: worker.request(text: line.text, language: line.language, voice: line.voice, take: take)),
+                  (response as? HTTPURLResponse)?.statusCode == 200, data.starts(with: Data("RIFF".utf8)), data != first else { break }
+            if let other = VoiceMatch.drift(VoiceShift.pitch(data), from: line.voice), abs(other) < abs(drift) { best = (data, other) }
+        }
+        try Task.checkCancellation()
+        return best
+    }
+
     /// 이 워커가 맡을 수 있는 줄이 없으면 true, 워커를 더 쓸 수 없으면 false입니다.
     private static func work(_ index: Int, _ worker: SpeechWorker, _ lines: [Line], _ queue: Queue,
                              _ progress: @Sendable (Int, String) -> Void) async throws -> Bool {
@@ -74,8 +89,10 @@ enum RemoteSpeech {
                 unreachable = 0
                 switch status {
                 case 200 where data.starts(with: Data("RIFF".utf8)):
-                    if line.voice.cents == 0 { try data.write(to: line.url, options: .atomic) }
-                    else { try VoiceShift.write(data, cents: line.voice.cents, to: line.url) }
+                    let best = try await steadiest(data, line, worker)
+                    let cents = VoiceMatch.shift(drift: best.drift, to: line.voice)
+                    if abs(cents) < 1 { try best.data.write(to: line.url, options: .atomic) }
+                    else { try VoiceShift.write(best.data, cents: cents, to: line.url) }
                     busySince = nil
                     progress(await queue.finish(), worker.name)
                 case 503:

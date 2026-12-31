@@ -40,6 +40,19 @@ import Testing
         #expect(VoiceMatch.pitch([], sampleRate: 16_000) == nil)
     }
 
+    @Test func evensOutLines() throws {
+        func result(_ hz: Double, _ voice: SpeechVoice) -> Double { hz * pow(2, VoiceMatch.shift(drift: VoiceMatch.drift(hz, from: voice), to: voice) / 1200) }
+        #expect(abs(result(240, .woman) - 240) < 0.01 && abs(result(97, .man) - 97) < 0.01, "억양만큼 다른 줄은 그대로 둡니다")
+        // 실제로 나온 높이들입니다. 어느 줄에서도 밝은 목소리가 보통 목소리보다 높아야 합니다.
+        let heard = [190.0, 207, 231, 253, 275]
+        let plain = heard.map { result($0, .woman) }, bright = heard.map { result($0, .womanBright) }, low = heard.map { result($0, .womanLow) }
+        #expect(try #require(bright.min()) > #require(plain.max()))
+        #expect(try #require(low.max()) < #require(plain.min()))
+        #expect(VoiceMatch.shift(drift: nil, to: .manLow) == SpeechVoice.manLow.cents, "높이를 못 재면 고른 만큼만 옮깁니다")
+        #expect(VoiceMatch.shift(drift: 1200, to: .woman) == -500, "잘못 쟀을 수 있어 크게 옮기지 않습니다")
+        #expect(VoiceMatch.drift(0, from: .man) == nil)
+    }
+
     @Test func tellsMenFromWomen() {
         #expect(VoiceMatch.tone([124, 125, 134, 137, 146, 152, 164, 188, 190, 192, 320])?.isLow == true)
         #expect(VoiceMatch.tone([192, 210, 231, 238])?.isLow == false)

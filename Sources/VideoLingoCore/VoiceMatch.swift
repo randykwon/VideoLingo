@@ -66,6 +66,21 @@ public enum VoiceMatch {
         return found.sorted()[found.count / 2]
     }
 
+    /// 엔진이 낸 음성이 `voice`의 원래 높이에서 얼마나 벗어났는지입니다(반음의 1/100). 높이를 잴 수 없으면 nil입니다.
+    public static func drift(_ pitch: Double?, from voice: SpeechVoice) -> Double? {
+        pitch.flatMap { $0 > 0 ? 1200 * log2($0 / voice.base.pitch) : nil }
+    }
+
+    /// 이만큼 벗어나면 다른 사람처럼 들려 다시 만듭니다.
+    public static let farDrift = 300.0
+
+    /// 엔진이 낸 음성을 `voice`로 만들려면 옮겨야 하는 높이입니다. 억양으로 달라지는 만큼은 남기고, 크게 옮기면 음색이 상하므로 한도를 둡니다.
+    public static func shift(drift: Double?, to voice: SpeechVoice) -> Double {
+        guard let drift else { return voice.cents }
+        let kept = min(100, max(-100, drift))
+        return voice.cents + min(500, max(-500, kept - drift))
+    }
+
     /// 남녀 목소리를 가르는 높이(Hz)입니다.
     static let border = 165.0
 

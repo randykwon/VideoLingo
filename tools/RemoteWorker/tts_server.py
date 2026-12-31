@@ -1,8 +1,8 @@
 """번역 서버(STTLMMServer)에 음성 합성(Qwen3-TTS 1.7B, VoxCPM2)을 붙입니다.
 
-    POST /v1/audio/speech  {"text": "...", "language": "ko", "voice": "woman", "model": "voxcpm2"}  →  audio/wav (모노)
+    POST /v1/audio/speech  {"text": "...", "language": "ko", "voice": "woman", "model": "voxcpm2", "take": 0}  →  audio/wav (모노)
 
-`model`을 빼면 설치한 엔진 가운데 첫 번째를 씁니다. 메모리가 모자라지 않게 엔진은 한 번에 하나만 올립니다.
+`model`을 빼면 설치한 엔진 가운데 첫 번째를 씁니다. `take`를 바꾸면 같은 글을 다르게 다시 말합니다. 메모리가 모자라지 않게 엔진은 한 번에 하나만 올립니다.
 
 음성 모델은 받아쓰기·번역과 다른 버전의 라이브러리를 쓰므로 tts/env 의 파이썬으로 따로 띄워 맡깁니다.
 한 번에 한 줄씩 만들고, 한동안 쓰지 않으면 꺼서 메모리를 비웁니다. 설치는 tts.sh가 합니다.
@@ -81,7 +81,7 @@ def engine(name):
     for line in sys.stdin:
         try:
             ask = json.loads(line)
-            for seed in (7, 8, 9):
+            for seed in range(7 + ask["take"] * 3, 10 + ask["take"] * 3):
                 audio, problem = speak(ask["text"], ask["language"], ask["voice"], seed)
                 if problem is None:
                     break
@@ -140,19 +140,19 @@ class Speaker:
             finally:
                 self.turn.release()
 
-    def speak(self, text, language, voice, model):
+    def speak(self, text, language, voice, model, take=0):
         with self.count:
             if self.waiting >= MAX_WAITING:
                 raise Busy("음성 합성이 밀려 있습니다")
             self.waiting += 1
         try:
             with self.turn:
-                return self.ask(text, language, voice, model)
+                return self.ask(text, language, voice, model, take)
         finally:
             with self.count:
                 self.waiting -= 1
 
-    def ask(self, text, language, voice, model):
+    def ask(self, text, language, voice, model, take):
         if self.idle is not None:
             self.idle.cancel()
         if not self.loaded or self.model != model:
@@ -165,7 +165,7 @@ class Speaker:
         late = threading.Timer(ANSWER_SECONDS, proc.kill)
         late.start()
         try:
-            print(json.dumps({"text": text, "language": language, "voice": voice, "out": str(out)}), file=proc.stdin, flush=True)
+            print(json.dumps({"text": text, "language": language, "voice": voice, "take": take, "out": str(out)}), file=proc.stdin, flush=True)
             line = proc.stdout.readline()
             if not line:
                 raise RuntimeError("음성 엔진이 꺼졌습니다")
@@ -207,6 +207,7 @@ def attach():
         language: str = "ko"
         voice: str = VOICES[0]
         model: str | None = None
+        take: int = Field(0, ge=0, le=9)
 
     def speech(body: SpeechRequest) -> Response:
         text = " ".join(body.text.split())
@@ -217,7 +218,7 @@ def attach():
         if model not in models:
             raise APIError("이 컴퓨터에 설치하지 않은 음성 엔진입니다.", status_code=400, code="speech_model_missing")
         try:
-            return Response(speaker.speak(text, body.language, body.voice, model), media_type="audio/wav")
+            return Response(speaker.speak(text, body.language, body.voice, model, body.take), media_type="audio/wav")
         except Busy as error:
             raise APIError(str(error), status_code=503, code="speech_busy") from error
         except RuntimeError as error:
