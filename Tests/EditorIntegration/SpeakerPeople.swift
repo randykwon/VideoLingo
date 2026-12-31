@@ -271,6 +271,14 @@ import VideoLingoCore
     check(FaceJudge.strip(pictures).flatMap { NSBitmapImageRep(data: $0) }.map { [$0.pixelsWide, $0.pixelsHigh] } == [768, 256], "얼굴 세 장을 이어 붙임")
     check(FaceJudge.all().isEmpty && FaceJudge.ready(preferring: .gemma) == nil, "모델을 설치한 워커가 없으면 묻지 않음")
 
+    // AI를 메모리에 올리는 동안에도 멈출 수 있어야 합니다.
+    let stuck: @MainActor () async throws -> SpeakerDraft.Ask = { await Task.detached { Thread.sleep(forTimeInterval: 3) }.value; return { _, _, _ in "" } }
+    let begun = Date.now, waiting = Task { try await SpeakerDraft.wait(60, for: stuck) }
+    try await Task.sleep(for: .milliseconds(200))
+    waiting.cancel()
+    let stopped = await waiting.result, slow = try? await SpeakerDraft.wait(0.2, for: stuck)
+    check((try? stopped.get()) == nil && slow == nil && Date.now.timeIntervalSince(begun) < 2, "AI를 올리는 중에도 바로 멈추고, 오래 걸리면 기다리지 않음")
+
     // 편집 모드도 저장 전에는 그대로이고, 저장은 ⌘Z 한 번입니다.
     let source = e.speakerSource()!, moved = source.assign([0: "화자 1", 1: "화자 1", 2: "화자 2", 3: "화자 1", 4: "화자 2"])!
     check(e.project == original && moved.people.speakers.map(\.lines) == [3, 2], "편집 모드에서도 창에서만 먼저 바뀜")

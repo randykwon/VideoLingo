@@ -443,7 +443,7 @@ final class SpeakerDraft: Identifiable {
         if let connect, !result.unsure.isEmpty, result.count > 1 {
             working = (String(localized: "헷갈리는 대사를 AI가 읽는 중…"), 0.85)
             do {
-                let ask = try await connect(), before = result.unsure.count, end = Date.now.addingTimeInterval(90)
+                let ask = try await Self.wait(120, for: connect), before = result.unsure.count, end = Date.now.addingTimeInterval(90)
                 let questions = CastEngine.questions(lines, result)
                 for (number, question) in questions.enumerated() {
                     guard Date.now < end else { summary.note = String(localized: "AI 답이 늦어 일부만 물어봤습니다."); break }
@@ -484,6 +484,18 @@ final class SpeakerDraft: Identifiable {
         state = State(source: next, finder: SpeakerPeopleFinder(next.people, people: next.match?.people ?? [], seen: shots, links: links),
                       names: state.names.filter { kept.contains($0.key) }, voices: state.voices.filter { kept.contains($0.key) || $0.key.isEmpty },
                       summary: summary, isReassigned: state.isReassigned || summary.changed > 0, joins: allJoins)
+    }
+
+    /// 모델을 메모리에 올리는 일은 도중에 멈추지 못합니다. ‘중단’을 누르거나 너무 오래 걸리면 기다리기만 그만두고, 올리던 모델은 다음에 씁니다.
+    static func wait(_ seconds: Double, for connect: @escaping @MainActor () async throws -> Ask) async throws -> Ask {
+        var answer: Result<Ask, Error>?
+        Task { do { answer = .success(try await connect()) } catch { answer = .failure(error) } }
+        let end = Date.now.addingTimeInterval(seconds)
+        while answer == nil {
+            guard Date.now < end else { throw URLError(.timedOut) }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        return try answer!.get()
     }
 
     /// 애매한 얼굴 짝만 AI에 묻고, 같은 사람끼리 묶은 번호를 돌려줍니다. 답을 못 얻으면 얼굴 검색 결과를 그대로 씁니다.
