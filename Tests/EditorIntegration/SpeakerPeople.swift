@@ -31,6 +31,17 @@ import VideoLingoCore
         await finder.load()
         halves.append(finder)
       }
+      // 묶음이 한 사람인지: 묶음 안의 얼굴끼리, 그리고 함께 나온 다른 얼굴과의 거리입니다.
+      for finder in halves {
+        var groups: [Set<UUID>: [PersonRecognitionService.Reference]] = [:]
+        for face in finder.faces.values.joined() { groups[Set(face.references.map(\.id))] = face.references }
+        for group in groups.values.sorted(by: { $0.count > $1.count }).prefix(4) {
+          let vectors = group.map { PersonStoryEngine.l2Normalize($0.sample.embedding) }
+          let pairs = vectors.indices.flatMap { a in vectors.indices.filter { $0 > a }.map { PersonStoryEngine.cosineDistance(vectors[a], vectors[$0]) } }.sorted()
+          print("   묶음", group.count, "장, 두 얼굴 거리(중앙, 90%, 최대)", pairs.isEmpty ? "-" : [0.5, 0.9, 1].map { String(format: "%.2f", pairs[min(pairs.count - 1, Int(Double(pairs.count) * $0))]) }.joined(separator: " "),
+                "품질", String(format: "%.2f", group.map(\.sample.captureQuality).sorted()[group.count / 2]))
+        }
+      }
       for speaker in halves[0].cast.speakers {
         let centers = halves.map { $0.faces[speaker.name]?.first.flatMap { FaceBank.center($0.references.map(\.sample.embedding)) } }
         let distance = centers[0].flatMap { one in centers[1].map { PersonStoryEngine.cosineDistance(one, $0) } }
