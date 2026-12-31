@@ -101,6 +101,7 @@ final class VoiceCompare {
         if !shownFaces.isEmpty { isFindingFaces = false; return }
         #endif
         var sightings: [VoiceMatch.Sighting] = [], pictures: [Data] = [], frame = 0
+        let backend = await PersonRecognitionService.shared.activeBackendName()
         for speaker in cast.speakers {
             for sample in speaker.samples {
                 for part in [0.3, 0.7] {
@@ -116,7 +117,7 @@ final class VoiceCompare {
                 }
             }
             // 다른 화자를 더 볼수록 누구 얼굴인지 분명해져 볼 때마다 다시 고릅니다.
-            let ranked = VoiceMatch.faces(sightings, threshold: 0.38)
+            let ranked = VoiceMatch.faces(sightings, threshold: FaceBank.grouping(backend))
             faces = ranked.mapValues { $0.prefix(4).map { Face(id: $0, jpeg: pictures[$0]) } }
         }
         isFindingFaces = false

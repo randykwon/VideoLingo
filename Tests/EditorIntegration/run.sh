@@ -17,6 +17,8 @@ ffmpeg -v error -f lavfi -i color=black:s=320x180:r=12:d=3 \
 ffmpeg -v error -f lavfi -i testsrc2=duration=4:size=1920x1080:rate=60 \
     -f lavfi -i sine=frequency=440:duration=4 -c:v libx264 -preset ultrafast -crf 24 -c:a aac "$scratch/PreviewPlayback.mp4"
 ffmpeg -v error -i "$scratch/PreviewPlayback.mp4" -c copy "$scratch/MPVPlayback.mkv"
+# SAMPLE=.build/samples/1 이면 재생 검사가 make-samples.sh로 만든 진짜 영상을 씁니다.
+[[ -z "${SAMPLE:-}" ]] || SAMPLE="$(cd ../.. && cd "$(dirname "$SAMPLE")" && pwd)/$(basename "$SAMPLE")"
 ffmpeg -v error -f lavfi -i color=black:s=64x36:r=5:d=2 "$scratch/blank-clip.mp4"
 ffmpeg -v error -f lavfi -i color=black:s=320x180 -frames:v 1 "$scratch/blank.png"
 # CHECKS="ChatTools EditProjects" 처럼 일부만 골라 여러 개를 동시에 돌릴 수 있습니다.
@@ -24,6 +26,8 @@ for check in ${CHECKS:-PhotoChat FaceFinder FaceBank PersonScanLoad PreviewPlayb
     fixture="$scratch/example.mp4"
     if [[ -f "$scratch/$check.mp4" ]]; then fixture="$scratch/$check.mp4"; fi
     if [[ "$check" == MPVPlayback ]]; then fixture="$scratch/MPVPlayback.mkv"; fi
+    if [[ -n "${SAMPLE:-}" && "$check" == PreviewPlayback ]]; then fixture="$SAMPLE.mp4"; fi
+    if [[ -n "${SAMPLE:-}" && "$check" == MPVPlayback ]]; then fixture="$SAMPLE.mkv"; fi
     swiftc -parse-as-library -swift-version 6 -target "$(uname -m)-apple-macos26.0" -I "$d" -F "$d" \
         -Xlinker -rpath -Xlinker "$d" -Xlinker -rpath -Xlinker "$app" \
         -framework VideoLingoCore "$app/VAutoLang.debug.dylib" "$check.swift" ReviewStub.swift -o "$scratch/$check"
@@ -76,7 +80,7 @@ for check in ${CHECKS:-PhotoChat FaceFinder FaceBank PersonScanLoad PreviewPlayb
         mkdir -p "$scratch/delete-home"
         ffmpeg -v error -f lavfi -i testsrc2=duration=60:size=1920x1080:rate=30 \
             -f lavfi -i sine=frequency=440:duration=60 -c:v libx264 -preset ultrafast -crf 28 -c:a aac "$scratch/DeletePlay.mp4"
-        CFFIXED_USER_HOME="$scratch/delete-home" "$scratch/$check" "$scratch/DeletePlay.mp4"
+        CFFIXED_USER_HOME="$scratch/delete-home" "$scratch/$check" "${SAMPLE:-$scratch/DeletePlay}.mp4"
         continue
     fi
     if [[ "$check" == SlowDisk ]]; then
@@ -90,7 +94,7 @@ for check in ${CHECKS:-PhotoChat FaceFinder FaceBank PersonScanLoad PreviewPlayb
         ffmpeg -v error -f lavfi -i testsrc2=duration=60:size=1920x1080:rate=30 \
             -f lavfi -i sine=frequency=440:duration=60 -c:v libx264 -preset ultrafast -crf 24 -c:a aac "$scratch/ModeSwitch.mp4"
         ffmpeg -v error -i "$scratch/ModeSwitch.mp4" -c copy "$scratch/ModeSwitch.mkv"
-        CFFIXED_USER_HOME="$scratch/mode-home" "$scratch/$check" "$scratch/ModeSwitch.mp4" "$scratch/ModeSwitch.mkv"
+        CFFIXED_USER_HOME="$scratch/mode-home" "$scratch/$check" "${SAMPLE:-$scratch/ModeSwitch}.mp4" "${SAMPLE:-$scratch/ModeSwitch}.mkv"
         continue
     fi
     if [[ "$check" == SpeakerEdit || "$check" == SpeakerPeople || "$check" == Dubbing || "$check" == ScreenCaption ]]; then

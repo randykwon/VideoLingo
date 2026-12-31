@@ -69,7 +69,8 @@ final class SpeakerPeopleFinder {
 
     /// 모은 것으로 화자마다 인물을 고릅니다.
     func show(_ sightings: [SpeakerPeople.Sighting], references: [PersonRecognitionService.Reference], checked: [String: Int], tones: [String: VoiceTone]) async {
-        let found = await Task.detached { SpeakerPeople.match(sightings, checked: checked, tones: tones) }.value
+        let threshold = FaceBank.grouping(references.first?.backend ?? "CoreML")
+        let found = await Task.detached { SpeakerPeople.match(sightings, checked: checked, tones: tones, threshold: threshold) }.value
         var faces: [String: [Face]] = [:]
         for (speaker, match) in found {
             for candidate in match.candidates.prefix(5) {

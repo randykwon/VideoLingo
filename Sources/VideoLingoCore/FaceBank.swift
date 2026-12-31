@@ -93,6 +93,8 @@ public struct FaceBank: Codable, Sendable, Equatable {
     /// 얼굴 모델마다 다른 "같은 사람" 기준. CoreML 0.40은 `Tests/FaceIndexScore`의 개선용 영상에서
     /// 다른 사람을 잘못 고른 적이 없던 가장 넉넉한 값입니다. Vision 특징은 서로 가까워 아주 엄격하게 봅니다.
     public static func threshold(_ backend: String) -> Float { backend.hasPrefix("CoreML") ? 0.40 : 0.05 }
+    /// 한 영상에서 말할 때 나온 얼굴들을 묶는 기준입니다. 얼굴끼리 하나씩 잰 거리의 평균이라, 여러 장을 모은 얼굴과 견주는 `threshold`보다 넉넉합니다.
+    public static func grouping(_ backend: String) -> Float { backend.hasPrefix("CoreML") ? 0.50 : 0.06 }
     private static func margin(_ backend: String) -> Float { backend.hasPrefix("CoreML") ? 0.05 : 0.01 }
 
     public static func center(_ vectors: [[Float]]) -> [Float]? {

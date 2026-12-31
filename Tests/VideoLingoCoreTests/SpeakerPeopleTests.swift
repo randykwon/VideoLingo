@@ -56,6 +56,19 @@ import Testing
         #expect(other["화자 2"]?.sameAs == nil)
     }
 
+    @Test func bigGroupsDoNotSwallowOtherPeople() {
+        // 얼굴마다 조금씩 이어지지만 양 끝은 남남입니다. 하나씩 이어 붙이면 모두 한 사람이 됩니다.
+        let chain = (0..<13).map { n -> VoiceMatch.Sighting in
+            let angle = Float(n) * .pi / 12
+            return .init(speaker: "화자 1", frame: n, embedding: [cos(angle), sin(angle)], quality: 0.5)
+        }
+        let groups = VoiceMatch.groups(chain, threshold: 0.5)
+        #expect(groups.count >= 2 && groups.flatMap { $0 }.sorted() == Array(0..<13))
+        #expect(!groups.contains { $0.contains(0) && $0.contains(12) })
+        let together = [VoiceMatch.Sighting(speaker: "화자 1", frame: 0, embedding: a, quality: 1), .init(speaker: "화자 1", frame: 0, embedding: a, quality: 1), .init(speaker: "화자 1", frame: 1, embedding: a, quality: 1)]
+        #expect(VoiceMatch.groups(together, threshold: 0.5).count == 2)
+    }
+
     private func segment(_ lines: [(String, Double, Double)]) -> TranscriptSegment {
         TranscriptSegment(jobID: UUID(), chunkIndex: 0, startTime: 0, endTime: 60, text: lines.map { "[\($0.0)] 안녕하세요." }.joined(separator: "\n"),
                           cues: lines.map { TranscriptCue(startTime: $0.1, endTime: $0.2, text: "[\($0.0)] 안녕하세요.") }, qualityNotes: [SpeakerTimeline.note])

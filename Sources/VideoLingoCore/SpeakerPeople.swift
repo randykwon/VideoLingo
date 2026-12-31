@@ -50,7 +50,7 @@ public enum SpeakerPeople {
     static let talking = 0.012
 
     /// `checked`는 화자마다 살펴본 대사 수이고, `sightings`의 `frame`은 대사마다 다른 번호입니다.
-    public static func match(_ sightings: [Sighting], checked: [String: Int], tones: [String: VoiceTone] = [:], threshold: Float = 0.38) -> [String: Match] {
+    public static func match(_ sightings: [Sighting], checked: [String: Int], tones: [String: VoiceTone] = [:], threshold: Float = 0.50) -> [String: Match] {
         let groups = VoiceMatch.groups(sightings.map(\.face), threshold: threshold)
         let frames = Dictionary(grouping: sightings.indices) { sightings[$0].face.frame }
 
