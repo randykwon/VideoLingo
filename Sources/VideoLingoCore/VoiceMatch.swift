@@ -76,7 +76,8 @@ public enum VoiceMatch {
 
     /// 엔진이 낸 음성을 `voice`로 만들려면 옮겨야 하는 높이입니다. 억양으로 달라지는 만큼은 남기고, 크게 옮기면 음색이 상하므로 한도를 둡니다.
     public static func shift(drift: Double?, to voice: SpeechVoice) -> Double {
-        guard let drift else { return voice.cents }
+        // 쉰 소리는 한 옥타브(1200) 어긋나게 재기 쉬워, 그만큼 다르면 잰 값을 믿지 않습니다.
+        guard let drift, abs(drift) <= 900 else { return voice.cents }
         let kept = min(100, max(-100, drift))
         return voice.cents + min(500, max(-500, kept - drift))
     }

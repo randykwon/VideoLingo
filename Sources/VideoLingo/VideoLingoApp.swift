@@ -429,6 +429,10 @@ private struct VideoLingoCommands: Commands {
             Button("시작/재개") { model?.startOrResume() }
                 .keyboardShortcut(shortcuts[.startOrResume].keyEquivalent, modifiers: shortcuts[.startOrResume].modifiers)
                 .disabled(!(model?.canStart ?? false))
+            Menu("앞부분만 하기") { PartialWorkMenuItems(given: model) }
+                .disabled(!(model?.canStart ?? false))
+            Button("여기까지만 받아쓰고 번역") { model?.finishHere() }
+                .disabled(!(model?.canFinishHere ?? false))
             Button("결과 새로 고침") { model?.refreshResults() }
                 .keyboardShortcut(shortcuts[.refreshResults].keyEquivalent, modifiers: shortcuts[.refreshResults].modifiers)
                 .disabled(model == nil)

@@ -204,8 +204,10 @@ public struct StartJobRequest: Codable, Sendable {
     public let speechLines: [SpeechLine]?
     /// 다 만든 더빙 영상을 옮겨 놓을 폴더입니다. 없으면 작업 폴더에 남깁니다.
     public let dubbingFolderURL: URL?
+    /// 있으면 이 시각까지만 받아쓰고 번역합니다. 나머지는 다음에 이어서 합니다.
+    public var untilTime: TimeInterval?
 
-    public init(jobID: UUID, mediaURL: URL, securityScopedBookmark: Data?, options: ProcessingOptions, databaseURL: URL, workspaceURL: URL, alternateResultDirectoryURL: URL? = nil, alternateResultDirectoryBookmark: Data? = nil, retryChunkIndices: [Int] = [], speakerTask: SpeakerTask? = nil, speechWorkers: [SpeechWorker] = [], speechOnly: Bool = false, speechLines: [SpeechLine]? = nil, dubbingFolderURL: URL? = nil) {
+    public init(jobID: UUID, mediaURL: URL, securityScopedBookmark: Data?, options: ProcessingOptions, databaseURL: URL, workspaceURL: URL, alternateResultDirectoryURL: URL? = nil, alternateResultDirectoryBookmark: Data? = nil, retryChunkIndices: [Int] = [], speakerTask: SpeakerTask? = nil, speechWorkers: [SpeechWorker] = [], speechOnly: Bool = false, speechLines: [SpeechLine]? = nil, dubbingFolderURL: URL? = nil, untilTime: TimeInterval? = nil) {
         self.jobID = jobID
         self.mediaURL = mediaURL
         self.securityScopedBookmark = securityScopedBookmark
@@ -220,6 +222,7 @@ public struct StartJobRequest: Codable, Sendable {
         self.speechOnly = speechOnly ? true : nil
         self.speechLines = speechLines
         self.dubbingFolderURL = dubbingFolderURL
+        self.untilTime = untilTime
     }
 }
 

@@ -1176,3 +1176,12 @@
 "아는 사람" = "Known people";
 "얼굴 뱅크에 이름을 붙인 사람이 없습니다" = "No named people in the Face Bank";
 "얼굴 뱅크에서 고르기" = "Choose from the Face Bank";
+"받아쓰던 구간까지 마치고 번역하는 중…" = "Finishing this part, then translating…";
+"여기까지만 받아쓰고 번역" = "Stop Here and Translate";
+"지금 받아쓰는 구간에서 멈추고, 받아쓴 데까지 번역을 마칩니다. 나머지는 나중에 이어서 할 수 있습니다" = "Stops after the part being transcribed and translates everything up to there. You can continue with the rest later";
+"앞부분만 하기" = "Only the Beginning";
+"영상 앞부분만 받아쓰고 번역해 자막과 더빙을 먼저 시험합니다. 나머지는 나중에 이어서 할 수 있습니다" = "Transcribes and translates only the beginning so you can try subtitles and dubbing first. You can continue with the rest later";
+"받아쓴 %@까지만 번역" = "Translate Only What's Transcribed (to %@)";
+"처음 %lld분" = "First %lld min";
+"지금 보는 곳까지" = "Up to the Current Position";
+"받아쓰기가 이미 끝났거나 아직 준비 중이라 여기서 끊지 못했습니다." = "Couldn't stop here because transcription has already finished or is still getting ready.";

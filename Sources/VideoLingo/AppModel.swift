@@ -1943,7 +1943,8 @@ final class AppModel {
     }
 
     /// `namesSpeakers`이면 저장된 글에서 화자의 이름과 역할을 다시 찾습니다.
-    func startOrResume(namesSpeakers: Bool = false) {
+    /// `until`을 주면 그 시각까지만 받아쓰고 번역합니다.
+    func startOrResume(namesSpeakers: Bool = false, until: TimeInterval? = nil) {
         guard let mediaURL else { return }
         errorMessage = nil
         Task {
@@ -1960,7 +1961,8 @@ final class AppModel {
                 var options = currentProcessingOptions()
                 if namesSpeakers { options.forceSpeakerReanalysis = true }
                 if options.synthesizeSpeech { await DubbingServer.prepare() }
-                let request = try makeRequest(jobID: jobID, mediaURL: mediaURL, paths: paths, options: options)
+                var request = try makeRequest(jobID: jobID, mediaURL: mediaURL, paths: paths, options: options)
+                request.untilTime = until
                 currentRequest = request
                 let store = try store(at: paths.database)
                 try store.createJob(id: jobID, mediaURL: mediaURL, options: options)
@@ -1991,6 +1993,45 @@ final class AppModel {
     func cancel() {
         guard let id = currentJobID, let service = remoteService() else { return }
         service.cancelJob(id.uuidString) { _ in }
+    }
+
+    // MARK: 앞부분만 받아쓰고 번역하기
+
+    /// "여기까지만"을 누른 작업입니다. 끝나거나 새로 시작하면 지웁니다.
+    private var finishingJobID: UUID?
+    var isFinishingHere: Bool { isProcessing && finishingJobID != nil && finishingJobID == currentJobID }
+
+    /// 아직 받아쓰는 중이라 여기서 끊을 수 있는지입니다. 일부 구간을 다시 하거나 화자만 나누는 작업은 끊을 것이 없습니다.
+    var canFinishHere: Bool {
+        guard let snapshot, [.queued, .extracting, .transcribing, .translating].contains(snapshot.status), !isFinishingHere,
+              let request = currentRequest, request.jobID == snapshot.id,
+              request.speakerTask == nil, request.retryChunkIndices == nil else { return false }
+        return snapshot.sttProgress < 1
+    }
+
+    /// 처음부터 이어서 받아쓴 곳의 끝입니다. 다 받아썼으면 nil입니다.
+    var transcribedEnd: TimeInterval? {
+        PartialWork.transcribedEnd(transcript, chunkDuration: processingChunkDuration, duration: duration)
+    }
+
+    /// 받아쓰던 구간까지만 받아쓰고, 거기까지 번역한 뒤 끝냅니다. 나머지는 시작/재개로 이어집니다.
+    func finishHere() {
+        guard canFinishHere, let id = currentJobID, let service = remoteService() else { return }
+        errorMessage = nil
+        finishingJobID = id
+        service.finishJobHere(id.uuidString) { [weak self] accepted in
+            Task { @MainActor in
+                guard let self, self.finishingJobID == id else { return }
+                if accepted {
+                    // AI 서버가 다시 켜져 이어서 하더라도 여기서 멈추게 합니다.
+                    let next = (self.transcript.map(\.chunkIndex).max() ?? -1) + 2
+                    self.currentRequest?.untilTime = Double(next) * self.processingChunkDuration
+                } else {
+                    self.finishingJobID = nil
+                    self.errorMessage = String(localized: "받아쓰기가 이미 끝났거나 아직 준비 중이라 여기서 끊지 못했습니다.")
+                }
+            }
+        }
     }
 
     var canOpenDemosaicSheet: Bool {
@@ -2929,6 +2970,7 @@ final class AppModel {
         }
         do {
             let payload = try WireCodec.encode(request)
+            finishingJobID = nil
             service.startJob(payload) { [weak self] data, error in
                 Task { @MainActor in
                     guard let self else { return }
@@ -2983,6 +3025,8 @@ final class AppModel {
                 statusTask?.cancel()
                 if !pendingRetryChunkIndices.isEmpty {
                     flushPendingSegmentRetries()   // 대기 중인 구간 재추출을 우선 처리
+                } else if value.status == .cancelled {
+                    refreshResults()
                 } else if value.status == .completed {
                     refreshResults()
                     if currentRequest?.speakerTask == nil { autoRetryUntranslatedAfterCompletionIfNeeded() }

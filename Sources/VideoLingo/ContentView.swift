@@ -116,6 +116,7 @@ struct ContentView: View {
                         .disabled(!model.canStart)
                         .help(model.isDubbing ? "더빙이 끝나거나 중단된 뒤에 시작할 수 있습니다" : model.mediaURL == nil ? "먼저 영상을 열어 주세요" : "현재 설정으로 STT·번역을 시작하거나 저장된 지점부터 재개")
                     }
+                    PartialWorkControls()
 
                     DubbingControls()
 
@@ -607,6 +608,7 @@ private struct SimpleSidebarView: View {
                         .buttonStyle(.borderedProminent)
                         .disabled(!model.canStart)
                 }
+                PartialWorkControls()
                 DubbingControls()
                 if FeatureVisibility.showDemosaicFeature {
                     Button("모자이크 제거…", systemImage: "wand.and.stars") {

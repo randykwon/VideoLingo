@@ -20,6 +20,7 @@ final class ServiceDelegate: NSObject, NSXPCListenerDelegate {
 final class VideoLingoAIService: NSObject, VideoLingoAIServiceProtocol, @unchecked Sendable {
     private let lock = NSLock()
     private var tasks: [UUID: Task<Void, Never>] = [:]
+    private var pipelines: [UUID: MediaPipeline] = [:]
     private var snapshots: [UUID: JobSnapshot] = [:]
     private var modelDownloadTasks: [String: Task<Void, Never>] = [:]
     private var modelRecords: [String: ManagedModelRecord] = [:]
@@ -211,6 +212,7 @@ final class VideoLingoAIService: NSObject, VideoLingoAIServiceProtocol, @uncheck
                         self?.setLiveTranslation(jobID: jobID, index: index, total: total, language: language, text: text)
                     }
                 )
+                self.lock.withLock { self.pipelines[request.jobID] = pipeline }
                 await pipeline.run(request)
                 self.removeTask(request.jobID)
             }
@@ -274,6 +276,11 @@ final class VideoLingoAIService: NSObject, VideoLingoAIServiceProtocol, @uncheck
         reply(task != nil)
     }
 
+    func finishJobHere(_ jobID: String, withReply reply: @escaping @Sendable (Bool) -> Void) {
+        guard let id = UUID(uuidString: jobID) else { reply(false); return }
+        reply(lock.withLock { pipelines[id] }?.finishHere() ?? false)
+    }
+
     private func installTaskIfAbsent(for id: UUID, operation: @escaping @Sendable () async -> Void) -> Bool {
         lock.withLock {
             guard tasks[id] == nil else { return false }
@@ -287,6 +294,7 @@ final class VideoLingoAIService: NSObject, VideoLingoAIServiceProtocol, @uncheck
     private func removeTask(_ id: UUID) {
         let shouldScheduleCleanup = lock.withLock { () -> Bool in
             tasks[id] = nil
+            pipelines[id] = nil
             return tasks.isEmpty
         }
         if shouldScheduleCleanup {

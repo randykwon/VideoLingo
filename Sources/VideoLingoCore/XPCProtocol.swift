@@ -5,6 +5,8 @@ import Foundation
     func startDemosaic(_ payload: Data, withReply reply: @escaping @Sendable (Data?, String?) -> Void)
     func snapshot(for jobID: String, withReply reply: @escaping @Sendable (Data?, String?) -> Void)
     func cancelJob(_ jobID: String, withReply reply: @escaping @Sendable (Bool) -> Void)
+    /// 받아쓰던 구간까지만 받아쓰고, 거기까지 번역한 뒤 끝냅니다.
+    func finishJobHere(_ jobID: String, withReply reply: @escaping @Sendable (Bool) -> Void)
     func ping(withReply reply: @escaping @Sendable (String) -> Void)
     func serviceStatus(withReply reply: @escaping @Sendable (Data?, String?) -> Void)
     func restart(withReply reply: @escaping @Sendable (Bool) -> Void)

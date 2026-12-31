@@ -49,7 +49,8 @@ import Testing
         #expect(try #require(bright.min()) > #require(plain.max()))
         #expect(try #require(low.max()) < #require(plain.min()))
         #expect(VoiceMatch.shift(drift: nil, to: .manLow) == SpeechVoice.manLow.cents, "높이를 못 재면 고른 만큼만 옮깁니다")
-        #expect(VoiceMatch.shift(drift: 1200, to: .woman) == -500, "잘못 쟀을 수 있어 크게 옮기지 않습니다")
+        #expect(VoiceMatch.shift(drift: 700, to: .woman) == -500, "크게 옮기면 음색이 상합니다")
+        #expect(VoiceMatch.shift(drift: 1200, to: .manLow) == SpeechVoice.manLow.cents, "한 옥타브 차이는 잘못 잰 것입니다")
         #expect(VoiceMatch.drift(0, from: .man) == nil)
     }
 

@@ -12,6 +12,8 @@ final class MediaPipeline: @unchecked Sendable {
     private let stt = WhisperSTTEngine.shared
     private let translator = FoundationTranslationEngine.shared
     private let tts = LocalTTSEngine.shared
+    /// 사용자가 "여기까지만"을 눌렀는지와, 받아쓰기가 이미 끝나 더 끊을 것이 없는지입니다.
+    private let stopping = Mutex((asked: false, closed: false))
     private let onSnapshot: @Sendable (JobSnapshot) -> Void
     private let onLiveTranscript: @Sendable (UUID, Int, Int, String) -> Void
     private let onLiveTranslation: @Sendable (UUID, Int, Int, String, String) -> Void
@@ -24,6 +26,15 @@ final class MediaPipeline: @unchecked Sendable {
         self.onSnapshot = onSnapshot
         self.onLiveTranscript = onLiveTranscript
         self.onLiveTranslation = onLiveTranslation
+    }
+
+    /// 받아쓰던 구간까지만 받아쓰고 거기까지 번역한 뒤 끝냅니다. 받아쓰기가 이미 끝났으면 false입니다.
+    func finishHere() -> Bool {
+        stopping.withLock {
+            guard !$0.closed else { return false }
+            $0.asked = true
+            return true
+        }
     }
 
     func run(_ request: StartJobRequest) async {
@@ -121,7 +132,8 @@ final class MediaPipeline: @unchecked Sendable {
 
             if request.speechOnly == true {
                 // 영상 옆 파일에서만 찾은 번역이라 방금 만든 기록이면 '대기 중'으로 남지 않게 끝난 것으로 적습니다.
-                if let saved = try store.snapshot(jobID: request.jobID), ![.completed, .failed, .cancelled].contains(saved.status) {
+                let saved = try store.snapshot(jobID: request.jobID)
+                if let saved, ![.completed, .failed, .cancelled].contains(saved.status) {
                     var translated = snapshot
                     translated.status = .completed
                     translated.progress = 1
@@ -130,11 +142,14 @@ final class MediaPipeline: @unchecked Sendable {
                 }
                 // 번역을 끝낸 뒤의 100%를 물려받지 않고 더빙만 0부터 셉니다.
                 snapshot.progress = 0
-                let note = try await makeSpeech(request: request, asset: asset, duration: duration, speechFolder: speechFolder, modelsURL: modelsURL,
+                // 앞부분만 받아쓴 영상은 거기까지만 만듭니다. 나머지를 원래 소리로 채우느라 기다리지 않습니다.
+                let end = saved?.status == .completed ? nil : PartialWork.transcribedEnd(
+                    existingByChunk.values, chunkDuration: max(10, request.options.chunkDuration), duration: duration)
+                let note = try await makeSpeech(request: request, asset: asset, duration: end ?? duration, speechFolder: speechFolder, modelsURL: modelsURL,
                                                 transcripts: Array(existingByChunk.values), translations: existingTranslations, snapshot: &snapshot)
                 snapshot.status = .completed
                 snapshot.progress = 1
-                snapshot.message = note ?? "번역 음성 MP4 완료"
+                snapshot.message = [note ?? "번역 음성 MP4 완료", end.map { "받아쓴 \(PersonIndex.clock($0))까지" }].compactMap(\.self).joined(separator: " · ")
                 snapshot.updatedAt = .now
                 publish(snapshot)
                 return
@@ -172,6 +187,8 @@ final class MediaPipeline: @unchecked Sendable {
                 ?? existingByChunk.values.sorted(by: { $0.chunkIndex < $1.chunkIndex }).compactMap(\.language).first
             let total = max(1, Int(ceil(duration / chunkDuration)))
             snapshot.totalChunks = total
+            // 앞부분만 하기로 했으면 그만큼만 받아쓰고 번역합니다.
+            let limit = PartialWork.chunks(until: request.untilTime, chunkDuration: chunkDuration, total: total)
             let targetCount = request.options.targetLanguages.count
             let transcriptIDs = Set(existingByChunk.values.map(\.id))
             var completedTranslations = existingTranslations.values.reduce(into: 0) { count, translations in
@@ -214,7 +231,8 @@ final class MediaPipeline: @unchecked Sendable {
                 translationModelID: request.options.translationModel,
                 store: store,
                 sidecar: sidecar,
-                publish: onSnapshot
+                publish: onSnapshot,
+                goal: limit
             )
 
             let retryChunkIndices = Set(request.retryChunkIndices ?? [])
@@ -239,7 +257,8 @@ final class MediaPipeline: @unchecked Sendable {
                 finished = PipelineCoordinator(
                     snapshot: snapshot, transcripts: existingByChunk, translations: existingTranslations, completedTranslations: completedTranslations,
                     detectedLanguage: await coordinator.currentDetectedLanguage(), total: total, targetCount: targetCount,
-                    translationModelID: request.options.translationModel, store: store, sidecar: sidecar, publish: onSnapshot)
+                    translationModelID: request.options.translationModel, store: store, sidecar: sidecar, publish: onSnapshot,
+                    goal: await coordinator.currentGoal())
                 await finished.markSTTFinished()
                 try await runTranslationStage(
                     coordinator: finished, request: request, total: total, modelsURL: modelsURL, glossary: glossary, qualityMode: qualityMode, targetCount: targetCount)
@@ -303,6 +322,15 @@ final class MediaPipeline: @unchecked Sendable {
             existingTranslations = await finished.currentTranslations()
             completedTranslations = await finished.currentCompletedTranslations()
             detectedLanguage = await finished.currentDetectedLanguage()
+
+            let goal = await finished.currentGoal()
+            if goal < total {
+                try await finishPart(
+                    request: request, goal: goal, total: total, chunkDuration: chunkDuration, asset: asset, duration: duration,
+                    speechFolder: speechFolder, modelsURL: modelsURL, store: store, snapshot: &snapshot,
+                    transcripts: existingByChunk, translations: existingTranslations)
+                return
+            }
 
             // 번역 대상이 없는 STT 전용 작업(대량 번역의 STT 레인)은 화자 분석까지 하지 않고 바로 끝냅니다.
             // 여기서 LLM 작업을 계속하면 같은 jobID의 번역 요청이 '이미 실행 중'으로 무시됩니다.
@@ -635,6 +663,39 @@ final class MediaPipeline: @unchecked Sendable {
     }
 
     /// 다시 듣느라 큰 모델을 새로 내려받지 않습니다.
+    /// 앞부분만 한 작업을 마무리합니다. 나머지가 남았으면 '중지됨'으로 두어 다음 시작에서 이어집니다.
+    /// 화자 이름 분석과 품질 개선은 전체를 봐야 하므로 다 받아쓴 뒤로 미룹니다.
+    private func finishPart(
+        request: StartJobRequest, goal: Int, total: Int, chunkDuration: TimeInterval, asset: AVURLAsset, duration: TimeInterval,
+        speechFolder: URL, modelsURL: URL, store: JobStore, snapshot: inout JobSnapshot,
+        transcripts: [Int: TranscriptSegment], translations: [String: [UUID: TranslationSegment]]
+    ) async throws {
+        let done = transcripts.values.filter { $0.chunkIndex < goal }, languages = request.options.targetLanguages
+        func missing(_ segments: some Sequence<TranscriptSegment>) -> Int {
+            segments.reduce(0) { count, segment in count + languages.count { translations[$0]?[segment.id] == nil } }
+        }
+        let whole = TranscriptCoverage.missingChunkIndices(transcripts: transcripts.values, totalChunks: total).isEmpty && missing(transcripts.values) == 0
+        let end = min(duration, Double(goal) * chunkDuration), failed = missing(done)
+        var speechNote: String?
+        if request.options.synthesizeSpeech {
+            speechNote = try await makeSpeech(
+                request: request, asset: asset, duration: end, speechFolder: speechFolder, modelsURL: modelsURL,
+                transcripts: Array(done), translations: translations, snapshot: &snapshot)
+        }
+        snapshot.status = whole ? .completed : .cancelled
+        snapshot.progress = whole ? 1 : combinedProgress(snapshot)
+        snapshot.currentChunk = goal
+        let work = languages.isEmpty ? "받아쓰기" : "받아쓰기·번역"
+        snapshot.message = whole ? "STT와 번역 완료" : "\(PersonIndex.clock(end))까지 \(work) 완료 · 나머지는 시작/재개로 이어집니다"
+        if failed > 0 { snapshot.message += " · 번역 못 한 구간 \(failed)개" }
+        for note in [snapshot.speakerNote, speechNote].compactMap(\.self) { snapshot.message += " · \(note)" }
+        snapshot.liveTranscriptText = nil
+        snapshot.liveTranslationText = nil
+        snapshot.updatedAt = .now
+        try store.save(snapshot: snapshot)
+        publish(snapshot)
+    }
+
     private func hasLocalSTT(_ options: ProcessingOptions, modelsURL: URL) -> Bool {
         switch options.effectiveSTTEngine {
         case .appleSpeech: true
@@ -671,13 +732,20 @@ final class MediaPipeline: @unchecked Sendable {
         func needsWork(_ index: Int) -> Bool {
             retryChunkIndices.contains(index) || producedTranscripts[index].map { !TranscriptCoverage.hasCompleteCheckpoint($0) } ?? true
         }
+        let limit = await coordinator.currentGoal()
+        var reached = limit
         // 한 조각을 받아쓰는 동안 다음 조각의 소리를 미리 뽑아 둡니다.
         var ahead: (index: Int, url: URL, task: Task<Void, Error>)?
         do {
             defer { ahead?.task.cancel() }
-            for index in 0..<total {
+            for index in 0..<limit {
                 try Task.checkCancellation()
                 guard needsWork(index) else { continue }
+                // 받아쓴 것이 하나도 없으면 멈출 곳이 없으므로 한 구간은 받아씁니다.
+                if index > 0, stopping.withLock({ $0.asked }) {
+                    reached = index
+                    break
+                }
                 let existingTranscript = producedTranscripts[index]
 
                 let start = Double(index) * chunkDuration
@@ -702,7 +770,7 @@ final class MediaPipeline: @unchecked Sendable {
                 }
                 defer { try? FileManager.default.removeItem(at: audioURL) }
 
-                if let next = (index + 1..<max(index + 1, total)).first(where: needsWork) {
+                if let next = (index + 1..<max(index + 1, limit)).first(where: needsWork), !stopping.withLock({ $0.asked }) {
                     let url = chunksFolder.appending(path: "ahead-\(UUID().uuidString).m4a"), (from, length) = range(next)
                     ahead = (next, url, Task {
                         do {
@@ -796,14 +864,17 @@ final class MediaPipeline: @unchecked Sendable {
                     try await coordinator.markRetryKeptExisting(index: index)
                 }
             }
+            // 여기부터는 더 끊을 받아쓰기가 없습니다.
+            stopping.withLock { $0.closed = true }
+            await coordinator.setGoal(reached)
             try await coordinator.markStatus(
                 .transcribing,
-                index: total,
-                message: "STT 전체 \(total)개 청크 누락 검증 중"
+                index: reached,
+                message: "STT \(reached)개 청크 누락 검증 중"
             )
             let missing = TranscriptCoverage.missingChunkIndices(
                 transcripts: producedTranscripts.values,
-                totalChunks: total
+                totalChunks: reached
             )
             guard missing.isEmpty else { throw VideoLingoError.sttIncomplete(missing) }
             await coordinator.markSTTFinished()
@@ -827,13 +898,14 @@ final class MediaPipeline: @unchecked Sendable {
         let retryChunkIndices = Set(request.retryChunkIndices ?? [])
 
         // STT가 5% 진행될 때까지 대기한 뒤 번역을 시작합니다.
-        while await coordinator.sttProgressValue() < 0.05, await coordinator.isSTTFinished() == false {
+        while await coordinator.sttGoalProgress() < 0.05, await coordinator.isSTTFinished() == false {
             try Task.checkCancellation()
             try await Task.sleep(nanoseconds: 100_000_000)
         }
 
         for index in 0..<total {
             try Task.checkCancellation()
+            guard await index < coordinator.currentGoal() else { break }
 
             // 해당 청크의 STT 결과가 준비될 때까지 대기합니다.
             var transcript = await coordinator.transcript(at: index)
@@ -1114,7 +1186,7 @@ final class MediaPipeline: @unchecked Sendable {
             let placed = DubbingPlan.place(lines, durations: clips.map { $0?.duration }, total: duration)
             try await DubbedVideoExporter.export(
                 sourceAsset: asset, clips: placed.compactMap { place in clips[place.line].map { ($0.url, place) } },
-                outputURL: request.workspaceURL.appending(path: "dubbed-\(language).mp4")
+                outputURL: request.workspaceURL.appending(path: "dubbed-\(language).mp4"), length: duration
             ) { [onSnapshot] fraction in
                 guard request.speechOnly == true else { return }
                 var current = combining
@@ -1682,6 +1754,8 @@ private actor PipelineCoordinator {
     private var completedTranslations: Int
     private var detectedLanguage: String?
     private var sttFinished = false
+    /// 이번에 할 구간 수입니다. 앞부분만 하면 `total`보다 작습니다.
+    private var goal: Int
     private let total: Int
     private let targetCount: Int
     private let translationModelID: String
@@ -1700,8 +1774,10 @@ private actor PipelineCoordinator {
         translationModelID: String,
         store: JobStore,
         sidecar: MediaSidecarStore,
-        publish: @escaping @Sendable (JobSnapshot) -> Void
+        publish: @escaping @Sendable (JobSnapshot) -> Void,
+        goal: Int
     ) {
+        self.goal = goal
         self.snapshot = snapshot
         self.transcripts = transcripts
         self.translations = translations
@@ -1725,7 +1801,9 @@ private actor PipelineCoordinator {
     func existingTranslation(language: String, transcriptID: UUID) -> TranslationSegment? {
         translations[language]?[transcriptID]
     }
-    func sttProgressValue() -> Double { snapshot.sttProgress }
+    func sttGoalProgress() -> Double { PartialWork.share(snapshot.sttProgress, total: total, goal: goal) }
+    func currentGoal() -> Int { goal }
+    func setGoal(_ value: Int) { goal = value }
     func isSTTFinished() -> Bool { sttFinished }
 
     func translationContextBefore(index: Int) -> [String] {
@@ -1850,7 +1928,7 @@ private actor PipelineCoordinator {
     }
 
     private func combinedProgress() -> Double {
-        min(1, max(0, (snapshot.sttProgress + snapshot.translationProgress) / 2))
+        (sttGoalProgress() + PartialWork.share(snapshot.translationProgress, total: total, goal: goal)) / 2
     }
 }
 
@@ -1859,6 +1937,7 @@ private enum DubbedVideoExporter {
         sourceAsset: AVAsset,
         clips: [(url: URL, place: DubbingPlan.Placement)],
         outputURL: URL,
+        length: TimeInterval,
         progress: @escaping @Sendable (Double) -> Void
     ) async throws {
         // 다 만든 뒤에 바꿔 놓아, 중지하거나 실패해도 전에 만든 영상이 남습니다.
@@ -1866,7 +1945,7 @@ private enum DubbedVideoExporter {
         try? FileManager.default.removeItem(at: partial)
         defer { try? FileManager.default.removeItem(at: partial) }
         let composition = AVMutableComposition()
-        let duration = try await sourceAsset.load(.duration)
+        let duration = min(try await sourceAsset.load(.duration), CMTime(seconds: length, preferredTimescale: 48_000))
 
         if let sourceVideo = try await sourceAsset.loadTracks(withMediaType: .video).first,
            let videoTrack = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) {
