@@ -23,7 +23,7 @@ final class FaceBankManager {
     @ObservationIgnored private var loading: Task<Void, Never>?
     @ObservationIgnored private var writing: Task<Void, Never>?
     /// 더 새로운 앱이 만든 뱅크이거나 읽을 수 없는 상태면 덮어쓰지 않습니다.
-    @ObservationIgnored private var isLocked = false
+    private(set) var isLocked = false
     @ObservationIgnored private var unconvertible: Set<UUID> = []
     @ObservationIgnored private let images = NSCache<NSUUID, NSImage>()
 
