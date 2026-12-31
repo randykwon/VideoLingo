@@ -272,7 +272,7 @@ import VideoLingoCore
     check(FaceJudge.all().isEmpty && FaceJudge.ready(preferring: .gemma) == nil, "모델을 설치한 워커가 없으면 묻지 않음")
 
     // AI를 메모리에 올리는 동안에도 멈출 수 있어야 합니다.
-    let stuck: @MainActor () async throws -> SpeakerDraft.Ask = { await Task.detached { Thread.sleep(forTimeInterval: 3) }.value; return { _, _, _ in "" } }
+    let stuck: @MainActor () async throws -> SpeakerDraft.Ask = { await Task.detached { usleep(3_000_000) }.value; return { _, _, _ in "" } }
     let begun = Date.now, waiting = Task { try await SpeakerDraft.wait(60, for: stuck) }
     try await Task.sleep(for: .milliseconds(200))
     waiting.cancel()
