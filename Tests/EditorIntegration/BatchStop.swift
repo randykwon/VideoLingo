@@ -53,6 +53,12 @@ import VideoLingoCore
               elif self.held(kind) == "busy":
                   return self.reply({"error": {"code": "model_busy", "message": "busy"}}, 503, {"Retry-After": "30"})
               if kind == "llm": self.reply({"translations": [{"text": "번역 " + t} for t in texts]})
+              elif mode("stt") in ("words", "nowords") and b"segment,word" in raw:
+                  log("asked words")
+                  if mode("stt") == "nowords": return self.reply({"error": {"code": "stt_failed", "message": "no alignment heads"}}, 500)
+                  word = lambda t, a, b: {"word": t, "start": a, "end": b, "probability": 0.9}
+                  self.reply({"language": "ja", "duration": 12, "segments": [{"start": 0, "end": 11, "text": "こんにちは。 お元気ですか。", "avg_logprob": -0.2,
+                      "words": [word("こんにちは。", 1, 1.8), word(" お元気", 8, 8.5), word("ですか。", 8.5, 9.2)]}]})
               else: self.reply({"language": "ja", "duration": 12, "segments": [{"start": 0, "end": 2, "text": "こんにちは"}]})
               log("answered", kind)
           except (ConnectionError, OSError):
@@ -229,6 +235,24 @@ import VideoLingoCore
     let copying = Task { try await ExternalMediaStager.copy(audio, to: copied) }
     copying.cancel()
     if case .success = await copying.result { check(false, "복사를 멈춤") }
+    // 7. 낱말 시각을 받아 긴 줄을 말한 때에 맞춰 나누고, 못 만드는 서버면 줄 시각만 받습니다.
+    func cues(_ url: URL) throws -> [TranscriptCue] {
+      let id = AppModel.stableJobID(forPath: url.path, sttModel: options.sttModel, sourceLanguage: "ja", chunkDuration: options.chunkDuration)
+      return try store.transcript(jobID: id).flatMap { $0.cues ?? [] }
+    }
+    try set(stt: "words")
+    let spoken = try video("spoken")
+    batch.enqueue(spoken, options: options)
+    check(try await wait { item(spoken)?.status == .completed && !batch.isRunning }, "낱말 시각을 주는 서버로 끝까지 번역됨")
+    let lines = try cues(spoken)
+    check(lines.map(\.text) == ["こんにちは。", "お元気ですか。"] && lines.map(\.startTime) == [1, 8] && lines.map(\.endTime) == [1.8, 9.2], "11초짜리 한 줄을 말한 때에 맞춰 두 줄로 나눔")
+    check(lines.map { $0.words?.count } == [1, 2], "낱말 시각을 저장함")
+    try set(stt: "nowords")
+    let plain = try video("plain"), asked = events("asked words").count
+    batch.enqueue(plain, options: options)
+    check(try await wait { item(plain)?.status == .completed && !batch.isRunning }, "낱말 시각을 못 만드는 서버로도 끝까지 번역됨")
+    check(try events("asked words").count == asked + 1 && cues(plain).map(\.text) == ["こんにちは"], "한 번만 더 물어 줄 시각으로 받음")
+    clean("낱말 시각")
     print("PASS BatchStop")
     finish(0)
   }

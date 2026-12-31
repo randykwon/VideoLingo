@@ -2675,14 +2675,7 @@ final class BatchProcessor {
                         realtimeFactorWeightedSum += factor * part.duration
                         realtimeFactorDuration += part.duration
                     }
-                    combinedSegments += (partResponse.segments ?? []).map { segment in
-                        RemoteWorkerClient.STTSegment(
-                            start: segment.start + part.start,
-                            end: segment.end + part.start,
-                            text: segment.text,
-                            avgLogprob: segment.avgLogprob
-                        )
-                    }
+                    combinedSegments += (partResponse.segments ?? []).map { $0.moved(by: part.start) }
                 }
                 response = RemoteWorkerClient.STTResponse(
                     language: detectedLanguage,
@@ -2726,14 +2719,12 @@ final class BatchProcessor {
         var cuesByChunk: [Int: [TranscriptCue]] = [:]
         var confidencesByChunk: [Int: [Double]] = [:]
         for segment in serverSegments {
-            let index = min(total - 1, max(0, Int(segment.start / chunkDuration)))
-            let text = segment.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else { continue }
-            cuesByChunk[index, default: []].append(
-                TranscriptCue(startTime: segment.start, endTime: segment.end, text: text)
-            )
-            if let logprob = segment.avgLogprob {
-                confidencesByChunk[index, default: []].append(min(1, max(0, exp(logprob))))
+            for line in segment.lines {
+                let index = min(total - 1, max(0, Int(line.startTime / chunkDuration)))
+                cuesByChunk[index, default: []].append(line)
+                if let logprob = segment.avgLogprob {
+                    confidencesByChunk[index, default: []].append(min(1, max(0, exp(logprob))))
+                }
             }
         }
 

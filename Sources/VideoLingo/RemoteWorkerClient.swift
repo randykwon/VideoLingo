@@ -19,6 +19,15 @@ enum RemoteWorkerClientError: LocalizedError {
         }
     }
 
+    /// 요청은 닿았는데 서버가 처리하다 실패했습니다. 바쁘거나 인증이 틀린 것은 뺍니다.
+    var mayBeAboutWords: Bool {
+        switch self {
+        case .failed: true
+        case let .server(status, code, _, _): [400, 422, 500].contains(status) && code != "model_busy"
+        default: false
+        }
+    }
+
     var serverCode: String? {
         if case let .server(_, code, _, _) = self { return code }
         return nil
@@ -37,11 +46,56 @@ struct RemoteWorkerClient: Sendable {
         let end: Double
         let text: String
         let avgLogprob: Double?
+        /// 낱말마다 말한 시각입니다. 낱말 시각을 모르는 서버면 비어 있습니다.
+        let words: [SpokenWord]
+
+        init(start: Double, end: Double, text: String, avgLogprob: Double?, words: [SpokenWord] = []) {
+            self.start = start
+            self.end = end
+            self.text = text
+            self.avgLogprob = avgLogprob
+            self.words = words
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            start = try c.decode(Double.self, forKey: .start)
+            end = try c.decode(Double.self, forKey: .end)
+            text = try c.decode(String.self, forKey: .text)
+            avgLogprob = try c.decodeIfPresent(Double.self, forKey: .avgLogprob)
+            // 낱말 시각이 이상해도 받아쓴 글은 씁니다. 다른 Mac의 이 앱은 낱말을 짧은 이름으로 보냅니다.
+            if let found = try? c.decodeIfPresent([Word].self, forKey: .words) {
+                words = found.compactMap { word in
+                    guard let start = word.start, let end = word.end, let text = word.word else { return nil }
+                    return SpokenWord(text, start, end)
+                }
+            } else {
+                words = (try? c.decodeIfPresent([SpokenWord].self, forKey: .words)) ?? []
+            }
+        }
+
+        private struct Word: Decodable {
+            let word: String?, start: Double?, end: Double?
+            enum CodingKeys: String, CodingKey { case word, start, end }
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                word = try c.decode(String.self, forKey: .word)
+                start = try c.decodeIfPresent(Double.self, forKey: .start)
+                end = try c.decodeIfPresent(Double.self, forKey: .end)
+            }
+        }
 
         enum CodingKeys: String, CodingKey {
-            case start, end, text
+            case start, end, text, words
             case avgLogprob = "avg_logprob"
         }
+
+        func moved(by offset: Double) -> STTSegment {
+            .init(start: start + offset, end: end + offset, text: text, avgLogprob: avgLogprob, words: words.map { $0.moved(by: offset) })
+        }
+
+        /// 말한 때에 맞춰 나눈 줄입니다.
+        var lines: [TranscriptCue] { SpokenLines.lines(text, from: start, to: end, words: words) }
     }
 
     struct STTResponse: Decodable, Sendable {
@@ -87,16 +141,16 @@ struct RemoteWorkerClient: Sendable {
         guard !sourceSegments.isEmpty else {
             throw RemoteWorkerClientError.failed("STTLMMServer가 자막 세그먼트를 반환하지 않았습니다.")
         }
-        let transcripts = sourceSegments.enumerated().map { index, segment in
+        let transcripts = sourceSegments.flatMap { segment in segment.lines.map { (segment, $0) } }.enumerated().map { index, item in
             TranscriptSegment(
                 jobID: manifest.jobID,
                 chunkIndex: index,
-                startTime: segment.start,
-                endTime: segment.end,
-                text: segment.text.trimmingCharacters(in: .whitespacesAndNewlines),
+                startTime: item.1.startTime,
+                endTime: item.1.endTime,
+                text: item.1.text,
                 language: stt.language,
-                confidence: segment.avgLogprob.map { min(1, max(0, exp($0))) },
-                cues: [TranscriptCue(startTime: segment.start, endTime: segment.end, text: segment.text)],
+                confidence: item.0.avgLogprob.map { min(1, max(0, exp($0))) },
+                cues: [item.1],
                 qualityStatus: .good,
                 retryCount: 0,
                 qualityNotes: []
@@ -146,8 +200,11 @@ struct RemoteWorkerClient: Sendable {
         // STTLMMServer는 별도 job DELETE API가 없어서 URLSession 작업 취소로 연결을 닫습니다.
     }
 
+    /// 줄뿐 아니라 낱말마다 말한 시각도 받습니다. 긴 줄을 말한 때에 맞춰 나누고 화자를 가르는 데 씁니다.
+    private static let granularities = "segment,word"
+
     private func transcribe(mediaURL: URL, options: ProcessingOptions) async throws -> STTResponse {
-        var fields = ["response_format": "verbose_json", "timestamp_granularities": "segment"]
+        var fields = ["response_format": "verbose_json", "timestamp_granularities": Self.granularities]
         if let language = options.sourceLanguage, !language.isEmpty { fields["language"] = language }
         let (bodyURL, boundary) = try multipartBody(fileURL: mediaURL, fields: fields)
         defer { try? FileManager.default.removeItem(at: bodyURL) }
@@ -182,9 +239,18 @@ struct RemoteWorkerClient: Sendable {
             // 사용자가 분할을 끄더라도 서버의 단일 요청 안전 한도를 넘으면 자동 분할합니다.
             let requestedThreshold = min(Self.singleRequestLimit, max(25 * 1024 * 1024, splitThresholdBytes))
             let effectiveThreshold = usesChunkedUpload ? requestedThreshold : Self.singleRequestLimit
-            let response = size > effectiveThreshold
-                ? try await transcribeViaUploadSession(audioURL: audioURL, size: size, language: language, onProgress: onProgress)
-                : try await transcribeSingleRequest(audioURL: audioURL, language: language)
+            func send(_ granularities: String) async throws -> STTResponse {
+                size > effectiveThreshold
+                    ? try await transcribeViaUploadSession(audioURL: audioURL, size: size, language: language, granularities: granularities, onProgress: onProgress)
+                    : try await transcribeSingleRequest(audioURL: audioURL, language: language, granularities: granularities)
+            }
+            let response: STTResponse
+            do {
+                response = try await send(Self.granularities)
+            } catch let error as RemoteWorkerClientError where error.mayBeAboutWords {
+                // 낱말 시각을 못 만드는 모델도 받아쓰기는 할 수 있습니다.
+                response = try await send("segment")
+            }
             await RemoteServerMetrics.shared.requestFinished(
                 worker: worker,
                 kind: .stt,
@@ -209,9 +275,9 @@ struct RemoteWorkerClient: Sendable {
         }
     }
 
-    private func transcribeSingleRequest(audioURL: URL, language: String?) async throws -> STTResponse {
+    private func transcribeSingleRequest(audioURL: URL, language: String?, granularities: String) async throws -> STTResponse {
         try await withRetry {
-            var fields = ["response_format": "verbose_json", "timestamp_granularities": "segment"]
+            var fields = ["response_format": "verbose_json", "timestamp_granularities": granularities]
             if let language, !language.isEmpty { fields["language"] = language }
             let (bodyURL, boundary) = try multipartBody(fileURL: audioURL, fields: fields)
             defer { try? FileManager.default.removeItem(at: bodyURL) }
@@ -235,13 +301,14 @@ struct RemoteWorkerClient: Sendable {
         audioURL: URL,
         size: Int,
         language: String?,
+        granularities: String,
         onProgress: @Sendable (String) -> Void
     ) async throws -> STTResponse {
         var body: [String: Any] = [
             "filename": audioURL.lastPathComponent,
             "size": size,
             "response_format": "verbose_json",
-            "timestamp_granularities": "segment"
+            "timestamp_granularities": granularities
         ]
         if let language, !language.isEmpty { body["language"] = language }
         let session = try await postJSON(path: "/v1/audio/uploads", body: body)
