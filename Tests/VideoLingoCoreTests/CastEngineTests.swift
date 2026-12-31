@@ -64,6 +64,71 @@ import Testing
         #expect(result.person(10) == 1 && result.chances[21] == before.chances[21] && result.chances[12] == before.chances[12])
     }
 
+    @Test func askedLinesShowHowWellEachVoiceFits() throws {
+        var lines = (0..<30).map { line($0, $0 % 2, label: nil) }
+        lines[10].voice = zip(voice(0, 10, noise: 0), voice(1, 10, noise: 0)).map { $0 * 1.05 + $1 }
+        let result = try #require(CastEngine.match(lines, count: 2)), question = try #require(CastEngine.questions(lines, result).first)
+        let shown = (0..<2).map { "\(CastEngine.letter($0)) \(Int((result.chances[10][$0] * 100).rounded()))%" }.joined(separator: " or ")
+        #expect(question.lines == [10] && question.prompt.contains("#10: \(shown)"))
+    }
+
+    @Test func oneVoiceSplitInTwoIsJoinedOnlyWhenTheAnswerIsSure() throws {
+        // 셋째는 첫째와 꽤 닮았지만 한 사람으로 묶이지는 않는 목소리입니다.
+        let who = (0..<60).map { $0 % 3 }
+        var lines = who.enumerated().map { i, p in line(i, p, label: "화자 \(p + 1)") }
+        for i in lines.indices where who[i] == 2 { lines[i].voice = zip(voice(2, i), voice(0, i, noise: 0)).map { $0 + $1 * 0.4 } }
+        let result = try #require(CastEngine.match(lines))
+        try #require(result.count == 3)
+        let pairs = CastEngine.doubtful(lines, result), a = result.person(0), c = result.person(2)
+        let pair = try #require(pairs.first)
+        #expect(pairs.count == 1 && Set([pair.a, pair.b]) == [a, c])
+        let prompt = CastEngine.pairPrompt(lines, result, pair)
+        #expect(prompt.contains("X: 대사") && prompt.contains("Y: 대사") && prompt.contains("Voice similarity"))
+        #expect(CastEngine.isSamePerson(#"{"same":true,"sure":true}"#))
+        for reply in [#"{"same":true,"sure":false}"#, #"{"same":false,"sure":true}"#, "네", "{}"] { #expect(!CastEngine.isSamePerson(reply)) }
+        let joined = CastEngine.merging([pair], in: result)
+        #expect(joined.count == 2 && joined.person(0) == joined.person(2) && joined.person(0) != joined.person(1) && joined.label(1) == "화자 2")
+        #expect(joined.chances.allSatisfy { abs($0.reduce(0, +) - 1) < 1e-9 })
+        #expect(CastEngine.merging([], in: result).chances == result.chances)
+    }
+
+    @Test func facesThatDifferAreNeverAskedAsOneVoice() throws {
+        let who = (0..<60).map { $0 % 2 }
+        var lines = who.enumerated().map { i, p in line(i, p, label: nil) }
+        for i in lines.indices where who[i] == 1 { lines[i].voice = zip(voice(1, i), voice(0, i, noise: 0)).map { $0 + $1 * 0.4 } }
+        let faces = who.enumerated().flatMap { i, p in
+            (0..<2).map { f in CastEngine.Face(line: i, embedding: (0..<8).map { $0 == f ? 1 : 0.05 }, quality: 0.5, lips: f == p ? 0.05 : 0.004) }
+        }
+        #expect(!CastEngine.doubtful(lines, try #require(CastEngine.match(lines, count: 2))).isEmpty)
+        #expect(CastEngine.doubtful(lines, try #require(CastEngine.match(lines, faces: faces, count: 2))).isEmpty)
+    }
+
+    @Test func anotherVoiceModelIsUsedAtItsOwnScale() throws {
+        let who = (0..<60).map { $0 % 3 }, old = who.enumerated().map { voice($1, $0) }
+        // 모두에게 같은 값이 섞여 다른 사람끼리도 꽤 닮게 나오는 모델입니다.
+        let new = old.map { $0 + [1.6] }
+        let lines = who.indices.map { CastEngine.Line(start: Double($0) * 4, end: Double($0) * 4 + 3, text: "", label: nil, voice: new[$0]) }
+        #expect(CastEngine.match(lines)?.count == 1)
+        let scale = try #require(CastEngine.matching(new, like: old))
+        #expect(scale.alike > 0.5 && scale.spread < 0.1)
+        let result = try #require(CastEngine.match(lines, scale: scale))
+        #expect(result.count == 3 && lines.indices.allSatisfy { result.person($0) == result.person($0 % 3) })
+        #expect(CastEngine.matching(new, like: old.map { _ in old[0] }) == nil && CastEngine.matching(Array(new.prefix(5)), like: Array(old.prefix(5))) == nil)
+    }
+
+    @Test func voiceErrorComparesModelsOnLinesTheLipsSettle() throws {
+        let who = (0..<40).map { $0 % 2 }
+        let faces = who.enumerated().flatMap { i, p in
+            (0..<2).map { f in CastEngine.Face(line: i, embedding: [f == 0 ? 1 : 0, f == 1 ? 1 : 0], quality: 0.5, lips: i == 3 ? 0.03 : f == p ? 0.05 : 0.004) }
+        }
+        let talkers = CastEngine.talkers(faces, groups: CastEngine.faceGroups(faces, threshold: 0.5), lines: 41)
+        #expect(talkers[3] == nil && talkers[40] == nil && talkers[0] == talkers[2] && talkers[0] != talkers[1])
+        let good = try #require(CastEngine.voiceError(who.enumerated().map { voice($1, $0) } + [[]], talkers: talkers))
+        let bad = try #require(CastEngine.voiceError(who.indices.map { voice($0 / 2 % 2, $0) } + [[]], talkers: talkers))
+        #expect(good.lines == 39 && good.rate < 0.02 && bad.rate > 0.35)
+        #expect(CastEngine.voiceError([[1, 0]], talkers: [0]) == nil)
+    }
+
     @Test func nothingHeardMeansNoGuess() {
         #expect(CastEngine.match([.init(start: 0, end: 2, text: "안녕", label: "화자 1")], count: 2) == nil)
         #expect(CastEngine.match([], count: 3) == nil)

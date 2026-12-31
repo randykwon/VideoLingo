@@ -405,11 +405,7 @@ final class SpeakerDraft: Identifiable {
         let videos = Dictionary(grouping: all.indices, by: { all[$0].url }).sorted { $0.key.path < $1.key.path }
         let spans = videos.map { url, indices in (url: url, indices: indices, spans: indices.map { (start: all[$0].start, end: all[$0].end) }) }
         // 워커의 성문은 이 Mac의 성문과 함께 뽑아, 기준을 맞추고 워커가 답하지 않으면 바로 씁니다. 둘을 섞어 견주지는 않습니다.
-        async let remote: [[Float]]? = server.asyncMap { server in
-            var prints = [[Float]](repeating: [], count: all.count)
-            for video in spans { for (index, print) in zip(video.indices, try await VoicePrints.prints(of: video.url, spans: video.spans, on: server)) { prints[index] = print } }
-            return prints
-        }
+        async let remote = Self.hear(spans, count: all.count, on: server)
         var local = [[Float]](repeating: [], count: all.count), done = 0, unheard: Error?
         do {
             for video in spans {
@@ -456,6 +452,7 @@ final class SpeakerDraft: Identifiable {
         // 3. 얼굴 검색이 둘로 나눈 같은 사람을 합칩니다.
         var same = groups.map { [$0] }, joins: [FaceMerge.Join] = []
         if let judge {
+            let noted = summary.note
             working = (String(localized: "같은 사람의 얼굴인지 AI가 견주는 중…"), 0.7)
             let end = Date.now.addingTimeInterval(180)
             let kept = groups.filter { $0.count > 1 }, centers = kept.map { group in FaceBank.center(group.map { faces[$0].embedding }) ?? [] }
@@ -465,7 +462,7 @@ final class SpeakerDraft: Identifiable {
             same = found.map { $0.map { kept[$0] } } + groups.filter { $0.count == 1 }.map { [$0] }
 
             let people = source.match?.people ?? [], backends = Set(people.map(\.faceBackend))
-            if people.count > 1, backends.count == 1, !summary.isFaceJudgeDown {
+            if people.count > 1, backends.count == 1, summary.note == noted {
                 let limit = FaceBank.grouping(people[0].faceBackend ?? "CoreML") * 1.6
                 let found = try await tidy(people.map(\.centroidEmbedding), pictures: people.map { [$0.thumbnailJPEGData].compactMap { $0 } }, within: limit, judge: judge,
                                            until: end, from: 0.78, summary: &summary) { FaceMerge.appearTogether(people[$0], people[$1]) }
@@ -531,6 +528,13 @@ final class SpeakerDraft: Identifiable {
         state = State(source: next, finder: SpeakerPeopleFinder(next.people, people: next.match?.people ?? [], seen: shots, links: links),
                       names: state.names.filter { kept.contains($0.key) }, voices: state.voices.filter { kept.contains($0.key) || $0.key.isEmpty },
                       summary: summary, isReassigned: state.isReassigned || summary.changed > 0, joins: allJoins)
+    }
+
+    private static func hear(_ videos: [(url: URL, indices: [Int], spans: [(start: Double, end: Double)])], count: Int, on server: VoiceprintServer?) async throws -> [[Float]]? {
+        guard let server else { return nil }
+        var prints = [[Float]](repeating: [], count: count)
+        for video in videos { for (index, print) in zip(video.indices, try await VoicePrints.prints(of: video.url, spans: video.spans, on: server)) { prints[index] = print } }
+        return prints
     }
 
     /// 모델을 메모리에 올리는 일은 도중에 멈추지 못합니다. ‘중단’을 누르거나 너무 오래 걸리면 기다리기만 그만두고, 올리던 모델은 다음에 씁니다.

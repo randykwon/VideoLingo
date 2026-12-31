@@ -259,3 +259,13 @@ func visionInstallKeepsTheServerUntilItReadsImages(asked: VisionModel?, before: 
     // 작업 설정은 DB에 저장되므로 키가 들어가면 안 됩니다.
     #expect(!String(decoding: try WireCodec.encode(options), as: UTF8.self).contains("speechWorkers"))
 }
+
+/// 성문 모델도 시험까지 마친 뒤에 켜지고, 다시 설치할 때 남습니다.
+@Test func voiceprintInstallIsAskedOnceAndKept() {
+    func script(_ wanted: Bool) -> String { STTServerInstallScript.unix(masterBaseURL: "http://m", token: "t", install: .init(id: "a", apiKey: "k"), sha256: "0", voiceprint: wanted) }
+    #expect(script(true).contains("VOICEPRINT=\"1\"") && script(false).contains("VOICEPRINT=\"\""))
+    let lines = script(true)
+    let check = lines.range(of: "then ./voiceprint.sh; fi"), stop = lines.range(of: "./service.sh stop >/dev/null")
+    #expect(check != nil && stop != nil && check!.lowerBound < stop!.lowerBound)
+    #expect(lines.contains("sed -n 's/^VAUTOLANG_VOICEPRINT=//p' .env") && lines.contains("echo \"VAUTOLANG_VOICEPRINT=1\" >> .env.new"))
+}
