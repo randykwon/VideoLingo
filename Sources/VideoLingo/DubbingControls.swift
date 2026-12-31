@@ -54,6 +54,7 @@ struct DubbingControls: View {
     @Environment(\.openWindow) private var openWindow
     @AppStorage(DubbingFolder.key) private var folder = ""
     @State private var showVoices = false
+    @Environment(\.undoManager) private var undoManager
     @State private var cast: VoiceCast?
 
     var body: some View {
@@ -154,7 +155,8 @@ struct DubbingControls: View {
             .controlSize(.small)
         }
         .sheet(item: $cast) { cast in
-            VoiceCompareView(cast: cast, voices: { model.voicesInUse(for: cast.speakers.map(\.name)) }) { model.dubbingVoices[$1] = $0 }
+            VoiceCompareView(cast: cast, voices: { model.voicesInUse(for: cast.speakers.map(\.name)) },
+                             merge: model.canEditSpeakers ? { model.mergeSpeakers($0, into: $1, undo: undoManager) } : nil) { model.dubbingVoices[$1] = $0 }
         }
         .task(id: model.dubbingServer) {
             if model.dubbingServer == .remote { await RemoteWorkerPool.shared.refreshUnchecked() }

@@ -2722,12 +2722,12 @@ final class AppModel {
 
     /// 여러 화자의 이름을 한 번에 바꾸고, 실행 취소 한 번으로 모두 되돌립니다. 골라 둔 더빙 목소리도 따라갑니다.
     @discardableResult
-    func renameSpeakers(_ names: [String: String], undo: UndoManager?) -> Bool {
+    func renameSpeakers(_ names: [String: String], undo: UndoManager?, action: String = String(localized: "화자를 인물과 연결")) -> Bool {
         let names = names.mapValues { SpeakerLabelRewriter.sanitizedSpeakerName($0.replacingOccurrences(of: "\n", with: " ")) }
             .filter { !$0.value.isEmpty && $0.value.count <= 40 && $0.value != $0.key }
         guard !names.isEmpty else { return false }
         let old = dubbingVoices, before = transcript
-        editSpeakers(undo: undo, action: String(localized: "화자를 인물과 연결")) { segments, translations, timeline in
+        editSpeakers(undo: undo, action: action) { segments, translations, timeline in
             SpeakerPeople.rename(names, segments: &segments, translations: &translations, timeline: &timeline)
         }
         guard transcript != before else { return false }
@@ -2737,6 +2737,22 @@ final class AppModel {
         for (from, to) in names where names[to] != nil { voices[to] = old[from] }
         if voices != old { dubbingVoices = voices }
         return true
+    }
+
+    /// 비교 창에서 같은 사람으로 확인한 화자들을 합칩니다.
+    func mergeSpeakers(_ names: [String], into keep: String, undo: UndoManager?) -> VoiceCompare.Merged? {
+        let others = names.filter { $0 != keep }, old = dubbingVoices, job = currentJobID
+        guard renameSpeakers(Dictionary(others.map { ($0, keep) }) { first, _ in first }, undo: undo, action: String(localized: "같은 인물 합치기")) else { return nil }
+        if old[keep] == nil, let voice = others.lazy.compactMap({ old[$0] }).first { dubbingVoices[keep] = voice }
+        guard let cast = voiceCast() else { return nil }
+        let after = transcript
+        return .init(cast: cast, undo: undo.map { undo in { [weak self] in
+            guard let self, currentJobID == job, transcript == after, undo.canUndo else { return nil }
+            undo.undo()
+            guard transcript != after else { return nil }
+            dubbingVoices = old
+            return voiceCast()
+        } })
     }
 
     /// 이 문장이 든 자막 줄이 말한 사람을 바꿉니다.

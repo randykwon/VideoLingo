@@ -45,11 +45,18 @@ final class VoiceCompare {
     struct Face: Identifiable, Sendable, Equatable {
         let id: Int
         let jpeg: Data
+        var embedding: [Float] = []
+    }
+    /// 화자를 합친 결과입니다.
+    struct Merged {
+        let cast: VoiceCast
+        /// 방금 합친 것을 되돌리고 원래 화자를 돌려줍니다. 되돌릴 수 없으면 nil입니다.
+        let undo: (() -> VoiceCast?)?
     }
     /// 견본은 한 번에 한 대사씩 만듭니다. 더빙 막대에서도 같은 작업으로 보입니다.
     static let jobID = UUID(uuidString: "6B1F0C54-0E3B-4C0B-9C55-5D0A9B1E7A01")!
 
-    let cast: VoiceCast
+    private(set) var cast: VoiceCast
     private(set) var faces: [String: [Face]] = [:]
     private(set) var isFindingFaces = true
     private(set) var pitches: [String: Double] = [:]
@@ -61,6 +68,8 @@ final class VoiceCompare {
     @ObservationIgnored private var engine: AVAudioEngine?
     @ObservationIgnored private var playback: Task<Void, Never>?
     @ObservationIgnored private let scratch = FileManager.default.temporaryDirectory.appending(path: "voice-compare-\(UUID().uuidString)", directoryHint: .isDirectory)
+    @ObservationIgnored private var backend = ""
+    @ObservationIgnored private var reading: Task<Void, Never>?
     private var standardPitch: [SpeechVoice: Double] = [:]
     private var madePitch: [URL: Double] = [:]
 
@@ -77,12 +86,13 @@ final class VoiceCompare {
     private func readVoices() async {
         let folder = scratch, samples = Self.samples
         madeAlready()
-        standardPitch = await Task.detached { Self.pitches(of: samples) }.value
+        if standardPitch.isEmpty { standardPitch = await Task.detached { Self.pitches(of: samples) }.value }
         // 외장 드라이브를 다투지 않게 하나씩 읽고, 읽는 대로 들을 수 있게 합니다.
         for speaker in cast.speakers {
             var files: [URL] = []
             for sample in speaker.samples {
                 guard !Task.isCancelled else { return }
+                if let known = clips[sample.id] { files.append(known); continue }
                 let file = folder.appending(path: "\(UUID().uuidString).m4a")
                 guard await Self.extract(sample, to: file) else { continue }
                 clips[sample.id] = file
@@ -102,6 +112,7 @@ final class VoiceCompare {
         #endif
         var sightings: [VoiceMatch.Sighting] = [], pictures: [Data] = [], frame = 0
         let backend = await PersonRecognitionService.shared.activeBackendName()
+        self.backend = backend
         for speaker in cast.speakers {
             for sample in speaker.samples {
                 for part in [0.3, 0.7] {
@@ -118,9 +129,47 @@ final class VoiceCompare {
             }
             // 다른 화자를 더 볼수록 누구 얼굴인지 분명해져 볼 때마다 다시 고릅니다.
             let ranked = VoiceMatch.faces(sightings, threshold: FaceBank.grouping(backend))
-            faces = ranked.mapValues { $0.prefix(4).map { Face(id: $0, jpeg: pictures[$0]) } }
+            faces = ranked.mapValues { $0.prefix(4).map { Face(id: $0, jpeg: pictures[$0], embedding: sightings[$0].embedding) } }
         }
         isFindingFaces = false
+    }
+
+    // MARK: 합치기
+
+    /// 얼굴과 소리를 모으는 동안 화자가 바뀌면 결과가 섞이므로 끝난 뒤에만 합칩니다.
+    var isReady: Bool { !isFindingFaces && !isReadingVoices }
+
+    /// 합치거나 되돌린 뒤의 화자로 바꿉니다. 이미 찾은 얼굴과 꺼낸 소리는 다시 씁니다.
+    func adopt(_ next: VoiceCast, faces: [String: [Face]]) {
+        stop()
+        cast = next
+        self.faces = faces
+        isReadingVoices = true
+        reading = Task { await readVoices() }
+    }
+
+    /// 합친 사람의 얼굴입니다. 같은 사람으로 보이는 얼굴은 한 번만 남깁니다.
+    func faces(merging names: [String], into keep: String) -> [String: [Face]] {
+        var result = faces, kept: [Face] = []
+        for name in [keep] + names.filter({ $0 != keep }) {
+            for face in result.removeValue(forKey: name) ?? [] where !kept.contains(where: { $0.jpeg == face.jpeg || isSame($0, face) }) { kept.append(face) }
+        }
+        result[keep] = Array(kept.prefix(4))
+        return result
+    }
+
+    private func isSame(_ a: Face, _ b: Face) -> Bool {
+        !a.embedding.isEmpty && a.embedding.count == b.embedding.count
+            && PersonStoryEngine.cosineDistance(a.embedding, b.embedding) <= FaceBank.grouping(backend)
+    }
+
+    /// 대표 얼굴이 닮았고 목소리 높이도 비슷한 다른 화자입니다.
+    func alike(_ speaker: String) -> String? {
+        guard isReady, !speaker.isEmpty, let face = faces[speaker]?.first, let pitch = pitches[speaker] else { return nil }
+        return cast.speakers.map(\.name).first { other in
+            guard other != speaker, !other.isEmpty, let theirs = faces[other]?.first, let heard = pitches[other] else { return false }
+            return abs(log2(pitch / heard)) < 0.3 && isSame(face, theirs)
+        }
     }
 
     /// 앞의 것부터 큰 얼굴로 보여 줍니다. 추정이 틀렸을 때 사용자가 바꿉니다.
@@ -132,7 +181,8 @@ final class VoiceCompare {
     #if DEBUG
     /// 얼굴이 있을 때의 화면만 보기 위한 검사용 상태입니다.
     func pretend(_ pictures: [String: [Data]]) {
-        shownFaces = pictures.mapValues { $0.enumerated().map { Face(id: $0.offset, jpeg: $0.element) } }
+        var id = 0
+        shownFaces = pictures.mapValues { $0.map { id += 1; return Face(id: id, jpeg: $0) } }
         faces = shownFaces
     }
     @ObservationIgnored private var shownFaces: [String: [Face]] = [:]
@@ -330,6 +380,7 @@ final class VoiceCompare {
 
     func close() {
         stop()
+        reading?.cancel()
         try? FileManager.default.removeItem(at: scratch)
     }
 }
@@ -339,25 +390,35 @@ struct VoiceCompareView: View {
     /// 고르면 곧바로 바뀌어 보이도록 그릴 때마다 읽습니다.
     let voices: () -> [String: SpeechVoice]
     let choose: (SpeechVoice, String) -> Void
+    /// 화자들을 한 이름으로 합칩니다. 화자를 고칠 수 없는 때에는 nil입니다.
+    let merge: (([String], String) -> VoiceCompare.Merged?)?
     @State private var compare: VoiceCompare
-    @State private var speaker: String?
+    @State private var selection: Set<String>
+    /// 합친 뒤에 남길 이름입니다.
+    @State private var keep: String?
+    /// 방금 합친 것을 되돌릴 때 씁니다. 목소리를 고르면 사라집니다.
+    @State private var merged: (text: String, undo: (() -> VoiceCast?)?, faces: [String: [VoiceCompare.Face]])?
+    @State private var mergeProblem: String?
     @State private var chosenSample: [String: VoiceCast.Sample.ID] = [:]
     @Environment(\.dismiss) private var dismiss
 
-    init(cast: VoiceCast, voices: @escaping () -> [String: SpeechVoice], choose: @escaping (SpeechVoice, String) -> Void) {
+    init(cast: VoiceCast, voices: @escaping () -> [String: SpeechVoice], merge: (([String], String) -> VoiceCompare.Merged?)? = nil,
+         choose: @escaping (SpeechVoice, String) -> Void) {
         self.voices = voices
+        self.merge = merge
         self.choose = choose
         _compare = State(initialValue: VoiceCompare(cast))
-        _speaker = State(initialValue: cast.speakers.first?.name)
+        _selection = State(initialValue: Set(cast.speakers.prefix(1).map(\.name)))
     }
 
     #if DEBUG
     /// 이미 모은 것으로 화면만 보기 위한 검사용입니다.
-    init(compare: VoiceCompare, voices: [String: SpeechVoice]) {
+    init(compare: VoiceCompare, voices: [String: SpeechVoice], selection: Set<String>? = nil) {
         self.voices = { voices }
         choose = { _, _ in }
+        merge = { _, _ in nil }
         _compare = State(initialValue: compare)
-        _speaker = State(initialValue: compare.cast.speakers.first?.name)
+        _selection = State(initialValue: selection ?? Set(compare.cast.speakers.prefix(1).map(\.name)))
     }
     #endif
 
@@ -371,11 +432,14 @@ struct VoiceCompareView: View {
             .padding(16)
             Divider()
             HStack(spacing: 0) {
-                List(compare.cast.speakers, selection: $speaker) { row($0).tag($0.name) }
+                List(compare.cast.speakers, selection: $selection) { row($0).tag($0.name) }
                     .listStyle(.sidebar)
                     .frame(width: 220)
                 Divider()
-                if let current = compare.cast.speakers.first(where: { $0.name == speaker }) {
+                let picked = compare.cast.speakers.filter { selection.contains($0.name) }
+                if picked.count > 1 {
+                    ScrollView { merging(picked).padding(16) }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if let current = picked.first {
                     ScrollView { detail(current).padding(16) }.frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ContentUnavailableView("화자를 고르세요", systemImage: "person.wave.2").frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -383,8 +447,20 @@ struct VoiceCompareView: View {
             }
             Divider()
             HStack {
-                Text("고른 목소리는 다음 더빙부터 적용됩니다. 모두 만들어 낸 목소리이며 원본 목소리를 복제하지 않습니다.")
-                    .font(.caption).foregroundStyle(.secondary)
+                if let mergeProblem {
+                    Label(mergeProblem, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+                } else if let merged {
+                    Label(merged.text, systemImage: "checkmark.circle").font(.caption).foregroundStyle(.secondary)
+                    if merged.undo != nil {
+                        Button("되돌리기", systemImage: "arrow.uturn.backward", action: undoMerge)
+                            .controlSize(.small)
+                            .disabled(!compare.isReady)
+                            .help("방금 합친 화자를 다시 나눕니다")
+                    }
+                } else {
+                    Text("고른 목소리는 다음 더빙부터 적용됩니다. 모두 만들어 낸 목소리이며 원본 목소리를 복제하지 않습니다.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Spacer()
                 Button("완료") { dismiss() }.keyboardShortcut(.defaultAction)
             }
@@ -393,7 +469,7 @@ struct VoiceCompareView: View {
         .frame(width: 780, height: 620)
         .task { await compare.load() }
         .task { await RemoteWorkerPool.shared.refreshUnchecked() }
-        .onChange(of: speaker) { compare.stop() }
+        .onChange(of: selection) { compare.stop(); keep = nil }
         .onChange(of: DubbingCenter.shared.item(VoiceCompare.jobID)?.phase) { compare.settle() }
         .onDisappear { compare.close() }
     }
@@ -432,7 +508,11 @@ struct VoiceCompareView: View {
             HStack(alignment: .top, spacing: 16) {
                 picture(faces.first, size: 128)
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(item.title).font(.title2.weight(.semibold))
+                    HStack(spacing: 8) {
+                        Text(item.title).font(.title2.weight(.semibold)).lineLimit(1)
+                        Spacer(minLength: 0)
+                        mergeMenu(item)
+                    }
                     if let pitch = compare.pitches[item.name] {
                         Text("원본 목소리 높이 약 \(Int(pitch.rounded()))Hz").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
                             .help("숫자가 클수록 높은 목소리입니다. 배경 음악이 크면 정확하지 않을 수 있습니다")
@@ -454,10 +534,138 @@ struct VoiceCompareView: View {
                     }
                 }
             }
+            if merge != nil, let other = compare.alike(item.name) {
+                HStack(spacing: 8) {
+                    Label("‘\(other)’와 얼굴과 목소리가 비슷합니다. 같은 사람일 수 있습니다.", systemImage: "person.2").font(.callout)
+                    Spacer(minLength: 0)
+                    Button("비교해서 합치기…") { selection = [item.name, other] }.controlSize(.small)
+                }
+                .padding(12)
+                .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 8))
+            }
             originals(item, sample)
             candidates(item, sample)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    // MARK: 합치기
+
+    @ViewBuilder private func mergeMenu(_ item: VoiceCast.Speaker) -> some View {
+        let others = compare.cast.speakers.filter { $0.name != item.name && !$0.name.isEmpty }
+        if merge != nil, !item.name.isEmpty, !others.isEmpty {
+            Menu("같은 인물과 합치기", systemImage: "person.2") {
+                ForEach(others) { other in
+                    Button("\(other.title) · \(other.lines)줄") { selection = [item.name, other.name] }
+                }
+            }
+            .fixedSize()
+            .controlSize(.small)
+            .help("한 사람이 여러 화자로 나뉘었으면 골라서 합칩니다. 왼쪽 목록에서 ⌘을 누른 채 여러 명을 골라도 됩니다")
+        }
+    }
+
+    /// 여러 화자를 골랐을 때 나란히 비교하고 합칩니다.
+    private func merging(_ picked: [VoiceCast.Speaker]) -> some View {
+        let named = picked.filter { !$0.name.isEmpty }, target = target(named)
+        let voice = target.flatMap { voices()[$0] }
+        return VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("같은 인물인가요?").font(.title2.weight(.semibold))
+                Text("얼굴을 보고 원본 목소리를 들어 본 뒤, 남길 이름을 고르고 합치세요.").font(.callout).foregroundStyle(.secondary)
+            }
+            VStack(spacing: 0) {
+                ForEach(named) { item in
+                    if item.id != named.first?.id { Divider() }
+                    HStack(spacing: 12) {
+                        Button { keep = item.name } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: item.name == target ? "largecircle.fill.circle" : "circle")
+                                    .foregroundStyle(item.name == target ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                                picture(compare.faces[item.name]?.first, size: 72)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(item.title).font(.headline).lineLimit(1)
+                                    Text("\(item.lines)줄").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                    if let pitch = compare.pitches[item.name] {
+                                        Text("원본 목소리 높이 약 \(Int(pitch.rounded()))Hz").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                    }
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("이 이름을 남깁니다")
+                        .accessibilityAddTraits(item.name == target ? .isSelected : [])
+                        ForEach(item.samples) { line in
+                            playButton("원본 듣기", playing: compare.playing == "o|\(line.id)") { compare.playOriginal(line) }
+                                .disabled(compare.clips[line.id] == nil)
+                                .help(line.text)
+                        }
+                    }
+                    .padding(.vertical, 12)
+                }
+            }
+            .padding(.horizontal, 12)
+            .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 8))
+            if named.count < picked.count {
+                Text("화자가 없는 대사는 합치지 않습니다.").font(.caption).foregroundStyle(.secondary)
+            }
+            if differ(named) {
+                Label("목소리 높이가 많이 다릅니다. 다른 사람일 수 있으니 들어 보고 합치세요.", systemImage: "exclamationmark.triangle")
+                    .font(.callout).foregroundStyle(.orange)
+            }
+            HStack(spacing: 8) {
+                Button("‘\(target ?? "")’(으)로 합치기", systemImage: "person.2") { if let target { join(named.map(\.name), target) } }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(merge == nil || named.count < 2 || !compare.isReady)
+                if merge == nil {
+                    Text("이 영상을 처리하는 중에는 화자를 고칠 수 없습니다").font(.caption).foregroundStyle(.secondary)
+                } else if !compare.isReady {
+                    ProgressView().controlSize(.small)
+                    Text("얼굴과 목소리를 모두 살펴본 뒤 합칠 수 있습니다.").font(.caption).foregroundStyle(.secondary)
+                } else if let voice {
+                    Text("더빙 목소리: \(voice.title)").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// 따로 고르지 않으면 사람 이름을 붙인 화자, 그다음 대사가 많은 화자의 이름을 남깁니다.
+    private func target(_ named: [VoiceCast.Speaker]) -> String? {
+        if let keep, named.contains(where: { $0.name == keep }) { return keep }
+        let known = named.filter { !SpeakerLines.isGeneric($0.name) }
+        return (known.isEmpty ? named : known).max { $0.lines < $1.lines }?.name
+    }
+
+    private func differ(_ named: [VoiceCast.Speaker]) -> Bool {
+        let heard = named.compactMap { compare.pitches[$0.name] }
+        guard let low = heard.min(), let high = heard.max(), low > 0 else { return false }
+        return log2(high / low) > 0.4
+    }
+
+    private func join(_ names: [String], _ target: String) {
+        let before = compare.faces, after = compare.faces(merging: names, into: target)
+        guard let result = merge?(names, target) else {
+            mergeProblem = String(localized: "화자를 합치지 못했습니다. 창을 닫고 다시 열어 보세요.")
+            return
+        }
+        mergeProblem = nil
+        merged = (String(localized: "\(names.count)명을 ‘\(target)’(으)로 합쳤습니다."), result.undo, before)
+        compare.adopt(result.cast, faces: after)
+        selection = [target]
+    }
+
+    private func undoMerge() {
+        guard let last = merged else { return }
+        merged = nil
+        guard let cast = last.undo?() else {
+            mergeProblem = String(localized: "그사이 자막이 바뀌어 여기서는 되돌릴 수 없습니다.")
+            return
+        }
+        compare.adopt(cast, faces: last.faces)
+        selection = Set(cast.speakers.prefix(1).map(\.name))
     }
 
     private func originals(_ item: VoiceCast.Speaker, _ sample: VoiceCast.Sample?) -> some View {
@@ -510,7 +718,7 @@ struct VoiceCompareView: View {
                 ForEach(SpeechVoice.choices) { voice in
                     if voice != SpeechVoice.choices.first { Divider() }
                     HStack(spacing: 8) {
-                        Button { choose(voice, item.name) } label: {
+                        Button { merged = nil; mergeProblem = nil; choose(voice, item.name) } label: {
                             HStack(spacing: 8) {
                                 Image(systemName: voices()[item.name] == voice ? "largecircle.fill.circle" : "circle")
                                     .foregroundStyle(voices()[item.name] == voice ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))

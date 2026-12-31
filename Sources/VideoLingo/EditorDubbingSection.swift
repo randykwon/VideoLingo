@@ -108,7 +108,7 @@ struct EditorDubbingSection: View {
         .onDisappear { VoicePreview.shared.stop() }
         .sheet(item: $cast) { cast in
             let names = cast.speakers.map(\.name)
-            VoiceCompareView(cast: cast, voices: { editor.dubbingVoices(for: names) }) { editor.setDubbingVoice($0, for: $1) }
+            VoiceCompareView(cast: cast, voices: { editor.dubbingVoices(for: names) }, merge: { editor.mergeSpeakers($0, into: $1) }) { editor.setDubbingVoice($0, for: $1) }
         }
     }
 
