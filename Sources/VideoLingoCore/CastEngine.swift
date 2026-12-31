@@ -109,8 +109,8 @@ public enum CastEngine {
 
     // MARK: 합치기
 
-    /// `faces`는 일부 대사만 봐도 됩니다. `threshold`는 같은 사람의 얼굴로 볼 거리입니다.
-    public static func match(_ lines: [Line], faces: [Face] = [], count: Int? = nil, threshold: Float = 0.5) -> Result? {
+    /// `faces`는 일부 대사만 봐도 됩니다. `threshold`는 같은 사람의 얼굴로 볼 거리이고, 이미 정리한 얼굴 묶음이 있으면 `groups`로 줍니다.
+    public static func match(_ lines: [Line], faces: [Face] = [], count: Int? = nil, threshold: Float = 0.5, groups: [[Int]]? = nil) -> Result? {
         let centers = voices(lines, count: count)
         guard !centers.isEmpty else { return nil }
         let people = centers.indices
@@ -138,7 +138,7 @@ public enum CastEngine {
         let first = zip(heard, labels).map { softmax(zip($0, $1).map(+)) }
 
         // 3. 얼굴. 여럿이 늘 함께 나와도 말할 때 누구 입이 움직이는지로 가립니다.
-        let (owners, shares, matches) = link(faces, lines: lines.count, chances: first, threshold: threshold)
+        let (owners, shares, matches) = link(faces, groups: groups ?? faceGroups(faces, threshold: threshold), lines: lines.count, chances: first)
         let chances = lines.indices.map { index -> [Double] in
             guard let share = shares[index] else { return first[index] }
             let known = people.compactMap { p in owners[p].flatMap { share[$0] } }
@@ -153,14 +153,17 @@ public enum CastEngine {
         return Result(chances: chances, labels: names(lines, chances), faces: matches)
     }
 
+    /// 닮은 얼굴끼리 묶습니다. 한 화면에 함께 나온 두 얼굴은 다른 사람입니다.
+    public static func faceGroups(_ faces: [Face], threshold: Float) -> [[Int]] {
+        let unit = faces.map { normalized($0.embedding) }
+        return cluster(faces.count) { faces[$0].line == faces[$1].line ? .infinity : 1 - dot(unit[$0], unit[$1]) } proceed: { next, _ in next <= threshold }
+    }
+
     /// 사람과 얼굴을 하나씩 잇습니다. `shares`는 대사마다 얼굴마다 입 움직임이 차지한 몫입니다.
-    private static func link(_ faces: [Face], lines: Int, chances: [[Double]], threshold: Float)
+    private static func link(_ faces: [Face], groups: [[Int]], lines: Int, chances: [[Double]])
         -> (owners: [Int?], shares: [[Int: Double]?], matches: [FaceMatch?]) {
         let people = chances.first?.indices ?? 0..<0
         var shares = [[Int: Double]?](repeating: nil, count: lines)
-        let unit = faces.map { normalized($0.embedding) }
-        // 한 화면에 함께 나온 두 얼굴은 다른 사람입니다.
-        let groups = cluster(faces.count) { faces[$0].line == faces[$1].line ? .infinity : 1 - dot(unit[$0], unit[$1]) } proceed: { next, _ in next <= threshold }
         var owner = [Int](repeating: 0, count: faces.count)
         for (number, group) in groups.enumerated() { for face in group { owner[face] = number } }
         for (line, seen) in Dictionary(grouping: faces.indices, by: { faces[$0].line }) {
