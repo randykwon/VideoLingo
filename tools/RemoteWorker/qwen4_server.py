@@ -351,6 +351,9 @@ def serve():
     import vision_server
     if vision_server.installed():
         vision_server.attach()
+    import voiceprint_server
+    if voiceprint_server.installed():
+        voiceprint_server.attach()
 
     if os.environ.get("VAUTOLANG_LLM") != "qwen4":
         return main()

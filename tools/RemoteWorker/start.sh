@@ -21,6 +21,8 @@ program=(-m sttlmm)
 if [[ -x gguf-engine/llama-server ]]; then program=(qwen4_server.py); fi
 # 음성 합성(tts.sh)을 설치했으면 함께 켭니다.
 if [[ "${VAUTOLANG_TTS:-}" == 1 && -f tts/ready ]] || [[ "${VAUTOLANG_TTS_VOX:-}" == 1 && -f tts/ready-voxcpm2 ]]; then program=(qwen4_server.py); fi
+# 목소리를 구별하는 성문 모델(voiceprint.sh)도 마찬가지입니다.
+if [[ "${VAUTOLANG_VOICEPRINT:-}" == 1 && -f voiceprint/ready ]]; then program=(qwen4_server.py); fi
 # 그림 읽는 모델(vision.sh)은 GGUF 엔진으로 돌므로 위에서 이미 이 프로그램을 씁니다.
 if [[ "${VAUTOLANG_LLM:-}" == qwen4 ]]; then
   program=(qwen4_server.py)
