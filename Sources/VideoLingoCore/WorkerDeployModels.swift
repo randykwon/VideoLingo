@@ -574,10 +574,15 @@ public enum STTServerSpeech {
     public static let minimumRAM = 16
 }
 
+/// 그림 읽는 모델을 더하는 조건입니다. tools/RemoteWorker/vision.sh와 같습니다.
+public enum STTServerVision {
+    public static let minimumRAM = 16
+}
+
 public enum STTServerInstallScript {
     /// Mac·Linux: 내려받기 → 설치 → 자동 시작 등록 → VAutoLang에 등록까지 합니다. `model`이 없으면 쓰던 모델을 그대로 둡니다.
     public static func unix(masterBaseURL: String, token: String, install: STTServerInstall, sha256: String, model: STTServerModel? = nil,
-                            speech: SpeechEngine? = nil, revision: String = "") -> String {
+                            speech: SpeechEngine? = nil, vision: VisionModel? = nil, revision: String = "") -> String {
         let base = masterBaseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         return #"""
         #!/usr/bin/env bash
@@ -589,6 +594,8 @@ public enum STTServerInstallScript {
           MODEL="\#(model?.rawValue ?? "")"
           SPEECH="\#(speech == .qwen ? "1" : "")"
           SPEECH_VOX="\#(speech == .vox ? "1" : "")"
+          VISION_GEMMA="\#(vision == .gemma ? "1" : "")"
+          VISION_QWEN="\#(vision == .qwen ? "1" : "")"
           DIR="${VAUTOLANG_STT_DIR:-$HOME/.vautolang-stt-server}"
           echo "==> [VAutoLang] 대량번역 서버를 설치합니다: $DIR"
           mkdir -p "$DIR"; chmod 700 "$DIR"; cd "$DIR"
@@ -605,6 +612,11 @@ public enum STTServerInstallScript {
           if [ "$SPEECH" = 1 ]; then ./tts.sh; fi
           [ -n "$SPEECH_VOX" ] || SPEECH_VOX="$(sed -n 's/^VAUTOLANG_TTS_VOX=//p' .env 2>/dev/null | tail -1 || true)"
           if [ "$SPEECH_VOX" = 1 ]; then ./tts.sh voxcpm2; fi
+          # 그림 읽는 모델도 마찬가지입니다.
+          [ -n "$VISION_GEMMA" ] || VISION_GEMMA="$(sed -n 's/^VAUTOLANG_VISION_GEMMA=//p' .env 2>/dev/null | tail -1 || true)"
+          if [ "$VISION_GEMMA" = 1 ]; then ./vision.sh gemma3-4b; fi
+          [ -n "$VISION_QWEN" ] || VISION_QWEN="$(sed -n 's/^VAUTOLANG_VISION_QWEN=//p' .env 2>/dev/null | tail -1 || true)"
+          if [ "$VISION_QWEN" = 1 ]; then ./vision.sh qwen3-vl-4b; fi
           ./service.sh stop >/dev/null 2>&1 || true
 
           # 다시 설치할 때는 쓰던 번호를 지켜 VAutoLang에 등록된 주소가 바뀌지 않게 합니다.
@@ -617,10 +629,12 @@ public enum STTServerInstallScript {
           done
           [ -f .env ] || (umask 077; cp .env.example .env)
           chmod 600 .env
-          sed -e "s|^STTLMM_API_KEY=.*|STTLMM_API_KEY=$API_KEY|" -e "s|^STTLMM_PORT=.*|STTLMM_PORT=$PORT|" -e '/^VAUTOLANG_LLM=/d' -e '/^VAUTOLANG_TTS=/d' -e '/^VAUTOLANG_TTS_VOX=/d' .env > .env.new
+          sed -e "s|^STTLMM_API_KEY=.*|STTLMM_API_KEY=$API_KEY|" -e "s|^STTLMM_PORT=.*|STTLMM_PORT=$PORT|" -e '/^VAUTOLANG_LLM=/d' -e '/^VAUTOLANG_TTS=/d' -e '/^VAUTOLANG_TTS_VOX=/d' -e '/^VAUTOLANG_VISION_/d' .env > .env.new
           if [ "$MODEL" = qwen4 ]; then echo "VAUTOLANG_LLM=qwen4" >> .env.new; fi
           if [ "$SPEECH" = 1 ]; then echo "VAUTOLANG_TTS=1" >> .env.new; fi
           if [ "$SPEECH_VOX" = 1 ]; then echo "VAUTOLANG_TTS_VOX=1" >> .env.new; fi
+          if [ "$VISION_GEMMA" = 1 ]; then echo "VAUTOLANG_VISION_GEMMA=1" >> .env.new; fi
+          if [ "$VISION_QWEN" = 1 ]; then echo "VAUTOLANG_VISION_QWEN=1" >> .env.new; fi
           chmod 600 .env.new; mv .env.new .env
 
           ./install.sh

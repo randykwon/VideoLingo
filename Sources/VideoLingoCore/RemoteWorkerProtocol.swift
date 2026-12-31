@@ -18,14 +18,17 @@ public struct RemoteWorkerCapabilities: Codable, Sendable, Equatable {
     public var makesSpeech: Bool?
     /// 서버에 설치한 음성 엔진입니다.
     public var speechEngines: [SpeechEngine]?
+    /// 서버에 설치한, 그림을 읽는 모델입니다.
+    public var visionModels: [VisionModel]?
 
-    public init(sttSlots: Int, translationSlots: Int, sttModels: [String] = [], translationModels: [String] = [], makesSpeech: Bool? = nil, speechEngines: [SpeechEngine]? = nil) {
+    public init(sttSlots: Int, translationSlots: Int, sttModels: [String] = [], translationModels: [String] = [], makesSpeech: Bool? = nil, speechEngines: [SpeechEngine]? = nil, visionModels: [VisionModel]? = nil) {
         self.sttSlots = max(0, sttSlots)
         self.translationSlots = max(0, translationSlots)
         self.sttModels = sttModels
         self.translationModels = translationModels
         self.makesSpeech = makesSpeech
         self.speechEngines = speechEngines
+        self.visionModels = visionModels
     }
 }
 

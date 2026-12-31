@@ -68,9 +68,9 @@ def gguf_args(path):
 class Engine:
     """이 컴퓨터 안에서만 접속할 수 있는 llama-server 하나."""
 
-    def __init__(self, load_timeout=600, gguf=None):
+    def __init__(self, load_timeout=600, gguf=None, args=None, log=None):
         """`gguf`는 중앙 Mac이 보낸 모델 파일입니다. 없으면 Qwen 4를 띄웁니다."""
-        name, binary, args = ("모델", GGUF_ENGINE, gguf_args(gguf)) if gguf else ("Qwen 4", ROOT / "engine/llama-server", ARGS)
+        name, binary, args = ("모델", GGUF_ENGINE, args or gguf_args(gguf)) if gguf else ("Qwen 4", ROOT / "engine/llama-server", ARGS)
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
@@ -78,7 +78,7 @@ class Engine:
         self.key = secrets.token_hex(16)
         logs = HOME / "logs"
         logs.mkdir(exist_ok=True)
-        self.log = logs / ("gguf.log" if gguf else "qwen4.log")
+        self.log = logs / (log or ("gguf.log" if gguf else "qwen4.log"))
         model = gguf or sorted((ROOT / "model").glob("*.gguf"))[0]
         env = {**os.environ, "LLAMA_API_KEY": self.key}
         if SAFE_MODE.exists():
@@ -348,6 +348,9 @@ def serve():
     import tts_server
     if tts_server.installed():
         tts_server.attach()
+    import vision_server
+    if vision_server.installed():
+        vision_server.attach()
 
     if os.environ.get("VAUTOLANG_LLM") != "qwen4":
         return main()

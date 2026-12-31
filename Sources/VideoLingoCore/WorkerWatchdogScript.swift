@@ -29,7 +29,7 @@ TRANSLATION = {"state": "none", "message": ""}
 SETUP = {"proc": None, "stopped": False}
 STARTED = time.time()
 LOG_FILES = {"server": os.path.join(STT_DIR, "logs", "server.log"), "qwen4": os.path.join(STT_DIR, "logs", "qwen4.log"),
-             "gguf": os.path.join(STT_DIR, "logs", "gguf.log"), "agent": os.path.join(BASE_DIR, "logs", "watchdog.err.log")}
+             "gguf": os.path.join(STT_DIR, "logs", "gguf.log"), "vision": os.path.join(STT_DIR, "logs", "vision.log"), "agent": os.path.join(BASE_DIR, "logs", "watchdog.err.log")}
 LOCK = threading.Lock()
 RUN_SLOT = threading.Semaphore(1)
 JOBS = {}
