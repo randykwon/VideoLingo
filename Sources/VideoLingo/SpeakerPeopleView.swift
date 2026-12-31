@@ -65,20 +65,21 @@ struct SpeakerPeopleView: View {
             }
             Divider()
             HStack(spacing: 12) {
-                Toggle("얼굴 뱅크에 기억", isOn: $remembers)
-                    .help("이름을 붙인 얼굴을 이 Mac에 저장해 다음 영상에서 알아봅니다")
+                Toggle("인물 뱅크에 등록", isOn: $remembers)
+                    .help("이름을 붙인 사람의 얼굴과 목소리를 이 Mac에 저장해, 다음 영상의 인물 찾기와 더빙, AI 편집 채팅에서 씁니다")
                     .disabled(finder.progress != nil)
                 Spacer()
                 Button("취소", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(match == nil ? "이름 붙이기" : "적용") { save() }
                     .keyboardShortcut(.defaultAction)
                     .buttonStyle(.borderedProminent)
-                    .disabled(finder.progress != nil || (changes.isEmpty && voices == match?.voices ?? [:]))
+                    .disabled(finder.progress != nil || (changes.isEmpty && voices == match?.voices ?? [:] && !canRegister))
             }
             .padding(12)
         }
         .frame(width: 640, height: 600)
         .task {
+            await bank.load()
             if finder.progress != nil { await finder.load() }
             suggest()
         }
@@ -95,10 +96,30 @@ struct SpeakerPeopleView: View {
             names[speaker.name] = name
         }
         guard match != nil else { return }
+        // 인물 뱅크에 등록한 사람은 전에 쓰던 목소리로 더빙합니다.
+        for speaker in finder.cast.speakers.map(\.name) where voices[speaker] == nil {
+            if let voice = registered(speaker)?.voice?.dubbing { voices[speaker] = voice }
+        }
         // 고르지 않은 화자만 원본 목소리에 맞춥니다. 듣지 못한 화자는 자동으로 둡니다.
         let heard = finder.cast.speakers.map(\.name).filter { finder.tones[$0] != nil }
         voices.merge(EditorDubbing.voices(for: heard, chosen: voices, tones: finder.tones)) { old, _ in old }
     }
+
+    /// 이 화자가 인물 뱅크의 누구인지 찾습니다. 이름을 적었으면 이름이 먼저입니다.
+    private func registered(_ speaker: String) -> FaceBank.Person? {
+        if let name = finalName(speaker) { return bank.bank.person(named: name) }
+        guard picked[speaker] == nil, chosen[speaker] != nil || (finder.matches[speaker]?.confidence ?? .none) >= .medium else { return nil }
+        return face(speaker)?.known.flatMap { bank.bank[$0.id] }
+    }
+
+    /// 사람 이름으로 확인된 화자의 이름입니다. `화자 1`이나 `인물 1`이면 nil입니다.
+    private func finalName(_ speaker: String) -> String? {
+        let name = changes[speaker] ?? label(speaker)
+        return name.isEmpty || SpeakerLines.isGeneric(name) || PersonIndex.isAutomaticName(name) ? nil : name
+    }
+
+    /// 바꿀 것이 없어도 이미 이름이 있는 화자는 등록할 수 있습니다.
+    private var canRegister: Bool { match != nil && remembers && finder.cast.speakers.contains { finalName($0.name) != nil } }
 
     /// 자막에 붙어 있는 화자 표시입니다.
     private func label(_ speaker: String) -> String { match?.speakers.speakers.first { $0.id == speaker }?.label ?? speaker }
@@ -131,16 +152,33 @@ struct SpeakerPeopleView: View {
         var choice = Choice(names: changes, voices: voices, tones: finder.tones)
         for (speaker, name) in changes { if let person = person(speaker) { choice.people[person.id] = name } }
         guard apply(choice) else { return dismiss() }
-        if remembers {
-            let video = finder.cast.speakers.lazy.flatMap(\.samples).first?.source.path ?? ""
-            // 추정한 얼굴이 틀린 채 저장되면 다음 영상까지 틀립니다. 뚜렷하거나 사용자가 직접 고른 얼굴만 기억합니다.
-            let faces = changes.compactMap { speaker, name -> (String, [PersonRecognitionService.Reference])? in
-                guard picked[speaker] == nil, !PersonIndex.isAutomaticName(name), chosen[speaker] != nil || (finder.matches[speaker]?.confidence ?? .none) >= .medium, let face = face(speaker) else { return nil }
-                return (name, face.references)
-            }
-            Task { for (name, references) in faces { await FaceBankManager.shared.remember(references, name: name, video: video) } }
-        }
+        if remembers { register() }
         dismiss()
+    }
+
+    /// 이름을 확인한 사람의 얼굴, 원본 목소리, 더빙 목소리를 인물 뱅크에 남깁니다.
+    private func register() {
+        // 한 이름으로 합친 화자가 있으면 대사가 많은 쪽의 목소리가 남도록 나중에 넣습니다.
+        let speakers = finder.cast.speakers.sorted { $0.lines < $1.lines }
+        let entries = speakers.compactMap { speaker -> (FaceBankManager.Registration, RecognizedPerson?)? in
+            let id = speaker.name
+            guard let name = finalName(id) else { return nil }
+            // 추정한 얼굴이 틀린 채 저장되면 다음 영상까지 틀립니다. 뚜렷하거나 사용자가 직접 고른 얼굴만 기억합니다.
+            let isSure = chosen[id] != nil || (finder.matches[id]?.confidence ?? .none) >= .medium
+            let faces = picked[id] == nil && isSure ? face(id)?.references ?? [] : []
+            return (.init(name: name, references: faces, tone: finder.tones[id], dubbing: match == nil ? nil : voices[id],
+                          videos: Array(Set(speaker.samples.map(\.source.path))).sorted()), picked[id] == nil ? nil : person(id))
+        }
+        let samples = match?.faces ?? []
+        Task {
+            var all: [FaceBankManager.Registration] = []
+            for (entry, person) in entries {
+                var entry = entry
+                if let person { entry.references = await PersonRecognitionService.shared.lookupReferences(person, samples: samples) }
+                all.append(entry)
+            }
+            await FaceBankManager.shared.register(all)
+        }
     }
 
     // MARK: 화자 한 명
@@ -193,6 +231,16 @@ struct SpeakerPeopleView: View {
                 VoicePicker(voice: Binding(get: { voices[name] }, set: { voices[name] = $0 }), allowsAutomatic: true)
             }
             .controlSize(.small)
+            if let known = registered(name)?.voice {
+                if let dubbing = known.dubbing, dubbing != voices[name] {
+                    Button("등록한 목소리 쓰기 · \(dubbing.title)") { voices[name] = dubbing }
+                        .controlSize(.small)
+                        .help("이 사람을 전에 더빙한 목소리입니다")
+                }
+                if let tone, !tone.isMixed, let before = known.tone, abs(log2(tone.pitch / before.pitch)) > 0.4 {
+                    warning("인물 뱅크에 등록한 목소리(약 \(Int(before.pitch.rounded()))Hz)와 높이가 많이 다릅니다. 같은 사람인지 확인하세요.")
+                }
+            }
             if let tone, !tone.isMixed, let voice = voices[name], (voice.base == .man) != tone.isLow {
                 HStack(spacing: 8) {
                     warning(tone.isLow ? "원본은 낮은 목소리인데 여성 목소리로 더빙합니다." : "원본은 높은 목소리인데 남성 목소리로 더빙합니다.")
@@ -246,7 +294,7 @@ struct SpeakerPeopleView: View {
         if let face, let known = self.name(face), names[name] != known, label(name) != known {
             Button("‘\(known)’ 이름 쓰기") { names[name] = known }
                 .controlSize(.small)
-                .help(face.scanned?.name == known ? "인물 스캔에서 같은 얼굴을 찾았습니다" : "얼굴 뱅크에서 닮은 사람을 찾았습니다")
+                .help(face.scanned?.name == known ? "인물 스캔에서 같은 얼굴을 찾았습니다" : "인물 뱅크에서 닮은 사람을 찾았습니다")
         }
         if let new = changes[name], finder.cast.speakers.contains(where: { $0.name != name && (changes[$0.name] ?? label($0.name)) == new }) {
             Label("이름이 같은 화자와 합쳐집니다.", systemImage: "arrow.triangle.merge").font(.caption).foregroundStyle(.secondary)
@@ -299,7 +347,7 @@ struct SpeakerPeopleView: View {
                 }
             }
             if !known.isEmpty {
-                Section("얼굴 뱅크") { ForEach(known) { person in Button(person.name) { names[name] = person.name } } }
+                Section("인물 뱅크") { ForEach(known) { person in Button(person.name) { names[name] = person.name } } }
             }
         } label: {
             Label("아는 사람", systemImage: "person.crop.circle.badge.checkmark")
@@ -307,7 +355,7 @@ struct SpeakerPeopleView: View {
         .labelStyle(.iconOnly)
         .fixedSize()
         .disabled(known.isEmpty && finder.people.isEmpty)
-        .help(!finder.people.isEmpty ? "스캔한 인물이나 얼굴 뱅크에서 고르기" : known.isEmpty ? "얼굴 뱅크에 이름을 붙인 사람이 없습니다" : "얼굴 뱅크에서 고르기")
+        .help(!finder.people.isEmpty ? "스캔한 인물이나 인물 뱅크에서 고르기" : known.isEmpty ? "인물 뱅크에 이름을 붙인 사람이 없습니다" : "인물 뱅크에서 고르기")
     }
 
     private static func small(_ image: NSImage) -> NSImage {

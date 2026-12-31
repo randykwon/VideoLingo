@@ -3,7 +3,7 @@ import Observation
 import UniformTypeIdentifiers
 import VideoLingoCore
 
-/// 얼굴 뱅크 보관함. 모든 프로젝트가 함께 쓰며 이 Mac의
+/// 인물 뱅크 보관함. 모든 프로젝트가 함께 쓰며 이 Mac의
 /// `~/Library/Application Support/VideoLingo/FaceBank`에만 저장합니다(`bank.json`과 얼굴마다 사진 한 장).
 @MainActor
 @Observable
@@ -51,12 +51,12 @@ final class FaceBankManager {
                 case .empty: break
                 case .newer:
                     isLocked = true
-                    error = "더 새로운 버전의 앱에서 만든 얼굴 뱅크입니다. 앱을 업데이트해 주세요."
+                    error = "더 새로운 버전의 앱에서 만든 인물 뱅크입니다. 앱을 업데이트해 주세요."
                 case .unreadable(let reason):
                     isLocked = true
-                    error = "얼굴 뱅크를 읽지 못했습니다: \(reason)"
+                    error = "인물 뱅크를 읽지 못했습니다: \(reason)"
                 case .damaged(let name):
-                    error = "얼굴 뱅크 파일이 손상되어 새로 시작합니다. 이전 파일은 \(name)로 남겨 두었습니다."
+                    error = "인물 뱅크 파일이 손상되어 새로 시작합니다. 이전 파일은 \(name)로 남겨 두었습니다."
                 }
                 isLoaded = true
             }
@@ -96,7 +96,7 @@ final class FaceBankManager {
                     return nil
                 } catch { return error.localizedDescription }
             }.value
-            if let failure { self?.error = "얼굴 뱅크를 저장하지 못했습니다: \(failure)" }
+            if let failure { self?.error = "인물 뱅크를 저장하지 못했습니다: \(failure)" }
         }
     }
 
@@ -202,13 +202,41 @@ final class FaceBankManager {
 
     /// 사용자가 이름을 확인한 얼굴들을 저장합니다. 이름이 같거나 닮은 사람이 있으면 그 사람에게 더하고, 다른 이름이 붙은 사람과는 섞지 않습니다.
     func remember(_ refs: [PersonRecognitionService.Reference], name: String, video: String) async {
-        let backend = await prepare(), name = FaceBank.cleanName(name)
-        let refs = refs.filter { $0.backend == backend && $0.sample.thumbnailJPEGData != nil }
-        guard !isLocked, !refs.isEmpty, !name.isEmpty else { return }
-        var new = bank
-        let id: UUID = if case .existing(let found) = new.destination(for: refs.map(\.sample.embedding), backend: backend, name: name, asked: true) { found } else { UUID() }
-        let photos = Self.add(refs, to: id, name: name, videos: [video], in: &new)
+        await register([Registration(name: name, references: refs, videos: [video])])
+    }
+
+    /// 화자와 맞춰 확인한 한 사람입니다.
+    struct Registration {
+        var name: String
+        var references: [PersonRecognitionService.Reference] = []
+        var tone: VoiceTone?
+        var dubbing: SpeechVoice?
+        var videos: [String] = []
+    }
+
+    /// 이름을 확인한 사람들의 얼굴과 목소리를 등록합니다. 얼굴이 없으면 이름으로 찾아 목소리만 더합니다.
+    func register(_ entries: [Registration]) async {
+        let backend = await prepare()
+        guard !isLocked else { return }
+        var new = bank, photos: [UUID: Data] = [:], saved = Set<UUID>()
+        for entry in entries {
+            let name = FaceBank.cleanName(entry.name)
+            let refs = entry.references.filter { $0.backend == backend && $0.sample.thumbnailJPEGData != nil }
+            guard !name.isEmpty, !refs.isEmpty || entry.tone?.isMixed == false || entry.dubbing != nil else { continue }
+            let id: UUID
+            if refs.isEmpty {
+                // 같은 이름이 둘 이상이면 누구의 목소리인지 알 수 없습니다.
+                if let known = new.person(named: name) { id = known.id }
+                else if new.people.contains(where: { $0.name == name }) { continue }
+                else { id = UUID() }
+            } else if case .existing(let found) = new.destination(for: refs.map(\.sample.embedding), backend: backend, name: name, asked: true) { id = found }
+            else { id = UUID() }
+            photos.merge(Self.add(refs, to: id, name: name, videos: entry.videos, in: &new)) { $1 }
+            new.setVoice(tone: entry.tone, dubbing: entry.dubbing, for: id)
+            saved.insert(id)
+        }
         commit(new, photos: photos)
+        if !saved.isEmpty { status = "\(saved.count)명의 얼굴과 목소리를 등록했습니다." }
     }
 
     /// 이 얼굴들이 뱅크의 누구인지 찾습니다. 닮은 사람이 둘 이상이면 고르지 않습니다.
@@ -248,7 +276,7 @@ final class FaceBankManager {
 
     func choosePhotos(for person: UUID? = nil) {
         let panel = NSOpenPanel()
-        panel.message = "얼굴 뱅크에 저장할 사진을 고르세요. 사진은 이 Mac 밖으로 보내지 않습니다."
+        panel.message = "인물 뱅크에 저장할 사진을 고르세요. 사진은 이 Mac 밖으로 보내지 않습니다."
         panel.allowedContentTypes = [.image]
         panel.allowsMultipleSelection = true
         panel.prompt = "추가"
@@ -294,6 +322,8 @@ final class FaceBankManager {
     func rename(_ id: UUID, to name: String) { edit { $0.rename(id, to: name) } }
     @discardableResult func merge(_ ids: Set<UUID>) -> UUID? { edit { $0.merge(ids) } }
     func removeFace(_ face: UUID, from id: UUID) { edit { $0.removeFace(face, from: id) } }
+    func setVoice(_ voice: SpeechVoice, for id: UUID) { edit { $0.setVoice(dubbing: voice, for: id) } }
+    func removeVoice(of id: UUID) { edit { $0.removeVoice(of: id) } }
     func remove(_ ids: Set<UUID>) { edit { $0.people.removeAll { ids.contains($0.id) } } }
 
     @discardableResult private func edit<T>(_ change: (inout FaceBank) -> T) -> T {

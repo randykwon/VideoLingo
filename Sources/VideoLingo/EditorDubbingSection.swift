@@ -52,7 +52,7 @@ struct EditorDubbingSection: View {
                 Button("원본에 맞춰 자동으로 정하기", systemImage: "wand.and.stars") { editor.matchDubbingVoices(again: true) }
                     .buttonStyle(.borderless)
                     .disabled(editor.dubbingItem != nil || editor.voiceMatching != nil)
-                    .help("원본 목소리의 높이를 듣고 모든 화자의 목소리를 남녀에 맞게 다시 정합니다. ⌘Z로 되돌릴 수 있습니다")
+                    .help("원본 목소리의 높이를 듣고 모든 화자의 목소리를 남녀에 맞게 다시 정합니다. 인물 뱅크에 등록한 사람은 등록한 목소리를 씁니다. ⌘Z로 되돌릴 수 있습니다")
             }
 
             LabeledContent("원본 소리") {
@@ -104,6 +104,7 @@ struct EditorDubbingSection: View {
         .task(id: model.dubbingServer) {
             if model.dubbingServer == .remote { await RemoteWorkerPool.shared.refreshUnchecked() }
         }
+        .task { await FaceBankManager.shared.load() }
         .onDisappear { VoicePreview.shared.stop() }
         .sheet(item: $cast) { cast in
             let names = cast.speakers.map(\.name)
@@ -174,6 +175,11 @@ struct EditorDubbingSection: View {
                         Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
                             .help("이 화자의 대사에서 남자 목소리와 여자 목소리가 함께 들립니다")
                             .accessibilityLabel("남녀 목소리가 섞여 있음")
+                    }
+                    if editor.project.dubbing?.voices[speaker] == nil, chosen[speaker] != nil {
+                        Image(systemName: "person.crop.square.filled.and.at.rectangle").foregroundStyle(.secondary)
+                            .help("인물 뱅크에 등록한 목소리입니다")
+                            .accessibilityLabel("인물 뱅크에 등록한 목소리")
                     }
                     Spacer(minLength: 4)
                     VoicePicker(voice: Binding(get: { chosen[speaker] }, set: { editor.setDubbingVoice($0, for: speaker) }), allowsAutomatic: true)

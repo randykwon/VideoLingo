@@ -1,6 +1,6 @@
 import Foundation
 
-/// 여러 영상에서 모은 사람들의 얼굴을 기억해 두는 얼굴 뱅크. 새 얼굴이 이미 저장한 사람인지 견줍니다.
+/// 여러 영상에서 모은 사람들의 얼굴을 기억해 두는 인물 뱅크. 새 얼굴이 이미 저장한 사람인지 견줍니다.
 /// 얼굴 사진은 `Face.id` 이름의 파일로 따로 두고, 여기에는 특징값만 둡니다.
 public struct FaceBank: Codable, Sendable, Equatable {
     public struct Face: Codable, Sendable, Equatable, Identifiable {
@@ -44,6 +44,19 @@ public struct FaceBank: Codable, Sendable, Equatable {
         }
     }
 
+    /// 화자와 맞춰 확인한 이 사람의 목소리입니다.
+    public struct Voice: Codable, Sendable, Equatable {
+        /// 원본에서 들은 목소리입니다.
+        public var tone: VoiceTone?
+        /// 더빙할 때 쓸 목소리입니다.
+        public var dubbing: SpeechVoice?
+
+        public init(tone: VoiceTone? = nil, dubbing: SpeechVoice? = nil) {
+            self.tone = tone
+            self.dubbing = dubbing
+        }
+    }
+
     public struct Person: Codable, Sendable, Equatable, Identifiable {
         public var id: UUID
         /// 아직 이름을 모르면 빈 글자입니다.
@@ -52,6 +65,7 @@ public struct FaceBank: Codable, Sendable, Equatable {
         public var faces: [Face]
         /// 이 사람이 나온 영상 파일 경로.
         public var videos: [String]
+        public var voice: Voice?
         public var addedAt: Date
         public var updatedAt: Date
 
@@ -137,6 +151,8 @@ public struct FaceBank: Codable, Sendable, Equatable {
                     p.center(backend).map { (p.id, PersonStoryEngine.cosineDistance(query, $0)) }
                 }.min { $0.1 < $1.1 }
                 if let same, same.1 <= Self.threshold(backend) * 1.6 { return .existing(same.0) }
+                // 화면에 나오지 않아 목소리만 등록했던 사람의 얼굴을 처음 본 것입니다.
+                if let heard = person(named: name), heard.faces.isEmpty { return .existing(heard.id) }
             }
             return other == .unsure ? unclear : .new
         }
@@ -167,7 +183,36 @@ public struct FaceBank: Codable, Sendable, Equatable {
         }
     }
 
+    /// 이 이름의 사람입니다. 같은 이름이 둘 이상이면 누구인지 몰라 고르지 않습니다.
+    public func person(named raw: String) -> Person? {
+        let name = Self.cleanName(raw), same = people.filter { $0.isNamed && $0.name == name }
+        return same.count == 1 ? same[0] : nil
+    }
+
+    /// 등록해 둔 더빙 목소리입니다. 화자 이름이 열쇠입니다.
+    public func dubbingVoices(for speakers: [String]) -> [String: SpeechVoice] {
+        Dictionary(speakers.compactMap { name in person(named: name)?.voice?.dubbing.map { (name, $0) } }) { first, _ in first }
+    }
+
     // MARK: 바꾸기
+
+    /// 새로 확인한 목소리로 바꿉니다. 이번에 모르는 값은 전에 등록한 것을 남깁니다.
+    /// 두 사람이 섞인 것 같은 소리는 이 사람의 목소리로 남기지 않습니다.
+    public mutating func setVoice(tone: VoiceTone? = nil, dubbing: SpeechVoice? = nil, for id: UUID, now: Date = .now) {
+        guard let i = people.firstIndex(where: { $0.id == id }) else { return }
+        var voice = people[i].voice ?? Voice()
+        if let tone, !tone.isMixed { voice.tone = tone }
+        if let dubbing { voice.dubbing = dubbing }
+        guard voice != people[i].voice ?? Voice() else { return }
+        people[i].voice = voice
+        people[i].updatedAt = now
+    }
+
+    public mutating func removeVoice(of id: UUID, now: Date = .now) {
+        guard let i = people.firstIndex(where: { $0.id == id }), people[i].voice != nil else { return }
+        people[i].voice = nil
+        people[i].updatedAt = now
+    }
 
     /// 새 사람을 넣거나 이미 있는 사람에게 얼굴을 더합니다. 이름과 정보는 비어 있을 때만 채웁니다.
     /// 뱅크에 새로 남은 얼굴 번호를 돌려주므로, 그 얼굴의 사진만 저장하면 됩니다.
@@ -231,6 +276,9 @@ public struct FaceBank: Codable, Sendable, Equatable {
         people.removeAll { ids.contains($0.id) && $0.id != keep.id }
         for other in group where other.id != keep.id {
             add(other.faces, to: keep.id, name: other.name, profile: other.profile, videos: other.videos, now: now)
+            if let i = people.firstIndex(where: { $0.id == keep.id }), let voice = other.voice {
+                people[i].voice = Voice(tone: people[i].voice?.tone ?? voice.tone, dubbing: people[i].voice?.dubbing ?? voice.dubbing)
+            }
         }
         return keep.id
     }

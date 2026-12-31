@@ -10,6 +10,8 @@ struct EditorSpeakerMatch: Identifiable {
     let speakers: EditorSpeakers
     let cast: VoiceCast
     let people: [RecognizedPerson]
+    /// 스캔한 인물을 직접 고르면 뱅크에 등록할 얼굴입니다.
+    let faces: [FaceSample]
     /// 창을 열 때 이미 골라 둔 더빙 목소리입니다.
     let voices: [String: SpeechVoice]
 }
@@ -25,7 +27,7 @@ extension VideoEditorModel {
         let cast = VoiceCast(lines: speakers.lines, language: EditorDubbing.language(of: track), limit: 40, locate: sourceLocator())
         let voices = speakers.speakers.compactMap { speaker in project.dubbing?.voices[speaker.label].map { (speaker.id, $0) } }
         return EditorSpeakerMatch(projectID: project.id, trackID: track.id, speakers: speakers, cast: cast,
-                                  people: recognizedPeople.filter { $0.recognitionKind != .voice },
+                                  people: recognizedPeople.filter { $0.recognitionKind != .voice }, faces: lastFaceSamples,
                                   voices: Dictionary(voices) { first, _ in first })
     }
 
@@ -39,7 +41,8 @@ extension VideoEditorModel {
         // 창이 열린 동안 자막이 바뀌었을 수 있어 지금 자막으로 다시 셉니다.
         let speakers = EditorSpeakers(project, preferring: project.subtitleTracks.first { $0.id == match.trackID })
         let next = speakers.applying(names: choice.names, voices: choice.voices, tones: choice.tones, to: project)
-        if next != project, !commitProject(next, rebuildComposition: false) {
+        let isChanged = next != project
+        if isChanged, !commitProject(next, rebuildComposition: false) {
             errorMessage = statusMessage
             return false
         }
@@ -54,8 +57,8 @@ extension VideoEditorModel {
             savePersonScanVersion(isAutoSaved: true)
         }
         let count = speakers.speakers.count { names[$0.id] != $0.label }
-        statusMessage = count > 0 ? String(localized: "화자 \(count)명의 이름과 목소리를 맞췄습니다. ⌘Z로 되돌릴 수 있습니다.")
-            : String(localized: "화자의 더빙 목소리를 맞췄습니다. ⌘Z로 되돌릴 수 있습니다.")
+        if isChanged { statusMessage = count > 0 ? String(localized: "화자 \(count)명의 이름과 목소리를 맞췄습니다. ⌘Z로 되돌릴 수 있습니다.")
+            : String(localized: "화자의 더빙 목소리를 맞췄습니다. ⌘Z로 되돌릴 수 있습니다.") }
         return true
     }
 }

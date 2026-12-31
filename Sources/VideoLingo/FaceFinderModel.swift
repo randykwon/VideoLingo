@@ -119,7 +119,7 @@ final class FaceFinderModel {
         }
     }
 
-    /// 얼굴 뱅크에 저장한 사람.
+    /// 인물 뱅크에 저장한 사람.
     func pick(_ refs: [PersonRecognitionService.Reference], name: String, image: NSImage?, _ editor: VideoEditorModel) {
         begin("")
         guard !refs.isEmpty else { return fail("지금 얼굴 모델로 견줄 수 있는 얼굴이 없습니다. 이 사람의 사진을 다시 추가해 주세요.") }

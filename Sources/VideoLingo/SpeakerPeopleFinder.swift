@@ -10,7 +10,7 @@ final class SpeakerPeopleFinder {
         let id: Int
         let jpeg: Data
         let candidate: SpeakerPeople.Candidate
-        /// 얼굴 뱅크에서 알아본 사람입니다.
+        /// 인물 뱅크에서 알아본 사람입니다.
         let known: FaceBank.Person?
         /// 편집 모드의 인물 스캔에서 찾아 둔 사람입니다.
         var scanned: RecognizedPerson?

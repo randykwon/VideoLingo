@@ -70,9 +70,10 @@ extension VideoEditorModel {
         dubbingQuiet.isEmpty ? 1 : EditorDubbing.gain(at: time, quiet: dubbingQuiet, level: (project.dubbing ?? DubbingSettings()).originalVolume)
     }
 
-    /// 정해 둔 목소리입니다. 없는 화자는 더빙을 만들 때 원본 목소리를 듣고 정합니다.
+    /// 정해 둔 목소리입니다. 고르지 않았으면 인물 뱅크에 등록한 목소리를 씁니다. 둘 다 없는 화자는 더빙을 만들 때 원본 목소리를 듣고 정합니다.
     func dubbingVoices(for speakers: [String]) -> [String: SpeechVoice] {
         (project.dubbing?.voices ?? [:]).filter { speakers.contains($0.key) }
+            .merging(FaceBankManager.shared.bank.dubbingVoices(for: speakers)) { chosen, _ in chosen }
     }
 
     /// 원본 목소리를 듣고 남녀에 맞는 목소리를 정합니다. `again`이면 이미 정한 화자도 다시 정합니다.
@@ -85,12 +86,14 @@ extension VideoEditorModel {
         voiceMatching = 0
         voiceMatchTask = Task { [weak self] in
             let tones = if let cast { await VoiceCompare.tones(of: cast, among: asked, progress: { self?.voiceMatching = $0 }) } else { [String: VoiceTone]() }
+            await FaceBankManager.shared.load()
             guard let self else { return }
             voiceMatching = nil
             guard !Task.isCancelled, project.id == projectID else { return }
             changeDubbing { settings in
                 // 듣는 동안 직접 고른 목소리는 그대로 둡니다. 다시 정할 때는 듣기 시작할 때의 목소리만 지웁니다.
                 let fixed = settings.voices.filter { !asked.contains($0.key) || !again }
+                    .merging(FaceBankManager.shared.bank.dubbingVoices(for: speakers)) { chosen, _ in chosen }
                 settings.voices = settings.voices.merging(EditorDubbing.voices(for: speakers, chosen: fixed, tones: tones)) { $1 }
                 settings.tones = (settings.tones ?? [:]).filter { !asked.contains($0.key) }.merging(tones) { $1 }
             }

@@ -1,7 +1,7 @@
 import SwiftUI
 import VideoLingoCore
 
-/// 인물 탭의 "얼굴 뱅크". 스캔한 사람들의 얼굴을 저장하고 관리 창을 엽니다.
+/// 인물 탭의 "인물 뱅크". 스캔한 사람들의 얼굴과 목소리를 저장하고 관리 창을 엽니다.
 struct FaceBankSection: View {
     let editor: VideoEditorModel
     @State private var isOpen = false
@@ -12,7 +12,7 @@ struct FaceBankSection: View {
         @Bindable var bank = bank
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Label("얼굴 뱅크", systemImage: "person.crop.square.filled.and.at.rectangle")
+                Label("인물 뱅크", systemImage: "person.crop.square.filled.and.at.rectangle")
                     .font(.subheadline.weight(.semibold))
                 Spacer()
                 if !bank.bank.people.isEmpty {
@@ -24,7 +24,7 @@ struct FaceBankSection: View {
                     .help("저장한 얼굴을 보고 이름을 붙이거나 합치고, 사진을 추가합니다.")
                 Button("모두 저장") { editor.savePeopleToFaceBank() }
                     .disabled(editor.isScanningPeople || !editor.recognizedPeople.contains { $0.recognitionKind != .voice })
-                    .help("아래 인물 목록의 얼굴을 모두 얼굴 뱅크에 저장합니다.")
+                    .help("아래 인물 목록의 얼굴을 모두 인물 뱅크에 저장합니다.")
             }
             .buttonStyle(.bordered)
             Toggle("스캔하면 자동으로 저장", isOn: $bank.autoSaves)
@@ -63,7 +63,7 @@ struct FaceBankSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Text("얼굴 뱅크").font(.headline)
+                Text("인물 뱅크").font(.headline)
                 Text("\(bank.bank.people.count)명").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
                 Spacer()
                 if bank.isImporting { ProgressView().controlSize(.small) }
@@ -114,8 +114,8 @@ struct FaceBankSheet: View {
     }
 
     private var deleteTitle: String {
-        if deleting.count == 1, let id = deleting.first { return "‘\(bank.bank[id]?.title ?? "")’을(를) 얼굴 뱅크에서 삭제할까요?" }
-        return "\(deleting.count)명을 얼굴 뱅크에서 삭제할까요?"
+        if deleting.count == 1, let id = deleting.first { return "‘\(bank.bank[id]?.title ?? "")’을(를) 인물 뱅크에서 삭제할까요?" }
+        return "\(deleting.count)명을 인물 뱅크에서 삭제할까요?"
     }
 
     private var people: some View {
@@ -127,7 +127,7 @@ struct FaceBankSheet: View {
                         FaceBankPhoto(face: person.cover, size: 36)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(person.title).lineLimit(1).foregroundStyle(person.isNamed ? .primary : .secondary)
-                            Text("얼굴 \(person.faces.count)장 · 영상 \(person.videos.count)개")
+                            Text("얼굴 \(person.faces.count)장 · 영상 \(person.videos.count)개" + (person.voice == nil ? "" : " · 목소리"))
                                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                         }
                     }
@@ -200,6 +200,17 @@ private struct FaceBankPersonView: View {
                     Button("삭제…", role: .destructive, action: delete)
                 }
 
+                group("목소리") {
+                    HStack(spacing: 8) {
+                        Text("더빙 목소리").foregroundStyle(.secondary)
+                        VoicePicker(voice: Binding(get: { person.voice?.dubbing }, set: { if let voice = $0 { bank.setVoice(voice, for: person.id) } }), allowsAutomatic: person.voice?.dubbing == nil)
+                        Spacer()
+                        if person.voice != nil { Button("목소리 지우기") { bank.removeVoice(of: person.id) } }
+                    }
+                    .controlSize(.small)
+                    Text(voiceNote).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+
                 let alike = bank.similar(to: person.id)
                 if !alike.isEmpty {
                     group("같은 사람일 수 있음") {
@@ -245,7 +256,15 @@ private struct FaceBankPersonView: View {
         .onAppear { name = person.name }
         .onChange(of: person.name) { name = person.name }
         .onChange(of: isNaming) { if !isNaming { save() } }
-        .onDisappear(perform: save)
+        .onDisappear { save(); VoicePreview.shared.stop() }
+    }
+
+    private var voiceNote: String {
+        let use = "이름이 ‘\(person.title)’인 화자를 더빙할 때 이 목소리를 씁니다."
+        guard let tone = person.voice?.tone else {
+            return person.isNamed ? use : "이름을 붙이면 같은 이름의 화자를 더빙할 때 이 목소리를 씁니다."
+        }
+        return "원본은 \(tone.isLow ? "낮은" : "높은") 목소리 약 \(Int(tone.pitch.rounded()))Hz입니다. " + (person.voice?.dubbing == nil ? "" : use)
     }
 
     private func group(_ title: String, @ViewBuilder _ content: () -> some View) -> some View {

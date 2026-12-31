@@ -196,7 +196,7 @@ public struct RecognizedPerson: Codable, Sendable, Equatable, Identifiable {
     public var faceBackend: String?
     /// 누구인지에 대한 공개 정보(찾거나 직접 입력).
     public var profile: PersonProfile?
-    /// 얼굴 뱅크에서 같은 사람으로 본 항목.
+    /// 인물 뱅크에서 같은 사람으로 본 항목.
     public var bankID: UUID?
 
     public init(

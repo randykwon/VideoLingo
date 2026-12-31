@@ -598,6 +598,8 @@ public enum EditAgentRelevance {
 public enum EditMoments {
     public enum Condition: Sendable, Hashable {
         case person(String)
+        /// 이 사람이 말하는 동안입니다. 자막의 화자 이름으로 찾습니다.
+        case speaks(String)
         case screenText(String)
         case said(String)
         /// ShotCard.shot 값(close · wide · medium · insert)
@@ -608,6 +610,7 @@ public enum EditMoments {
         public var title: String {
             switch self {
             case .person(let name): "\(name) 등장"
+            case .speaks(let name): "\(name)의 말"
             case .screenText(let text): "화면 글자 ‘\(text)’"
             case .said(let text): "대사 ‘\(text)’"
             case .shot(let kind): (ShotCard.shotTitles[kind] ?? kind) + " 장면"
@@ -619,6 +622,7 @@ public enum EditMoments {
         public var needs: String {
             switch self {
             case .person: "인물 색인"
+            case .speaks: "화자가 붙은 자막"
             case .screenText: "화면 글자 분석"
             case .said: "자막"
             case .shot, .quality: "영상 전체 분석"
@@ -651,6 +655,11 @@ public enum EditMoments {
             guard !people.isEmpty else { return nil }
             let k = key(name)
             return clamp(people.filter { key($0.name) == k }.flatMap { $0.spans.map { $0.start..<$0.end } })
+        case .speaks(let name):
+            let lines = EditAgentGrounding.transcript(of: project).filter { $0.speaker != nil }
+            guard !lines.isEmpty else { return nil }
+            let k = key(name)
+            return clamp(lines.filter { key($0.speaker ?? "") == k }.map { $0.start..<max($0.end, $0.start + 0.2) })
         case .said(let text):
             let lines = EditAgentGrounding.transcript(of: project)
             guard !lines.isEmpty else { return nil }
@@ -767,10 +776,13 @@ public enum EditMoments {
         if let names = value("person") {
             conditions += names.split(whereSeparator: { ",·&".contains($0) }).map { .person($0.trimmingCharacters(in: .whitespaces)) }
         }
+        if let names = value("speaker") {
+            conditions += names.split(whereSeparator: { ",·&".contains($0) }).map { .speaks($0.trimmingCharacters(in: .whitespaces)) }
+        }
         if let text = value("text") { conditions.append(.screenText(text)) }
         if let said = value("said") { conditions.append(.said(said)) }
         if let scene = value("scene") { conditions += sceneConditions(scene, strict: false) }
-        guard !conditions.isEmpty else { return "find_moments: person·text·said·scene 중 하나는 있어야 합니다." }
+        guard !conditions.isEmpty else { return "find_moments: person·speaker·text·said·scene 중 하나는 있어야 합니다." }
         let found = find(conditions, project: project, people: people)
         var out = "find_moments(" + conditions.map(\.title).joined(separator: " ∩ ") + "): " + text(found.ranges)
         if !found.unknown.isEmpty {
@@ -845,6 +857,7 @@ public struct EditRequestPlan: Sendable, Equatable {
         // "v1, v2, v3"·"1, 2번"의 쉼표는 절 경계가 아닙니다.
         let listed = masked.replacingOccurrences(of: #"(?<=[0-9A-Za-z])\s*,\s*(?=[vV]?\s*[0-9])"#, with: "·", options: .regularExpression)
         let all = EditAgentIntent.clauses(listed)
+        let speakers = EditAgentGrounding.speakers(of: project)
         for (n, clause) in all.enumerated() {
             let plain = EditAgentIntent.compact(clause.replacingOccurrences(of: #"⟦[0-9]+⟧"#, with: "‘’", options: .regularExpression))
             // "20초부터 40초까지 들어내고 앞뒤를 이어줘": 자르면 저절로 이어집니다.
@@ -854,7 +867,11 @@ public struct EditRequestPlan: Sendable, Equatable {
             var tools = Set(EditAgentRelevance.evidence.filter { EditAgentIntent.has(plain, $0.value) }.map(\.key))
             if RandomTrackCut.read(restore(clause)) != nil { tools.insert("random_cut") }
 
-            var conditions = PersonIndex.mentioned(in: clause, entries: people).map { EditMoments.Condition.person($0.name) }
+            // "지수가 말하는 장면"은 화면에 나온 때가 아니라 지수가 말한 때입니다.
+            let talks = EditAgentIntent.has(plain, "말하는|말한|말할|대사|얘기하|이야기하|발언|목소리")
+            let voices = talks ? PersonIndex.mentioned(in: clause, entries: speakers).map(\.name) : []
+            var conditions = voices.map { EditMoments.Condition.speaks($0) }
+            conditions += PersonIndex.mentioned(in: clause, entries: people).filter { !voices.contains($0.name) }.map { .person($0.name) }
             let pointsAtTime = EditAgentIntent.has(plain, "장면|때|부분|구간|곳|순간|대목|동안")
             let writes = EditAgentIntent.has(plain, "넣|추가|달아|써줘|적어|띄워|바꿔|바꾸|고쳐|수정|으로|로바")
             if pointsAtTime && !writes {

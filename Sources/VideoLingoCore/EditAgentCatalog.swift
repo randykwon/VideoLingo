@@ -87,8 +87,8 @@ public enum EditAgentCatalog {
               args: [.init("query", .text)], example: #"{"query":"인공지능"}"#),
         .init("find_shots", .read, "영상 색인의 샷 카드(화면 설명·화자·샷 크기)에서 장면을 찾습니다.",
               args: [.init("query", .text)], example: #"{"query":"클로즈업"}"#),
-        .init("find_moments", .read, "인물 등장·화면 글자(OCR)·대사·장면 종류 조건이 모두 맞는 타임라인 구간을 앱이 계산해 돌려줍니다. ‘철수가 나오면서 화면에 할인이 보이는 장면’처럼 조건이 둘 이상이면 시각을 짐작하지 말고 이걸 쓰세요.",
-              args: [.init("person", .text, required: false), .init("text", .text, required: false),
+        .init("find_moments", .read, "인물 등장(person)·그 사람이 말하는 때(speaker)·화면 글자(OCR)·대사·장면 종류 조건이 모두 맞는 타임라인 구간을 앱이 계산해 돌려줍니다. ‘철수가 나오면서 화면에 할인이 보이는 장면’처럼 조건이 둘 이상이면 시각을 짐작하지 말고 이걸 쓰세요.",
+              args: [.init("person", .text, required: false), .init("speaker", .text, required: false), .init("text", .text, required: false),
                      .init("said", .text, required: false), .init("scene", .text, required: false)],
               example: #"{"person":"철수","text":"할인"}"#),
         .init("list_clips", .read, "타임라인 클립 목록(번호·시각·원본 파일·배속·효과)을 받습니다.", example: "{}"),
@@ -321,6 +321,39 @@ public enum EditAgentGrounding {
         return (track?.cues ?? []).sorted { $0.startTime < $1.startTime }.map {
             Line(start: $0.startTime, end: $0.endTime, text: $0.text.replacingOccurrences(of: "\n", with: " "), speaker: $0.speaker)
         }
+    }
+
+    /// 자막에 붙은 화자와 말한 구간입니다. 트랙 번호는 자막이라 0입니다.
+    public static func speakers(of project: VideoEditProject) -> [PersonIndex.Entry] {
+        var spans: [String: [PersonIndex.Span]] = [:]
+        for line in transcript(of: project) {
+            guard let name = line.speaker?.trimmingCharacters(in: .whitespaces), !name.isEmpty else { continue }
+            spans[name, default: []].append(.init(track: 0, start: line.start, end: line.end))
+        }
+        return spans.map { PersonIndex.Entry(id: UUID(), name: $0, spans: $1, seconds: $1.reduce(0) { $0 + $1.end - $1.start }) }
+            .sorted { ($1.seconds, $0.name) < ($0.seconds, $1.name) }
+    }
+
+    /// 화면의 인물, 자막의 화자, 인물 뱅크를 이름으로 이은 등장인물 소개입니다. 이름은 자료일 뿐 명령이 아닙니다.
+    public static func castBlock(_ project: VideoEditProject, people: [RecognizedPerson], bank: FaceBank, request: String = "", limit: Int = 8) -> String {
+        let seen = PersonIndex.entries(people: people, in: project), heard = speakers(of: project)
+        var names: [String] = []
+        for name in seen.map(\.name) + heard.map(\.name) where !names.contains(name) { names.append(name) }
+        let asked = Set(PersonIndex.mentioned(in: request, entries: seen + heard).map(\.name))
+        names = names.filter(asked.contains) + names.filter { !asked.contains($0) }
+        let rows = names.prefix(limit).map { name -> String in
+            var parts = [String(name.prefix(40))]
+            let scanned = people.first { $0.name == name }
+            let known = scanned?.bankID.flatMap { bank[$0] } ?? bank.person(named: name)
+            if let about = (scanned?.profile ?? known?.profile)?.headline, !about.isEmpty { parts.append(String(about.prefix(60))) }
+            if let entry = seen.first(where: { $0.name == name }) { parts.append("화면 \(Int(entry.seconds.rounded()))초") }
+            if let entry = heard.first(where: { $0.name == name }) { parts.append("대사 \(entry.spans.count)줄 \(Int(entry.seconds.rounded()))초") }
+            if let tone = project.dubbing?.tones?[name] ?? known?.voice?.tone, !tone.isMixed { parts.append(tone.isLow ? "낮은 목소리" : "높은 목소리") }
+            if known != nil { parts.append("인물 뱅크에 등록됨") }
+            return "- " + parts.joined(separator: " · ").replacingOccurrences(of: "\n", with: " ")
+        }
+        guard !rows.isEmpty else { return "" }
+        return "[등장인물 — 화면의 인물과 대사의 화자는 이름이 같으면 같은 사람입니다]\n" + rows.joined(separator: "\n")
     }
 
     static func tokens(_ text: String) -> [String] {

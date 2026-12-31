@@ -226,7 +226,7 @@ enum EditAgentService {
         func collectEvidence(lookup: String) async throws {
             guard !featureHelp, !answersOnly, !target.project.clips.isEmpty else { return }
             let people = editor.recognizedPeople
-            let sources = EditEvidenceSource.route(userRequest, names: people.map(\.name), lookup: lookup)
+            let sources = EditEvidenceSource.route(userRequest, names: people.map(\.name) + EditAgentGrounding.speakers(of: target.project).map(\.name), lookup: lookup)
             guard !sources.isEmpty else { return }
             let labels = EditEvidenceSource.allCases.filter(sources.contains).map(\.rawValue)
             onLookup?(["video_context"] + labels)
@@ -242,6 +242,11 @@ enum EditAgentService {
                 }
                 if sources.contains(.people), !info.block.contains(" 인물 ·") {
                     evidenceBlock += "\n인물별 등장 구간이 확인되지 않았습니다."
+                }
+                if sources.contains(.people) {
+                    await FaceBankManager.shared.load()
+                    let cast = EditAgentGrounding.castBlock(target.project, people: people, bank: FaceBankManager.shared.bank, request: userRequest, limit: brief ? 4 : 8)
+                    if !cast.isEmpty { evidenceBlock += "\n" + cast }
                 }
             }
             if sources.contains(.dialogue) {

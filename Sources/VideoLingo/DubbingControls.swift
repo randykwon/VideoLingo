@@ -187,7 +187,7 @@ private struct SpeakerVoicesView: View {
                 }
                 Button("원본에 맞춰 자동으로 정하기", systemImage: "wand.and.stars") { model.matchDubbingVoices() }
                     .buttonStyle(.borderless)
-                    .help("원본 목소리의 높이를 듣고 모든 화자의 목소리를 남녀에 맞게 다시 정합니다")
+                    .help("원본 목소리의 높이를 듣고 모든 화자의 목소리를 남녀에 맞게 다시 정합니다. 인물 뱅크에 등록한 사람은 등록한 목소리를 씁니다")
                 if !model.mixedSpeakers.isEmpty {
                     Label("\(model.mixedSpeakers.formatted(.list(type: .and)))에는 남녀 목소리가 섞인 것 같습니다. 화자를 다시 나누면 더 정확합니다.", systemImage: "exclamationmark.triangle")
                         .font(.caption).foregroundStyle(.secondary).frame(maxWidth: 260, alignment: .leading)

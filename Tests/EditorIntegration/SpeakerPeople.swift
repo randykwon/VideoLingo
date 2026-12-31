@@ -200,6 +200,29 @@ import VideoLingoCore
     check(e.recognizedPeople.map(\.name) == ["하늘", "지수", "인물 3"], "번호뿐인 인물에만 이름을 옮김")
     e.undo()
     check(e.project.subtitleTracks == original.subtitleTracks && e.project.dubbing == original.dubbing, "⌘Z 한 번으로 되돌림")
+    // 맞춘 결과를 뱅크에 등록하면 다른 영상의 더빙과 채팅이 씁니다.
+    await bank.register([
+      .init(name: "지수", references: [reference(1)], tone: VoiceTone(pitch: 226), dubbing: .womanBright, videos: [video.path]),
+      .init(name: "해설", tone: VoiceTone(pitch: 105), dubbing: .manLow),
+      .init(name: "인물 3", references: [reference(2)], dubbing: .man),
+    ])
+    await bank.waitForWrites()
+    let reopened = FaceBankManager(folder: bank.folder)
+    await reopened.load()
+    check(reopened.bank == bank.bank && bank.bank.person(named: "지수")?.faces.count == 1 && bank.bank.person(named: "해설")?.voice?.dubbing == .manLow
+          && !bank.bank.people.contains { $0.voice?.dubbing == .man }, "얼굴과 목소리를 등록하고 앱을 다시 켜도 남음")
+    e.project = VideoEditProject(clips: project.clips, subtitleTracks: [EditableSubtitleTrack(cues: [cue(0, "지수"), cue(3, "해설"), cue(6, "화자 1")])])
+    check(e.dubbingVoices(for: ["지수", "해설", "화자 1"]) == ["지수": .womanBright, "해설": .manLow], "새 프로젝트의 더빙이 등록한 목소리를 씀")
+    e.setDubbingVoice(.womanLow, for: "지수")
+    check(e.dubbingVoices(for: ["지수"]) == ["지수": .womanLow], "직접 고른 목소리가 먼저")
+    e.matchDubbingVoices()
+    for _ in 0..<400 where e.voiceMatching != nil { try await Task.sleep(for: .milliseconds(50)) }
+    check(e.project.dubbing?.voices["해설"] == .manLow && e.project.dubbing?.voices["지수"] == .womanLow && e.project.dubbing?.voices["화자 1"] != nil, "자동으로 정해도 등록한 목소리를 지킴")
+    e.project = project
+    let again = SpeakerPeopleFinder(match.cast, people: [])
+    await again.show(sightings, references: references, checked: ["화자 1": 7, "화자 2": 6, "화자 3": 6], tones: ["화자 1": VoiceTone(pitch: 118), "화자 2": VoiceTone(pitch: 120)])
+    check(again.faces["화자 2"]?.first?.known?.voice?.dubbing == .womanBright, "다음 영상에서 얼굴로 알아보고 목소리까지 찾음")
+
     // 두 영상의 같은 번호는 다른 사람이고, 저마다 제 영상에서 살펴봅니다.
     let second = FileManager.default.temporaryDirectory.appending(path: "second-\(UUID().uuidString).mp4")
     try FileManager.default.copyItem(at: video, to: second)
@@ -235,6 +258,21 @@ import VideoLingoCore
       try await shot("people-empty", empty, dark: false)
       try await shot("edit-light", editing, match: match, dark: false)
       try await shot("edit-dark", editing, match: match, dark: true)
+      try await shot("edit-bank", again, match: match, dark: false)
+      if let known = bank.bank.person(named: "지수") {
+        let window = NSWindow(contentRect: .init(x: -4000, y: 0, width: 760, height: 560), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: .aqua)
+        window.contentView = NSHostingView(rootView: FaceBankSheet(editor: e, selection: [known.id]).background(Color(nsColor: .windowBackgroundColor)))
+        window.orderBack(nil)
+        try await Task.sleep(for: .seconds(2))
+        let content = window.contentView!
+        if let rep = content.bitmapImageRepForCachingDisplay(in: content.bounds) {
+          content.cacheDisplay(in: content.bounds, to: rep)
+          try rep.representation(using: .png, properties: [:])?.write(to: URL(filePath: shots).appending(path: "bank.png"))
+        }
+        window.close()
+      }
       try await shot("edit-two", each, match: two, dark: false)
     }
     print("PASS SpeakerPeople")

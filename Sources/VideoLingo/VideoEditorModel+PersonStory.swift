@@ -155,7 +155,7 @@ extension VideoEditorModel {
                 for i in clustered.indices where clustered[i].recognitionKind != .voice {
                     clustered[i].faceBackend = backend
                 }
-                // 얼굴 뱅크에 있는 사람이면 이름을 붙이고, 처음 보는 얼굴은 뱅크에 저장합니다.
+                // 인물 뱅크에 있는 사람이면 이름을 붙이고, 처음 보는 얼굴은 뱅크에 저장합니다.
                 if backend != nil {
                     clustered = await FaceBankManager.shared.identify(clustered)
                     guard self.personScanRun == run else { return }
@@ -415,7 +415,7 @@ extension VideoEditorModel {
         }
     }
 
-    /// 얼굴 뱅크에서 바꾼 이름을 지금 인물 목록에도 옮깁니다.
+    /// 인물 뱅크에서 바꾼 이름을 지금 인물 목록에도 옮깁니다.
     func applyBankName(_ name: String, was old: String, bankID: UUID) {
         guard !name.isEmpty else { return }
         for person in recognizedPeople where person.bankID == bankID && person.name != name
@@ -424,7 +424,7 @@ extension VideoEditorModel {
         }
     }
 
-    /// 지금 인물 목록의 얼굴을 얼굴 뱅크에 저장합니다. `ids`가 없으면 모두 저장합니다.
+    /// 지금 인물 목록의 얼굴을 인물 뱅크에 저장합니다. `ids`가 없으면 모두 저장합니다.
     func savePeopleToFaceBank(_ ids: Set<UUID>? = nil) {
         let people = recognizedPeople.filter { ids?.contains($0.id) ?? true }
         let samples = lastFaceSamples

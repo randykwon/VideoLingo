@@ -514,7 +514,7 @@ struct PersonStorySidebarView: View {
                         Button {
                             editor.savePeopleToFaceBank([person.id])
                         } label: {
-                            Label("얼굴 뱅크에 저장", systemImage: "person.crop.square.filled.and.at.rectangle")
+                            Label("인물 뱅크에 저장", systemImage: "person.crop.square.filled.and.at.rectangle")
                         }
                         .disabled(editor.isScanningPeople)
                     }

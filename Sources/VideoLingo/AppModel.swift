@@ -2631,10 +2631,12 @@ final class AppModel {
         mixedSpeakers = []
         voiceMatchTask = Task { [weak self] in
             let tones = if let cast { await VoiceCompare.tones(of: cast, among: Set(speakers), progress: { self?.voiceMatching = $0 }) } else { [String: VoiceTone]() }
+            await FaceBankManager.shared.load()
             guard let self else { return }
             voiceMatching = nil
             guard !Task.isCancelled, self.currentJobID == currentJobID else { return }
-            dubbingVoices = EditorDubbing.voices(for: speakers, chosen: [:], tones: tones)
+            // 인물 뱅크에 등록한 사람은 영상이 달라도 같은 목소리로 읽습니다.
+            dubbingVoices = EditorDubbing.voices(for: speakers, chosen: FaceBankManager.shared.bank.dubbingVoices(for: speakers), tones: tones)
             mixedSpeakers = speakers.filter { tones[$0]?.isMixed == true }
         }
     }
