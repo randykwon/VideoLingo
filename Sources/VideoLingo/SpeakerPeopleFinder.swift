@@ -23,7 +23,7 @@ final class SpeakerPeopleFinder {
     private(set) var tones: [String: VoiceTone] = [:]
 
     /// 화자마다 얼굴이 보이는 대사를 이만큼 찾으면 그만 찾습니다.
-    private static let enough = 10
+    private static let enough = 16
 
     init(_ cast: VoiceCast) { self.cast = cast }
 

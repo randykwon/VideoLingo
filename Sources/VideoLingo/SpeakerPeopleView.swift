@@ -133,7 +133,8 @@ struct SpeakerPeopleView: View {
     private func evidence(_ name: String, _ face: SpeakerPeopleFinder.Face?, _ match: SpeakerPeople.Match?) -> String {
         var parts: [String] = []
         if let face, let match {
-            parts.append(String(localized: "대사 \(match.checked)줄 중 \(face.candidate.lines)줄에 나온 얼굴"))
+            parts.append(String(localized: "얼굴이 보인 대사 \(match.visible)줄 중 \(face.candidate.lines)줄에 나옴"))
+            if face.candidate.isCommon { parts.append(String(localized: "다른 화자가 말할 때도 나옴")) }
             if face.candidate.isTalking { parts.append(String(localized: "입이 움직임")) }
         } else {
             parts.append(String(localized: "말하는 동안 얼굴이 나오지 않음"))

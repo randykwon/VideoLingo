@@ -27,7 +27,7 @@ import VideoLingoCore
       var halves: [SpeakerPeopleFinder] = []
       for half in 0..<2 {
         let part = Dictionary(grouping: lines) { $0.speaker ?? "" }.values.flatMap { $0.enumerated().filter { $0.offset % 2 == half }.map(\.element) }
-        let finder = SpeakerPeopleFinder(VoiceCast(lines: part, language: "ja", limit: 30) { (url, $0.start, $0.end) })
+        let finder = SpeakerPeopleFinder(VoiceCast(lines: part, language: "ja", limit: 40) { (url, $0.start, $0.end) })
         await finder.load()
         halves.append(finder)
       }

@@ -56,6 +56,13 @@ import Testing
         #expect(other["화자 2"]?.sameAs == nil)
     }
 
+    @Test func doesNotOfferAPassingFaceInsteadOfTheMainOne() throws {
+        // 주인공이 늘 화면에 있고, 화자 2가 말할 때 지나가는 사람이 한 번 비칩니다.
+        let sightings = (0..<10).map { seen("화자 1", $0, a) } + (10..<19).map { seen("화자 2", $0, a) } + [seen("화자 2", 19, c)]
+        let two = try #require(SpeakerPeople.match(sightings, checked: ["화자 1": 10, "화자 2": 10])["화자 2"])
+        #expect(sightings[two.candidates[0].id].face.embedding == a && two.candidates[0].isCommon && two.confidence == .low)
+    }
+
     @Test func bigGroupsDoNotSwallowOtherPeople() {
         // 얼굴마다 조금씩 이어지지만 양 끝은 남남입니다. 하나씩 이어 붙이면 모두 한 사람이 됩니다.
         let chain = (0..<13).map { n -> VoiceMatch.Sighting in

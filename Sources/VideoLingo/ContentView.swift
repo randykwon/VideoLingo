@@ -3613,7 +3613,7 @@ private struct TranscriptInspector: View {
             }
             if !model.speakerLabels.isEmpty {
                 Divider()
-                Button("인물과 연결…", systemImage: "person.crop.rectangle.stack") { peopleCast = model.speakerCast(limit: 30) }
+                Button("인물과 연결…", systemImage: "person.crop.rectangle.stack") { peopleCast = model.speakerCast(limit: 40) }
             }
             Button(model.speakerLabels.isEmpty ? "화자 나누기" : "화자 다시 나누기…", systemImage: "person.2.wave.2") {
                 if model.speakerLabels.isEmpty { model.separateSpeakersAgain() } else { showSeparateConfirmation = true }

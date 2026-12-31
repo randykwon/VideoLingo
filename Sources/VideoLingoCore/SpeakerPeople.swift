@@ -24,6 +24,8 @@ public enum SpeakerPeople {
         public let score: Double
         /// 이 얼굴이 나온 때 가운데 이 화자가 말하던 비율입니다. 화자마다 본 대사 수가 달라도 견줄 수 있게 맞춘 값입니다.
         public let share: Double
+        /// 다른 화자가 말할 때도 나온 얼굴입니다. 화면에 늘 나오는 사람일 수 있습니다.
+        public var isCommon: Bool { share < 0.5 }
         /// 이 화자의 대사 때 입이 움직인 것이 보였습니다.
         public let isTalking: Bool
         public var id: Int { faces[0] }
@@ -84,9 +86,10 @@ public enum SpeakerPeople {
         }
         options.sort { ($1.candidate.score, $0.speaker, $0.group) < ($0.candidate.score, $1.speaker, $1.group) }
 
-        // 한 얼굴은 가장 잘 맞는 화자 한 명에게만 먼저 줍니다.
+        // 한 얼굴은 가장 잘 맞는 화자 한 명에게만 먼저 줍니다. 남은 얼굴이 잠깐 스친 것뿐이면 그 얼굴을 대신 권하지 않습니다.
+        let top = Dictionary(options.map { ($0.speaker, $0.candidate.score) }, uniquingKeysWith: max)
         var owner: [Int: String] = [:], chosen: [String: Int] = [:]
-        for option in options where owner[option.group] == nil && chosen[option.speaker] == nil {
+        for option in options where owner[option.group] == nil && chosen[option.speaker] == nil && option.candidate.score >= (top[option.speaker] ?? 0) * 0.5 {
             owner[option.group] = option.speaker
             chosen[option.speaker] = option.group
         }
@@ -94,6 +97,8 @@ public enum SpeakerPeople {
         var result: [String: Match] = [:]
         for speaker in speakers {
             let own = options.filter { $0.speaker == speaker }
+            let isTaken = chosen[speaker] == nil && !own.isEmpty
+            if isTaken { chosen[speaker] = own[0].group }
             let first = own.filter { $0.group == chosen[speaker] }
             let ordered = first + own.filter { $0.group != chosen[speaker] }
             var match = Match(candidates: ordered.map(\.candidate), checked: checked[speaker] ?? 0,
@@ -106,7 +111,7 @@ public enum SpeakerPeople {
             }
             if let pick = first.first?.candidate {
                 let next = own.first { $0.group != chosen[speaker] }?.candidate.score ?? 0
-                match.confidence = confidence(pick, next: next, visible: match.visible, isMixed: tones[speaker]?.isMixed == true, isShared: match.sameAs != nil)
+                match.confidence = confidence(pick, next: next, visible: match.visible, isMixed: tones[speaker]?.isMixed == true, isShared: isTaken || match.sameAs != nil)
             }
             result[speaker] = match
         }

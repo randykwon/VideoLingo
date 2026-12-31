@@ -1158,7 +1158,8 @@
 "직접 고름" = "Chosen by you";
 "뚜렷함" = "Clear";
 "불확실" = "Uncertain";
-"대사 %lld줄 중 %lld줄에 나온 얼굴" = "Face seen in %2$lld of %1$lld lines";
+"얼굴이 보인 대사 %lld줄 중 %lld줄에 나옴" = "In %2$lld of %1$lld lines that show a face";
+"다른 화자가 말할 때도 나옴" = "Also on screen when others speak";
 "입이 움직임" = "Lips moving";
 "말하는 동안 얼굴이 나오지 않음" = "No face seen while speaking";
 "낮은 목소리 약 %lldHz" = "Low voice, about %lld Hz";
