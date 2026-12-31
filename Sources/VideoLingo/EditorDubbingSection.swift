@@ -43,6 +43,8 @@ struct EditorDubbingSection: View {
             if onlyRange { rangeControls }
 
             if !speakers.isEmpty { voices(speakers.map(\.name), counts: speakers.map(\.lines))
+                EditorSpeakerMatchButton(editor: editor)
+                    .buttonStyle(.borderless)
                 Button("원본과 비교해서 고르기…", systemImage: "person.crop.square.badge.video") { cast = editor.voiceCast() }
                     .buttonStyle(.borderless)
                     .disabled(editor.dubbingItem != nil || editor.voiceMatching != nil)

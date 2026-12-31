@@ -100,7 +100,8 @@ public struct EditorSpeakers: Sendable {
     }
 
     /// 이름과 목소리를 모든 자막 트랙, 만들어 둔 더빙, 장면 색인에 한 번에 적용합니다. 자막의 글과 시각은 바꾸지 않습니다.
-    public func applying(names chosen: [String: String], voices: [String: SpeechVoice] = [:], tones: [String: VoiceTone] = [:], to project: VideoEditProject) -> VideoEditProject {
+    /// `voices`를 주면 거기 없는 화자는 자동으로 돌아갑니다. 주지 않으면 전에 고른 목소리가 이름을 따라갑니다.
+    public func applying(names chosen: [String: String], voices: [String: SpeechVoice]? = nil, tones: [String: VoiceTone] = [:], to project: VideoEditProject) -> VideoEditProject {
         let names = names(chosen)
         var next = project, cueNames: [UUID: String] = [:]
         for t in next.subtitleTracks.indices {
@@ -123,12 +124,12 @@ public struct EditorSpeakers: Sendable {
             if let name = dub.cueID.flatMap({ cueNames[$0] }) ?? plain[old], name != old { next.audioTracks[i].dub?.speaker = name }
         }
         if var index = next.footageIndex {
-            for i in index.shots.indices {
-                guard let old = index.shots[i].speaker else { continue }
-                let title = titles[index.shots[i].sourcePath]
+            for i in index.cards.indices {
+                guard let old = index.cards[i].speaker else { continue }
+                let title = titles[index.cards[i].sourcePath]
                 var seen = Set<String>()
                 let new = old.components(separatedBy: ", ").map { names[Self.id($0, shared.contains($0) ? title : nil)] ?? $0 }.filter { seen.insert($0).inserted }
-                index.shots[i].speaker = new.joined(separator: ", ")
+                index.cards[i].speaker = new.joined(separator: ", ")
             }
             if index != next.footageIndex { next.footageIndex = index }
         }
@@ -139,7 +140,7 @@ public struct EditorSpeakers: Sendable {
         for speaker in speakers { spoken.voices[speaker.label] = nil; spoken.tones?[speaker.label] = nil }
         for speaker in speakers.sorted(by: { ($1.lines, $0.id) < ($0.lines, $1.id) }) {
             guard let name = names[speaker.id], taken.insert(name).inserted else { continue }
-            spoken.voices[name] = voices[speaker.id] ?? settings.voices[speaker.label] ?? settings.voices[name]
+            if let voice = voices == nil ? settings.voices[speaker.label] : voices?[speaker.id] { spoken.voices[name] = voice }
             if let tone = tones[speaker.id] ?? (speaker.source == nil ? settings.tones?[speaker.label] : nil) {
                 spoken.tones = (spoken.tones ?? [:]).merging([name: tone]) { $1 }
             }

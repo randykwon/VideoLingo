@@ -21,7 +21,7 @@ import Testing
         let speakers = EditorSpeakers(project)
         #expect(speakers.speakers.map(\.id) == ["화자 1", "화자 2"] && speakers.speakers.map(\.lines) == [2, 1])
         // 이름을 서로 맞바꿔도 섞이지 않습니다.
-        let next = speakers.applying(names: ["화자 1": "화자 2", "화자 2": " [지수] "], voices: ["화자 2": .womanBright],
+        let next = speakers.applying(names: ["화자 1": "화자 2", "화자 2": " [지수] "], voices: ["화자 1": .man, "화자 2": .womanBright],
                                      tones: ["화자 1": VoiceTone(pitch: 120)], to: project)
         #expect(next.subtitleTracks[0].cues.map(\.speaker) == ["화자 2", "지수", "화자 2"])
         #expect(next.subtitleTracks[1].cues.map(\.text) == ["[화자 2] Hello", "[지수] Hi", "[웃음] Ha"])
@@ -29,6 +29,8 @@ import Testing
         #expect(next.dubbing?.voices == ["화자 2": .man, "지수": .womanBright, "": .womanLow])
         #expect(next.dubbing?.tones == ["화자 2": VoiceTone(pitch: 120)])
         #expect(next.audioTracks[0].dub?.speaker == "지수")
+        #expect(speakers.applying(names: ["화자 1": "지수"], to: project).dubbing?.voices == ["지수": .man, "화자 2": .woman, "": .womanLow])
+        #expect(speakers.applying(names: [:], voices: [:], to: project).dubbing?.voices == ["": .womanLow])
         #expect(next.subtitleTracks[0].cues.map(\.startTime) == [0, 3, 6] && next.clips == project.clips)
     }
 

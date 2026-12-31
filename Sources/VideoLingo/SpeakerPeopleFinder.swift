@@ -12,10 +12,14 @@ final class SpeakerPeopleFinder {
         let candidate: SpeakerPeople.Candidate
         /// 얼굴 뱅크에서 알아본 사람입니다.
         let known: FaceBank.Person?
+        /// 편집 모드의 인물 스캔에서 찾아 둔 사람입니다.
+        var scanned: RecognizedPerson?
         let references: [PersonRecognitionService.Reference]
     }
 
     let cast: VoiceCast
+    /// 인물 스캔 결과입니다. 번역 모드에서는 비어 있습니다.
+    let people: [RecognizedPerson]
     /// 0~1. 끝나면 nil입니다.
     private(set) var progress: Double? = 0
     private(set) var matches: [String: SpeakerPeople.Match] = [:]
@@ -25,18 +29,22 @@ final class SpeakerPeopleFinder {
     /// 화자마다 얼굴이 보이는 대사를 이만큼 찾으면 그만 찾습니다.
     private static let enough = 16
 
-    init(_ cast: VoiceCast) { self.cast = cast }
+    init(_ cast: VoiceCast, people: [RecognizedPerson] = []) {
+        self.cast = cast
+        self.people = people
+    }
 
     func load() async {
         var sightings: [SpeakerPeople.Sighting] = [], references: [PersonRecognitionService.Reference] = [], checked: [String: Int] = [:]
-        let video = cast.speakers.lazy.flatMap(\.samples).first?.source, frames = video.map(SpeechFrames.init)
+        // 편집 타임라인에는 영상이 여럿일 수 있습니다.
+        let videos = Set(cast.speakers.flatMap(\.samples).map(\.source)), frames = Dictionary(uniqueKeysWithValues: videos.map { ($0, SpeechFrames($0)) })
         var frame = 0
         for (number, speaker) in cast.speakers.enumerated() {
             var visible = 0
             for (index, sample) in Self.spread(speaker.samples).enumerated() where visible < Self.enough {
                 guard !Task.isCancelled else { return }
                 frame += 1
-                if let shot = await frames?.shot(from: sample.start, to: sample.end) {
+                if let shot = await frames[sample.source]?.shot(from: sample.start, to: sample.end) {
                     checked[speaker.name, default: 0] += 1
                     if !shot.isEmpty { visible += 1 }
                     for (reference, lips) in shot {
@@ -77,7 +85,8 @@ final class SpeakerPeopleFinder {
                 let own = candidate.faces.map { references[$0] }
                 guard let jpeg = own[0].sample.thumbnailJPEGData else { continue }
                 let known = await FaceBankManager.shared.person(like: own)
-                faces[speaker, default: []].append(Face(id: candidate.id, jpeg: jpeg, candidate: candidate, known: known, references: own))
+                faces[speaker, default: []].append(Face(id: candidate.id, jpeg: jpeg, candidate: candidate, known: known,
+                                                      scanned: EditorSpeakers.person(like: own.map(\.sample.embedding), backend: own[0].backend, among: people), references: own))
             }
         }
         guard !Task.isCancelled else { return }

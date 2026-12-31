@@ -138,7 +138,7 @@ final class VoiceCompare {
     @ObservationIgnored private var shownFaces: [String: [Face]] = [:]
     #endif
 
-    nonisolated private static func extract(_ sample: VoiceCast.Sample, to file: URL) async -> Bool {
+    nonisolated static func extract(_ sample: VoiceCast.Sample, to file: URL) async -> Bool {
         try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         let length = max(0.3, sample.end - sample.start)
         if (try? await AudioRescue.extract(from: sample.source, start: sample.start, duration: length, to: file)) != nil { return true }

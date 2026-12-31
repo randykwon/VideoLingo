@@ -312,6 +312,10 @@ struct PersonStorySidebarView: View {
                 }
             }
 
+            EditorSpeakerMatchButton(editor: editor, fills: true)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
             Button {
                 isShowingSpeakerSeparationSheet = true
             } label: {

@@ -3630,7 +3630,7 @@ private struct TranscriptInspector: View {
         .help(model.canEditSpeakers || model.transcript.isEmpty
               ? "화자 이름을 바꾸거나 화자를 다시 나눕니다" : "이 영상을 처리하는 중에는 화자를 고칠 수 없습니다")
         .sheet(item: $peopleCast) { cast in
-            SpeakerPeopleView(cast: cast) { model.renameSpeakers($0, undo: undoManager) }
+            SpeakerPeopleView(cast: cast) { model.renameSpeakers($0.names, undo: undoManager) }
         }
         .confirmationDialog("화자를 처음부터 다시 나눌까요?", isPresented: $showSeparateConfirmation, titleVisibility: .visible) {
             Button("다시 나누기", role: .destructive) { model.separateSpeakersAgain() }

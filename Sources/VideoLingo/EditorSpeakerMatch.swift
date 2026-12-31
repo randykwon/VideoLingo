@@ -1,0 +1,120 @@
+import AVFoundation
+import SwiftUI
+import VideoLingoCore
+
+/// 편집 자막의 화자를 원본 목소리와 스캔한 인물에 맞추는 창이 다루는 내용입니다.
+struct EditorSpeakerMatch: Identifiable {
+    let id = UUID()
+    let projectID: UUID
+    let trackID: UUID?
+    let speakers: EditorSpeakers
+    let cast: VoiceCast
+    let people: [RecognizedPerson]
+    /// 창을 열 때 이미 골라 둔 더빙 목소리입니다.
+    let voices: [String: SpeechVoice]
+}
+
+extension VideoEditorModel {
+    /// 화자가 붙은 자막이 없으면 까닭을 알리고 nil을 돌려줍니다.
+    func speakerMatch() -> EditorSpeakerMatch? {
+        let speakers = EditorSpeakers(project, preferring: dubbingCaptions)
+        guard let track = speakers.track, !speakers.speakers.isEmpty else {
+            errorMessage = String(localized: "자막에 화자가 없습니다. 번역 모드의 화자 메뉴에서 ‘화자 나누기’를 한 뒤 자막을 다시 불러오세요.")
+            return nil
+        }
+        let cast = VoiceCast(lines: speakers.lines, language: EditorDubbing.language(of: track), limit: 40, locate: sourceLocator())
+        let voices = speakers.speakers.compactMap { speaker in project.dubbing?.voices[speaker.label].map { (speaker.id, $0) } }
+        return EditorSpeakerMatch(projectID: project.id, trackID: track.id, speakers: speakers, cast: cast,
+                                  people: recognizedPeople.filter { $0.recognitionKind != .voice },
+                                  voices: Dictionary(voices) { first, _ in first })
+    }
+
+    /// 확인한 이름과 목소리를 한 번에 적용합니다. 자막과 더빙은 ⌘Z 한 번으로, 인물 이름은 인물 탭에서 되돌립니다.
+    @discardableResult
+    func applySpeakerMatch(_ choice: SpeakerPeopleView.Choice, _ match: EditorSpeakerMatch) -> Bool {
+        guard project.id == match.projectID else {
+            errorMessage = String(localized: "편집 프로젝트가 바뀌어 화자를 맞추지 않았습니다.")
+            return false
+        }
+        // 창이 열린 동안 자막이 바뀌었을 수 있어 지금 자막으로 다시 셉니다.
+        let speakers = EditorSpeakers(project, preferring: project.subtitleTracks.first { $0.id == match.trackID })
+        let next = speakers.applying(names: choice.names, voices: choice.voices, tones: choice.tones, to: project)
+        if next != project, !commitProject(next, rebuildComposition: false) {
+            errorMessage = statusMessage
+            return false
+        }
+        let names = speakers.names(choice.names)
+        // 사용자가 이미 이름을 붙인 인물은 바꾸지 않습니다.
+        let renamed = recognizedPeople.filter { person in
+            choice.people[person.id].map { $0 != person.name } == true && PersonIndex.isAutomaticName(person.name)
+        }
+        if !renamed.isEmpty {
+            pushPersonEditUndoSnapshot(actionLabel: String(localized: "화자와 맞추기"))
+            for person in renamed { renamePerson(person.id, to: SpeakerLabelRewriter.sanitizedSpeakerName(choice.people[person.id] ?? person.name)) }
+            savePersonScanVersion(isAutoSaved: true)
+        }
+        let count = speakers.speakers.count { names[$0.id] != $0.label }
+        statusMessage = count > 0 ? String(localized: "화자 \(count)명의 이름과 목소리를 맞췄습니다. ⌘Z로 되돌릴 수 있습니다.")
+            : String(localized: "화자의 더빙 목소리를 맞췄습니다. ⌘Z로 되돌릴 수 있습니다.")
+        return true
+    }
+}
+
+/// 더빙과 인물 탭에서 같은 창을 엽니다.
+struct EditorSpeakerMatchButton: View {
+    let editor: VideoEditorModel
+    var fills = false
+    @State private var match: EditorSpeakerMatch?
+
+    var body: some View {
+        Button {
+            editor.pause()
+            match = editor.speakerMatch()
+        } label: {
+            Label("화자·목소리·인물 맞추기…", systemImage: "person.crop.rectangle.stack").frame(maxWidth: fills ? .infinity : nil)
+        }
+        .disabled(editor.dubbingItem != nil || editor.voiceMatching != nil || editor.isScanningPeople || !editor.project.subtitleTracks.contains { !$0.cues.isEmpty })
+        .help("받아쓰기의 화자가 화면의 누구인지 얼굴과 목소리로 찾아, 이름과 더빙 목소리를 한 번에 맞춥니다")
+        .sheet(item: $match) { match in
+            SpeakerPeopleView(finder: SpeakerPeopleFinder(match.cast, people: match.people), match: match) { editor.applySpeakerMatch($0, match) }
+        }
+    }
+}
+
+/// 화자의 원본 목소리를 들려줍니다. 원본은 읽기만 합니다.
+@MainActor @Observable
+final class OriginalVoice {
+    private(set) var playing: String?
+    @ObservationIgnored private var player: AVAudioPlayer?
+    @ObservationIgnored private var task: Task<Void, Never>?
+
+    func toggle(_ speaker: VoiceCast.Speaker) {
+        let same = playing == speaker.name
+        stop()
+        guard !same else { return }
+        VoicePreview.shared.stop()
+        playing = speaker.name
+        // 앞, 가운데, 끝에서 한 줄씩 듣습니다.
+        let samples = SpeakerPeopleFinder.spread(speaker.samples).prefix(3)
+        task = Task {
+            for sample in samples {
+                let file = FileManager.default.temporaryDirectory.appending(path: "speaker-\(UUID().uuidString).m4a")
+                defer { try? FileManager.default.removeItem(at: file) }
+                guard await VoiceCompare.extract(sample, to: file), !Task.isCancelled, let player = try? AVAudioPlayer(contentsOf: file) else { continue }
+                self.player = player
+                player.play()
+                try? await Task.sleep(for: .seconds(player.duration + 0.3))
+                if Task.isCancelled { return }
+            }
+            if !Task.isCancelled { stop() }
+        }
+    }
+
+    func stop() {
+        task?.cancel()
+        task = nil
+        player?.stop()
+        player = nil
+        playing = nil
+    }
+}

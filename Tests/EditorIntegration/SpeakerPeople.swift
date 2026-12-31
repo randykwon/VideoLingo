@@ -138,12 +138,60 @@ import VideoLingoCore
     check(finder.faces["화자 1"]?.first?.known?.name == "하늘" && finder.matches["화자 1"]?.confidence == .high, "아는 얼굴이면 이름을 권함")
     check(finder.matches["화자 3"]?.sameAs == "화자 2", "둘로 나뉜 한 사람을 알려 줌")
 
+    // 편집 모드: 자막의 화자를 스캔한 인물과 더빙 목소리에 맞춥니다.
+    let e = app.editor
+    defer { e.teardown() }
+    func cue(_ start: Double, _ speaker: String) -> EditableSubtitleCue { .init(startTime: start, endTime: start + 2, text: "안녕하세요.", speaker: speaker) }
+    let lines = who.enumerated().map { cue(Double($0) * 2.4, $1) }
+    var project = VideoEditProject(clips: [VideoClipSegment(sourcePath: video.path, sourceDuration: 12)],
+                                   subtitleTracks: [EditableSubtitleTrack(name: "KO 번역 자막", language: "ko", cues: lines), EditableSubtitleTrack(name: "원문 자막", language: "en", cues: lines.map { cue($0.startTime, $0.speaker!) })])
+    project.dubbing = DubbingSettings(voices: ["화자 1": .woman])
+    e.project = project
+    func scanned(_ number: Int, _ name: String) -> RecognizedPerson {
+      var vector = [Float](repeating: 0, count: 8)
+      vector[number] = 1
+      var person = RecognizedPerson(name: name, colorHex: "#3B82F6", thumbnailJPEGData: pictures[number],
+                                    appearances: [.init(sourcePath: video.path, sourceDuration: 12, startTime: 0, endTime: 4)], centroidEmbedding: vector)
+      person.faceBackend = backend
+      return person
+    }
+    e.recognizedPeople = [scanned(0, "하늘"), scanned(1, "인물 2"), scanned(2, "인물 3")]
+    let match = e.speakerMatch()!
+    check(match.cast.speakers.map(\.name) == ["화자 1", "화자 2", "화자 3"] && match.voices == ["화자 1": .woman] && match.people.count == 3, "편집 자막의 화자와 스캔한 인물을 모음")
+    let editing = SpeakerPeopleFinder(match.cast, people: match.people)
+    await editing.show(sightings, references: references, checked: ["화자 1": 7, "화자 2": 6, "화자 3": 6],
+                       tones: ["화자 1": VoiceTone(pitch: 118), "화자 2": VoiceTone(pitch: 226), "화자 3": VoiceTone(pitch: 231)])
+    check(editing.faces["화자 1"]?.first?.scanned?.name == "하늘" && editing.faces["화자 2"]?.first?.scanned?.name == "인물 2", "말할 때 나온 얼굴로 스캔한 인물을 찾음")
+    let original = e.project
+    var choice = SpeakerPeopleView.Choice(names: ["화자 1": "하늘", "화자 2": "지수", "화자 3": "지수"], voices: ["화자 1": .manLow, "화자 2": .womanBright], tones: editing.tones)
+    choice.people = [e.recognizedPeople[0].id: "다른 이름", e.recognizedPeople[1].id: "지수"]
+    check(e.applySpeakerMatch(choice, match), "맞춘 결과를 적용")
+    check(e.project.subtitleTracks.allSatisfy { $0.cues.map(\.speaker) == ["하늘", "지수", "지수", "하늘", "지수"] }, "번역과 원문 자막의 화자가 함께 바뀜")
+    check(e.project.dubbing?.voices == ["하늘": .manLow, "지수": .womanBright] && e.project.dubbing?.tones?["하늘"]?.pitch == 118, "더빙 목소리가 사람을 따라감")
+    check(e.recognizedPeople.map(\.name) == ["하늘", "지수", "인물 3"], "번호뿐인 인물에만 이름을 옮김")
+    e.undo()
+    check(e.project.subtitleTracks == original.subtitleTracks && e.project.dubbing == original.dubbing, "⌘Z 한 번으로 되돌림")
+    // 두 영상의 같은 번호는 다른 사람이고, 저마다 제 영상에서 살펴봅니다.
+    let second = FileManager.default.temporaryDirectory.appending(path: "second-\(UUID().uuidString).mp4")
+    try FileManager.default.copyItem(at: video, to: second)
+    defer { try? FileManager.default.removeItem(at: second) }
+    e.project = VideoEditProject(clips: [video, second].map { VideoClipSegment(sourcePath: $0.path, sourceDuration: 12) },
+                                 subtitleTracks: [EditableSubtitleTrack(cues: [cue(1, "화자 1"), cue(13, "화자 1")])])
+    let two = e.speakerMatch()!
+    check(two.cast.speakers.count == 2 && Set(two.cast.speakers.compactMap { $0.samples.first?.source.lastPathComponent }) == [video.lastPathComponent, second.lastPathComponent]
+          && two.cast.speakers.allSatisfy { $0.samples.first?.start == 1 }, "두 영상의 같은 번호를 나눠 제 영상에서 봄")
+    let each = SpeakerPeopleFinder(two.cast)
+    await each.load()
+    check(each.matches.count == 2 && each.matches.values.allSatisfy { $0.checked == 1 }, "영상마다 화면을 읽음")
+    e.project = VideoEditProject(clips: project.clips, subtitleTracks: [EditableSubtitleTrack(cues: [.init(startTime: 0, endTime: 2, text: "안녕하세요.")])])
+    check(e.speakerMatch() == nil && e.errorMessage != nil, "화자가 없으면 할 일을 알려 줌")
+
     if let shots = env["SHOTS"] {
-      func shot(_ name: String, _ finder: SpeakerPeopleFinder, dark: Bool, language: String = "ko") async throws {
+      func shot(_ name: String, _ finder: SpeakerPeopleFinder, match: EditorSpeakerMatch? = nil, dark: Bool, language: String = "ko") async throws {
         let window = NSWindow(contentRect: .init(x: -4000, y: 0, width: 640, height: 600), styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-        window.contentView = NSHostingView(rootView: SpeakerPeopleView(finder: finder) { _ in true }.background(Color(nsColor: .windowBackgroundColor)).environment(\.locale, Locale(identifier: language)))
+        window.contentView = NSHostingView(rootView: SpeakerPeopleView(finder: finder, match: match) { _ in true }.background(Color(nsColor: .windowBackgroundColor)).environment(\.locale, Locale(identifier: language)))
         window.orderBack(nil)
         try await Task.sleep(for: .seconds(2))
         let content = window.contentView!
@@ -156,6 +204,9 @@ import VideoLingoCore
       try await shot("people-light", finder, dark: false)
       try await shot("people-dark", finder, dark: true)
       try await shot("people-empty", empty, dark: false)
+      try await shot("edit-light", editing, match: match, dark: false)
+      try await shot("edit-dark", editing, match: match, dark: true)
+      try await shot("edit-two", each, match: two, dark: false)
     }
     print("PASS SpeakerPeople")
     finish(0)
