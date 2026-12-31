@@ -193,7 +193,7 @@ private struct FaceBankPersonView: View {
                 HStack(spacing: 8) {
                     Button("이 사람이 나오는 영상 찾기", systemImage: "person.crop.badge.magnifyingglass", action: find)
                         .buttonStyle(.borderedProminent)
-                        .disabled(editor.faceFinder.running || editor.isScanningPeople || editor.isExporting)
+                        .disabled(person.faces.isEmpty || editor.faceFinder.running || editor.isScanningPeople || editor.isExporting)
                         .help("지금 프로젝트의 영상에서 이 사람이 나오는 곳을 찾아 인물 탭에 보여 줍니다.")
                     Button("사진 추가…") { bank.choosePhotos(for: person.id) }.disabled(bank.isImporting)
                     Spacer()
