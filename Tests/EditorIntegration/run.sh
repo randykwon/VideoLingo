@@ -22,7 +22,7 @@ ffmpeg -v error -i "$scratch/PreviewPlayback.mp4" -c copy "$scratch/MPVPlayback.
 ffmpeg -v error -f lavfi -i color=black:s=64x36:r=5:d=2 "$scratch/blank-clip.mp4"
 ffmpeg -v error -f lavfi -i color=black:s=320x180 -frames:v 1 "$scratch/blank.png"
 # CHECKS="ChatTools EditProjects" 처럼 일부만 골라 여러 개를 동시에 돌릴 수 있습니다.
-for check in ${CHECKS:-PhotoChat FaceFinder FaceBank PersonScanLoad PreviewPlayback MPVPlayback LibraryChanges LibraryBrowsing DeleteWhilePlaying UnplayableVideos SlowDisk MultiViewFit FullScreenList SoloPreview RulerScroll ModeSwitch VideoLaneDrag EditHistoryRestart EditProjects SceneCheck RandomCut PersonIndexChat ChatHistory ChatTools AgentReview ModelFolder WorkerSelect AnalysisWorker ReleaseVersions InstallCenter TranslationWorker WorkerManage BatchLocalServer BatchQueue BatchRestore BatchIdle BatchStop WebDownload EditShare EnginePreference SpeakerEdit SpeakerPeople Dubbing EditorDub VoiceCompare ScreenCaption PictureDirection SafeOutputs}; do
+for check in ${CHECKS:-PhotoChat FaceFinder FaceBank PersonScanLoad PreviewPlayback MPVPlayback LibraryChanges LibraryBrowsing DeleteWhilePlaying UnplayableVideos SlowDisk MultiViewFit FullScreenList SoloPreview RulerScroll ModeSwitch VideoLaneDrag EditHistoryRestart EditProjects SceneCheck RandomCut PersonIndexChat ChatHistory ChatTools AgentReview ModelFolder WorkerSelect AnalysisWorker ReleaseVersions InstallCenter TranslationWorker WorkerManage BatchLocalServer BatchQueue BatchRestore BatchIdle BatchStop PartialWork WebDownload EditShare EnginePreference SpeakerEdit SpeakerPeople Dubbing EditorDub VoiceCompare ScreenCaption PictureDirection SafeOutputs}; do
     fixture="$scratch/example.mp4"
     if [[ -f "$scratch/$check.mp4" ]]; then fixture="$scratch/$check.mp4"; fi
     if [[ "$check" == MPVPlayback ]]; then fixture="$scratch/MPVPlayback.mkv"; fi
@@ -146,6 +146,23 @@ for check in ${CHECKS:-PhotoChat FaceFinder FaceBank PersonScanLoad PreviewPlayb
         mkdir -p "$scratch/stop-home"
         ffmpeg -v error -f lavfi -i anullsrc=r=16000:cl=mono -t 7200 -c:a aac -b:a 16k "$scratch/hours.m4a"
         CFFIXED_USER_HOME="$scratch/stop-home" "$scratch/$check" "$scratch/SceneCheck.mp4" "$scratch/hours.m4a"
+        continue
+    fi
+    if [[ "$check" == PartialWork ]]; then
+        # XPC 서비스는 앱 묶음 안에서만 찾을 수 있어 시험용 묶음을 만듭니다.
+        bundle="$scratch/PartialWork.app/Contents"
+        mkdir -p "$bundle/MacOS" "$bundle/XPCServices" "$bundle/Frameworks"
+        cp "$scratch/$check" "$bundle/MacOS/"
+        cp -R "$app/../XPCServices/VideoLingoAIService.xpc" "$bundle/XPCServices/"
+        cp -R "$d/VideoLingoCore.framework" "$bundle/Frameworks/"
+        plutil -create xml1 "$bundle/Info.plist"
+        for pair in CFBundleIdentifier=local.vautolang.partialwork CFBundleExecutable=PartialWork CFBundlePackageType=APPL; do
+            plutil -insert "${pair%%=*}" -string "${pair#*=}" "$bundle/Info.plist"
+        done
+        codesign -f -s - "$scratch/PartialWork.app" 2>/dev/null
+        ffmpeg -v error -f lavfi -i testsrc=s=160x90:r=5 -f lavfi -i sine=f=300:r=16000 -t 290 -c:v h264_videotoolbox -c:a aac "$scratch/part.mp4"
+        ffmpeg -v error -f lavfi -i sine=f=500:r=24000 -t 1 "$scratch/part.wav"
+        "$bundle/MacOS/PartialWork" "$scratch/part.mp4" "$scratch/part.wav"
         continue
     fi
     if [[ "$check" == BatchRestore ]]; then
