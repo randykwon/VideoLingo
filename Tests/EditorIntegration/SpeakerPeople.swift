@@ -59,10 +59,14 @@ import VideoLingoCore
         return made
       }
       let draft = SpeakerDraft(source(lines), registers: false), start = Date.now
-      draft.rematch(count: Int(real[2]).flatMap { $0 == 0 ? nil : $0 }, connect: nil)
+      draft.rematch(count: Int(real[2]).flatMap { $0 == 0 ? nil : $0 }, connect: nil,
+                    judge: env["JUDGE"].map { answer in FaceJudge(title: answer) { _, _ in answer == "yes" } })
       var stage = ""
       while let now = draft.working { if now.stage != stage { stage = now.stage; print(String(format: "%.0f초", Date.now.timeIntervalSince(start)), stage) }; try await Task.sleep(for: .milliseconds(100)) }
       print(String(format: "%.0f초 맞춤", Date.now.timeIntervalSince(start)), draft.problem ?? "", draft.state.summary.map { "\($0)" } ?? "-")
+      if let studied = draft.studied {
+        print("얼굴", studied.faces.count, "묶음", studied.groups.map(\.count).sorted(by: >), "견줄 문제", studied.exam.count(where: \.same), studied.exam.count { !$0.same })
+      }
       await draft.waitUntilLoaded()
       print(String(format: "%.0f초 끝", Date.now.timeIntervalSince(start)))
       for s in draft.speakers {
@@ -251,6 +255,22 @@ import VideoLingoCore
     check(e.recognizedPeople.map(\.name) == ["하늘", "지수", "인물 3"], "번호뿐인 인물에만 이름을 옮김")
     e.undo()
     check(e.project.subtitleTracks == original.subtitleTracks && e.project.dubbing == original.dubbing, "⌘Z 한 번으로 되돌림")
+    // AI가 같은 사람이라고 한 스캔 인물은 저장할 때 합치고, 인물 탭에서 되돌립니다.
+    let scannedPeople = e.recognizedPeople
+    var joining = SpeakerDraft.Choice(voices: ["화자 1": .woman])
+    joining.joins = [.init(source: scannedPeople[2].id, target: scannedPeople[0].id)]
+    check(e.applySpeakerMatch(joining, match) && e.recognizedPeople.map(\.name) == ["하늘", "지수"], "같은 사람인 스캔 인물을 합침")
+    e.undoPersonEdit()
+    check(e.recognizedPeople == scannedPeople, "합친 인물을 한 번에 되돌림")
+    let linked = SpeakerPeopleFinder(cast, links: ["화자 1": .init(centers: [reference(0), reference(2)].map(\.sample.embedding), confidence: .high)])
+    await linked.show(sightings, references: references, checked: ["화자 1": 7, "화자 2": 6, "화자 3": 6], tones: [:])
+    check(linked.faces["화자 1"]?.count == 1 && linked.faces["화자 1"]?.first?.references.count == 7, "합친 얼굴은 한 사람으로 보임")
+    let order = FaceJudge(title: "순서에 흔들리는 모델") { first, _ in first == pictures[0] }
+    let flip = try await order.isSame(pictures[0], pictures[1]), steady = try await FaceJudge(title: "") { _, _ in true }.isSame(pictures[0], pictures[1])
+    check(flip == false && steady == true, "순서를 바꿔도 같다고 할 때만 합침")
+    check(FaceJudge.strip(pictures).flatMap { NSBitmapImageRep(data: $0) }.map { [$0.pixelsWide, $0.pixelsHigh] } == [768, 256], "얼굴 세 장을 이어 붙임")
+    check(FaceJudge.all().isEmpty && FaceJudge.ready(preferring: .gemma) == nil, "모델을 설치한 워커가 없으면 묻지 않음")
+
     // 편집 모드도 저장 전에는 그대로이고, 저장은 ⌘Z 한 번입니다.
     let source = e.speakerSource()!, moved = source.assign([0: "화자 1", 1: "화자 1", 2: "화자 2", 3: "화자 1", 4: "화자 2"])!
     check(e.project == original && moved.people.speakers.map(\.lines) == [3, 2], "편집 모드에서도 창에서만 먼저 바뀜")

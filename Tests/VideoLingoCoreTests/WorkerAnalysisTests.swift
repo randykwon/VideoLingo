@@ -196,6 +196,50 @@ func speechInstallKeepsTheServerUntilTheVoiceWorks(asked: SpeechEngine?, before:
     if works { #expect(env.split(separator: "\n").filter { $0.hasPrefix("VAUTOLANG_TTS") }.map(String.init) == after) } else { #expect(env == old) }
 }
 
+/// 그림 읽는 모델도 시험까지 마친 뒤에 서버를 바꾸고, 하나를 더해도 먼저 설치한 것이 남습니다.
+@Test(arguments: [
+    (asked: VisionModel.gemma, before: "", works: true, steps: "vision:gemma3-4b stop install start", after: ["VAUTOLANG_VISION_GEMMA=1"]),
+    (asked: .qwen, before: "VAUTOLANG_VISION_GEMMA=1\n", works: true, steps: "vision:gemma3-4b vision:qwen3-vl-4b stop install start", after: ["VAUTOLANG_VISION_GEMMA=1", "VAUTOLANG_VISION_QWEN=1"]),
+    (asked: nil, before: "VAUTOLANG_VISION_QWEN=1\n", works: true, steps: "vision:qwen3-vl-4b stop install start", after: ["VAUTOLANG_VISION_QWEN=1"]),
+    (asked: .qwen, before: "", works: false, steps: "vision:qwen3-vl-4b", after: [])
+] as [(asked: VisionModel?, before: String, works: Bool, steps: String, after: [String])])
+func visionInstallKeepsTheServerUntilItReadsImages(asked: VisionModel?, before: String, works: Bool, steps: String, after: [String]) throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appending(path: "vision-install-\(UUID().uuidString)", directoryHint: .isDirectory)
+    defer { try? fm.removeItem(at: root) }
+    let package = root.appending(path: "package"), bin = root.appending(path: "bin"), home = root.appending(path: "home")
+    for folder in [package, bin, home] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
+    func write(_ text: String, _ url: URL) throws {
+        try text.write(to: url, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+    }
+    func run(_ path: String, _ arguments: [String], _ environment: [String: String]? = nil) throws -> Int32 {
+        let process = Process()
+        process.executableURL = URL(filePath: path); process.arguments = arguments
+        if let environment { process.environment = environment }
+        process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.nullDevice
+        try process.run(); process.waitUntilExit()
+        return process.terminationStatus
+    }
+    try write("#!/bin/bash\nwhile [ $# -gt 0 ]; do if [ \"$1\" = -o ]; then cp '\(root.path)/package.tar.gz' \"$2\"; exit; fi; shift; done\necho ok\n", bin.appending(path: "curl"))
+    try write("#!/bin/bash\necho $1 >> steps\n", package.appending(path: "service.sh"))
+    try write("#!/bin/bash\necho install >> steps\n", package.appending(path: "install.sh"))
+    try write("#!/bin/bash\necho vision:$1 >> steps\nexit \(works ? 0 : 1)\n", package.appending(path: "vision.sh"))
+    try write("STTLMM_API_KEY=x\nSTTLMM_PORT=8848\n", package.appending(path: ".env.example"))
+    let old = "STTLMM_API_KEY=old\nSTTLMM_PORT=18851\n" + before
+    try write(old, home.appending(path: ".env"))
+    #expect(try run("/usr/bin/tar", ["-czf", root.appending(path: "package.tar.gz").path, "-C", package.path, "."]) == 0)
+    let sum = WorkerDeployCrypto.sha256Hex(of: try Data(contentsOf: root.appending(path: "package.tar.gz")))
+    try write(STTServerInstallScript.unix(masterBaseURL: "http://m", token: "t", install: .init(id: "a", apiKey: "new"), sha256: sum, vision: asked),
+              root.appending(path: "go.sh"))
+    let code = try run("/bin/bash", [root.appending(path: "go.sh").path], ["PATH": bin.path + ":/usr/bin:/bin:/usr/sbin", "HOME": root.path, "VAUTOLANG_STT_DIR": home.path])
+    #expect((code == 0) == works)
+    let did = try String(contentsOf: home.appending(path: "steps"), encoding: .utf8).split(separator: "\n").joined(separator: " ")
+    #expect(did == steps)
+    let env = try String(contentsOf: home.appending(path: ".env"), encoding: .utf8)
+    if works { #expect(env.split(separator: "\n").filter { $0.hasPrefix("VAUTOLANG_VISION_") }.map(String.init) == after) } else { #expect(env == old) }
+}
+
 @Test func speechRequestCarriesTheKeyOutsideTheJobOptions() throws {
     let worker = SpeechWorker(name: "a", baseURL: try #require(URL(string: "http://10.0.0.2:8848")), token: "k")
     let request = try worker.request(text: "안녕하세요", language: "ko", voice: .man)
