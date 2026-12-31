@@ -144,18 +144,27 @@ private struct SpeakerVoicesView: View {
         let speakers = model.speakerLabels, chosen = model.dubbingVoices
         VStack(alignment: .leading, spacing: 12) {
             Toggle("화자마다 다른 목소리", isOn: Binding(
-                get: { !chosen.isEmpty },
-                set: { model.dubbingVoices = $0 ? EditorDubbing.voices(for: speakers, chosen: [:]) : [:] }))
-            if !chosen.isEmpty {
+                get: { !chosen.isEmpty || model.voiceMatching != nil },
+                set: { if $0 { model.matchDubbingVoices() } else { model.stopMatchingVoices(); model.dubbingVoices = [:] } }))
+            if let progress = model.voiceMatching {
+                ProgressView(value: progress) { Text("원본 목소리를 듣고 목소리를 정하는 중…").font(.caption).foregroundStyle(.secondary) }
+            } else if !chosen.isEmpty {
                 Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
                     ForEach(speakers, id: \.self) { speaker in
                         GridRow {
                             Text(speaker).lineLimit(1).frame(maxWidth: 140, alignment: .leading)
                             HStack(spacing: 6) {
-                                VoicePicker(voice: Binding(get: { chosen[speaker] ?? model.speechVoice }, set: { model.dubbingVoices[speaker] = $0 }))
+                                VoicePicker(voice: Binding(get: { chosen[speaker] ?? model.speechVoice }, set: { if let voice = $0 { model.dubbingVoices[speaker] = voice } }))
                             }
                         }
                     }
+                }
+                Button("원본에 맞춰 자동으로 정하기", systemImage: "wand.and.stars") { model.matchDubbingVoices() }
+                    .buttonStyle(.borderless)
+                    .help("원본 목소리의 높이를 듣고 모든 화자의 목소리를 남녀에 맞게 다시 정합니다")
+                if !model.mixedSpeakers.isEmpty {
+                    Label("\(model.mixedSpeakers.formatted(.list(type: .and)))에는 남녀 목소리가 섞인 것 같습니다. 화자를 다시 나누면 더 정확합니다.", systemImage: "exclamationmark.triangle")
+                        .font(.caption).foregroundStyle(.secondary).frame(maxWidth: 260, alignment: .leading)
                 }
                 Text("다음 더빙부터 적용됩니다.").font(.caption).foregroundStyle(.secondary)
             }

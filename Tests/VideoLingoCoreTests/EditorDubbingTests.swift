@@ -29,6 +29,24 @@ struct EditorDubbingTests {
         #expect(EditorDubbing.voices(for: speakers + ["화자 7"], chosen: [:]).count == 7)
     }
 
+    @Test func voicesFollowTheOriginalSpeaker() {
+        let tones = ["화자 1": VoiceTone(pitch: 110), "화자 2": VoiceTone(pitch: 230), "화자 3": VoiceTone(pitch: 152), "화자 4": VoiceTone(pitch: 95)]
+        let speakers = (1...5).map { "화자 \($0)" }
+        let voices = EditorDubbing.voices(for: speakers, chosen: [:], tones: tones)
+        #expect(voices["화자 1"]?.base == .man && voices["화자 3"]?.base == .man && voices["화자 4"]?.base == .man && voices["화자 2"] == .woman)
+        #expect(Set(voices.values).count == 5, "듣지 못한 화자도 남은 목소리를 받습니다")
+        #expect(EditorDubbing.voices(for: speakers, chosen: ["화자 1": .womanLow], tones: tones)["화자 1"] == .womanLow, "직접 고른 목소리가 먼저입니다")
+        let men = (1...5).map { "남자 \($0)" }
+        let crowd = EditorDubbing.voices(for: men, chosen: [:], tones: Dictionary(uniqueKeysWithValues: men.map { ($0, VoiceTone(pitch: 120)) }))
+        #expect(crowd.count == 5 && crowd.values.allSatisfy { $0.base == .man }, "목소리가 모자라도 남자는 남자 목소리입니다")
+    }
+
+    @Test func oldDubbingSettingsStillOpen() throws {
+        let old = Data(#"{"voices":{"화자 1":"woman"},"originalVolume":0.3}"#.utf8)
+        let read = try JSONDecoder().decode(DubbingSettings.self, from: old)
+        #expect(read.voices == ["화자 1": .woman] && read.tones == nil)
+    }
+
     @Test func rangeTakesOnlyCuesMostlyInside() {
         let list = [cue(0, 4, "앞"), cue(4, 8, "걸침"), cue(9, 11, "안"), cue(19, 25, "뒤")]
         #expect(EditorDubbing.lines(list, range: 5..<20, voices: [:]).map(\.text) == ["걸침", "안"])

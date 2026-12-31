@@ -70,9 +70,35 @@ extension VideoEditorModel {
         dubbingQuiet.isEmpty ? 1 : EditorDubbing.gain(at: time, quiet: dubbingQuiet, level: (project.dubbing ?? DubbingSettings()).originalVolume)
     }
 
+    /// 정해 둔 목소리입니다. 없는 화자는 더빙을 만들 때 원본 목소리를 듣고 정합니다.
     func dubbingVoices(for speakers: [String]) -> [String: SpeechVoice] {
-        EditorDubbing.voices(for: speakers, chosen: project.dubbing?.voices ?? [:])
+        (project.dubbing?.voices ?? [:]).filter { speakers.contains($0.key) }
     }
+
+    /// 원본 목소리를 듣고 남녀에 맞는 목소리를 정합니다. `again`이면 이미 정한 화자도 다시 정합니다.
+    func matchDubbingVoices(again: Bool = false, then finish: @escaping @MainActor () -> Void = {}) {
+        guard voiceMatching == nil, dubbingItem == nil, let track = dubbingCaptions else { return }
+        let speakers = EditorDubbing.speakers(in: track.cues).map(\.name), projectID = project.id
+        let asked = Set(speakers).subtracting(again ? [] : Array(dubbingVoices(for: speakers).keys))
+        guard !asked.isEmpty else { return finish() }
+        let cast = voiceCast(limit: 10)
+        voiceMatching = 0
+        voiceMatchTask = Task { [weak self] in
+            let tones = if let cast { await VoiceCompare.tones(of: cast, among: asked, progress: { self?.voiceMatching = $0 }) } else { [String: VoiceTone]() }
+            guard let self else { return }
+            voiceMatching = nil
+            guard !Task.isCancelled, project.id == projectID else { return }
+            changeDubbing { settings in
+                // 듣는 동안 직접 고른 목소리는 그대로 둡니다. 다시 정할 때는 듣기 시작할 때의 목소리만 지웁니다.
+                let fixed = settings.voices.filter { !asked.contains($0.key) || !again }
+                settings.voices = settings.voices.merging(EditorDubbing.voices(for: speakers, chosen: fixed, tones: tones)) { $1 }
+                settings.tones = (settings.tones ?? [:]).filter { !asked.contains($0.key) }.merging(tones) { $1 }
+            }
+            finish()
+        }
+    }
+
+    func stopMatchingVoices() { voiceMatchTask?.cancel() }
 
     /// 미리보기는 0.2초쯤마다 음량을 바꾸므로 조금 앞을 보고 원본을 미리 줄입니다.
     func upcomingDubbingGain(at time: Double) -> Double {
@@ -98,18 +124,16 @@ extension VideoEditorModel {
         }
     }
 
-    func setDubbingVoice(_ voice: SpeechVoice, for speaker: String, among speakers: [String]) {
-        var voices = (project.dubbing?.voices ?? [:]).merging(dubbingVoices(for: speakers)) { $1 }
-        voices[speaker] = voice
-        changeDubbing { $0.voices = voices }
+    func setDubbingVoice(_ voice: SpeechVoice?, for speaker: String) {
+        changeDubbing { $0.voices[speaker] = voice }
     }
 
     /// 타임라인의 자막 시각을 원본 파일의 시각으로 바꿔, 원본 목소리와 얼굴을 볼 수 있게 합니다.
-    func voiceCast() -> VoiceCast? {
+    func voiceCast(limit: Int = 3) -> VoiceCast? {
         guard let track = dubbingCaptions else { return nil }
         let placements = EditTimelineEngine.clipPlacements(in: project.clips)
         let lines = EditorDubbing.lines(track.cues, range: nil, voices: [:]).map { DubbingLine(start: $0.start, end: $0.end, text: $0.text, speaker: $0.speaker) }
-        let cast = VoiceCast(lines: lines, language: EditorDubbing.language(of: track)) { line in
+        let cast = VoiceCast(lines: lines, language: EditorDubbing.language(of: track), limit: limit) { line in
             // 거꾸로 재생하거나 빠르기가 변하는 클립의 말은 비교하기 어려워 뺍니다.
             guard let place = placements.first(where: { $0.timelineStart <= line.start && line.start < $0.timelineEnd }),
                   !place.clip.isReversed, place.clip.speedCurve == nil else { return nil }
@@ -126,16 +150,17 @@ extension VideoEditorModel {
 
     /// 번역이나 원어 자막을 읽어 화자별 오디오 트랙에 한 줄씩 놓습니다. 구간을 주면 그 안만 바꿉니다.
     func makeDubbing(range: Range<Double>?) {
-        guard dubbingItem == nil, let track = dubbingCaptions else { return }
+        guard dubbingItem == nil, voiceMatching == nil, let track = dubbingCaptions else { return }
         let speakers = EditorDubbing.speakers(in: track.cues).map(\.name), voices = dubbingVoices(for: speakers)
+        guard voices.count == speakers.count else {
+            matchDubbingVoices { [weak self] in self?.makeDubbing(range: range) }
+            return
+        }
         let lines = EditorDubbing.lines(track.cues, range: range, voices: voices).filter { $0.start < project.totalDuration }
         guard !lines.isEmpty else {
             errorMessage = String(localized: "더빙할 자막이 없습니다. 구간과 자막을 확인하세요.")
             return
         }
-        // 저장해 두어야 화자 수가 바뀌어도 같은 목소리로 이어서 만듭니다.
-        let saved = project.dubbing?.voices ?? [:], merged = saved.merging(voices) { $1 }
-        if merged != saved { changeDubbing { $0.voices = merged } }
         let trackID = track.id
         speak(lines.map { ($0.text, $0.voice) }, language: EditorDubbing.language(of: track)) { [weak self] files, language in
             guard let self else { return "" }

@@ -160,6 +160,9 @@ final class VideoEditorModel {
 
     let skimmer = SourceSkimmer()
     /// 더빙이 들려 원본 소리를 줄이는 구간입니다.
+    /// 원본 목소리를 듣고 더빙 목소리를 정하는 중이면 그 진행률입니다.
+    var voiceMatching: Double?
+    @ObservationIgnored var voiceMatchTask: Task<Void, Never>?
     @ObservationIgnored private(set) var dubbingQuiet: [Range<Double>] = []
     var selectionIn: Double?
     var selectionOut: Double?
@@ -1423,6 +1426,7 @@ final class VideoEditorModel {
 
     func teardown() {
         stopBackgroundAnalysis()
+        stopMatchingVoices()
         cancelPersonScanLoad()
         proxyBatchTask?.cancel()
         personAutoFill.cancel(reset: true)

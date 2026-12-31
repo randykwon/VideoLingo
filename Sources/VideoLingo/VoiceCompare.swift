@@ -27,12 +27,12 @@ struct VoiceCast: Identifiable, Sendable {
     let language: String
 
     /// `locate`는 대사의 시각을 원본 파일과 그 안의 시각으로 바꿉니다. 바꿀 수 없는 대사는 뺍니다.
-    init(lines: [DubbingLine], language: String, locate: (DubbingLine) -> (url: URL, start: Double, end: Double)?) {
+    init(lines: [DubbingLine], language: String, limit: Int = 3, locate: (DubbingLine) -> (url: URL, start: Double, end: Double)?) {
         let counts = Dictionary(lines.map { ($0.speaker ?? "", 1) }, uniquingKeysWith: +)
         let usable = lines.filter { locate($0) != nil }
         self.language = language
         speakers = SpeakerLines.sorted(Set(counts.keys)).map { name in
-            Speaker(name: name, lines: counts[name] ?? 0, samples: VoiceMatch.samples(for: name, in: usable).compactMap { line in
+            Speaker(name: name, lines: counts[name] ?? 0, samples: VoiceMatch.samples(for: name, in: usable, limit: limit).compactMap { line in
                 locate(line).map { Sample(source: $0.url, start: $0.start, end: min($0.end, $0.start + 10), text: line.text) }
             })
         }
@@ -149,6 +149,27 @@ final class VoiceCompare {
     }
 
     // MARK: 높이
+
+    /// 화자마다 대사 여러 줄의 높이를 재서 남녀를 가립니다. 외장 드라이브를 다투지 않게 하나씩 읽습니다.
+    nonisolated static func tones(of cast: VoiceCast, among names: Set<String>, progress: @MainActor (Double) -> Void) async -> [String: VoiceTone] {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "voice-tone-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let speakers = cast.speakers.filter { names.contains($0.name) }, total = max(1, speakers.reduce(0) { $0 + $1.samples.count })
+        var done = 0, result: [String: VoiceTone] = [:]
+        for speaker in speakers {
+            var heard: [Double] = []
+            for sample in speaker.samples {
+                guard !Task.isCancelled else { return [:] }
+                let file = folder.appending(path: "\(done).m4a")
+                if await extract(sample, to: file), let pitch = VoiceMatch.pitch(read(file), sampleRate: 16_000) { heard.append(pitch) }
+                try? FileManager.default.removeItem(at: file)
+                done += 1
+                await progress(Double(done) / Double(total))
+            }
+            result[speaker.name] = VoiceMatch.tone(heard)
+        }
+        return result
+    }
 
     nonisolated private static var samples: [SpeechVoice: URL] {
         var urls: [SpeechVoice: URL] = [:]

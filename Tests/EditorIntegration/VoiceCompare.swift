@@ -31,6 +31,24 @@ import VideoLingoCore
     check(edited.speakers.map(\.name) == [high, low], "화자마다 나눔")
     check(abs(edited.speakers[1].samples[0].start - 8.2) < 0.01 && abs(edited.speakers[0].samples[0].start - 0.2) < 0.01, "편집한 뒤에도 원본의 제 대사를 찾음")
 
+    // 첫 화자가 남자여도 여자 목소리를 주지 않아야 합니다. 순서대로 주면 화자 1은 늘 여성입니다.
+    e.project.subtitleTracks[0].cues[0].speaker = high
+    e.project.subtitleTracks[0].cues[1].speaker = low
+    check(e.dubbingVoices(for: [high, low]).isEmpty, "정하기 전에는 자동으로 둠")
+    var finished = false
+    e.matchDubbingVoices { finished = true }
+    for _ in 0..<400 where !finished { try await Task.sleep(for: .milliseconds(50)) }
+    let matched = e.dubbingVoices(for: [high, low])
+    print("자동으로 정한 목소리", matched.mapValues(\.rawValue), e.project.dubbing?.tones?.mapValues { Int($0.pitch) } ?? [:])
+    check(matched[high]?.base == .man && matched[low]?.base == .woman, "편집 모드에서 원본에 맞춰 남녀를 정함")
+    e.setDubbingVoice(.womanLow, for: high)
+    finished = false
+    e.matchDubbingVoices { finished = true }
+    check(finished && e.dubbingVoices(for: [high])[high] == .womanLow, "직접 고른 목소리는 그대로 둠")
+    e.matchDubbingVoices(again: true) { finished = false }
+    for _ in 0..<400 where finished { try await Task.sleep(for: .milliseconds(50)) }
+    check(e.dubbingVoices(for: [high])[high]?.base == .man && e.voiceMatching == nil, "다시 정하면 고른 목소리도 원본에 맞춤")
+
     // 번역 모드
     let paths = try AppPaths(), job = UUID(), store = try JobStore(url: paths.database)
     try store.createJob(id: job, mediaURL: video, options: ProcessingOptions(sourceLanguage: "en"))
@@ -45,6 +63,10 @@ import VideoLingoCore
     check(cast.speakers.map(\.name) == [high, low] && cast.speakers.allSatisfy { $0.samples.count == 1 }, "번역 모드에서도 화자와 대사를 찾음")
 
     UserDefaults.standard.set("remote", forKey: "dubbingServer")
+    app.matchDubbingVoices()
+    for _ in 0..<400 where app.voiceMatching != nil { try await Task.sleep(for: .milliseconds(50)) }
+    check(app.dubbingVoices[high]?.base == .woman && app.dubbingVoices[low]?.base == .man, "번역 모드에서도 원본에 맞춰 남녀를 정함")
+    app.dubbingVoices = [:]
     let compare = VoiceCompare(cast)
     let start = Date.now
     await compare.load()

@@ -40,6 +40,15 @@ import Testing
         #expect(VoiceMatch.pitch([], sampleRate: 16_000) == nil)
     }
 
+    @Test func tellsMenFromWomen() {
+        #expect(VoiceMatch.tone([124, 125, 134, 137, 146, 152, 164, 188, 190, 192, 320])?.isLow == true)
+        #expect(VoiceMatch.tone([192, 210, 231, 238])?.isLow == false)
+        #expect(VoiceMatch.tone([192, 210, 231, 238])?.isMixed == false)
+        #expect(VoiceMatch.tone([88, 118, 192, 195, 200, 231, 235, 238, 242, 258])?.isMixed == true)
+        #expect(VoiceMatch.tone([110, 112, 115, 120, 300])?.isMixed == false, "한 줄은 외침이나 배경음일 수 있습니다")
+        #expect(VoiceMatch.tone([]) == nil && VoiceMatch.tone([.nan]) == nil)
+    }
+
     @Test func findsClosestVoice() {
         let voices: [SpeechVoice: Double] = [.woman: 220, .womanLow: 190, .man: 120, .manLow: 105]
         #expect(VoiceMatch.closest(to: 100, among: voices) == .manLow)

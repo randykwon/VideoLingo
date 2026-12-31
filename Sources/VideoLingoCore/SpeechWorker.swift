@@ -7,6 +7,8 @@ public enum SpeechVoice: String, Codable, Sendable, CaseIterable, Identifiable {
     public var id: String { rawValue }
 
     public var base: SpeechVoice { [.woman, .womanBright, .womanLow].contains(self) ? .woman : .man }
+    /// 앱에 든 견본(voice_woman.wav, voice_man.wav)에서 잰 높이(Hz)입니다.
+    var pitch: Double { (base == .woman ? 238 : 93) * pow(2, cents / 1200) }
     /// 반음의 1/100 단위입니다.
     public var cents: Double {
         switch self {

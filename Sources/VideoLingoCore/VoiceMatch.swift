@@ -1,6 +1,20 @@
 import Accelerate
 import Foundation
 
+/// 원본에서 들은 화자의 목소리입니다.
+public struct VoiceTone: Codable, Sendable, Equatable {
+    /// 대사들의 가운데 높이(Hz)입니다.
+    public let pitch: Double
+    /// 남자 목소리와 여자 목소리가 함께 들려, 두 사람이 한 화자로 묶였을 수 있습니다.
+    public let isMixed: Bool
+    public var isLow: Bool { pitch < VoiceMatch.border }
+
+    public init(pitch: Double, isMixed: Bool = false) {
+        self.pitch = pitch
+        self.isMixed = isMixed
+    }
+}
+
 /// 원본 목소리와 더빙 목소리를 비교할 때 쓰는 계산입니다.
 public enum VoiceMatch {
     /// 비교하며 듣기 좋은 대사를 고릅니다. 너무 짧거나 긴 줄, 다른 사람 말과 겹치는 줄은 뒤로 미룹니다.
@@ -50,6 +64,19 @@ public enum VoiceMatch {
         }
         guard found.count >= 8 else { return nil }
         return found.sorted()[found.count / 2]
+    }
+
+    /// 남녀 목소리를 가르는 높이(Hz)입니다.
+    static let border = 165.0
+
+    /// 대사마다 잰 높이로 이 화자가 남자 목소리인지 여자 목소리인지 봅니다. 잰 대사가 없으면 nil입니다.
+    public static func tone(_ pitches: [Double]) -> VoiceTone? {
+        let heard = pitches.filter { $0.isFinite && $0 > 0 }.sorted()
+        guard !heard.isEmpty else { return nil }
+        // 한두 줄은 배경음이나 외침일 수 있어, 뚜렷이 낮은 줄과 높은 줄이 둘 이상씩 있을 때만 섞였다고 봅니다.
+        let low = heard.count { $0 < 145 }, high = heard.count { $0 > 190 }
+        let mixed = min(low, high) >= 2 && Double(min(low, high)) >= Double(heard.count) * 0.15
+        return VoiceTone(pitch: heard[heard.count / 2], isMixed: mixed)
     }
 
     /// 높이가 가장 가까운 목소리입니다. 귀는 비율로 들으므로 비율로 견줍니다.

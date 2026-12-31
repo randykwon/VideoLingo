@@ -1111,6 +1111,15 @@
 "이 대사로 견본 만들기" = "Make Samples of This Line";
 "원본과 이어 듣기" = "Play After Original";
 "높이가 가장 비슷함" = "Closest pitch";
+"원본에 맞춰 자동으로 정하기" = "Match Voices to the Original";
+"원본 목소리의 높이를 듣고 모든 화자의 목소리를 남녀에 맞게 다시 정합니다. ⌘Z로 되돌릴 수 있습니다" = "Listens to the original pitch and picks a male or female voice for every speaker again. Undo with ⌘Z";
+"원본 목소리의 높이를 듣고 모든 화자의 목소리를 남녀에 맞게 다시 정합니다" = "Listens to the original pitch and picks a male or female voice for every speaker again";
+"원본 목소리를 듣고 목소리를 정하는 중…" = "Listening to the original to pick voices…";
+"더빙을 만들 때 원본 목소리의 높이를 듣고 남녀에 맞게 정합니다" = "Picks a male or female voice from the original pitch when dubbing starts";
+"이 화자의 대사에서 남자 목소리와 여자 목소리가 함께 들립니다" = "Both male and female voices are heard in this speaker's lines";
+"남녀 목소리가 섞여 있음" = "Male and female voices mixed";
+"⚠︎ 화자에는 남녀 대사가 섞인 것 같습니다. 번역 모드에서 화자를 다시 나누거나 자막의 화자를 고치면 더 정확합니다." = "Speakers marked ⚠︎ seem to mix male and female lines. Separate speakers again in translation mode, or fix the speakers in the subtitles.";
+"%@에는 남녀 목소리가 섞인 것 같습니다. 화자를 다시 나누면 더 정확합니다." = "%@ seem to mix male and female voices. Separating speakers again will help.";
 "고르지 않음" = "Not chosen";
 "화자를 고르세요" = "Choose a speaker";
 "말할 때 나온 얼굴을 찾는 중…" = "Finding faces shown while speaking…";

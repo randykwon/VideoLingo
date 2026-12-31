@@ -44,8 +44,12 @@ struct EditorDubbingSection: View {
             if !speakers.isEmpty { voices(speakers.map(\.name), counts: speakers.map(\.lines))
                 Button("원본과 비교해서 고르기…", systemImage: "person.crop.square.badge.video") { cast = editor.voiceCast() }
                     .buttonStyle(.borderless)
-                    .disabled(editor.dubbingItem != nil)
+                    .disabled(editor.dubbingItem != nil || editor.voiceMatching != nil)
                     .help("화자의 얼굴을 보고 원본 목소리와 더빙 목소리를 번갈아 들으며 고릅니다")
+                Button("원본에 맞춰 자동으로 정하기", systemImage: "wand.and.stars") { editor.matchDubbingVoices(again: true) }
+                    .buttonStyle(.borderless)
+                    .disabled(editor.dubbingItem != nil || editor.voiceMatching != nil)
+                    .help("원본 목소리의 높이를 듣고 모든 화자의 목소리를 남녀에 맞게 다시 정합니다. ⌘Z로 되돌릴 수 있습니다")
             }
 
             LabeledContent("원본 소리") {
@@ -55,7 +59,12 @@ struct EditorDubbingSection: View {
             }
             .help("더빙이 나오는 동안 원본 소리의 크기입니다")
 
-            if let item = editor.dubbingItem {
+            if let progress = editor.voiceMatching {
+                ProgressView(value: progress) {
+                    Text("원본 목소리를 듣고 목소리를 정하는 중…").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Button("중단", role: .cancel) { editor.stopMatchingVoices() }.buttonStyle(.bordered).frame(maxWidth: .infinity)
+            } else if let item = editor.dubbingItem {
                 ProgressView(value: min(1, max(0, item.progress))) {
                     Text(item.phase == .waiting ? String(localized: "앞의 더빙이 끝나면 시작합니다") : item.message)
                         .font(.caption2.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
@@ -95,7 +104,7 @@ struct EditorDubbingSection: View {
         .onDisappear { VoicePreview.shared.stop() }
         .sheet(item: $cast) { cast in
             let names = cast.speakers.map(\.name)
-            VoiceCompareView(cast: cast, voices: { editor.dubbingVoices(for: names) }) { editor.setDubbingVoice($0, for: $1, among: names) }
+            VoiceCompareView(cast: cast, voices: { editor.dubbingVoices(for: names) }) { editor.setDubbingVoice($0, for: $1) }
         }
     }
 
@@ -150,20 +159,29 @@ struct EditorDubbingSection: View {
     }
 
     private func voices(_ speakers: [String], counts: [Int]) -> some View {
-        let chosen = editor.dubbingVoices(for: speakers)
+        let chosen = editor.dubbingVoices(for: speakers), tones = editor.project.dubbing?.tones ?? [:]
+        let mixed = speakers.contains { tones[$0]?.isMixed == true }
         return VStack(alignment: .leading, spacing: 4) {
             ForEach(Array(zip(speakers, counts)), id: \.0) { speaker, count in
                 HStack(spacing: 6) {
                     Text(speaker.isEmpty ? (speakers.count == 1 ? String(localized: "목소리") : String(localized: "화자 없음")) : speaker)
                         .lineLimit(1).truncationMode(.tail)
                     Text("\(count)").foregroundStyle(.tertiary).monospacedDigit().help("\(count)줄")
+                    if tones[speaker]?.isMixed == true {
+                        Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                            .help("이 화자의 대사에서 남자 목소리와 여자 목소리가 함께 들립니다")
+                            .accessibilityLabel("남녀 목소리가 섞여 있음")
+                    }
                     Spacer(minLength: 4)
-                    VoicePicker(voice: Binding(get: { chosen[speaker] ?? .woman },
-                                               set: { editor.setDubbingVoice($0, for: speaker, among: speakers) }))
+                    VoicePicker(voice: Binding(get: { chosen[speaker] }, set: { editor.setDubbingVoice($0, for: speaker) }), allowsAutomatic: true)
                 }
             }
+            if mixed {
+                Text("⚠︎ 화자에는 남녀 대사가 섞인 것 같습니다. 번역 모드에서 화자를 다시 나누거나 자막의 화자를 고치면 더 정확합니다.")
+                    .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
         }
-        .disabled(editor.dubbingItem != nil)
+        .disabled(editor.dubbingItem != nil || editor.voiceMatching != nil)
     }
 }
 
@@ -185,16 +203,24 @@ private struct OriginalVolumeSlider: View {
 
 /// 목소리를 고르고 바로 들어 봅니다.
 struct VoicePicker: View {
-    @Binding var voice: SpeechVoice
+    /// nil이면 더빙을 만들 때 원본 목소리에 맞춰 정합니다.
+    @Binding var voice: SpeechVoice?
+    var allowsAutomatic = false
 
     var body: some View {
-        let playing = VoicePreview.shared.playing == voice
+        let playing = voice != nil && VoicePreview.shared.playing == voice
         Picker("목소리", selection: $voice) {
-            ForEach(SpeechVoice.choices) { Text($0.title).tag($0) }
+            if allowsAutomatic {
+                Text("자동").tag(SpeechVoice?.none)
+                Divider()
+            }
+            ForEach(SpeechVoice.choices) { Text($0.title).tag(Optional($0)) }
         }
         .labelsHidden()
         .fixedSize()
-        Button(playing ? "멈춤" : "미리 듣기", systemImage: playing ? "stop.fill" : "speaker.wave.2") { VoicePreview.shared.toggle(voice) }
+        .help(voice == nil ? "더빙을 만들 때 원본 목소리의 높이를 듣고 남녀에 맞게 정합니다" : "")
+        Button(playing ? "멈춤" : "미리 듣기", systemImage: playing ? "stop.fill" : "speaker.wave.2") { if let voice { VoicePreview.shared.toggle(voice) } }
+            .disabled(voice == nil)
             .labelStyle(.iconOnly)
             .buttonStyle(.borderless)
             .help("원격 서버의 목소리 견본을 들어 봅니다. 로컬 목소리는 조금 다릅니다")

@@ -28,7 +28,7 @@ import VideoLingoCore
     var project = VideoEditProject(clips: [VideoClipSegment(sourcePath: CommandLine.arguments[1], sourceDuration: 30)],
                                    subtitleTracks: [EditableSubtitleTrack(cues: cues)])
     project.dubbing = DubbingSettings(originalVolume: 0.1)
-    let voices = e.dubbingVoices(for: ["화자 1", "화자 2"])
+    let voices = EditorDubbing.voices(for: ["화자 1", "화자 2"], chosen: [:])
     func made(_ cues: [EditableSubtitleCue]) -> [EditorDubbing.Made] {
       EditorDubbing.lines(cues, range: nil, voices: voices).map { .init(line: $0, file: speech, duration: 2) }
     }

@@ -40,6 +40,8 @@ public struct DubbingSettings: Codable, Sendable, Equatable {
     public var reading: DubbingReading?
     /// 같은 말의 자막이 여럿일 때 고른 트랙입니다.
     public var trackID: UUID?
+    /// 목소리를 자동으로 정할 때 원본에서 들은 화자의 목소리입니다.
+    public var tones: [String: VoiceTone]?
 
     public init(voices: [String: SpeechVoice] = [:], originalVolume: Double = 0.12) {
         self.voices = voices
@@ -129,9 +131,16 @@ public enum EditorDubbing {
         return SpeakerLines.sorted(Set(counts.keys)).map { ($0, counts[$0] ?? 0) }
     }
 
-    /// 아직 고르지 않은 화자에게 서로 다른 목소리를 차례로 줍니다.
-    public static func voices(for speakers: [String], chosen: [String: SpeechVoice]) -> [String: SpeechVoice] {
+    /// 아직 고르지 않은 화자에게 목소리를 줍니다. 원본 목소리를 들어 봤으면 남녀를 맞추고 그 안에서 겹치지 않게 합니다.
+    /// 듣지 못한 화자는 남은 목소리를 차례로 받습니다.
+    public static func voices(for speakers: [String], chosen: [String: SpeechVoice], tones: [String: VoiceTone] = [:]) -> [String: SpeechVoice] {
         var result = chosen.filter { speakers.contains($0.key) }
+        for speaker in speakers where result[speaker] == nil {
+            guard let tone = tones[speaker] else { continue }
+            let fitting = SpeechVoice.allCases.filter { $0.base == (tone.isLow ? .man : .woman) }
+            let unused = fitting.filter { !result.values.contains($0) }
+            result[speaker] = (unused.isEmpty ? fitting : unused).min { abs(log2($0.pitch / tone.pitch)) < abs(log2($1.pitch / tone.pitch)) }
+        }
         var free = SpeechVoice.allCases.filter { !result.values.contains($0) }
         for speaker in speakers where result[speaker] == nil {
             if free.isEmpty { free = SpeechVoice.allCases }

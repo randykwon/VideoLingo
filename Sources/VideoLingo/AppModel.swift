@@ -281,6 +281,11 @@ final class AppModel {
             broadcastSharedPreferences()
         }
     }
+    /// 원본 목소리를 듣고 더빙 목소리를 정하는 중이면 그 진행률입니다.
+    private(set) var voiceMatching: Double?
+    /// 남녀 목소리가 함께 들린 화자입니다.
+    private(set) var mixedSpeakers: [String] = []
+    @ObservationIgnored private var voiceMatchTask: Task<Void, Never>?
     var speechVoice = SpeechVoice(rawValue: UserDefaults.standard.string(forKey: "speechVoice") ?? "") ?? .woman {
         didSet {
             UserDefaults.standard.set(speechVoice.rawValue, forKey: "speechVoice")
@@ -2549,13 +2554,31 @@ final class AppModel {
     }
 
     /// 원본 목소리와 얼굴을 보며 목소리를 고를 때 쓰는 화자와 대사입니다.
-    func voiceCast() -> VoiceCast? {
+    func voiceCast(limit: Int = 3) -> VoiceCast? {
         guard let mediaURL else { return nil }
-        let cast = VoiceCast(lines: DubbingPlan.lines(transcript: transcript, translations: translations), language: selectedLanguage) {
+        let cast = VoiceCast(lines: DubbingPlan.lines(transcript: transcript, translations: translations), language: selectedLanguage, limit: limit) {
             (mediaURL, $0.start, $0.end)
         }
         return cast.speakers.isEmpty ? nil : cast
     }
+
+    /// 원본 목소리를 듣고 화자마다 남녀에 맞는 목소리를 정합니다.
+    func matchDubbingVoices() {
+        guard voiceMatching == nil, let currentJobID else { return }
+        let speakers = speakerLabels, cast = voiceCast(limit: 10)
+        voiceMatching = 0
+        mixedSpeakers = []
+        voiceMatchTask = Task { [weak self] in
+            let tones = if let cast { await VoiceCompare.tones(of: cast, among: Set(speakers), progress: { self?.voiceMatching = $0 }) } else { [String: VoiceTone]() }
+            guard let self else { return }
+            voiceMatching = nil
+            guard !Task.isCancelled, self.currentJobID == currentJobID else { return }
+            dubbingVoices = EditorDubbing.voices(for: speakers, chosen: [:], tones: tones)
+            mixedSpeakers = speakers.filter { tones[$0]?.isMixed == true }
+        }
+    }
+
+    func stopMatchingVoices() { voiceMatchTask?.cancel() }
 
     func saveDubbedVideo(_ source: URL) {
         guard let mediaURL, let currentJobID, let paths = try? AppPaths() else { return }
