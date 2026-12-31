@@ -14,10 +14,9 @@ struct FaceJudge: Sendable {
         return try await ask(second, first)
     }
 
-    /// 고른 모델이 켜진 워커가 없으면 다른 모델을 씁니다.
+    /// 고른 모델이 켜진 워커가 없으면 Qwen3-VL을 씁니다. Gemma로는 알아서 넘어가지 않습니다.
     @MainActor static func ready(preferring model: VisionModel?) -> FaceJudge? {
-        let order = (model.map { [$0] } ?? []) + [.qwen, .gemma]
-        return order.lazy.compactMap { on($0) }.first
+        VisionModel.order(preferring: model).lazy.compactMap { on($0) }.first
     }
 
     @MainActor static func on(_ model: VisionModel, server name: String? = nil) -> FaceJudge? {

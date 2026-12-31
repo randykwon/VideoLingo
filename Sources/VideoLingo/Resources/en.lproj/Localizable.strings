@@ -1313,6 +1313,8 @@
 "모델" = "Model";
 "이 영상으로 모델 견주기" = "Compare the Models on This Video";
 "‘대사마다 다시 맞추기’를 한 뒤에 견줄 수 있습니다" = "Available after Rematch Every Line";
+"‘자동’은 Qwen3-VL 4B를 씁니다. 워커 관리에서 설치하세요" = "Automatic uses Qwen3-VL 4B. Install it in Manage Workers";
+"Gemma 3 4B는 다른 사람도 같은 사람으로 볼 때가 많습니다" = "Gemma 3 4B often takes different people for the same person";
 "얼굴 검색이 둘로 나눈 같은 사람을 분산 워커의 그림 읽는 모델로 합칩니다. 얼굴 사진은 등록한 워커에만 보냅니다" = "Uses an image-reading model on your workers to merge one person that the face search split in two. Face pictures are sent only to workers you added";
 " · 한 번에 %@초" = " · %@ s each";
 "%@: 같은 사람 %lld/%lld · 다른 사람 %lld/%lld 맞힘%@" = "%@: same person %lld/%lld · different people %lld/%lld correct%@";

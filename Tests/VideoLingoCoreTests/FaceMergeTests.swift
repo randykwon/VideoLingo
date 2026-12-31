@@ -43,3 +43,9 @@ private func angle(_ degrees: Double) -> [Float] { [Float(cos(degrees * .pi / 18
     #expect(exam.count(where: \.same) == 6 && exam.count { !$0.same } == 6)
     #expect(exam.allSatisfy { ($0.a % 2 == $0.b % 2) == $0.same })
 }
+
+@Test func faceMergeUsesGemmaOnlyWhenChosen() {
+    #expect(VisionModel.order(preferring: nil) == [.qwen])
+    #expect(VisionModel.order(preferring: .qwen) == [.qwen])
+    #expect(VisionModel.order(preferring: .gemma) == [.gemma, .qwen])
+}

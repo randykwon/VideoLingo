@@ -121,6 +121,8 @@ struct SpeakerMatchView: View {
                     Text("자동").tag("")
                     ForEach(installed) { Text($0.title).tag($0.rawValue) }
                 }
+                if visionModel != VisionModel.gemma.rawValue, !installed.contains(.qwen) { Text("‘자동’은 Qwen3-VL 4B를 씁니다. 워커 관리에서 설치하세요") }
+                if visionModel == VisionModel.gemma.rawValue { Text("Gemma 3 4B는 다른 사람도 같은 사람으로 볼 때가 많습니다") }
                 Divider()
                 Button("이 영상으로 모델 견주기") { draft.compare(FaceJudge.all()) }
                     .disabled(draft.studied?.exam.isEmpty != false)

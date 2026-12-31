@@ -6,5 +6,7 @@ public enum VisionModel: String, Codable, Sendable, CaseIterable, Identifiable {
     case qwen = "qwen3-vl-4b"
     public var id: String { rawValue }
     public var title: String { self == .gemma ? "Gemma 3 4B" : "Qwen3-VL 4B" }
+    /// 물어볼 모델을 고르는 차례입니다. Gemma 3 4B는 실제 토론 영상에서 다른 사람 10쌍을 모두 같은 사람이라고 답해, 사용자가 직접 고를 때만 씁니다.
+    public static func order(preferring model: Self?) -> [Self] { model == .gemma ? [.gemma, .qwen] : [.qwen] }
     public var downloadGB: Double { self == .gemma ? 3.3 : 3.0 }
 }
