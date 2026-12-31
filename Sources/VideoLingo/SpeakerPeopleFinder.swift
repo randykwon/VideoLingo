@@ -32,7 +32,12 @@ final class SpeakerPeopleFinder {
     /// 이미 본 대사입니다. 열쇠는 `VoiceCast.Sample.id`입니다.
     @ObservationIgnored private let seen: [String: [(PersonRecognitionService.Reference, Double?)]]
 
-    init(_ cast: VoiceCast, people: [RecognizedPerson] = [], seen: [String: [(PersonRecognitionService.Reference, Double?)]] = [:]) {
+    /// 대사마다 다시 맞추며 입 움직임으로 확인한 얼굴입니다. 모두가 늘 함께 나오는 영상에서는 이것이 더 정확합니다.
+    struct Link { let center: [Float]; let confidence: SpeakerPeople.Confidence }
+    @ObservationIgnored private let links: [String: Link]
+
+    init(_ cast: VoiceCast, people: [RecognizedPerson] = [], seen: [String: [(PersonRecognitionService.Reference, Double?)]] = [:], links: [String: Link] = [:]) {
+        self.links = links
         self.cast = cast
         self.people = people
         self.seen = seen
@@ -85,7 +90,18 @@ final class SpeakerPeopleFinder {
     /// 모은 것으로 화자마다 인물을 고릅니다.
     func show(_ sightings: [SpeakerPeople.Sighting], references: [PersonRecognitionService.Reference], checked: [String: Int], tones: [String: VoiceTone]) async {
         let threshold = FaceBank.grouping(references.first?.backend ?? "CoreML")
-        let found = await Task.detached { SpeakerPeople.match(sightings, checked: checked, tones: tones, threshold: threshold) }.value
+        var found = await Task.detached { SpeakerPeople.match(sightings, checked: checked, tones: tones, threshold: threshold) }.value
+        for (speaker, link) in links {
+            guard var match = found[speaker] else { continue }
+            let far = match.candidates.map { candidate in
+                FaceBank.center(candidate.faces.map { references[$0].sample.embedding }).map { PersonStoryEngine.cosineDistance($0, link.center) } ?? .infinity
+            }
+            guard let best = far.indices.min(by: { far[$0] < far[$1] }), far[best] <= threshold else { continue }
+            match.candidates.insert(match.candidates.remove(at: best), at: 0)
+            match.confidence = tones[speaker]?.isMixed == true ? .low : max(link.confidence, best == 0 ? match.confidence : .none)
+            match.sameAs = nil
+            found[speaker] = match
+        }
         var faces: [String: [Face]] = [:]
         for (speaker, match) in found {
             for candidate in match.candidates.prefix(5) {

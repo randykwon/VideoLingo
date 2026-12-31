@@ -424,8 +424,14 @@ final class SpeakerDraft: Identifiable {
         remember()
         let kept = Set(next.people.speakers.map(\.name))
         // 이미 본 장면은 다시 보지 않습니다.
+        var links: [String: SpeakerPeopleFinder.Link] = [:]
+        for (person, match) in result.faces.enumerated() {
+            guard let match, let center = FaceBank.center(match.faces.map { faces[$0].embedding }),
+                  let line = all.indices.first(where: { result.person($0) == person }), next.lines.indices.contains(line) else { continue }
+            links[next.lines[line].speaker] = .init(center: center, confidence: match.confidence)
+        }
         let shots = Dictionary(seen.map { ("\(all[$0.key].url.path)|\(all[$0.key].start)", $0.value) }) { first, _ in first }
-        state = State(source: next, finder: SpeakerPeopleFinder(next.people, people: next.match?.people ?? [], seen: shots),
+        state = State(source: next, finder: SpeakerPeopleFinder(next.people, people: next.match?.people ?? [], seen: shots, links: links),
                       names: state.names.filter { kept.contains($0.key) }, voices: state.voices.filter { kept.contains($0.key) || $0.key.isEmpty },
                       summary: summary, isReassigned: state.isReassigned || summary.changed > 0)
     }
