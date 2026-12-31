@@ -101,9 +101,8 @@ public enum VoiceMatch {
         }
     }
 
-    /// 화자마다 그 사람일 만한 얼굴을 앞에 놓습니다. 결과는 `sightings`의 번호(그 얼굴이 가장 잘 나온 것)입니다.
-    /// 혼자 나온 화면을 더 믿고, 누가 말하든 늘 나오는 얼굴은 덜 믿습니다.
-    public static func faces(_ sightings: [Sighting], threshold: Float) -> [String: [Int]] {
+    /// 같은 사람으로 보이는 얼굴끼리 묶습니다. 한 화면의 두 얼굴은 다른 사람이고, 묶음의 첫 번호가 가장 잘 나온 얼굴입니다.
+    static func groups(_ sightings: [Sighting], threshold: Float) -> [[Int]] {
         var groups: [[Int]] = []
         for index in sightings.indices.sorted(by: { sightings[$0].quality > sightings[$1].quality }) {
             let item = sightings[index]
@@ -112,6 +111,13 @@ public enum VoiceMatch {
                 .min { $0.1 < $1.1 }
             if let near, near.1 <= threshold { groups[near.0].append(index) } else { groups.append([index]) }
         }
+        return groups
+    }
+
+    /// 화자마다 그 사람일 만한 얼굴을 앞에 놓습니다. 결과는 `sightings`의 번호(그 얼굴이 가장 잘 나온 것)입니다.
+    /// 혼자 나온 화면을 더 믿고, 누가 말하든 늘 나오는 얼굴은 덜 믿습니다.
+    public static func faces(_ sightings: [Sighting], threshold: Float) -> [String: [Int]] {
+        let groups = groups(sightings, threshold: threshold)
         let crowd = Dictionary(sightings.map { ($0.frame, 1.0) }, uniquingKeysWith: +)
         func weight(_ group: [Int], _ speaker: String? = nil) -> Double {
             group.filter { speaker == nil || sightings[$0].speaker == speaker }.reduce(0) { $0 + 1 / (crowd[sightings[$1].frame] ?? 1) }
