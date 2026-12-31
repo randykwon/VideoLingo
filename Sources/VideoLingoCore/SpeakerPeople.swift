@@ -80,7 +80,8 @@ public enum SpeakerPeople {
                 let own = group.filter { sightings[$0].face.speaker == speaker }
                 let others = group.filter { sightings[$0].face.speaker != speaker }
                 options.append((speaker, number, Candidate(
-                    faces: own + others, lines: own.count, score: rate * rate / total, share: rate / total,
+                    // 한두 줄에만 스친 얼굴은 그 화자가 말할 때만 나왔어도 우연일 수 있습니다.
+                    faces: own + others, lines: own.count, score: rate * rate / total * min(1, Double(own.count) / 3), share: rate / total,
                     isTalking: own.contains { (sightings[$0].lips ?? 0) >= talking && weight[$0] >= 0.5 })))
             }
         }
