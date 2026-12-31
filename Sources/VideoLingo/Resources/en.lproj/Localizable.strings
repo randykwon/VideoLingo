@@ -1209,7 +1209,7 @@
 "이 사람을 전에 더빙한 목소리입니다" = "The voice used to dub this person before";
 "인물 뱅크에 등록한 목소리(약 %lldHz)와 높이가 많이 다릅니다. 같은 사람인지 확인하세요." = "The pitch is very different from the registered voice (about %lld Hz). Check that this is the same person.";
 "목소리 지우기" = "Remove Voice";
-"얼굴·목소리·화자 맞춰 등록…" = "Match and Register People…";
+"인물 뱅크에 등록 (얼굴·목소리·화자)…" = "Add to People Bank (Face, Voice, Speaker)…";
 "인물 등록" = "Register People";
 "얼굴 · 목소리 · 화자 맞춰 등록" = "Match and Register Faces, Voices, and Speakers";
 "받아쓰기의 화자를 얼굴과 목소리에 맞춰 확인하고, 이름·얼굴·목소리를 인물 뱅크에 등록합니다" = "Match transcript speakers to faces and voices, then register names, faces, and voices in the People Bank";

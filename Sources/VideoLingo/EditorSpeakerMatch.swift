@@ -66,7 +66,7 @@ extension VideoEditorModel {
 /// 얼굴·목소리·받아쓰기 화자를 맞춰 인물 뱅크에 등록하는 창을 엽니다. 타임라인 막대, 자막 탭, 인물 탭, 더빙에서 같은 창을 씁니다.
 struct EditorSpeakerMatchButton: View {
     let editor: VideoEditorModel
-    var title: LocalizedStringKey = "얼굴·목소리·화자 맞춰 등록…"
+    var title: LocalizedStringKey = "인물 뱅크에 등록 (얼굴·목소리·화자)…"
     var fills = false
     var alignment: Alignment = .center
     /// 누를 수 없는 까닭을 버튼 아래에도 적습니다.
