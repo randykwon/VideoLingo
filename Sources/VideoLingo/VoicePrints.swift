@@ -5,6 +5,8 @@ import VideoLingoCore
 /// 대사마다 목소리 특징을 뽑습니다. 화자 나누기가 내려받아 둔 모델을 쓰고 원본은 읽기만 합니다.
 actor VoicePrints {
     static let shared = VoicePrints()
+    /// 인물 뱅크에 성문을 남길 때 쓰는 모델 이름입니다.
+    static let model = "pyannote-v3"
     private static let rate = 16_000
 
     private struct Models {
@@ -140,6 +142,7 @@ actor VoicePrints {
 
 /// 목소리를 구별하는 성문 모델(ReDimNet2)이 켜진 분산 워커입니다. tools/RemoteWorker/voiceprint_server.py와 짝입니다.
 struct VoiceprintServer: Sendable {
+    static let model = "redimnet2-b6"
     /// 서버가 한 번에 받는 조각은 32개, 12초까지입니다.
     static let batch = 16
     static let seconds = 6.0

@@ -290,7 +290,7 @@ import VideoLingoCore
     check(e.project.subtitleTracks == original.subtitleTracks && e.project.dubbing == original.dubbing, "⌘Z 한 번으로 되돌림")
     // 맞춘 결과를 뱅크에 등록하면 다른 영상의 더빙과 채팅이 씁니다.
     let saved = await bank.register([
-      .init(name: "지수", references: [reference(1)], tone: VoiceTone(pitch: 226), dubbing: .womanBright, videos: [video.path]),
+      .init(name: "지수", references: [reference(1)], tone: VoiceTone(pitch: 226), dubbing: .womanBright, prints: ["test": [1, 0]], videos: [video.path]),
       .init(name: "해설", tone: VoiceTone(pitch: 105), dubbing: .manLow),
       .init(name: "인물 3", references: [reference(2)], dubbing: .man),
     ])
@@ -300,6 +300,7 @@ import VideoLingoCore
     await reopened.load()
     check(reopened.bank == bank.bank && bank.bank.person(named: "지수")?.faces.count == 1 && bank.bank.person(named: "해설")?.voice?.dubbing == .manLow
           && !bank.bank.people.contains { $0.voice?.dubbing == .man }, "얼굴과 목소리를 등록하고 앱을 다시 켜도 남음")
+    check(reopened.bank.person(soundingLike: ["test": [0.9, 0.1]])?.name == "지수", "등록한 성문으로 다음 영상에서 알아봄")
     e.project = VideoEditProject(clips: project.clips, subtitleTracks: [EditableSubtitleTrack(cues: [cue(0, "지수"), cue(3, "해설"), cue(6, "화자 1")])])
     check(e.dubbingVoices(for: ["지수", "해설", "화자 1"]) == ["지수": .womanBright, "해설": .manLow], "새 프로젝트의 더빙이 등록한 목소리를 씀")
     e.setDubbingVoice(.womanLow, for: "지수")

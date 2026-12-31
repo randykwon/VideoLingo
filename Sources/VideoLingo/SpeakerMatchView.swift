@@ -340,6 +340,16 @@ struct SpeakerMatchView: View {
                 .controlSize(.small)
                 .help(face.scanned?.name == known ? "인물 스캔에서 같은 얼굴을 찾았습니다" : "인물 뱅크에서 닮은 사람을 찾았습니다")
         }
+        if let heard = draft.sounding(name), draft.finalName(name) != heard.name {
+            HStack(spacing: 8) {
+                if draft.finalName(name) == nil {
+                    Text("인물 뱅크의 ‘\(heard.name)’와 목소리가 같습니다.").font(.caption).foregroundStyle(.secondary)
+                } else {
+                    warning("목소리는 인물 뱅크의 ‘\(heard.name)’와 같습니다. 같은 사람인지 확인하세요.")
+                }
+                Button("‘\(heard.name)’ 이름 쓰기") { draft.rename(name, to: heard.name) }.controlSize(.small)
+            }
+        }
         if let new = draft.changes[name], finder.cast.speakers.contains(where: { $0.name != name && (draft.changes[$0.name] ?? draft.label($0.name)) == new }) {
             Label("이름이 같은 화자와 합쳐집니다.", systemImage: "arrow.triangle.merge").font(.caption).foregroundStyle(.secondary)
         }

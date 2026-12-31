@@ -86,3 +86,29 @@ private func face(_ v: [Float], quality: Double = 0.5, backend: String = model) 
     person.bankID = UUID()
     #expect(try JSONDecoder().decode(RecognizedPerson.self, from: JSONEncoder().encode(person)).bankID == person.bankID)
 }
+
+/// 확인해 등록한 성문으로 다음 영상의 사람을 알아보고, 애매하면 고르지 않습니다.
+@Test func faceBankRecognizesARegisteredVoice() throws {
+    var bank = FaceBank()
+    let sky = UUID(), sea = UUID(), nameless = UUID()
+    bank.add([], to: sky, name: "하늘")
+    bank.add([], to: sea, name: "바다")
+    bank.add([], to: nameless)
+    bank.setVoice(prints: ["a": [1, 0, 0]], for: sky)
+    bank.setVoice(prints: ["a": [0, 1, 0]], for: sea)
+    bank.setVoice(prints: ["a": [0, 0, 1]], for: nameless)
+    #expect(bank.person(soundingLike: ["a": [2, 0.4, 0]])?.name == "하늘")
+    #expect(bank.person(soundingLike: ["a": [1, 1, 0]]) == nil, "둘 다 닮으면 고르지 않음")
+    #expect(bank.person(soundingLike: ["a": [0, 0, 1]]) == nil, "이름 없는 사람은 권하지 않음")
+    #expect(bank.person(soundingLike: ["b": [1, 0, 0]]) == nil && bank.person(soundingLike: ["a": [1, 0]]) == nil, "다른 모델의 성문과 견주지 않음")
+    // 닮은 새 성문은 평균에 더하고, 두 사람이 섞인 소리는 남기지 않습니다.
+    bank.setVoice(prints: ["a": [0.8, 0.6, 0]], for: sky)
+    let mixed = try #require(bank.person(named: "하늘")?.voice?.prints?["a"])
+    #expect(mixed[0] > mixed[1] && mixed[1] > 0.1)
+    var saved = try JSONDecoder().decode(FaceBank.self, from: JSONEncoder().encode(bank))
+    #expect(saved == bank)
+    saved.merge([sky, nameless])
+    #expect(saved.person(named: "하늘")?.voice?.prints?["a"] == mixed)
+    let old = try JSONDecoder().decode(FaceBank.Voice.self, from: Data("{}".utf8))
+    #expect(old.prints == nil)
+}

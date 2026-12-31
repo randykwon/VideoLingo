@@ -211,6 +211,8 @@ final class FaceBankManager {
         var references: [PersonRecognitionService.Reference] = []
         var tone: VoiceTone?
         var dubbing: SpeechVoice?
+        /// 성문 모델마다의 성문입니다.
+        var prints: [String: [Float]] = [:]
         var videos: [String] = []
     }
 
@@ -224,7 +226,7 @@ final class FaceBankManager {
         for entry in entries {
             let name = FaceBank.cleanName(entry.name)
             let refs = entry.references.filter { $0.backend == backend && $0.sample.thumbnailJPEGData != nil }
-            guard !name.isEmpty, !refs.isEmpty || entry.tone?.isMixed == false || entry.dubbing != nil else { continue }
+            guard !name.isEmpty, !refs.isEmpty || entry.tone?.isMixed == false || entry.dubbing != nil || !entry.prints.isEmpty else { continue }
             let id: UUID
             if refs.isEmpty {
                 // 같은 이름이 둘 이상이면 누구의 목소리인지 알 수 없습니다.
@@ -234,7 +236,7 @@ final class FaceBankManager {
             } else if case .existing(let found) = new.destination(for: refs.map(\.sample.embedding), backend: backend, name: name, asked: true) { id = found }
             else { id = UUID() }
             photos.merge(Self.add(refs, to: id, name: name, videos: entry.videos, in: &new)) { $1 }
-            new.setVoice(tone: entry.tone, dubbing: entry.dubbing, for: id)
+            new.setVoice(tone: entry.tone, dubbing: entry.dubbing, prints: entry.prints, for: id)
             saved.insert(id)
         }
         commit(new, photos: photos)

@@ -1344,3 +1344,5 @@
 "‘화자 맞추기’에서 누구 목소리인지 더 정확히 가립니다 · 약 30MB와 실행 도구를 내려받음" = "Tells voices apart more accurately in Match Speakers · downloads about 30 MB plus its runtime";
 "Apple Silicon Mac에만 설치할 수 있습니다" = "Can only be installed on an Apple silicon Mac";
 "Apple Silicon Mac이 필요합니다" = "Requires an Apple silicon Mac";
+"인물 뱅크의 ‘%@’와 목소리가 같습니다." = "Sounds like “%@” in the People Bank.";
+"목소리는 인물 뱅크의 ‘%@’와 같습니다. 같은 사람인지 확인하세요." = "The voice matches “%@” in the People Bank. Check that this is the same person.";

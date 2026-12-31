@@ -50,10 +50,13 @@ public struct FaceBank: Codable, Sendable, Equatable {
         public var tone: VoiceTone?
         /// 더빙할 때 쓸 목소리입니다.
         public var dubbing: SpeechVoice?
+        /// 이 사람의 성문입니다. 모델마다 값이 달라 모델 이름이 열쇠이고, 다른 모델의 성문과는 견주지 않습니다.
+        public var prints: [String: [Float]]?
 
-        public init(tone: VoiceTone? = nil, dubbing: SpeechVoice? = nil) {
+        public init(tone: VoiceTone? = nil, dubbing: SpeechVoice? = nil, prints: [String: [Float]]? = nil) {
             self.tone = tone
             self.dubbing = dubbing
+            self.prints = prints
         }
     }
 
@@ -194,15 +197,44 @@ public struct FaceBank: Codable, Sendable, Equatable {
         Dictionary(speakers.compactMap { name in person(named: name)?.voice?.dubbing.map { (name, $0) } }) { first, _ in first }
     }
 
+    /// 이 성문과 같은 목소리로 등록한 사람입니다. 뚜렷하게 닮은 한 사람이 있을 때만 돌려줍니다.
+    /// 실제 영상 네 편에서 같은 사람은 0.71 이상, 다른 사람은 0.46 이하였습니다.
+    public func person(soundingLike prints: [String: [Float]]) -> Person? {
+        for (model, print) in prints.sorted(by: { $0.key < $1.key }) {
+            let near = people.compactMap { person in
+                person.isNamed ? person.voice?.prints?[model].flatMap { Self.alike($0, print) }.map { (person, $0) } : nil
+            }.sorted { $0.1 > $1.1 }
+            if let best = near.first, best.1 >= Self.sameVoice, near.count < 2 || best.1 - near[1].1 >= 0.1 { return best.0 }
+        }
+        return nil
+    }
+
+    static let sameVoice: Float = 0.6
+
+    static func alike(_ a: [Float], _ b: [Float]) -> Float? {
+        guard a.count == b.count, !a.isEmpty else { return nil }
+        var dot: Float = 0, x: Float = 0, y: Float = 0
+        for i in a.indices { dot += a[i] * b[i]; x += a[i] * a[i]; y += b[i] * b[i] }
+        return x > 0 && y > 0 ? dot / (x * y).squareRoot() : nil
+    }
+
     // MARK: 바꾸기
 
     /// 새로 확인한 목소리로 바꿉니다. 이번에 모르는 값은 전에 등록한 것을 남깁니다.
     /// 두 사람이 섞인 것 같은 소리는 이 사람의 목소리로 남기지 않습니다.
-    public mutating func setVoice(tone: VoiceTone? = nil, dubbing: SpeechVoice? = nil, for id: UUID, now: Date = .now) {
+    public mutating func setVoice(tone: VoiceTone? = nil, dubbing: SpeechVoice? = nil, prints: [String: [Float]] = [:], for id: UUID, now: Date = .now) {
         guard let i = people.firstIndex(where: { $0.id == id }) else { return }
         var voice = people[i].voice ?? Voice()
         if let tone, !tone.isMixed { voice.tone = tone }
         if let dubbing { voice.dubbing = dubbing }
+        if tone?.isMixed != true {
+            for (model, print) in prints where print.contains(where: { $0 != 0 }) {
+                // 전에 들은 목소리와 닮았으면 평균을 남기고, 다르면 이번에 확인한 것으로 바꿉니다.
+                let old = voice.prints?[model]
+                let mixed = old.flatMap { old in Self.alike(old, print).flatMap { $0 >= Self.sameVoice ? Self.center([old, print]) : nil } }
+                voice.prints = (voice.prints ?? [:]).merging([model: mixed ?? print]) { $1 }
+            }
+        }
         guard voice != people[i].voice ?? Voice() else { return }
         people[i].voice = voice
         people[i].updatedAt = now
@@ -277,7 +309,8 @@ public struct FaceBank: Codable, Sendable, Equatable {
         for other in group where other.id != keep.id {
             add(other.faces, to: keep.id, name: other.name, profile: other.profile, videos: other.videos, now: now)
             if let i = people.firstIndex(where: { $0.id == keep.id }), let voice = other.voice {
-                people[i].voice = Voice(tone: people[i].voice?.tone ?? voice.tone, dubbing: people[i].voice?.dubbing ?? voice.dubbing)
+                people[i].voice = Voice(tone: people[i].voice?.tone ?? voice.tone, dubbing: people[i].voice?.dubbing ?? voice.dubbing,
+                                        prints: people[i].voice?.prints.map { $0.merging(voice.prints ?? [:]) { old, _ in old } } ?? voice.prints)
             }
         }
         return keep.id

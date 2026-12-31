@@ -178,6 +178,15 @@ public enum CastEngine {
         return centers
     }
 
+    /// 사람마다의 성문입니다. 분명한 대사가 모자란 사람은 nil입니다. 인물 뱅크에 남겨 다음 영상에서 알아봅니다.
+    public static func prints(_ lines: [Line], _ result: Result) -> [[Float]?] {
+        (0..<result.count).map { person in
+            let own = lines.indices.filter { result.person($0) == person && result.isSure($0) && lines[$0].length >= 1 && !lines[$0].voice.isEmpty }
+            guard own.count >= 3, own.reduce(0, { $0 + min(8, lines[$1].length) }) >= 6 else { return nil }
+            return normalized(center(own.map { (normalized(lines[$0].voice), Float(min(8, lines[$0].length))) }))
+        }
+    }
+
     // MARK: 합치기
 
     /// `faces`는 일부 대사만 봐도 됩니다. `threshold`는 같은 사람의 얼굴로 볼 거리이고, 이미 정리한 얼굴 묶음이 있으면 `groups`로 줍니다.

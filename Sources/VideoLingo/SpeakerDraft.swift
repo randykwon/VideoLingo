@@ -67,6 +67,8 @@ final class SpeakerDraft: Identifiable {
         var chosen: [String: Int] = [:]
         var picked: [String: UUID] = [:]
         var voices: [String: SpeechVoice] = [:]
+        /// 화자마다의 성문입니다. 대사마다 다시 맞춘 뒤에만 있습니다.
+        var prints: [String: [String: [Float]]] = [:]
         var summary: Summary?
         var isReassigned = false
         var joins: [FaceMerge.Join] = []
@@ -163,6 +165,10 @@ final class SpeakerDraft: Identifiable {
             if state.names.values.contains(name) { continue }
             state.names[speaker] = name
         }
+        // 화면에 얼굴이 나오지 않는 화자는 인물 뱅크의 성문으로 알아봅니다. 얼굴이 보이는 화자는 권하기만 합니다.
+        for speaker in speakers.map(\.name) where state.names[speaker] == nil && SpeakerLines.isGeneric(label(speaker)) && (finder.faces[speaker] ?? []).isEmpty {
+            if let name = sounding(speaker)?.name, !state.names.values.contains(name) { state.names[speaker] = name }
+        }
         // 인물 뱅크에 등록한 사람은 전에 쓰던 목소리로 더빙합니다.
         for speaker in speakers.map(\.name) where state.voices[speaker] == nil {
             if let voice = registered(speaker)?.voice?.dubbing { state.voices[speaker] = voice }
@@ -189,6 +195,9 @@ final class SpeakerDraft: Identifiable {
         guard state.picked[speaker] == nil, state.chosen[speaker] != nil || (finder.matches[speaker]?.confidence ?? .none) >= .medium else { return nil }
         return face(speaker)?.known.flatMap { bank.bank[$0.id] }
     }
+
+    /// 인물 뱅크에서 이 화자와 목소리가 같은 사람입니다.
+    func sounding(_ speaker: String) -> FaceBank.Person? { state.prints[speaker].flatMap { bank.bank.person(soundingLike: $0) } }
 
     /// 사람 이름으로 확인된 화자의 이름입니다. `화자 1`이나 `인물 1`이면 nil입니다.
     func finalName(_ speaker: String) -> String? {
@@ -352,7 +361,7 @@ final class SpeakerDraft: Identifiable {
             // 추정한 얼굴이 틀린 채 저장되면 다음 영상까지 틀립니다. 뚜렷하거나 사용자가 직접 고른 얼굴만 기억합니다.
             let isSure = state.chosen[id] != nil || (finder.matches[id]?.confidence ?? .none) >= .medium
             let faces = state.picked[id] == nil && isSure ? face(id)?.references ?? [] : []
-            return (.init(name: name, references: faces, tone: finder.tones[id], dubbing: state.voices[id],
+            return (.init(name: name, references: faces, tone: finder.tones[id], dubbing: state.voices[id], prints: state.prints[id] ?? [:],
                           videos: Array(Set(speaker.samples.map(\.source.path))).sorted()), state.picked[id] == nil ? nil : person(id))
         }
         let samples = match?.faces ?? [], registered = source.registered
@@ -470,7 +479,7 @@ final class SpeakerDraft: Identifiable {
             }
         }
         let tidied = same
-        var result = await Task.detached { CastEngine.match(heard, faces: shown, count: count, threshold: threshold, groups: tidied.map { $0.flatMap { $0 } }, scale: measure) }.value ?? first
+        var result = await Task.detached { CastEngine.match(heard, faces: shown, count: count, threshold: threshold, groups: tidied.map { $0.flatMap { $0 } }, scale: measure, facesFirst: true) }.value ?? first
 
         // 4. 그래도 헷갈리는 줄만 앞뒤 대화를 보고 가립니다.
         let doubtful = count == nil ? CastEngine.doubtful(lines, result, scale: scale) : []
@@ -514,6 +523,11 @@ final class SpeakerDraft: Identifiable {
         let allJoins = state.joins + joins
         if let people = next.match?.people { next.match?.people = FaceMerge.apply(allJoins, to: people) }
         let kept = Set(next.people.speakers.map(\.name))
+        var prints: [String: [String: [Float]]] = [:]
+        for (person, print) in CastEngine.prints(lines, result).enumerated() {
+            guard let print, let line = all.indices.first(where: { result.person($0) == person }), next.lines.indices.contains(line) else { continue }
+            prints[next.lines[line].speaker] = [better == nil ? VoicePrints.model : VoiceprintServer.model: print]
+        }
         // 이미 본 장면은 다시 보지 않습니다.
         var links: [String: SpeakerPeopleFinder.Link] = [:]
         for (person, match) in result.faces.enumerated() {
@@ -526,7 +540,7 @@ final class SpeakerDraft: Identifiable {
         }
         let shots = Dictionary(seen.map { ("\(all[$0.key].url.path)|\(all[$0.key].start)", $0.value) }) { first, _ in first }
         state = State(source: next, finder: SpeakerPeopleFinder(next.people, people: next.match?.people ?? [], seen: shots, links: links),
-                      names: state.names.filter { kept.contains($0.key) }, voices: state.voices.filter { kept.contains($0.key) || $0.key.isEmpty },
+                      names: state.names.filter { kept.contains($0.key) }, voices: state.voices.filter { kept.contains($0.key) || $0.key.isEmpty }, prints: prints,
                       summary: summary, isReassigned: state.isReassigned || summary.changed > 0, joins: allJoins)
     }
 

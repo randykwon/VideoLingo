@@ -129,6 +129,21 @@ import Testing
         #expect(CastEngine.voiceError([[1, 0]], talkers: [0]) == nil)
     }
 
+    @Test func facesFirstKeepsPeopleWhoNeverShowTheirFace() throws {
+        // 셋째는 화면에 나오지 않습니다.
+        let who = (0..<60).map { $0 % 3 }
+        let lines = who.enumerated().map { i, p in line(i, p, label: nil) }
+        let faces = who.enumerated().flatMap { i, p in
+            (0..<2).map { f in CastEngine.Face(line: i, embedding: (0..<8).map { $0 == f ? 1 : 0.05 }, quality: 0.5, lips: f == p ? 0.05 : 0.004) }
+        }
+        let result = try #require(CastEngine.match(lines, faces: faces, facesFirst: true))
+        #expect(result.count == 3 && lines.indices.allSatisfy { result.person($0) == result.person($0 % 3) })
+        #expect(try #require(CastEngine.match(lines, faces: faces, count: 2, facesFirst: true)).count == 2)
+        let prints = CastEngine.prints(lines, result)
+        #expect(prints.count == 3 && prints.allSatisfy { $0 != nil })
+        #expect(CastEngine.prints(Array(lines.prefix(2)), result.count == 3 ? try #require(CastEngine.match(Array(lines.prefix(2)), count: 2)) : result).allSatisfy { $0 == nil })
+    }
+
     @Test func nothingHeardMeansNoGuess() {
         #expect(CastEngine.match([.init(start: 0, end: 2, text: "안녕", label: "화자 1")], count: 2) == nil)
         #expect(CastEngine.match([], count: 3) == nil)
