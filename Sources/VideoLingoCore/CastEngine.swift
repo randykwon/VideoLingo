@@ -119,11 +119,71 @@ public enum CastEngine {
         return centers
     }
 
+    // MARK: 얼굴로 사람 정하기
+
+    /// 말하는 얼굴이 뚜렷한 대사로 사람마다의 목소리를 정합니다. 얼굴 → 성문 순서입니다.
+    /// 1. 입이 움직인 얼굴로 대사의 임자를 알고, 그 대사들의 목소리가 한 사람다우면 그 사람의 성문으로 삼습니다.
+    /// 2. 얼굴은 둘로 나뉘었어도 성문이 같으면 한 사람입니다. 한 화면에 함께 나온 두 얼굴은 합치지 않습니다.
+    /// 3. 말하는 얼굴이 잡히지 않은 목소리는 버리지 않고 따로 한 사람으로 둡니다. 화면 밖의 사람이나 입이 잘 안 보이는 사람입니다.
+    static func faceVoices(_ lines: [Line], faces: [Face], groups: [[Int]], count: Int?, scale: VoiceScale = .local) -> [[Float]] {
+        let talkers = talkers(faces, groups: groups, lines: lines.count)
+        struct Person { var center: [Float], lines: [(unit: [Float], length: Float)], seen: Set<Int> }
+        var people: [Person] = []
+        for (number, group) in groups.enumerated() {
+            var own = lines.indices.filter { talkers[$0] == number && !lines[$0].voice.isEmpty && lines[$0].length >= 0.8 }.map { (unit: normalized(lines[$0].voice), length: Float(min(8, lines[$0].length))) }
+            guard own.count >= 3 else { continue }
+            // 듣는 얼굴이나 딴 사람의 말이 섞인 대사는 가운데에서 멀어 빠집니다. 가장 많은 줄과 닮은 줄에서 시작합니다.
+            func near(_ v: [Float]) -> [(unit: [Float], length: Float)] { own.filter { dot($0.unit, v) >= scale.alike } }
+            let start = own.max { near($0.unit).count < near($1.unit).count }!
+            var kept = near(start.unit)
+            for _ in 0..<4 { kept = near(center(kept.map { ($0.unit, $0.length) })) }
+            guard kept.count >= 3, kept.count * 2 >= own.count, kept.reduce(0, { $0 + $1.length }) >= 5 else { continue }
+            own = kept
+            people.append(.init(center: center(own.map { ($0.unit, $0.length) }), lines: own, seen: Set(group.map { faces[$0].line })))
+        }
+        func alike(_ a: Person, _ b: Person) -> Float {
+            a.lines.reduce(0) { sum, x in sum + b.lines.reduce(0) { $0 + dot(x.unit, $1.unit) } } / Float(a.lines.count * b.lines.count)
+        }
+        while people.count > 1 {
+            var best: (a: Int, b: Int, alike: Float, together: Bool)?
+            for a in people.indices { for b in people.indices.dropFirst(a + 1) {
+                let value = alike(people[a], people[b])
+                if value > best?.alike ?? -2 { best = (a, b, value, !people[a].seen.isDisjoint(with: people[b].seen)) }
+            } }
+            guard let best, best.alike >= scale.alike else { break }
+            if best.together {
+                // 함께 나온 두 얼굴의 목소리가 같으면 한쪽은 듣는 사람입니다. 말한 대사가 많은 쪽만 남깁니다.
+                people.remove(at: people[best.a].lines.count >= people[best.b].lines.count ? best.b : best.a)
+            } else {
+                people[best.a].lines += people[best.b].lines
+                people[best.a].seen.formUnion(people[best.b].seen)
+                people[best.a].center = center(people[best.a].lines.map { ($0.unit, $0.length) })
+                people.remove(at: best.b)
+            }
+        }
+        // 3. 소리로 나눈 묶음 가운데 얼굴로 아는 사람의 것은 그 사람의 성문으로 바꾸고, 나머지는 얼굴이 안 보이는 사람으로 남깁니다.
+        let heard = voices(lines, count: count, scale: scale)
+        guard !people.isEmpty else { return heard }
+        var votes = heard.map { _ in people.map { _ in 0 } }
+        for (p, person) in people.enumerated() { for line in person.lines { votes[nearest(line.unit, heard)][p] += 1 } }
+        let owners = people.indices.map { p in heard.indices.max { votes[$0][p] < votes[$1][p] }! }
+        var centers = people.map(\.center)
+        for (number, voice) in heard.enumerated() where !owners.contains(number) {
+            let top = votes[number].max() ?? 0, all = votes[number].reduce(0, +)
+            // 같은 얼굴이 말한 묶음이고 목소리도 닮았으면 그 사람이 다르게 말한 대사입니다.
+            if top >= 3, top * 10 >= all * 7, dot(voice, centers[votes[number].firstIndex(of: top)!]) >= scale.alike + 0.15 { continue }
+            centers.append(voice)
+        }
+        if let count, centers.count != count { return heard }
+        return centers
+    }
+
     // MARK: 합치기
 
     /// `faces`는 일부 대사만 봐도 됩니다. `threshold`는 같은 사람의 얼굴로 볼 거리이고, 이미 정리한 얼굴 묶음이 있으면 `groups`로 줍니다.
-    public static func match(_ lines: [Line], faces: [Face] = [], count: Int? = nil, threshold: Float = 0.5, groups: [[Int]]? = nil, scale: VoiceScale = .local) -> Result? {
-        let centers = voices(lines, count: count, scale: scale)
+    public static func match(_ lines: [Line], faces: [Face] = [], count: Int? = nil, threshold: Float = 0.5, groups: [[Int]]? = nil, scale: VoiceScale = .local, facesFirst: Bool = false) -> Result? {
+        let centers = facesFirst && !faces.isEmpty ? faceVoices(lines, faces: faces, groups: groups ?? faceGroups(faces, threshold: threshold), count: count, scale: scale)
+            : voices(lines, count: count, scale: scale)
         guard !centers.isEmpty else { return nil }
         let people = centers.indices
 
