@@ -78,7 +78,9 @@ private final class CheckWindow: NSWindow {
           } else {
             check(result.first < 700, "\(name) \(round) \(mode.title): 영상이 이어서 나옴")
           }
-          // 처음 들어갈 때는 화면을 만들어야 하므로 두 번째부터 봅니다.
+          // 편집 화면은 처음 들어갈 때 나눠서 만듭니다. 한 번에 만들면 1초 넘게 멈춥니다.
+          if round == 1, mode == .editing { check(result.stall < 400, "\(name) 편집 첫 진입: 화면이 얼지 않음 (\(Int(result.stall))ms)") }
+          // 나머지는 처음 한 번 화면을 만들어야 하므로 두 번째부터 봅니다.
           if round > 1 { check(result.stall < 300, "\(name) \(round) \(mode.title): 화면이 얼지 않음 (\(Int(result.stall))ms)") }
           check((model.mpvEngine?.loadCount ?? 0) == before, "\(name) \(round) \(mode.title): 파일을 다시 열지 않음")
         }

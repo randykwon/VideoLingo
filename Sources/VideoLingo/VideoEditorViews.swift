@@ -614,6 +614,14 @@ struct VideoEditorWorkspaceView: View {
     @State private var isEmptyDropTargeted = false
     @State private var isPreviewDropTargeted = false
     @SettingStorage(EditorPerspective.storageKey) private var perspectiveRaw = EditorPerspective.defaultValue.rawValue
+    /// 처음 들어올 때 여기까지 만들었습니다. 한 번에 다 만들면 앱이 1초쯤 멈추므로 나눠서 채웁니다.
+    @State private var built = BuildStep.frame
+
+    private enum BuildStep: Int, CaseIterable {
+        case frame, preview, tracks, trackMenus, trackTools, clipTools, inspector, project, menus, clipButtons, toolbar
+    }
+
+    private func has(_ step: BuildStep) -> Bool { built.rawValue >= step.rawValue }
 
     private var perspective: EditorPerspective { EditorPerspective(storedValue: perspectiveRaw) }
 
@@ -669,13 +677,19 @@ struct VideoEditorWorkspaceView: View {
         @Bindable var editor = editor
         VStack(spacing: 0) {
             HStack(spacing:4) {
+            if has(.project) {
             EditProjectMenu(model: model).padding(.leading, 12)
+            }
+            if has(.menus) {
             ViewThatFits(in:.horizontal){
                 editorTopToolbar
                 editorTopToolbar.labelStyle(.iconOnly)
                 ScrollView(.horizontal){editorTopToolbar.labelStyle(.iconOnly)}.scrollIndicators(.hidden).frame(height:42)
             }
             EditorJobsButton(editor: editor).padding(.trailing, 8)
+            } else {
+                Color.clear.frame(height: 42)
+            }
             }
             Divider()
 
@@ -694,7 +708,9 @@ struct VideoEditorWorkspaceView: View {
                 VSplitView {
                     if !editor.timelineOnly {
                     InspectorSplit(visible:editor.showInspector) {
-                        editorPreviewArea
+                        Group {
+                            if has(.preview) { editorPreviewArea } else { Color.black }
+                        }
                             .overlay(EditorDropZoneOverlay(isTargeted: isPreviewDropTargeted, label: "여기에 놓아 V2 오버레이 · 자막 · 오디오 추가", accent: .teal))
                             .dropDestination(for: URL.self) { urls, _ in
                                 if editor.importSubtitleFiles(urls) { return true }
@@ -703,18 +719,25 @@ struct VideoEditorWorkspaceView: View {
                                 isPreviewDropTargeted = targeted
                             }
                     } panel: {
-                        inspectorPanel
+                        if has(.inspector) { inspectorPanel } else { Color.clear }
                     }
                     .frame(minHeight: 220,idealHeight:440)
                     }
 
-                    EditorTimelineView(editor: editor, onSelectCue: {
-                        inspectorTab = .subtitle
-                    }, onSelectClip: {
-                        inspectorTab = .clip
-                    }, onSelectBGM: {
-                        inspectorTab = .effects
-                    })
+                    Group {
+                        if has(.tracks) {
+                            EditorTimelineView(editor: editor, showsMenus: has(.trackMenus), showsTools: has(.trackTools),
+                                               showsClipTools: has(.clipTools), onSelectCue: {
+                                inspectorTab = .subtitle
+                            }, onSelectClip: {
+                                inspectorTab = .clip
+                            }, onSelectBGM: {
+                                inspectorTab = .effects
+                            })
+                        } else {
+                            Color.clear
+                        }
+                    }
                     .frame(minHeight: 190, idealHeight: 275, maxHeight: .infinity)
                 }
             }
@@ -727,6 +750,14 @@ struct VideoEditorWorkspaceView: View {
                 if perspective.shows(.standard), editor.previewLayoutMode == .single, !editor.showsTrackMonitor {
                     editor.showsTrackMonitor = true
                 }
+            }
+        }
+        .task {
+            // 한 부분이 화면에 나온 뒤 다음 부분을 만듭니다. 그 사이에 클릭과 재생이 처리됩니다.
+            while let next = BuildStep(rawValue: built.rawValue + 1) {
+                try? await Task.sleep(for: .milliseconds(10))
+                if Task.isCancelled { return }
+                built = next
             }
         }
         .onChange(of: perspectiveRaw) {
@@ -811,6 +842,7 @@ struct VideoEditorWorkspaceView: View {
             DeskMenu(editor:editor, tab:$inspectorTab)
             CreationMenu(editor: editor)
 
+            if has(.clipButtons) {
             Divider().frame(height: 18)
 
             Group {
@@ -909,7 +941,9 @@ struct VideoEditorWorkspaceView: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
+            }
 
+            if has(.toolbar) {
             Divider().frame(height: 18)
 
             HStack(spacing: 4) {
@@ -945,9 +979,11 @@ struct VideoEditorWorkspaceView: View {
                 .font(.caption)
                 .help("켜면 클립을 트림·삭제할 때 뒤쪽 자막 타임코드도 자동으로 함께 당겨집니다")
                 .editorPerspective(atLeast: .standard)
+            }
 
             Spacer(minLength: 8)
 
+            if has(.toolbar) {
             if editor.detachingClipID != nil {
                 ProgressView().controlSize(.small)
                 Button("분리 취소") { editor.cancelAudioSeparation() }.controlSize(.small)
@@ -1004,6 +1040,7 @@ struct VideoEditorWorkspaceView: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
                 .disabled(editor.project.clips.isEmpty && editor.project.exportOptions.mode != .subtitleOnly)
+            }
             }
         }
         .padding(.horizontal, 12)
@@ -3293,6 +3330,10 @@ struct TimelineClipTools: View {
 
 private struct EditorTimelineView: View {
     let editor: VideoEditorModel
+    /// 처음 들어올 때는 트랙부터 보이고 도구 막대는 나눠서 채웁니다.
+    let showsMenus: Bool
+    let showsTools: Bool
+    let showsClipTools: Bool
     let onSelectCue: () -> Void
     let onSelectClip: () -> Void
     let onSelectBGM: () -> Void
@@ -3340,6 +3381,7 @@ private struct EditorTimelineView: View {
         VStack(spacing: 0) {
             // 트랙과 함께 스크롤되지 않는 편집 도구 및 확대·축소 바
             HStack(spacing: 10) {
+                if showsMenus {
                 Button("채널 관리", systemImage: "slider.horizontal.3") { showChannels = true }
                 Toggle(isOn: Binding(get: { editor.showsTrackMonitor }, set: { _ in editor.toggleTrackMonitor() })) {
                     Label("트랙 동시 보기", systemImage: "square.grid.2x2")
@@ -3405,7 +3447,9 @@ private struct EditorTimelineView: View {
                 .menuStyle(.borderlessButton)
                 .fixedSize()
                 .help("현재 타임라인 영상 수 / 최대 허용 수 (클릭해 24개 기본값 ↔ 무제한 전환)")
+                }
 
+                if showsTools {
                 Toggle("스키밍", systemImage: "cursorarrow.motionlines", isOn: Binding(
                     get: { editor.skimmer.enabled }, set: { editor.skimmer.enabled = $0 }
                 ))
@@ -3424,9 +3468,8 @@ private struct EditorTimelineView: View {
                 Divider().frame(height: 14)
                 LaneLocks(editor:editor)
                 Toggle("범위 선택",systemImage:"rectangle.dashed",isOn:$editor.sweepMode).toggleStyle(.button).labelStyle(.iconOnly).help("V1 위를 드래그해 여러 클립 선택 · ⇧로 추가")
-                ViewThatFits(in:.horizontal) {
-                    ContextTools(editor:editor,onSelectCue:onSelectCue)
-                    ContextTools(editor:editor,onSelectCue:onSelectCue).labelStyle(.iconOnly)
+                Group {
+                    if showsClipTools { ContextTools(editor:editor,onSelectCue:onSelectCue) }
                 }
                 // 오른쪽 빈칸(Spacer)보다 먼저 폭을 받아야 편집 아이콘이 '더 보기'로 접히지 않습니다.
                 .layoutPriority(1)
@@ -3479,7 +3522,11 @@ private struct EditorTimelineView: View {
                     .editorShortcut(editor, "=", modifiers: .command)
                     .help("타임라인 확대 (⌘+)")
                 }
+                } else {
+                    Spacer()
+                }
             }
+            .frame(minHeight: 22)
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
             .background(.bar)

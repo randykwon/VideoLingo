@@ -110,6 +110,18 @@ struct ContextTools: View {
     let editor: VideoEditorModel
     let onSelectCue: () -> Void
     var body: some View {
+        switch editor.focusedTrack {
+        case .audioLane, .bgm, .subtitleTrack, .videoOverlay, .transitionTrack:
+            ViewThatFits(in: .horizontal) {
+                tools
+                tools.labelStyle(.iconOnly)
+            }
+        default:
+            // 폭에 맞춰 스스로 줄어듭니다. 여기서 또 감싸면 버튼 줄이 네 벌 만들어져 편집 화면이 늦게 뜹니다.
+            TimelineClipTools(editor: editor, onSelectCue: onSelectCue).controlSize(.small)
+        }
+    }
+    private var tools: some View {
         HStack {
             switch editor.focusedTrack {
             case .audioLane:
@@ -144,7 +156,7 @@ struct ContextTools: View {
                     editor.showInspector = true
                 }
                 Button("전환 삭제", systemImage: "trash") { editor.deleteSelectedItem() }
-            default: TimelineClipTools(editor: editor, onSelectCue: onSelectCue)
+            default: EmptyView()
             }
         }.controlSize(.small)
     }
