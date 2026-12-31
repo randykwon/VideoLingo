@@ -16,13 +16,16 @@ public struct RemoteWorkerCapabilities: Codable, Sendable, Equatable {
     public var translationModels: [String]
     /// 번역 음성을 만들 수 있는 서버인지입니다. 예전 서버는 nil입니다.
     public var makesSpeech: Bool?
+    /// 서버에 설치한 음성 엔진입니다.
+    public var speechEngines: [SpeechEngine]?
 
-    public init(sttSlots: Int, translationSlots: Int, sttModels: [String] = [], translationModels: [String] = [], makesSpeech: Bool? = nil) {
+    public init(sttSlots: Int, translationSlots: Int, sttModels: [String] = [], translationModels: [String] = [], makesSpeech: Bool? = nil, speechEngines: [SpeechEngine]? = nil) {
         self.sttSlots = max(0, sttSlots)
         self.translationSlots = max(0, translationSlots)
         self.sttModels = sttModels
         self.translationModels = translationModels
         self.makesSpeech = makesSpeech
+        self.speechEngines = speechEngines
     }
 }
 

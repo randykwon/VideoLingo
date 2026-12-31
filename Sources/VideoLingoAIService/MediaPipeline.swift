@@ -901,7 +901,7 @@ final class MediaPipeline: @unchecked Sendable {
         func localVoice(_ line: DubbingLine) -> SpeechVoice? { chosen.isEmpty ? nil : voice(line) }
         func file(_ line: DubbingLine, _ language: String) -> URL {
             // 글이 그대로인 줄은 전에 만든 음성을 다시 씁니다.
-            let voiceID = workers.isEmpty ? LocalTTSEngine.voiceID(for: language, localVoice(line)) : "\(SpeechWorker.modelID)-\(voice(line).rawValue)"
+            let voiceID = workers.isEmpty ? LocalTTSEngine.voiceID(for: language, localVoice(line)) : "\(workers[0].engine.rawValue)-\(voice(line).rawValue)"
             let key = SHA256.hash(data: Data("\(voiceID)|\(language)|\(line.text)".utf8))
             return speechFolder.appending(path: "line-" + key.prefix(12).map { String(format: "%02x", $0) }.joined() + (workers.isEmpty ? ".m4a" : ".wav"))
         }

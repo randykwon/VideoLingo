@@ -220,9 +220,9 @@ extension VideoEditorModel {
         }
         guard let video = primarySourceURL ?? project.clips.first?.sourceURL, let paths = try? AppPaths() else { return }
         let folder = paths.root.appending(path: "EditorDubbing/\(projectID.uuidString)", directoryHint: .isDirectory)
-        let remote = DubbingServer.chosen == .remote
+        let remote = DubbingServer.chosen == .remote, engine = remote ? SpeechEngine.chosen.cachePrefix : ""
         let asked = lines.map { line in
-            let key = SHA256.hash(data: Data("\(remote)|\(line.voice.rawValue)|\(language)|\(line.text)".utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
+            let key = SHA256.hash(data: Data("\(engine)\(remote)|\(line.voice.rawValue)|\(language)|\(line.text)".utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
             return SpeechLine(text: line.text, language: language, voice: line.voice, file: folder.appending(path: "line-\(key).\(remote ? "wav" : "m4a")"))
         }
         errorMessage = nil

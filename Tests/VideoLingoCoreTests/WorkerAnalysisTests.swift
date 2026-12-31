@@ -150,12 +150,16 @@ func qwen4ReplacesTheModelOnlyAfterItsTrial(asked: String, before: String, works
 
 /// 음성 합성을 고르면 시험까지 마친 뒤에 서버를 바꾸고, 다시 설치할 때도 기억합니다. 시험에 실패하면 쓰던 서버를 건드리지 않습니다.
 @Test(arguments: [
-    (asked: true, before: "", works: true, steps: "tts stop install start", after: true),
-    (asked: false, before: "VAUTOLANG_TTS=1\n", works: true, steps: "tts stop install start", after: true),
-    (asked: false, before: "", works: true, steps: "stop install start", after: false),
-    (asked: true, before: "", works: false, steps: "tts", after: false)
-])
-func speechInstallKeepsTheServerUntilTheVoiceWorks(asked: Bool, before: String, works: Bool, steps: String, after: Bool) throws {
+    (asked: SpeechEngine.qwen, before: "", works: true, steps: "tts: stop install start", after: ["VAUTOLANG_TTS=1"]),
+    (asked: nil, before: "VAUTOLANG_TTS=1\n", works: true, steps: "tts: stop install start", after: ["VAUTOLANG_TTS=1"]),
+    (asked: nil, before: "", works: true, steps: "stop install start", after: []),
+    (asked: .qwen, before: "", works: false, steps: "tts:", after: []),
+    // 둘째 엔진을 더해도 쓰던 엔진이 남고, 다시 설치해도 둘 다 기억합니다.
+    (asked: .vox, before: "", works: true, steps: "tts:voxcpm2 stop install start", after: ["VAUTOLANG_TTS_VOX=1"]),
+    (asked: .vox, before: "VAUTOLANG_TTS=1\n", works: true, steps: "tts: tts:voxcpm2 stop install start", after: ["VAUTOLANG_TTS=1", "VAUTOLANG_TTS_VOX=1"]),
+    (asked: nil, before: "VAUTOLANG_TTS=1\nVAUTOLANG_TTS_VOX=1\n", works: true, steps: "tts: tts:voxcpm2 stop install start", after: ["VAUTOLANG_TTS=1", "VAUTOLANG_TTS_VOX=1"])
+] as [(asked: SpeechEngine?, before: String, works: Bool, steps: String, after: [String])])
+func speechInstallKeepsTheServerUntilTheVoiceWorks(asked: SpeechEngine?, before: String, works: Bool, steps: String, after: [String]) throws {
     let fm = FileManager.default
     let root = fm.temporaryDirectory.appending(path: "speech-install-\(UUID().uuidString)", directoryHint: .isDirectory)
     defer { try? fm.removeItem(at: root) }
@@ -176,7 +180,7 @@ func speechInstallKeepsTheServerUntilTheVoiceWorks(asked: Bool, before: String, 
     try write("#!/bin/bash\nwhile [ $# -gt 0 ]; do if [ \"$1\" = -o ]; then cp '\(root.path)/package.tar.gz' \"$2\"; exit; fi; shift; done\necho ok\n", bin.appending(path: "curl"))
     try write("#!/bin/bash\necho $1 >> steps\n", package.appending(path: "service.sh"))
     try write("#!/bin/bash\necho install >> steps\n", package.appending(path: "install.sh"))
-    try write("#!/bin/bash\necho tts >> steps\nexit \(works ? 0 : 1)\n", package.appending(path: "tts.sh"))
+    try write("#!/bin/bash\necho tts:$1 >> steps\nexit \(works ? 0 : 1)\n", package.appending(path: "tts.sh"))
     try write("STTLMM_API_KEY=x\nSTTLMM_PORT=8848\n", package.appending(path: ".env.example"))
     let old = "STTLMM_API_KEY=old\nSTTLMM_PORT=18851\n" + before
     try write(old, home.appending(path: ".env"))
@@ -189,7 +193,7 @@ func speechInstallKeepsTheServerUntilTheVoiceWorks(asked: Bool, before: String, 
     let did = try String(contentsOf: home.appending(path: "steps"), encoding: .utf8).split(separator: "\n").joined(separator: " ")
     #expect(did == steps)
     let env = try String(contentsOf: home.appending(path: ".env"), encoding: .utf8)
-    if works { #expect(env.components(separatedBy: "VAUTOLANG_TTS=1").count == (after ? 2 : 1)) } else { #expect(env == old) }
+    if works { #expect(env.split(separator: "\n").filter { $0.hasPrefix("VAUTOLANG_TTS") }.map(String.init) == after) } else { #expect(env == old) }
 }
 
 @Test func speechRequestCarriesTheKeyOutsideTheJobOptions() throws {
@@ -198,7 +202,9 @@ func speechInstallKeepsTheServerUntilTheVoiceWorks(asked: Bool, before: String, 
     #expect(request.url?.absoluteString == "http://10.0.0.2:8848/v1/audio/speech" && request.httpMethod == "POST")
     #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer k")
     let body = try JSONDecoder().decode([String: String].self, from: try #require(request.httpBody))
-    #expect(body == ["text": "안녕하세요", "language": "ko", "voice": "man"])
+    #expect(body == ["text": "안녕하세요", "language": "ko", "voice": "man", "model": "qwen3-tts-1.7b"])
+    let vox = SpeechWorker(name: "a", baseURL: worker.baseURL, token: "k", engine: .vox)
+    #expect(try JSONDecoder().decode([String: String].self, from: try #require(vox.request(text: "a", language: "ko", voice: .womanLow).httpBody))["model"] == "voxcpm2")
     let url = URL(filePath: "/tmp/a"), options = ProcessingOptions(synthesizeSpeech: true, speechVoice: .man)
     let job = StartJobRequest(jobID: UUID(), mediaURL: url, securityScopedBookmark: nil, options: options, databaseURL: url, workspaceURL: url,
                               speechWorkers: [worker], speechOnly: true)

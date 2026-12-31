@@ -44,6 +44,14 @@ public struct STTServerReport: Decodable, Sendable, Equatable {
         public var model: String?
         public var waiting: Int?
         public var loaded: Bool?
+        public var models: [String]?
+        public var loadedModel: String?
+
+        /// 엔진이 하나뿐이던 때의 서버는 목록을 알려 주지 않습니다. 그때는 Qwen3-TTS만 있었습니다.
+        public var engines: [SpeechEngine] { SpeechEngine.installed(models) }
+        public func isLoaded(_ engine: SpeechEngine) -> Bool {
+            loaded == true && (loadedModel ?? SpeechEngine.qwen.rawValue) == engine.rawValue
+        }
     }
     public struct Runtime: Decodable, Sendable, Equatable {
         /// 음성 합성을 설치한 서버만 알려 줍니다.

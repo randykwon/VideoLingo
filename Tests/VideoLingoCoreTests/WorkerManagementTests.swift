@@ -29,6 +29,10 @@ import Testing
         #expect(report.runtime?.tts == nil)
         let speaking = try STTServerReport.decoder.decode(STTServerReport.self, from: Data(#"{"runtime":{"tts":{"model":"qwen3-tts-1.7b","voices":["woman"],"waiting":2,"loaded":true},"in_flight":{"stt_waiting":1}}}"#.utf8))
         #expect(speaking.runtime?.tts?.loaded == true && speaking.activeJobs == 3)
+        // 엔진이 하나뿐이던 때의 서버는 Qwen3-TTS로 봅니다.
+        #expect(speaking.runtime?.tts?.engines == [.qwen] && speaking.runtime?.tts?.isLoaded(.qwen) == true)
+        let both = try STTServerReport.decoder.decode(STTServerReport.self, from: Data(#"{"runtime":{"tts":{"models":["qwen3-tts-1.7b","voxcpm2","later"],"loaded":true,"loaded_model":"voxcpm2"}}}"#.utf8))
+        #expect(both.runtime?.tts?.engines == [.qwen, .vox] && both.runtime?.tts?.isLoaded(.vox) == true && both.runtime?.tts?.isLoaded(.qwen) == false)
         // 예전 서버처럼 항목이 빠져도 읽습니다.
         #expect(try STTServerReport.decoder.decode(STTServerReport.self, from: Data("{}".utf8)).activeJobs == 0)
     }

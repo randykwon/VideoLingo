@@ -15,7 +15,7 @@ struct EditorDubbingSection: View {
         let track = editor.dubbingCaptions, cues = track?.cues ?? []
         let speakers = EditorDubbing.speakers(in: cues)
         let lines = EditorDubbing.speakers(in: cues, range: range).reduce(0) { $0 + $1.lines }
-        let servers = RemoteWorkerPool.shared.speechWorkers()
+        let servers = RemoteWorkerPool.shared.speechWorkers(engine: model.speechEngine)
         let noServer = model.dubbingServer == .remote && servers.isEmpty
         VStack(alignment: .leading, spacing: 8) {
             Label("더빙", systemImage: "person.wave.2")
@@ -28,8 +28,9 @@ struct EditorDubbingSection: View {
             }
             .pickerStyle(.segmented)
             .help("원격은 음성 합성을 설치한 다른 컴퓨터에서, 로컬은 이 Mac에서 음성을 만듭니다")
+            if model.dubbingServer == .remote { SpeechEnginePicker() }
             if noServer {
-                Text("음성을 만들 수 있는 서버가 연결되어 있지 않습니다.").font(.caption2).foregroundStyle(.secondary)
+                Text(verbatim: DubbingServer.missing(model.speechEngine)).font(.caption2).foregroundStyle(.secondary)
             } else if model.dubbingServer == .thisMac, model.managedModel(kind: .tts, modelID: "qwen3-tts-0.6b")?.state != .downloaded {
                 Text("이 Mac에 음성 모델이 없어 처음 한 번 내려받습니다.").font(.caption2).foregroundStyle(.secondary)
             }

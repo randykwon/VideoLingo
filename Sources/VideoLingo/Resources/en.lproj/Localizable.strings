@@ -986,10 +986,13 @@
 "실제 사람이 아닌 만들어 낸 목소리입니다" = "These are synthetic voices, not real people";
 "이 Mac의 기본 목소리로 만듭니다. 목소리를 고르려면 워커 관리에서 음성 합성을 설치하세요." = "Uses this Mac's default voice. To choose a voice, install speech synthesis in worker management.";
 "%@에서 만듭니다." = "Made on %@.";
-"음성 합성을 설치하는 중" = "Installing speech synthesis";
+"%@를 설치하는 중" = "Installing %@";
 "설치는 끝났지만 음성 합성이 켜지지 않았습니다. 서버 기록을 확인하세요." = "Installation finished, but speech synthesis did not start. Check the server log.";
-"음성 합성을 설치함" = "Installed speech synthesis";
-"음성 합성 (Qwen3-TTS 1.7B)" = "Speech synthesis (Qwen3-TTS 1.7B)";
+"%@를 설치함" = "Installed %@";
+"음성 합성 (%@)" = "Speech synthesis (%@)";
+"음성 엔진" = "Speech engine";
+"번역 음성을 만들 모델입니다. 워커 관리에서 컴퓨터마다 설치합니다. 다음 더빙부터 적용됩니다" = "The model that makes the translated speech. Install it on each computer in worker management. Applies from the next dub";
+"연결된 서버에 %1$@가 없습니다. %2$@를 고르거나 워커 관리에서 설치하세요." = "No connected server has %1$@. Choose %2$@ or install it in worker management.";
 "번역 음성 · 메모리에 올라와 있음" = "Dubbed speech · loaded in memory";
 "번역 음성 · 쓸 때만 메모리에 올립니다" = "Dubbed speech · loaded only when used";
 "번역 음성을 이 컴퓨터에서 만듭니다 · 약 %@ 내려받음" = "Makes dubbed speech on this computer · downloads about %@";

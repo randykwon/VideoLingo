@@ -266,7 +266,8 @@ struct ContentView: View {
                                 .foregroundStyle(.secondary)
                             Toggle("번역 음성 MP4 생성", isOn: $model.synthesizeSpeech)
                             if model.synthesizeSpeech {
-                                let servers = DubbingServer.workers()
+                                let servers = DubbingServer.workers(engine: model.speechEngine)
+                                if model.dubbingServer == .remote { SpeechEnginePicker() }
                                 Picker("목소리", selection: $model.speechVoice) {
                                     Text("여성").tag(SpeechVoice.woman)
                                     Text("남성").tag(SpeechVoice.man)

@@ -20,7 +20,7 @@ program=(-m sttlmm)
 # 이 엔진이 있으면 중앙 Mac이 보낸 GGUF 모델도 돌립니다.
 if [[ -x gguf-engine/llama-server ]]; then program=(qwen4_server.py); fi
 # 음성 합성(tts.sh)을 설치했으면 함께 켭니다.
-if [[ "${VAUTOLANG_TTS:-}" == 1 && -f tts/ready ]]; then program=(qwen4_server.py); fi
+if [[ "${VAUTOLANG_TTS:-}" == 1 && -f tts/ready ]] || [[ "${VAUTOLANG_TTS_VOX:-}" == 1 && -f tts/ready-voxcpm2 ]]; then program=(qwen4_server.py); fi
 if [[ "${VAUTOLANG_LLM:-}" == qwen4 ]]; then
   program=(qwen4_server.py)
   export STTLMM_MODELS__DEFAULT_LLM_MODEL=qwen4-35b-a3b

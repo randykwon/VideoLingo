@@ -23,6 +23,8 @@ final class DubbingCenter {
         /// 음성이 다 되면 부르고, 막대에 보여 줄 말을 받습니다.
         var onLines: (@MainActor () async -> String)?
         var title: String?
+        /// 맡길 때 고른 엔진입니다. 기다리는 동안 다른 엔진을 골라도 이 작업은 바뀌지 않습니다.
+        var engine = SpeechEngine.chosen
         var phase = Phase.waiting
         var progress = 0.0
         var message = String(localized: "더빙 준비 중")
@@ -80,10 +82,10 @@ final class DubbingCenter {
     private func run(_ item: Item) async {
         let id = item.id
         update(id) { $0.phase = .running }
-        await DubbingServer.prepare()
-        let workers = DubbingServer.workers()
+        await DubbingServer.prepare(engine: item.engine)
+        let workers = DubbingServer.workers(engine: item.engine)
         if DubbingServer.chosen == .remote, workers.isEmpty {
-            return finish(id, .failed, String(localized: "음성을 만들 수 있는 서버가 연결되어 있지 않습니다."))
+            return finish(id, .failed, DubbingServer.missing(item.engine))
         }
         do {
             // 영상이 외장 드라이브에 있으면 북마크를 만드는 데도 오래 걸릴 수 있어 화면 밖에서 합니다.

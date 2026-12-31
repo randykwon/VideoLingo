@@ -222,8 +222,8 @@ final class VoiceCompare {
 
     /// 같은 대사, 언어, 만드는 곳이면 전에 만든 견본을 다시 씁니다.
     func file(_ sample: VoiceCast.Sample, _ voice: SpeechVoice) -> URL {
-        let remote = DubbingServer.chosen == .remote
-        let key = SHA256.hash(data: Data("\(remote)|\(voice.rawValue)|\(cast.language)|\(sample.text)".utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
+        let remote = DubbingServer.chosen == .remote, engine = remote ? SpeechEngine.chosen.cachePrefix : ""
+        let key = SHA256.hash(data: Data("\(engine)\(remote)|\(voice.rawValue)|\(cast.language)|\(sample.text)".utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
         return (Self.folder ?? scratch).appending(path: "\(key).\(remote ? "wav" : "m4a")")
     }
 

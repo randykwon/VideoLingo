@@ -142,13 +142,14 @@ final class RemoteWorkerPool {
         availableWorkers(in: selection).reduce(0) { $0 + slots(for: .translation, worker: $1.0, status: $1.1) }
     }
 
-    /// 번역 음성을 만들 수 있는 서버입니다. 받아쓰기·번역으로 바빠도 음성은 따로 맡길 수 있습니다.
-    func speechWorkers(in selection: WorkerSelection = .all) -> [SpeechWorker] {
+    /// 이 엔진으로 번역 음성을 만들 수 있는 서버입니다. 받아쓰기·번역으로 바빠도 음성은 따로 맡길 수 있습니다.
+    func speechWorkers(in selection: WorkerSelection = .all, engine: SpeechEngine = .chosen) -> [SpeechWorker] {
         workers.compactMap { worker in
             guard worker.isEnabled, selection.allows(worker.id), !pausedWorkerIDs.contains(worker.id),
                   case let .available(status) = states[worker.id], status.capabilities.makesSpeech == true,
+                  (status.capabilities.speechEngines ?? [.qwen]).contains(engine),
                   let ready = authorized(worker.id) else { return nil }
-            return SpeechWorker(name: ready.displayName, baseURL: ready.baseURL, token: ready.usesAuthentication ? ready.authenticationToken : "")
+            return SpeechWorker(name: ready.displayName, baseURL: ready.baseURL, token: ready.usesAuthentication ? ready.authenticationToken : "", engine: engine)
         }
     }
 
@@ -552,7 +553,8 @@ final class RemoteWorkerPool {
                 translationSlots: performance["llm_concurrency"] as? Int ?? 1,
                 sttModels: [defaults["stt_model"] as? String].compactMap { $0 },
                 translationModels: [defaults["llm_model"] as? String].compactMap { $0 },
-                makesSpeech: runtime["tts"] != nil
+                makesSpeech: runtime["tts"] != nil,
+                speechEngines: (runtime["tts"] as? [String: Any]).map { SpeechEngine.installed($0["models"] as? [String]) }
             )
         )
     }

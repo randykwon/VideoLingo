@@ -13,13 +13,38 @@ enum DubbingServer: String, CaseIterable, Identifiable {
     }
 
     /// 고른 곳에 따라 음성을 맡길 서버입니다. 비어 있으면 이 Mac에서 만듭니다.
-    @MainActor static func workers(in selection: WorkerSelection = .all) -> [SpeechWorker] {
-        chosen == .thisMac ? [] : RemoteWorkerPool.shared.speechWorkers(in: selection)
+    @MainActor static func workers(in selection: WorkerSelection = .all, engine: SpeechEngine = .chosen) -> [SpeechWorker] {
+        chosen == .thisMac ? [] : RemoteWorkerPool.shared.speechWorkers(in: selection, engine: engine)
     }
 
     /// 앱을 막 켜서 서버를 아직 모르면 확인을 기다립니다. 기다리지 않으면 원격을 골라도 이 Mac에서 만들게 됩니다.
-    @MainActor static func prepare() async {
-        if chosen == .remote, workers().isEmpty { await RemoteWorkerPool.shared.refreshUnavailable() }
+    @MainActor static func prepare(engine: SpeechEngine = .chosen) async {
+        if chosen == .remote, workers(engine: engine).isEmpty { await RemoteWorkerPool.shared.refreshUnavailable() }
+    }
+
+    /// 고른 엔진으로 만들 서버가 없는 까닭입니다. 다른 엔진은 쓸 수 있으면 그것도 알려 줍니다.
+    @MainActor static func missing(_ engine: SpeechEngine) -> String {
+        let others = SpeechEngine.allCases.filter { $0 != engine && !RemoteWorkerPool.shared.speechWorkers(engine: $0).isEmpty }
+        guard let other = others.first else { return String(localized: "음성을 만들 수 있는 서버가 연결되어 있지 않습니다.") }
+        return String(localized: "연결된 서버에 \(engine.title)가 없습니다. \(other.title)를 고르거나 워커 관리에서 설치하세요.")
+    }
+}
+
+extension SpeechEngine {
+    static let key = "speechEngine"
+    static var chosen: SpeechEngine { UserDefaults.standard.string(forKey: key).flatMap(SpeechEngine.init) ?? .qwen }
+}
+
+/// 원격에서 쓸 음성 엔진을 고릅니다.
+struct SpeechEnginePicker: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var model = model
+        Picker("음성 엔진", selection: $model.speechEngine) {
+            ForEach(SpeechEngine.allCases) { Text(verbatim: $0.title).tag($0) }
+        }
+        .help("번역 음성을 만들 모델입니다. 워커 관리에서 컴퓨터마다 설치합니다. 다음 더빙부터 적용됩니다")
     }
 }
 
@@ -33,7 +58,7 @@ struct DubbingControls: View {
 
     var body: some View {
         @Bindable var model = model
-        let servers = RemoteWorkerPool.shared.speechWorkers()
+        let servers = RemoteWorkerPool.shared.speechWorkers(engine: model.speechEngine)
         let remote = model.dubbingServer == .remote, checking = RemoteWorkerPool.shared.isCheckingServers
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
@@ -70,6 +95,7 @@ struct DubbingControls: View {
                 }
             }
             .buttonStyle(.bordered)
+            if remote { SpeechEnginePicker().controlSize(.small).disabled(!model.canMutateStorage) }
             Group {
                 Group {
                     if !remote {
@@ -79,7 +105,7 @@ struct DubbingControls: View {
                     } else if servers.isEmpty, checking {
                         Text("음성을 만들 수 있는 서버를 확인하는 중…")
                     } else if servers.isEmpty {
-                        Text("음성을 만들 수 있는 서버가 연결되어 있지 않습니다.")
+                        Text(verbatim: DubbingServer.missing(model.speechEngine))
                     } else {
                         Text("\(servers.map(\.name).formatted(.list(type: .and)))에서 만듭니다.")
                     }

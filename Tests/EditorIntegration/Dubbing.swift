@@ -120,6 +120,13 @@ private final class CheckWindow: NSWindow {
     let ready = DubbingServer.workers().map(\.name) == ["거실"] && !pool.isCheckingServers
     check(ready, "더빙 버튼이 보이면 서버를 스스로 확인함")
     try await shot("1-원격", ContentView(), NSSize(width: 1500, height: 1000))
+    // 가짜 서버는 엔진 목록을 알려 주지 않는 예전 서버라 Qwen3-TTS만 됩니다.
+    model.speechEngine = .vox
+    check(DubbingServer.workers().isEmpty && DubbingServer.workers(engine: .qwen).count == 1, "고른 엔진이 없는 서버에는 맡기지 않음")
+    check(DubbingServer.missing(.vox).contains("VoxCPM2") && DubbingServer.missing(.vox).contains("Qwen3-TTS"), "쓸 수 있는 엔진을 알려 줌")
+    check(AppModel(autoloadLastVideo: false).speechEngine == .vox, "고른 엔진을 기억함")
+    try await shot("4-엔진 없음", ContentView(), NSSize(width: 1500, height: 1000))
+    model.speechEngine = .qwen
     model.dubbingServer = .thisMac
     check(DubbingServer.chosen == .thisMac && DubbingServer.workers().isEmpty, "로컬을 고르면 서버에 맡기지 않음")
     check(AppModel(autoloadLastVideo: false).dubbingServer == .thisMac, "고른 곳을 기억함")

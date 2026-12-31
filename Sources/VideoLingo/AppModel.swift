@@ -298,6 +298,12 @@ final class AppModel {
             broadcastSharedPreferences()
         }
     }
+    var speechEngine = SpeechEngine.chosen {
+        didSet {
+            UserDefaults.standard.set(speechEngine.rawValue, forKey: SpeechEngine.key)
+            broadcastSharedPreferences()
+        }
+    }
     var qualityMode = ProcessingQualityMode(rawValue: UserDefaults.standard.string(forKey: "qualityMode") ?? "enhanced") ?? .enhanced {
         didSet {
             UserDefaults.standard.set(qualityMode.rawValue, forKey: "qualityMode")
@@ -956,6 +962,7 @@ final class AppModel {
             if other.synthesizeSpeech != synthesizeSpeech { other.synthesizeSpeech = synthesizeSpeech }
             if other.speechVoice != speechVoice { other.speechVoice = speechVoice }
             if other.dubbingServer != dubbingServer { other.dubbingServer = dubbingServer }
+            if other.speechEngine != speechEngine { other.speechEngine = speechEngine }
             if other.qualityMode != qualityMode { other.qualityMode = qualityMode }
             if other.glossaryText != glossaryText { other.glossaryText = glossaryText }
             if other.continuousImprovement != continuousImprovement { other.continuousImprovement = continuousImprovement }
