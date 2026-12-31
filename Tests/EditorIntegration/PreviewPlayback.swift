@@ -17,7 +17,9 @@ import VideoLingoCore
         window.contentView = NSHostingView(rootView: root)
         window.orderBack(nil)
         defer { window.orderOut(nil) }
-        let clip = VideoClipSegment(sourcePath: CommandLine.arguments[1], sourceDuration: 4)
+        // 원본을 그대로 트는 길은 편집본 길이가 파일 길이와 같을 때만 쓰입니다. 진짜 영상 샘플은 길이가 딱 떨어지지 않습니다.
+        let length = try await AVURLAsset(url: URL(filePath: CommandLine.arguments[1])).load(.duration).seconds
+        let clip = VideoClipSegment(sourcePath: CommandLine.arguments[1], sourceDuration: length)
         let base = VideoEditProject(clips: [clip])
         func check(_ project: VideoEditProject, direct: Bool) async throws {
             editor.project = project
@@ -64,7 +66,7 @@ import VideoLingoCore
             guard built.directPreviewAsset == nil else { exit(7) }
         }
         var layered = base
-        let overlay = VideoOverlayClip(sourcePath: clip.sourcePath, displayName: "V2", sourceDuration: 4,
+        let overlay = VideoOverlayClip(sourcePath: clip.sourcePath, displayName: "V2", sourceDuration: length,
                                        sourceStart: 2, sourceEnd: 3.5, timelineStart: 1,
                                        layout: .fullCutaway, cornerRadius: 0, isMuted: true, layerOrder: 0)
         layered.overlayClips = [overlay]
