@@ -2,6 +2,7 @@ import Foundation
 
 /// 받아쓴 글과 목소리 분석(누가 언제 말했는지)을 견줘 다시 들을 곳을 고르고, 확실할 때만 고칩니다.
 /// 신뢰도가 낮다는 이유만으로는 바꾸지 않습니다. 다시 들은 글의 신뢰도가 더 높아도 더 틀릴 때가 있습니다.
+/// 목소리가 없는 곳의 글도 지우지 않습니다. 음악에 묻힌 작은 말은 목소리 분석과 다시 듣기가 함께 놓치기도 합니다.
 public enum VoiceRefinement {
     public static let note = "목소리 분석으로 다듬음"
     /// 다시 들을 곳입니다(영상 기준 초).
@@ -11,8 +12,6 @@ public enum VoiceRefinement {
             case missed
             /// 한 줄에 두 사람의 말이 섞였는데 낱말 시각이 없어 나누지 못했습니다.
             case mixed(cue: Int)
-            /// 아무도 말하지 않은 곳에 글이 있습니다.
-            case unheard(cue: Int)
         }
         public let reason: Reason
         public let start: TimeInterval
@@ -43,10 +42,7 @@ public enum VoiceRefinement {
         }
         var found: [Listen] = []
         for (index, cue) in cues.enumerated() {
-            let near = timeline.turns.contains { $0.start < cue.endTime + 0.5 && $0.end > cue.startTime - 0.5 }
-            if !near {
-                found.append(Listen(reason: .unheard(cue: index), start: cue.startTime, end: cue.endTime))
-            } else if (cue.words?.count ?? 0) < 2 {
+            if (cue.words?.count ?? 0) < 2 {
                 found += speakerRuns(in: cue, turns).map { Listen(reason: .mixed(cue: index), start: $0.start, end: $0.end) }
             }
         }
@@ -108,9 +104,6 @@ public enum VoiceRefinement {
         for (listen, answer) in results {
             guard let answer else { continue }
             switch listen.reason {
-            case .unheard(let cue) where answer.cues.isEmpty:
-                replaced[cue] = []
-                changes += 1
             case .missed where answer.confidence ?? 1 >= 0.5:
                 for new in answer.cues where isNew(new, among: old + added) {
                     added += timeline.labeled([new], splits: true)
@@ -142,10 +135,6 @@ public enum VoiceRefinement {
     private static func rebuilt(_ segment: TranscriptSegment, cues: [TranscriptCue]) -> TranscriptSegment {
         var notes = segment.qualityNotes ?? []
         for note in [SpeakerTimeline.note, note] where !notes.contains(note) { notes.append(note) }
-        if cues.isEmpty {
-            // 헛글만 있던 구간입니다. 다음에 또 받아쓰지 않게 무음으로 확인했다고 적습니다.
-            for note in [TranscriptCoverage.verifiedSilenceNote, TranscriptCoverage.promptFreeVerificationNote] where !notes.contains(note) { notes.append(note) }
-        }
         return TranscriptSegment(
             id: segment.id, jobID: segment.jobID, chunkIndex: segment.chunkIndex,
             startTime: min(segment.startTime, cues.first?.startTime ?? segment.startTime),

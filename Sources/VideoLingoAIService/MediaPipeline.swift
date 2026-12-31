@@ -546,7 +546,7 @@ final class MediaPipeline: @unchecked Sendable {
         }
     }
 
-    /// 받아쓴 글을 목소리 분석과 견줘 놓친 말, 두 사람이 섞인 줄, 아무도 말하지 않은 곳의 글만 다시 듣습니다.
+    /// 받아쓴 글을 목소리 분석과 견줘 놓친 말과 두 사람이 섞인 줄만 다시 듣습니다.
     /// 확실할 때만 고치고 바꾼 곳의 수를 돌려줍니다. 실패해도 받아쓴 글은 그대로 둡니다.
     private func refineByVoice(
         request: StartJobRequest,

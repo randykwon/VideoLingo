@@ -36,16 +36,9 @@ import Testing
         #expect(VoiceRefinement.apply([nil], for: asked, to: value, timeline: timeline) == nil)
     }
 
-    @Test func textWhereNobodySpokeIsRemovedOnlyWhenHeardAsSilence() throws {
-        let value = segment([cue("[화자 1] 안녕하세요", 1, 5), cue("[화자 2] 반갑습니다", 5.2, 9), cue("[화자 1] 시작할까요", 20, 24), cue("[화자 1] 구독과 좋아요", 40, 43)])
-        let asked = plan(value)
-        #expect(asked == [.init(reason: .unheard(cue: 3), start: 40, end: 43)])
-        #expect(VoiceRefinement.apply([.init(cues: [cue("구독과 좋아요", 40, 43)], confidence: 0.6)], for: asked, to: value, timeline: timeline) == nil)
-        #expect(try #require(VoiceRefinement.apply([.init(cues: [], confidence: nil)], for: asked, to: value, timeline: timeline)).segment.cues?.count == 3)
-        // 헛글뿐이던 구간은 무음으로 확인한 것으로 남아 다시 받아쓰지 않습니다.
-        let only = segment([cue("[화자 1] 구독과 좋아요", 40, 43)]), late = SpeakerTimeline(turns: [.init(speaker: 0, start: 70, end: 75)])
-        let empty = try #require(VoiceRefinement.apply([.init(cues: [], confidence: nil)], for: VoiceRefinement.plan(only, timeline: late, from: 0, to: 60), to: only, timeline: late))
-        #expect(empty.segment.text.isEmpty && TranscriptCoverage.hasCompleteCheckpoint(empty.segment))
+    @Test func textWithoutAVoiceIsNeverRemoved() {
+        // 음악에 묻힌 작은 말일 수 있습니다.
+        #expect(plan(segment([cue("[화자 1] 안녕하세요", 1, 5), cue("[화자 2] 반갑습니다", 5.2, 9), cue("[화자 1] 시작할까요", 20, 24), cue("[화자 1] 얼마나 깊게?", 40, 41)])).isEmpty)
     }
 
     @Test func twoVoicesInOneLineAreSplitWhenTheWordsStayTheSame() throws {

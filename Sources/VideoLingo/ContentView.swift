@@ -181,7 +181,7 @@ struct ContentView: View {
                     if model.speakerDiarization {
                         Toggle("목소리와 견줘 받아쓰기 다듬기", isOn: $model.voiceRefinement)
                             .disabled(!model.canChangeSettings)
-                            .help("받아쓰기를 마친 뒤 놓친 말, 두 사람이 섞인 줄, 아무도 말하지 않은 곳의 글만 다시 듣고 확실할 때만 고칩니다. 번역은 그다음에 시작합니다")
+                            .help("받아쓰기를 마친 뒤 놓친 말과 두 사람이 섞인 줄만 다시 듣고 확실할 때만 고칩니다. 번역은 그다음에 시작합니다")
                         Picker("말하는 사람 수", selection: $model.speakerCount) {
                             Text("자동").tag(0)
                             ForEach(1...10, id: \.self) { Text("\($0)명").tag($0) }
@@ -3640,7 +3640,7 @@ private struct TranscriptInspector: View {
             Button("다듬기") { model.refineTranscriptByVoice() }
             Button("취소", role: .cancel) {}
         } message: {
-            Text("놓친 말, 두 사람이 섞인 줄, 아무도 말하지 않은 곳의 글만 다시 듣고 확실할 때만 고칩니다. 글이 바뀐 구간은 옛 번역을 지우고 지금 고른 언어로 다시 번역합니다. 되돌릴 수 없습니다.")
+            Text("놓친 말과 두 사람이 섞인 줄만 다시 듣고 확실할 때만 고칩니다. 글이 바뀐 구간은 옛 번역을 지우고 지금 고른 언어로 다시 번역합니다. 되돌릴 수 없습니다.")
         }
         .alert("화자 이름 바꾸기", isPresented: Binding(get: { renamedSpeaker != nil }, set: { if !$0 { renamedSpeaker = nil } })) {
             TextField("이름", text: $speakerName)
@@ -4241,7 +4241,7 @@ private struct GeneralSettingsView: View {
                 }
                 Toggle(isOn: $model.voiceRefinement) {
                     Text("목소리와 견줘 받아쓰기 다듬기")
-                    Text("받아쓰기를 마친 뒤 놓친 말, 두 사람이 섞인 줄, 아무도 말하지 않은 곳의 글만 다시 듣고 확실할 때만 고칩니다. 번역은 그다음에 시작합니다.")
+                    Text("받아쓰기를 마친 뒤 놓친 말과 두 사람이 섞인 줄만 다시 듣고 확실할 때만 고칩니다. 번역은 그다음에 시작합니다.")
                 }
                 .disabled(!model.speakerDiarization)
             }

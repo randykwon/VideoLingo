@@ -1140,9 +1140,9 @@
 "받아쓰기 다듬기 준비 중" = "Preparing to refine the transcript";
 "받아쓰기를 다듬지 못했습니다: %@" = "Could not refine the transcript: %@";
 "받아쓰기를 마친 뒤 놓친 말과 두 사람이 섞인 줄을 다시 듣고, 그다음 번역합니다." = "After transcribing, listens again to missed speech and lines that mix two people, then translates.";
-"받아쓰기를 마친 뒤 놓친 말, 두 사람이 섞인 줄, 아무도 말하지 않은 곳의 글만 다시 듣고 확실할 때만 고칩니다. 번역은 그다음에 시작합니다" = "After transcribing, listens again only to missed speech, lines that mix two people, and text where nobody spoke, and fixes them only when it is certain. Translation starts afterwards";
-"받아쓰기를 마친 뒤 놓친 말, 두 사람이 섞인 줄, 아무도 말하지 않은 곳의 글만 다시 듣고 확실할 때만 고칩니다. 번역은 그다음에 시작합니다." = "After transcribing, listens again only to missed speech, lines that mix two people, and text where nobody spoke, and fixes them only when it is certain. Translation starts afterwards.";
-"놓친 말, 두 사람이 섞인 줄, 아무도 말하지 않은 곳의 글만 다시 듣고 확실할 때만 고칩니다. 글이 바뀐 구간은 옛 번역을 지우고 지금 고른 언어로 다시 번역합니다. 되돌릴 수 없습니다." = "Listens again only to missed speech, lines that mix two people, and text where nobody spoke, and fixes them only when it is certain. Where the text changes, old translations are removed and translated again into the languages now selected. This cannot be undone.";
+"받아쓰기를 마친 뒤 놓친 말과 두 사람이 섞인 줄만 다시 듣고 확실할 때만 고칩니다. 번역은 그다음에 시작합니다" = "After transcribing, listens again only to missed speech and lines that mix two people, and fixes them only when it is certain. Translation starts afterwards";
+"받아쓰기를 마친 뒤 놓친 말과 두 사람이 섞인 줄만 다시 듣고 확실할 때만 고칩니다. 번역은 그다음에 시작합니다." = "After transcribing, listens again only to missed speech and lines that mix two people, and fixes them only when it is certain. Translation starts afterwards.";
+"놓친 말과 두 사람이 섞인 줄만 다시 듣고 확실할 때만 고칩니다. 글이 바뀐 구간은 옛 번역을 지우고 지금 고른 언어로 다시 번역합니다. 되돌릴 수 없습니다." = "Listens again only to missed speech and lines that mix two people, and fixes them only when it is certain. Where the text changes, old translations are removed and translated again into the languages now selected. This cannot be undone.";
 "영상 전체를 한 번 들어 줄마다 말한 사람을 붙입니다" = "Listens to the whole video once and labels who spoke each line";
 "영상 전체를 한 번 들어 줄마다 말한 사람을 붙입니다. 이 Mac 안에서만 처리합니다." = "Listens to the whole video once and labels who spoke each line. Processed only on this Mac.";
 "영상마다 전체 소리를 들어 줄마다 말한 사람을 붙입니다. 다른 컴퓨터가 받아써도 화자는 이 Mac이 나눕니다." = "Listens to each whole video and labels who spoke each line. This Mac separates speakers even when another computer transcribes.";
