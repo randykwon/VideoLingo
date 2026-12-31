@@ -95,7 +95,7 @@ public struct FaceBank: Codable, Sendable, Equatable {
     public static func threshold(_ backend: String) -> Float { backend.hasPrefix("CoreML") ? 0.40 : 0.05 }
     /// 한 영상에서 말할 때 나온 얼굴들을 묶는 기준입니다. 얼굴끼리 하나씩 잰 거리의 평균이라, 여러 장을 모은 얼굴과 견주는 `threshold`보다 넉넉합니다.
     public static func grouping(_ backend: String) -> Float { backend.hasPrefix("CoreML") ? 0.50 : 0.06 }
-    private static func margin(_ backend: String) -> Float { backend.hasPrefix("CoreML") ? 0.05 : 0.01 }
+    static func margin(_ backend: String) -> Float { backend.hasPrefix("CoreML") ? 0.05 : 0.01 }
 
     public static func center(_ vectors: [[Float]]) -> [Float]? {
         guard let first = vectors.first, !first.isEmpty else { return nil }

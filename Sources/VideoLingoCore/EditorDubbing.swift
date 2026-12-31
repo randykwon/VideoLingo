@@ -121,7 +121,7 @@ public enum EditorDubbing {
         return SpeakerLines.leadingLabel(name) ?? name
     }
 
-    private static func speaker(of cue: EditableSubtitleCue, _ labels: Set<String>) -> String? {
+    static func speaker(of cue: EditableSubtitleCue, _ labels: Set<String>) -> String? {
         named(cue.speaker) ?? SpeakerLines.leadingLabel(cue.text).flatMap { labels.contains($0) ? $0 : nil }
     }
 
