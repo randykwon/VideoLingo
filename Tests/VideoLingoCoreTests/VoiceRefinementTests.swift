@@ -60,23 +60,9 @@ import Testing
                                       for: asked, to: value, timeline: timeline) == nil)
     }
 
-    @Test func unsureChunkIsReplacedOnlyByAMoreConfidentOne() throws {
-        let value = segment([cue("[화자 1] 안녕 하세오", 1, 5), cue("[화자 2] 방갑습니다", 5.2, 9), cue("[화자 1] 시작 할까요", 20, 24)], confidence: 0.5)
-        let asked = plan(value)
-        #expect(asked == [.init(reason: .unsure, start: 1, end: 9), .init(reason: .unsure, start: 20, end: 24)])
-        func heard(_ confidence: Double) -> [VoiceRefinement.Heard?] {
-            [.init(cues: [cue("안녕하세요", 1, 5), cue("반갑습니다", 5.2, 9)], confidence: confidence), .init(cues: [cue("시작할까요", 20, 24)], confidence: confidence)]
-        }
-        let fixed = try #require(VoiceRefinement.apply(heard(0.8), for: asked, to: value, timeline: timeline))
-        #expect(fixed.segment.cues?.map(\.text) == ["[화자 1] 안녕하세요", "[화자 2] 반갑습니다", "[화자 1] 시작할까요"])
-        #expect(abs((fixed.segment.confidence ?? 0) - 0.8) < 0.001)
-        #expect(VoiceRefinement.apply(heard(0.51), for: asked, to: value, timeline: timeline) == nil)
-        #expect(VoiceRefinement.apply([heard(0.9)[0], nil], for: asked, to: value, timeline: timeline) == nil)
-        // 말이 크게 줄면 신뢰도가 높아도 바꾸지 않습니다.
-        #expect(VoiceRefinement.apply([.init(cues: [cue("안녕", 1, 5)], confidence: 0.9), .init(cues: [], confidence: nil)], for: asked, to: value, timeline: timeline) == nil)
-        // 사용자가 화자를 고친 구간은 통째로 바꾸지 않습니다.
-        let edited = segment([cue("[민수] 안녕 하세오", 1, 5), cue("[화자 2] 방갑습니다", 5.2, 9), cue("[화자 1] 시작 할까요", 20, 24)], confidence: 0.5)
-        #expect(!plan(edited).contains { $0.reason == .unsure })
+    @Test func lowConfidenceAloneChangesNothing() {
+        // 다시 들은 글의 신뢰도가 더 높아도 더 틀릴 때가 있어, 목소리 분석과 어긋난 곳만 다시 듣습니다.
+        #expect(plan(segment([cue("[화자 1] 안녕 하세오", 1, 5), cue("[민수] 방갑습니다", 5.2, 9), cue("[화자 1] 시작 할까요", 20, 24)], confidence: 0.3)).isEmpty)
     }
 
     @Test func refiningFollowsTheSpeakerSwitchUnlessTurnedOff() throws {

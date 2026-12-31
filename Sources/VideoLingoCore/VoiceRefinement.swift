@@ -1,11 +1,9 @@
 import Foundation
 
-/// 받아쓴 글과 목소리 분석(누가 언제 말했는지)을 견줘 다시 들을 곳을 고르고, 다시 들은 글이 나을 때만 바꿉니다.
+/// 받아쓴 글과 목소리 분석(누가 언제 말했는지)을 견줘 다시 들을 곳을 고르고, 확실할 때만 고칩니다.
+/// 신뢰도가 낮다는 이유만으로는 바꾸지 않습니다. 다시 들은 글의 신뢰도가 더 높아도 더 틀릴 때가 있습니다.
 public enum VoiceRefinement {
     public static let note = "목소리 분석으로 다듬음"
-    /// 이보다 자신 없게 받아쓴 구간은 말의 경계에 맞춰 통째로 다시 듣습니다.
-    static let unsureConfidence = 0.7
-
     /// 다시 들을 곳입니다(영상 기준 초).
     public struct Listen: Equatable, Sendable {
         public enum Reason: Equatable, Sendable {
@@ -15,8 +13,6 @@ public enum VoiceRefinement {
             case mixed(cue: Int)
             /// 아무도 말하지 않은 곳에 글이 있습니다.
             case unheard(cue: Int)
-            /// 구간 전체의 신뢰도가 낮습니다.
-            case unsure
         }
         public let reason: Reason
         public let start: TimeInterval
@@ -45,11 +41,6 @@ public enum VoiceRefinement {
             let start = max(chunkStart, turn.start), end = min(chunkEnd, turn.end)
             return end > start ? SpeakerTurn(speaker: turn.speaker, start: start, end: end) : nil
         }
-        if let confidence = segment.confidence, confidence < unsureConfidence, !cues.isEmpty, !turns.isEmpty,
-           !hasEditedSpeakers(cues, timeline: timeline) {
-            return windows(turns).map { Listen(reason: .unsure, start: $0.lowerBound, end: $0.upperBound) }
-        }
-
         var found: [Listen] = []
         for (index, cue) in cues.enumerated() {
             let near = timeline.turns.contains { $0.start < cue.endTime + 0.5 && $0.end > cue.startTime - 0.5 }
@@ -63,25 +54,6 @@ public enum VoiceRefinement {
             found.append(Listen(reason: .missed, start: gap.lowerBound, end: gap.upperBound))
         }
         return found
-    }
-
-    /// 사용자가 줄의 화자를 직접 고쳤으면 통째로 바꾸지 않습니다.
-    private static func hasEditedSpeakers(_ cues: [TranscriptCue], timeline: SpeakerTimeline) -> Bool {
-        zip(cues, timeline.labeled(cues, splits: false)).contains { cue, again in
-            guard let label = SpeakerLines.leadingLabel(cue.text) else { return false }
-            return SpeakerLines.leadingLabel(again.text) != label
-        }
-    }
-
-    /// 말을 끊지 않게, 쉬는 곳이나 화자가 바뀌는 곳에서만 나눕니다. 음성 인식이 한 번에 듣는 30초를 넘기지 않습니다.
-    private static func windows(_ turns: [SpeakerTurn]) -> [Range<TimeInterval>] {
-        var out: [Range<TimeInterval>] = []
-        for turn in merged(turns, gap: 0) {
-            if let last = out.last, turn.lowerBound - last.upperBound < 1, turn.upperBound - last.lowerBound <= 28 {
-                out[out.count - 1] = last.lowerBound..<turn.upperBound
-            } else { out.append(turn) }
-        }
-        return out
     }
 
     private static func merged(_ turns: [SpeakerTurn], gap: TimeInterval) -> [Range<TimeInterval>] {
@@ -132,8 +104,6 @@ public enum VoiceRefinement {
     /// 다시 들은 글이 나은 곳만 바꿉니다. 바꾼 곳이 없으면 nil입니다. `heard`는 `plan`과 같은 순서이고, 듣지 못한 곳은 nil입니다.
     public static func apply(_ heard: [Heard?], for plan: [Listen], to segment: TranscriptSegment, timeline: SpeakerTimeline) -> (segment: TranscriptSegment, changes: Int)? {
         let results = Array(zip(plan, heard)), old = segment.cues ?? []
-        if plan.contains(where: { $0.reason == .unsure }) { return replacing(results, segment: segment, timeline: timeline) }
-
         var replaced: [Int: [TranscriptCue]] = [:], added: [TranscriptCue] = [], changes = 0
         for (listen, answer) in results {
             guard let answer else { continue }
@@ -166,33 +136,11 @@ public enum VoiceRefinement {
         guard changes > 0 else { return nil }
         let cues = (old.enumerated().flatMap { replaced[$0.offset] ?? [$0.element] } + added)
             .sorted { ($0.startTime, $0.endTime) < ($1.startTime, $1.endTime) }
-        return (rebuilt(segment, cues: cues, confidence: segment.confidence, status: segment.qualityStatus), changes)
+        return (rebuilt(segment, cues: cues), changes)
     }
 
-    private static func replacing(_ results: [(Listen, Heard?)], segment: TranscriptSegment, timeline: SpeakerTimeline) -> (segment: TranscriptSegment, changes: Int)? {
-        let old = segment.cues ?? []
-        var cues: [TranscriptCue] = [], total = 0.0, length = 0.0
-        for (listen, answer) in results {
-            // 한 곳이라도 듣지 못했으면 그 말이 사라질 수 있어 바꾸지 않습니다.
-            guard let answer else { return nil }
-            guard !answer.cues.isEmpty else { continue }
-            guard let confidence = answer.confidence else { return nil }
-            cues += answer.cues
-            total += confidence * (listen.end - listen.start)
-            length += listen.end - listen.start
-        }
-        guard length > 0, let before = segment.confidence, total / length >= before + 0.03 else { return nil }
-        let labels = SpeakerLines.labels(in: [segment])
-        let oldLetters = SpokenWord.letters(old.map { SpeakerLines.body(of: $0.text, labels: labels) }.joined())
-        let newLetters = SpokenWord.letters(cues.map(\.text).joined())
-        guard newLetters != oldLetters, Double(newLetters.count) >= Double(oldLetters.count) * 0.7 else { return nil }
-        let confidence = total / length
-        return (rebuilt(segment, cues: timeline.labeled(cues, splits: true), confidence: confidence,
-                        status: confidence < 0.45 ? .warning : .reviewed), 1)
-    }
-
-    private static func rebuilt(_ segment: TranscriptSegment, cues: [TranscriptCue], confidence: Double?, status: SegmentQualityStatus?) -> TranscriptSegment {
-        var notes = (segment.qualityNotes ?? []).filter { !$0.contains("검토 권장") || status == .warning }
+    private static func rebuilt(_ segment: TranscriptSegment, cues: [TranscriptCue]) -> TranscriptSegment {
+        var notes = segment.qualityNotes ?? []
         for note in [SpeakerTimeline.note, note] where !notes.contains(note) { notes.append(note) }
         if cues.isEmpty {
             // 헛글만 있던 구간입니다. 다음에 또 받아쓰지 않게 무음으로 확인했다고 적습니다.
@@ -202,8 +150,8 @@ public enum VoiceRefinement {
             id: segment.id, jobID: segment.jobID, chunkIndex: segment.chunkIndex,
             startTime: min(segment.startTime, cues.first?.startTime ?? segment.startTime),
             endTime: max(segment.endTime, cues.map(\.endTime).max() ?? segment.endTime),
-            text: cues.map(\.text).joined(separator: "\n"), language: segment.language, confidence: confidence, cues: cues,
-            qualityStatus: status, retryCount: (segment.retryCount ?? 0) + 1, qualityNotes: notes)
+            text: cues.map(\.text).joined(separator: "\n"), language: segment.language, confidence: segment.confidence, cues: cues,
+            qualityStatus: segment.qualityStatus, retryCount: (segment.retryCount ?? 0) + 1, qualityNotes: notes)
     }
 
     /// 다시 들을 때 옆 말이 조금 섞여 들어오므로, 이미 있는 글과 겹치는 것은 뺍니다.
