@@ -67,6 +67,8 @@ public enum CastEngine {
     }
 
     static let sure = 0.8
+    /// 몇 명인지 모를 때 두 묶음의 목소리가 이만큼 닮으면 한 사람으로 봅니다.
+    static let alike: Float = 0.36
 
     // MARK: 목소리로 사람 나누기
 
@@ -80,35 +82,19 @@ public enum CastEngine {
         if clear.count > 420 { clear = (0..<420).map { clear[$0 * clear.count / 420] } }
         let unit = clear.map { normalized(lines[$0].voice) }, length = clear.map { min(8, lines[$0].length) }
         let total = length.reduce(0, +)
-
-        var groups: [[Int]?] = clear.indices.map { [$0] }, alive = Array(clear.indices)
-        var near = unit.map { a in unit.map { dot(a, $0) } }
-        func big(_ least: Double) -> [[Int]] { alive.compactMap { groups[$0] }.filter { $0.reduce(0) { $0 + length[$1] } >= least } }
-        var chosen: [[Int]] = []
         let least = count == nil ? max(6, total * 0.015) : min(4, total * 0.02)
-        if let count, big(least).count == count { chosen = big(least) }
-        while alive.count > 1 {
-            var best = (Float(-2), 0, 0)
-            for (i, a) in alive.enumerated() { for b in alive[(i + 1)...] where near[a][b] > best.0 { best = (near[a][b], a, b) } }
-            if count == nil, best.0 < 0.36 { break }
-            let (_, a, b) = best, sizeA = Float(groups[a]!.count), sizeB = Float(groups[b]!.count)
-            for x in alive where x != a && x != b {
-                let mean = (near[a][x] * sizeA + near[b][x] * sizeB) / (sizeA + sizeB)
-                near[a][x] = mean
-                near[x][a] = mean
-            }
-            groups[a]! += groups[b]!
-            groups[b] = nil
-            alive.removeAll { $0 == b }
-            if let count {
-                guard alive.count >= count else { break }
-                // 한두 마디 튄 소리가 한 사람 자리를 차지하지 않게, 말이 충분한 묶음이 부탁한 수가 되는 가장 나중 상태를 씁니다.
-                let now = big(least)
-                if now.count == count || chosen.isEmpty && alive.count == count { chosen = now.count == count ? now : alive.compactMap { groups[$0] } }
-            }
+        func big(_ groups: [[Int]]) -> [[Int]] { groups.filter { $0.reduce(0) { $0 + length[$1] } >= least } }
+        var chosen: [[Int]] = []
+        let last = cluster(clear.count) { 1 - dot(unit[$0], unit[$1]) } proceed: { next, groups in
+            guard let count else { return next <= 1 - alike }
+            // 한두 마디 튄 소리가 한 사람 자리를 차지하지 않게, 말이 충분한 묶음이 부탁한 수가 되는 가장 나중 상태를 씁니다.
+            let now = big(groups())
+            if now.count == count { chosen = now } else if chosen.isEmpty, groups().count == count { chosen = groups() }
+            return groups().count > count
         }
-        if count == nil { chosen = big(least) }
-        if chosen.isEmpty { chosen = [alive.compactMap { groups[$0] }.max { $0.count < $1.count } ?? [0]] }
+        if let count, big(last).count == count { chosen = big(last) } else if count != nil, chosen.isEmpty { chosen = last }
+        if count == nil { chosen = big(last) }
+        if chosen.isEmpty { chosen = [last.max { $0.count < $1.count } ?? [0]] }
         var centers = chosen.map { group in center(group.map { (unit[$0], Float(length[$0])) }) }
         // 가까운 사람에게 다시 모으기를 몇 번 되풀이하면 경계의 대사가 제자리를 찾습니다.
         for _ in 0..<8 {
@@ -172,7 +158,9 @@ public enum CastEngine {
         -> (owners: [Int?], shares: [[Int: Double]?], matches: [FaceMatch?]) {
         let people = chances.first?.indices ?? 0..<0
         var shares = [[Int: Double]?](repeating: nil, count: lines)
-        let groups = VoiceMatch.groups(faces.map { .init(speaker: "", frame: $0.line, embedding: $0.embedding, quality: $0.quality) }, threshold: threshold)
+        let unit = faces.map { normalized($0.embedding) }
+        // 한 화면에 함께 나온 두 얼굴은 다른 사람입니다.
+        let groups = cluster(faces.count) { faces[$0].line == faces[$1].line ? .infinity : 1 - dot(unit[$0], unit[$1]) } proceed: { next, _ in next <= threshold }
         var owner = [Int](repeating: 0, count: faces.count)
         for (number, group) in groups.enumerated() { for face in group { owner[face] = number } }
         for (line, seen) in Dictionary(grouping: faces.indices, by: { faces[$0].line }) {
@@ -304,6 +292,37 @@ public enum CastEngine {
 
     // MARK: 계산
 
+    /// 묶음끼리 거리의 평균이 가장 가까운 둘부터 합칩니다. `proceed`는 다음에 합칠 거리와 지금 묶음을 보고 계속할지 정합니다.
+    private static func cluster(_ count: Int, distance: (Int, Int) -> Float, proceed: (Float, () -> [[Int]]) -> Bool) -> [[Int]] {
+        guard count > 0 else { return [] }
+        var far = [Float](repeating: .infinity, count: count * count)
+        for a in 0..<count { for b in (a + 1)..<max(a + 1, count) { let d = distance(a, b); far[a * count + b] = d; far[b * count + a] = d } }
+        var groups: [[Int]] = (0..<count).map { [$0] }, alive = Array(0..<count)
+        // 줄마다 가장 가까운 상대를 기억해 두면 합칠 때마다 모두 견주지 않아도 됩니다.
+        var near = [(Int, Float)](repeating: (-1, .infinity), count: count)
+        func look(_ a: Int) {
+            var best = (-1, Float.infinity)
+            for b in alive where b != a && far[a * count + b] < best.1 { best = (b, far[a * count + b]) }
+            near[a] = best
+        }
+        for a in alive { look(a) }
+        while alive.count > 1 {
+            guard let a = alive.min(by: { near[$0].1 < near[$1].1 }), near[a].0 >= 0 else { break }
+            guard proceed(near[a].1, { alive.map { groups[$0] } }) else { break }
+            let b = near[a].0, x = Float(groups[a].count), y = Float(groups[b].count)
+            groups[a] += groups[b]
+            alive.removeAll { $0 == b }
+            for other in alive where other != a {
+                let mean = (far[a * count + other] * x + far[b * count + other] * y) / (x + y)
+                far[a * count + other] = mean
+                far[other * count + a] = mean
+            }
+            look(a)
+            for other in alive where other != a && (near[other].0 == a || near[other].0 == b) { look(other) }
+        }
+        return alive.map { groups[$0] }
+    }
+
     private static func dot(_ a: [Float], _ b: [Float]) -> Float {
         var sum: Float = 0
         for i in 0..<min(a.count, b.count) { sum += a[i] * b[i] }
@@ -322,5 +341,165 @@ public enum CastEngine {
     private static func softmax(_ v: [Double]) -> [Double] {
         let top = v.max() ?? 0, e = v.map { exp($0 - top) }, sum = e.reduce(0, +)
         return e.map { $0 / sum }
+    }
+}
+
+// MARK: 자막에 옮기기
+
+public extension CastEngine {
+    /// 자막 한 줄의 자리입니다.
+    struct CueKey: Hashable, Sendable {
+        public let segment: UUID
+        public let index: Int
+        public init(segment: UUID, index: Int) { self.segment = segment; self.index = index }
+    }
+
+    /// 화자가 붙은 자막 줄입니다.
+    static func cues(in transcripts: [TranscriptSegment]) -> [(key: CueKey, start: Double, end: Double, text: String, label: String)] {
+        let labels = SpeakerLines.labels(in: transcripts)
+        return transcripts.flatMap { segment in
+            (segment.cues ?? []).enumerated().compactMap { index, cue in
+                guard let label = SpeakerLines.leadingLabel(cue.text), labels.contains(label) else { return nil }
+                return (CueKey(segment: segment.id, index: index), cue.startTime, cue.endTime, SpeakerLines.body(of: cue.text, labels: labels), label)
+            }
+        }.sorted { $0.start < $1.start }
+    }
+
+    /// 줄마다 정한 화자를 원문, 번역, 화자 기록에 함께 적습니다. 글과 시각은 바꾸지 않습니다.
+    static func assign(_ chosen: [CueKey: String], segments: inout [TranscriptSegment], translations: inout [TranslationSegment], timeline: inout SpeakerTimeline?) {
+        let known = SpeakerLines.labels(in: segments)
+        var changed: [UUID: TranscriptSegment] = [:], turns: [(start: Double, end: Double, label: String)] = []
+        for (number, segment) in segments.enumerated() {
+            var moved = false
+            let cues = (segment.cues ?? []).enumerated().map { index, cue -> TranscriptCue in
+                guard let label = chosen[CueKey(segment: segment.id, index: index)] else { return cue }
+                turns.append((cue.startTime, cue.endTime, label))
+                let text = "[\(label)] \(SpeakerLines.body(of: cue.text, labels: known))"
+                guard text != cue.text else { return cue }
+                moved = true
+                return TranscriptCue(startTime: cue.startTime, endTime: cue.endTime, text: text, words: cue.words)
+            }
+            guard moved else { continue }
+            segments[number] = segment.replacing(cues: cues, notes: (segment.qualityNotes ?? []).filter { $0 != SpeakerTimeline.note } + [SpeakerTimeline.note])
+            changed[segment.id] = segments[number]
+        }
+        guard !changed.isEmpty else { return }
+        translations = translations.map { translation in
+            guard let source = changed[translation.transcriptID], !translation.text.isEmpty else { return translation }
+            return translation.replacing(text: SpeakerLines.matching(translation.text, to: source, removing: known))
+        }
+        timeline = timeline?.replacing(turns)
+    }
+}
+
+extension SpeakerTimeline {
+    /// 이 시간들의 화자를 바꿉니다. 나중에 다시 받아써도 고친 화자가 남습니다. 아직 받아쓰지 않은 곳은 그대로입니다.
+    func replacing(_ lines: [(start: Double, end: Double, label: String)]) -> SpeakerTimeline {
+        let lines = lines.filter { $0.end > $0.start }.sorted { $0.start < $1.start }
+        var pieces: [(start: Double, end: Double, label: String)] = lines
+        for turn in turns {
+            var from = turn.start
+            for line in lines where line.end > turn.start && line.start < turn.end {
+                if line.start > from { pieces.append((from, line.start, label(turn.speaker))) }
+                from = max(from, line.end)
+            }
+            if from < turn.end { pieces.append((from, turn.end, label(turn.speaker))) }
+        }
+        pieces.sort { $0.start < $1.start }
+        var ids: [String: Int] = [:]
+        let raw = pieces.map { piece -> SpeakerTurn in
+            let id = ids[piece.label] ?? ids.count
+            ids[piece.label] = id
+            return SpeakerTurn(speaker: id, start: piece.start, end: piece.end)
+        }
+        // 번호는 새로 매겨지므로 붙어 있던 표시를 이름으로 남깁니다.
+        let plain = SpeakerTimeline(turns: raw), labels = Dictionary(ids.map { ($0.value, $0.key) }) { first, _ in first }
+        var names: [String: String] = [:]
+        for turn in plain.turns {
+            let key = "화자 \(turn.speaker + 1)"
+            guard names[key] == nil, let source = raw.first(where: { $0.start == turn.start && $0.end == turn.end }) else { continue }
+            names[key] = labels[source.speaker]
+        }
+        return SpeakerTimeline(turns: plain.turns, names: names.filter { $0.key != $0.value })
+    }
+}
+
+public extension EditorSpeakers {
+    /// 줄마다 정한 화자를 모든 자막 트랙, 더빙, 장면 색인에 한 번에 적습니다. `chosen`의 값은 화자의 `id`나 새 이름입니다.
+    /// 여러 영상에 나오는 사람은 번호만으로는 영상마다 다른 사람이 되므로 `인물 1`처럼 부릅니다. `taken`은 피할 이름입니다.
+    func assigning(_ chosen: [UUID: String], avoiding taken: Set<String> = [], in project: VideoEditProject) -> VideoEditProject {
+        guard let main = track, !chosen.isEmpty else { return project }
+        let names = finalNames(chosen, main, taken)
+        var next = project
+        let anchors = main.cues.compactMap { cue in chosen[cue.id].flatMap { names[$0] }.map { (cue.startTime, cue.endTime, $0) } }.sorted { $0.0 < $1.0 }
+        var heard: [UUID: String] = [:]
+        for t in next.subtitleTracks.indices {
+            let labels = EditorDubbing.labels(in: next.subtitleTracks[t].cues)
+            for c in next.subtitleTracks[t].cues.indices {
+                let cue = next.subtitleTracks[t].cues[c]
+                guard let old = EditorDubbing.speaker(of: cue, labels) else { continue }
+                var name = chosen[cue.id].flatMap { names[$0] }
+                if name == nil {
+                    // 번역처럼 나란한 자막은 가장 많이 겹치는 줄의 화자를 따릅니다.
+                    var shared: [String: Double] = [:]
+                    for anchor in anchors where anchor.0 < cue.endTime && anchor.1 > cue.startTime { shared[anchor.2, default: 0] += min(anchor.1, cue.endTime) - max(anchor.0, cue.startTime) }
+                    name = shared.max { ($0.value, $1.key) < ($1.value, $0.key) }?.key
+                }
+                guard let name else { continue }
+                heard[cue.id] = name
+                guard name != old else { continue }
+                next.subtitleTracks[t].cues[c].speaker = name
+                if let written = SpeakerLines.leadingLabel(cue.text), written == old, let close = cue.text.firstIndex(of: "]") {
+                    next.subtitleTracks[t].cues[c].text = "[\(name)]" + cue.text[cue.text.index(after: close)...]
+                }
+            }
+        }
+        for i in next.audioTracks.indices {
+            if let name = next.audioTracks[i].dub?.cueID.flatMap({ heard[$0] }), next.audioTracks[i].dub?.speaker != nil { next.audioTracks[i].dub?.speaker = name }
+        }
+        if var index = next.footageIndex {
+            let cues = FootageIndexer.sourceCues(for: next, track: next.subtitleTracks.first { $0.id == main.id })
+            for i in index.cards.indices where index.cards[i].speaker != nil {
+                let card = index.cards[i]
+                let inside = (cues[card.sourcePath] ?? []).filter { ($0.start + $0.end) / 2 >= card.start && ($0.start + $0.end) / 2 < card.end }.compactMap(\.speaker)
+                if let name = Dictionary(inside.map { ($0, 1) }, uniquingKeysWith: +).max(by: { ($0.value, $1.key) < ($1.value, $0.key) })?.key { index.cards[i].speaker = name }
+            }
+            if index != next.footageIndex { next.footageIndex = index }
+        }
+        // 이름이 바뀐 사람의 더빙 목소리도 따라갑니다.
+        if var spoken = next.dubbing {
+            for (id, name) in names {
+                guard let old = speakers.first(where: { $0.id == id })?.label, old != name, let voice = project.dubbing?.voices[old], spoken.voices[name] == nil else { continue }
+                spoken.voices[name] = voice
+            }
+            if spoken != next.dubbing { next.dubbing = spoken }
+        }
+        return next
+    }
+
+    /// 이미 만든 더빙 가운데 말하는 사람이 바뀌어 다시 만들어야 하는 줄 수입니다.
+    static func outdatedDubs(from old: VideoEditProject, to new: VideoEditProject) -> Int {
+        let before = Dictionary(old.audioTracks.compactMap { clip in clip.dub.map { (clip.id, $0.speaker) } }) { first, _ in first }
+        return new.audioTracks.count { clip in clip.dub.map { dub in before[clip.id].map { $0 != dub.speaker } ?? false } ?? false }
+    }
+
+    private func finalNames(_ chosen: [UUID: String], _ main: EditableSubtitleTrack, _ taken: Set<String>) -> [String: String] {
+        var places: [String: Set<String>] = [:], order: [String] = []
+        for cue in main.cues {
+            guard let id = chosen[cue.id] else { continue }
+            if places[id] == nil { order.append(id) }
+            places[id, default: []].insert(source(of: cue) ?? "")
+        }
+        var result: [String: String] = [:], used = Set<String>()
+        func free(_ word: String, _ avoid: Set<String>) -> String { (1...).lazy.map { "\(word) \($0)" }.first { !used.contains($0) && !avoid.contains($0) }! }
+        let plain = Set(order.compactMap { id in speakers.first { $0.id == id && $0.source == nil }?.label })
+        for id in order {
+            let label = speakers.first { $0.id == id }?.label ?? id
+            let name = SpeakerLines.isGeneric(label) && places[id]!.count > 1 ? free("인물", taken)
+                : used.contains(label) || (label != id && plain.contains(label)) ? free("화자", plain.union(taken)) : label
+            used.insert(name)
+            result[id] = name
+        }
+        return result
     }
 }

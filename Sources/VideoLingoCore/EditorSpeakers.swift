@@ -64,18 +64,23 @@ public struct EditorSpeakers: Sendable {
         return placements.first { $0.timelineStart <= middle && middle < $0.timelineEnd }?.clip.sourcePath
     }
 
+    func source(of cue: EditableSubtitleCue) -> String? { Self.source(of: cue, placements) }
+
     private func id(_ label: String, at cue: EditableSubtitleCue) -> String {
         Self.id(label, shared.contains(label) ? Self.source(of: cue, placements).flatMap { titles[$0] } : nil)
     }
 
     /// 얼굴과 목소리를 살펴볼 대사입니다. `speaker`는 화자의 `id`입니다.
-    public var lines: [DubbingLine] {
+    public var lines: [DubbingLine] { cues.map(\.line) }
+
+    /// 대사와 그 자막 줄의 번호입니다.
+    public var cues: [(id: UUID, line: DubbingLine)] {
         guard let track else { return [] }
         let labels = EditorDubbing.labels(in: track.cues)
         return track.cues.compactMap { cue in
             guard let label = EditorDubbing.speaker(of: cue, labels) else { return nil }
             let text = DubbingPlan.spokenText(cue.text.replacingOccurrences(of: "\n", with: " "), labels: labels)
-            return text.isEmpty ? nil : DubbingLine(start: cue.startTime, end: cue.endTime, text: text, speaker: id(label, at: cue))
+            return text.isEmpty ? nil : (cue.id, DubbingLine(start: cue.startTime, end: cue.endTime, text: text, speaker: id(label, at: cue)))
         }
     }
 
