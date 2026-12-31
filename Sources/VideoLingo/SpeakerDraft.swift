@@ -220,8 +220,10 @@ final class SpeakerDraft: Identifiable {
         return source.voices.speakers.map(\.name).filter { (names[$0] ?? $0) == name }
     }
 
+    /// 합친 화자들의 목소리가 다르면 대사가 많은 쪽을 따릅니다.
     func voice(ofPerson name: String) -> SpeechVoice? {
-        members(name).lazy.compactMap { self.state.voices[$0] }.first
+        let lines = Dictionary(source.voices.speakers.map { ($0.name, $0.lines) }) { first, _ in first }
+        return members(name).sorted { (lines[$1] ?? 0, $0) < (lines[$0] ?? 0, $1) }.lazy.compactMap { self.state.voices[$0] }.first
     }
 
     func faces(ofPerson name: String) -> [SpeakerPeopleFinder.Face] {
@@ -300,6 +302,10 @@ final class SpeakerDraft: Identifiable {
         guard working == nil else { return false }
         let changes = changes
         var choice = Choice(names: changes, voices: state.voices, tones: finder.tones)
+        for person in voiceCast.speakers {
+            let voice = voice(ofPerson: person.name)
+            for speaker in members(person.name) { choice.voices[speaker] = voice }
+        }
         for (speaker, name) in changes { if let person = person(speaker) { choice.people[person.id] = name } }
         if hasChanges, let problem = source.save(choice) {
             self.problem = problem

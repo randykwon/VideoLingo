@@ -2766,7 +2766,7 @@ final class AppModel {
         // 한 이름으로 합친 화자는 창에서 같은 목소리를 줍니다.
         var voices = old
         for (speaker, voice) in choice.voices where names[speaker] == nil { voices[speaker] = voice }
-        for (speaker, name) in names { voices[name] = choice.voices[speaker] }
+        for (speaker, name) in names { if let voice = choice.voices[speaker] { voices[name] = voice } }
         for speaker in old.keys where choice.voices[speaker] == nil && names[speaker] == nil { voices[speaker] = nil }
         if voices != old {
             dubbingVoices = voices
