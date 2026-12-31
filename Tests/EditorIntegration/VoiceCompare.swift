@@ -107,7 +107,7 @@ import VideoLingoCore
     app.dubbingVoices = [low: .manLow]
     let joined = app.mergeSpeakers([high, low], into: high, undo: undo)
     check(joined?.cast.speakers.map(\.name) == [high] && joined?.cast.speakers[0].lines == 2 && app.speakerLabels == [high], "번역 모드에서 두 화자를 합침")
-    check(app.dubbingVoices == [high: .manLow] && app.translations.allSatisfy { !$0.text.contains(low) }, "번역과 고른 목소리도 따라감")
+    check(app.dubbingVoices == [high: .manLow] && app.translations.values.allSatisfy { !$0.text.contains(low) }, "번역과 고른 목소리도 따라감")
     mergedView.adopt(joined!.cast, faces: [:])
     check(!mergedView.isReady, "합친 뒤 소리를 다시 살펴봄")
     for _ in 0..<200 where !mergedView.isReady { try await Task.sleep(for: .milliseconds(20)) }
