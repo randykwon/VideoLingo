@@ -2739,20 +2739,71 @@ final class AppModel {
         return true
     }
 
-    /// 비교 창에서 같은 사람으로 확인한 화자들을 합칩니다.
-    func mergeSpeakers(_ names: [String], into keep: String, undo: UndoManager?) -> VoiceCompare.Merged? {
-        let others = names.filter { $0 != keep }, old = dubbingVoices, job = currentJobID
-        guard renameSpeakers(Dictionary(others.map { ($0, keep) }) { first, _ in first }, undo: undo, action: String(localized: "같은 인물 합치기")) else { return nil }
-        if old[keep] == nil, let voice = others.lazy.compactMap({ old[$0] }).first { dubbingVoices[keep] = voice }
-        guard let cast = voiceCast() else { return nil }
-        let after = transcript
-        return .init(cast: cast, undo: undo.map { undo in { [weak self] in
-            guard let self, currentJobID == job, transcript == after, undo.canUndo else { return nil }
-            undo.undo()
-            guard transcript != after else { return nil }
-            dubbingVoices = old
-            return voiceCast()
-        } })
+    /// 화자 맞추기 창이 다룰 내용입니다.
+    func speakerSource(undo: UndoManager?) -> SpeakerSource? {
+        guard mediaURL != nil, !transcript.isEmpty, let currentJobID else { return nil }
+        let timeline = (try? AppPaths()).flatMap { SpeakerTimeline.load(from: $0.workspace(for: currentJobID)) }
+        return speakerSource([:], opened: transcript, transcript, translations, timeline, undo: undo)
+    }
+
+    /// `recast`는 창에서 다시 맞춘 줄마다의 화자입니다.
+    private func speakerSource(_ recast: [CastEngine.CueKey: String], opened: [TranscriptSegment], _ transcript: [TranscriptSegment],
+                               _ translations: [UUID: TranslationSegment], _ timeline: SpeakerTimeline?, undo: UndoManager?) -> SpeakerSource? {
+        guard let mediaURL, let job = currentJobID else { return nil }
+        let locate: (DubbingLine) -> (url: URL, start: Double, end: Double)? = { (mediaURL, $0.start, $0.end) }
+        let people = VoiceCast(lines: SpeakerPeople.lines(in: transcript, timeline: timeline), language: sourceLanguage, limit: 40, locate: locate)
+        // 번역이 없으면 원문으로 목소리만 견줍니다.
+        let spoken = DubbingPlan.lines(transcript: transcript, translations: translations)
+        let voices = spoken.isEmpty ? VoiceCast(speakers: people.speakers.map { .init(name: $0.name, lines: $0.lines, samples: Array($0.samples.prefix(3))) }, language: sourceLanguage)
+            : VoiceCast(lines: spoken, language: selectedLanguage, locate: locate)
+        let cues = CastEngine.cues(in: transcript)
+        var source = SpeakerSource(people: people, voices: voices, lines: cues.map { .init(url: mediaURL, start: $0.start, end: $0.end, text: $0.text, speaker: $0.label) },
+                                   chosen: dubbingVoices)
+        source.assign = { [weak self] labels in
+            guard let self, currentJobID == job, self.transcript == opened else { return nil }
+            let next = Dictionary(labels.map { (cues[$0.key].key, $0.value) }) { first, _ in first }
+            var segments = transcript, translated = Array(translations.values), turns = timeline
+            CastEngine.assign(next, segments: &segments, translations: &translated, timeline: &turns)
+            return speakerSource(next, opened: opened, segments, Dictionary(translated.map { ($0.transcriptID, $0) }) { first, _ in first }, turns, undo: undo)
+        }
+        source.save = { [weak self] choice in
+            guard let self, currentJobID == job else { return String(localized: "그사이 다른 영상을 열어 저장하지 못했습니다.") }
+            guard recast.isEmpty || self.transcript == opened else {
+                return String(localized: "그사이 자막이 바뀌어 저장하지 못했습니다. 창을 닫고 다시 열어 보세요.")
+            }
+            return saveSpeakerMatch(choice, recast: recast, undo: undo)
+        }
+        source.dub = { [weak self] in self?.startDubbing() }
+        source.dubObstacle = { [weak self] in
+            guard let self, canDub else { return String(localized: "번역이 끝난 영상에서 쓸 수 있습니다") }
+            if isDubbing { return String(localized: "지금 만드는 더빙이 끝나면 할 수 있습니다") }
+            return dubbingServer == .remote && RemoteWorkerPool.shared.speechWorkers(engine: speechEngine).isEmpty ? DubbingServer.missing(speechEngine) : nil
+        }
+        return source
+    }
+
+    /// 다시 맞춘 줄, 이름, 더빙 목소리를 한 번에 저장합니다. 자막은 실행 취소 한 번으로 되돌립니다. 저장하지 못하면 까닭을 돌려줍니다.
+    private func saveSpeakerMatch(_ choice: SpeakerDraft.Choice, recast: [CastEngine.CueKey: String], undo: UndoManager?) -> String? {
+        let names = choice.names.mapValues { SpeakerLabelRewriter.sanitizedSpeakerName($0.replacingOccurrences(of: "\n", with: " ")) }
+            .filter { !$0.value.isEmpty && $0.value.count <= 40 && $0.value != $0.key }
+        let old = dubbingVoices, failure = errorMessage
+        if !recast.isEmpty || !names.isEmpty {
+            guard canEditSpeakers else { return String(localized: "이 영상을 처리하는 중에는 화자를 고칠 수 없습니다") }
+            errorMessage = nil
+            editSpeakers(undo: undo, action: String(localized: "화자 맞추기")) { segments, translations, timeline in
+                CastEngine.assign(recast, segments: &segments, translations: &translations, timeline: &timeline)
+                if !names.isEmpty { SpeakerPeople.rename(names, segments: &segments, translations: &translations, timeline: &timeline) }
+            }
+            if let problem = errorMessage { errorMessage = failure; return problem }
+            errorMessage = failure
+        }
+        // 한 이름으로 합친 화자는 창에서 같은 목소리를 줍니다. 옛 이름의 목소리를 남겨 두면 실행 취소한 뒤에도 그대로입니다.
+        var voices = old
+        for (speaker, voice) in choice.voices where names[speaker] == nil { voices[speaker] = voice }
+        for (speaker, name) in names { voices[name] = choice.voices[speaker] }
+        for speaker in old.keys where choice.voices[speaker] == nil && names[speaker] == nil { voices[speaker] = nil }
+        if voices != old { dubbingVoices = voices }
+        return nil
     }
 
     /// 이 문장이 든 자막 줄이 말한 사람을 바꿉니다.

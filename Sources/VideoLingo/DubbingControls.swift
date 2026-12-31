@@ -55,7 +55,7 @@ struct DubbingControls: View {
     @AppStorage(DubbingFolder.key) private var folder = ""
     @State private var showVoices = false
     @Environment(\.undoManager) private var undoManager
-    @State private var cast: VoiceCast?
+    @State private var draft: SpeakerDraft?
 
     var body: some View {
         @Bindable var model = model
@@ -125,7 +125,12 @@ struct DubbingControls: View {
                     .help("화자마다 다른 목소리로 더빙합니다")
                     .popover(isPresented: $showVoices, arrowEdge: .trailing) { SpeakerVoicesView() }
                 }
-                Button("원본과 비교해서 목소리 고르기…", systemImage: "person.crop.square.badge.video") { cast = model.voiceCast() }
+                if !model.speakerLabels.isEmpty {
+                    Button("화자 맞추기 · 인물 등록…", systemImage: "person.crop.circle.badge.plus") { open(.people) }
+                        .disabled(!model.canEditSpeakers)
+                        .help(model.canEditSpeakers ? "받아쓰기의 화자를 얼굴과 목소리에 맞춰 확인하고, 더빙 목소리를 고르고, 인물 뱅크에 등록합니다" : "이 영상을 처리하는 중에는 화자를 고칠 수 없습니다")
+                }
+                Button("원본과 비교해서 목소리 고르기…", systemImage: "person.crop.square.badge.video") { open(.voices) }
                     .disabled(!model.canDub)
                     .help(model.canDub ? "화자의 얼굴을 보고 원본 목소리와 더빙 목소리를 번갈아 들으며 고릅니다" : "번역이 끝난 영상에서 쓸 수 있습니다")
                 Menu {
@@ -154,13 +159,14 @@ struct DubbingControls: View {
             .buttonStyle(.borderless)
             .controlSize(.small)
         }
-        .sheet(item: $cast) { cast in
-            VoiceCompareView(cast: cast, voices: { model.voicesInUse(for: cast.speakers.map(\.name)) },
-                             merge: model.canEditSpeakers ? { model.mergeSpeakers($0, into: $1, undo: undoManager) } : nil) { model.dubbingVoices[$1] = $0 }
-        }
+        .sheet(item: $draft) { SpeakerMatchView(draft: $0, count: model.speakerCount) }
         .task(id: model.dubbingServer) {
             if model.dubbingServer == .remote { await RemoteWorkerPool.shared.refreshUnchecked() }
         }
+    }
+
+    private func open(_ step: SpeakerDraft.Step) {
+        draft = model.speakerSource(undo: undoManager).map { SpeakerDraft($0, step: step) }
     }
 }
 

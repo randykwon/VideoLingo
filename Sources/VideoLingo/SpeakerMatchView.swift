@@ -40,13 +40,16 @@ struct SpeakerMatchView: View {
         .frame(width: 780, height: 660)
         .task { draft.load() }
         .task { await compare.load() }
-        .onChange(of: castKey) { compare.adopt(draft.voiceCast) }
+        // 이름을 쓰는 동안에는 소리를 다시 살피지 않고, 목소리를 고를 때만 맞춥니다.
+        .onChange(of: draft.step == .voices ? Self.key(draft.voiceCast) : nil) { _, key in
+            if let key, key != Self.key(compare.cast) { compare.adopt(draft.voiceCast) }
+        }
         .onChange(of: draft.step) { original.stop(); VoicePreview.shared.stop() }
         .onDisappear { draft.close(); compare.close(); original.stop(); VoicePreview.shared.stop() }
     }
 
     /// 목소리를 고를 사람이 바뀌었는지 알아봅니다.
-    private var castKey: [String] { draft.voiceCast.speakers.flatMap { [$0.name, "\($0.lines)"] + $0.samples.map(\.id) } }
+    private static func key(_ cast: VoiceCast) -> [String] { cast.speakers.flatMap { [$0.name, "\($0.lines)"] + $0.samples.map(\.id) } }
 
     // MARK: 위
 
@@ -106,7 +109,7 @@ struct SpeakerMatchView: View {
         if summary.unsure > 0 { parts.append(String(localized: "확실하지 않은 대사 \(summary.unsure)줄")) }
         return VStack(alignment: .leading, spacing: 4) {
             Label(parts.joined(separator: " · "), systemImage: "checkmark.circle").font(.callout.monospacedDigit())
-            if let note = summary.note { warning(note) }
+            if let note = summary.note { warning(verbatim: note) }
         }
     }
 
@@ -137,7 +140,7 @@ struct SpeakerMatchView: View {
     private var footer: some View {
         let obstacle = draft.source.dubObstacle(), named = draft.namedCount
         return VStack(alignment: .leading, spacing: 8) {
-            if let problem = draft.problem { warning(problem) }
+            if let problem = draft.problem { warning(verbatim: problem) }
             HStack(spacing: 12) {
                 Button("되돌리기", systemImage: "arrow.uturn.backward") { draft.undo() }
                     .disabled(!draft.canUndo)
@@ -284,7 +287,7 @@ struct SpeakerMatchView: View {
     }
 
     private func warning(_ text: LocalizedStringKey) -> some View { warning(Text(text)) }
-    private func warning(_ text: String) -> some View { warning(Text(verbatim: text)) }
+    private func warning(verbatim text: String) -> some View { warning(Text(verbatim: text)) }
     private func warning(_ text: Text) -> some View {
         Label { text } icon: { Image(systemName: "exclamationmark.triangle.fill") }.font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
     }

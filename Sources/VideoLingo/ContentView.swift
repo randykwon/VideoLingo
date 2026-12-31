@@ -3403,7 +3403,7 @@ private struct TranscriptInspector: View {
     @State private var showRefineConfirmation = false
     @State private var renamedSpeaker: String?
     @State private var speakerName = ""
-    @State private var peopleCast: VoiceCast?
+    @State private var speakerDraft: SpeakerDraft?
 
     @Environment(\.undoManager) private var undoManager
     @Environment(AppModel.self) private var model
@@ -3615,7 +3615,9 @@ private struct TranscriptInspector: View {
             }
             if !model.speakerLabels.isEmpty {
                 Divider()
-                Button("인물과 연결…", systemImage: "person.crop.rectangle.stack") { peopleCast = model.speakerCast(limit: 40) }
+                Button("화자 맞추기 · 인물 등록…", systemImage: "person.crop.circle.badge.plus") {
+                    speakerDraft = model.speakerSource(undo: undoManager).map { SpeakerDraft($0) }
+                }
             }
             Button(model.speakerLabels.isEmpty ? "화자 나누기" : "화자 다시 나누기…", systemImage: "person.2.wave.2") {
                 if model.speakerLabels.isEmpty { model.separateSpeakersAgain() } else { showSeparateConfirmation = true }
@@ -3629,9 +3631,7 @@ private struct TranscriptInspector: View {
         .disabled(!model.canEditSpeakers)
         .help(model.canEditSpeakers || model.transcript.isEmpty
               ? "화자 이름을 바꾸거나 화자를 다시 나눕니다" : "이 영상을 처리하는 중에는 화자를 고칠 수 없습니다")
-        .sheet(item: $peopleCast) { cast in
-            SpeakerPeopleView(cast: cast) { model.renameSpeakers($0.names, undo: undoManager) }
-        }
+        .sheet(item: $speakerDraft) { SpeakerMatchView(draft: $0, count: model.speakerCount) }
         .confirmationDialog("화자를 처음부터 다시 나눌까요?", isPresented: $showSeparateConfirmation, titleVisibility: .visible) {
             Button("다시 나누기", role: .destructive) { model.separateSpeakersAgain() }
             Button("취소", role: .cancel) {}

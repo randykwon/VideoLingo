@@ -19,28 +19,98 @@ struct EditorSpeakerMatch: Identifiable {
 extension VideoEditorModel {
     /// 화자가 붙은 자막이 없으면 까닭을 알리고 nil을 돌려줍니다.
     func speakerMatch() -> EditorSpeakerMatch? {
-        let speakers = EditorSpeakers(project, preferring: dubbingCaptions)
-        guard let track = speakers.track, !speakers.speakers.isEmpty else {
+        let match = speakerMatch(in: project, preferring: dubbingCaptions?.id)
+        guard !match.speakers.speakers.isEmpty else {
             errorMessage = String(localized: "자막에 화자가 없습니다. 번역 모드의 화자 메뉴에서 ‘화자 나누기’를 한 뒤 자막을 다시 불러오세요.")
             return nil
         }
-        let cast = VoiceCast(lines: speakers.lines, language: EditorDubbing.language(of: track), limit: 40, locate: sourceLocator())
+        return match
+    }
+
+    private func speakerMatch(in project: VideoEditProject, preferring trackID: UUID?) -> EditorSpeakerMatch {
+        let speakers = EditorSpeakers(project, preferring: project.subtitleTracks.first { $0.id == trackID })
+        let cast = VoiceCast(lines: speakers.lines, language: speakers.track.map(EditorDubbing.language) ?? "", limit: 40, locate: sourceLocator())
         let voices = speakers.speakers.compactMap { speaker in project.dubbing?.voices[speaker.label].map { (speaker.id, $0) } }
-        return EditorSpeakerMatch(projectID: project.id, trackID: track.id, speakers: speakers, cast: cast,
+        return EditorSpeakerMatch(projectID: project.id, trackID: speakers.track?.id, speakers: speakers, cast: cast,
                                   people: recognizedPeople.filter { $0.recognitionKind != .voice }, faces: lastFaceSamples,
                                   voices: Dictionary(voices) { first, _ in first })
     }
 
+    /// 화자 맞추기 창이 다룰 내용입니다. 읽을 자막이 없으면 까닭을 알리고 nil을 돌려줍니다.
+    func speakerSource() -> SpeakerSource? {
+        guard let captions = dubbingCaptions else {
+            errorMessage = String(localized: "받아쓴 자막이 있어야 화자를 맞출 수 있습니다.")
+            return nil
+        }
+        return speakerSource(after: [], opened: project, captions: captions.id)
+    }
+
+    private typealias SpeakerEdit = (VideoEditProject) -> VideoEditProject
+
+    /// `edits`는 창에서 다시 맞춘 내용입니다. 저장할 때 지금 프로젝트에 차례로 적용합니다.
+    private func speakerSource(after edits: [SpeakerEdit], opened: VideoEditProject, captions: UUID) -> SpeakerSource {
+        let draft = edits.reduce(opened) { $1($0) }, match = speakerMatch(in: draft, preferring: captions), locate = sourceLocator()
+        // 화자가 없는 대사도 목소리를 고를 수 있어야 합니다.
+        let spoken = draft.subtitleTracks.first { $0.id == captions }
+        let plain = spoken.map { EditorDubbing.lines($0.cues, range: nil, voices: [:]) }?.filter { $0.speaker == nil }.map { DubbingLine(start: $0.start, end: $0.end, text: $0.text, speaker: nil) } ?? []
+        let language = spoken.map(EditorDubbing.language) ?? match.cast.language
+        var chosen = match.voices
+        chosen[""] = plain.isEmpty ? nil : draft.dubbing?.voices[""]
+        var source = SpeakerSource(people: match.cast,
+                                   voices: VoiceCast(lines: match.speakers.lines + plain, language: language, locate: locate), match: match, chosen: chosen)
+        var ids: [UUID] = []
+        for (id, line) in match.speakers.cues {
+            guard let place = locate(line) else { continue }
+            ids.append(id)
+            source.lines.append(.init(url: place.url, start: place.start, end: place.end, text: line.text, speaker: line.speaker ?? ""))
+        }
+        let trackID = match.trackID, taken = Set(match.people.map(\.name))
+        source.assign = { [weak self] labels in
+            guard let self, project.id == opened.id, project.subtitleTracks == opened.subtitleTracks else { return nil }
+            let chosen = Dictionary(labels.map { (ids[$0.key], $0.value) }) { first, _ in first }
+            let edit: SpeakerEdit = { project in
+                EditorSpeakers(project, preferring: project.subtitleTracks.first { $0.id == trackID }).assigning(chosen, avoiding: taken, in: project)
+            }
+            return speakerSource(after: edits + [edit], opened: opened, captions: captions)
+        }
+        source.save = { [weak self] choice in
+            guard let self else { return "" }
+            // 줄마다 다시 맞춘 것은 그때의 자막에만 맞습니다.
+            guard edits.isEmpty || project.subtitleTracks == opened.subtitleTracks else {
+                return String(localized: "그사이 자막이 바뀌어 저장하지 못했습니다. 창을 닫고 다시 열어 보세요.")
+            }
+            let before = errorMessage
+            guard applySpeakerMatch(choice, match, after: edits) else {
+                let problem = errorMessage
+                errorMessage = before
+                return problem ?? String(localized: "저장하지 못했습니다.")
+            }
+            return nil
+        }
+        source.dub = { [weak self] in self?.makeDubbing(range: nil) }
+        source.dubObstacle = {
+            let engine = SpeechEngine.chosen
+            return DubbingServer.chosen == .remote && RemoteWorkerPool.shared.speechWorkers(engine: engine).isEmpty ? DubbingServer.missing(engine) : nil
+        }
+        source.registered = { [weak self] count in
+            self?.statusMessage = String(localized: "\(count)명의 얼굴과 목소리를 인물 뱅크에 등록했습니다.")
+        }
+        return source
+    }
+
     /// 확인한 이름과 목소리를 한 번에 적용합니다. 자막과 더빙은 ⌘Z 한 번으로, 인물 이름은 인물 탭에서 되돌립니다.
     @discardableResult
-    func applySpeakerMatch(_ choice: SpeakerPeopleView.Choice, _ match: EditorSpeakerMatch) -> Bool {
+    func applySpeakerMatch(_ choice: SpeakerDraft.Choice, _ match: EditorSpeakerMatch, after edits: [(VideoEditProject) -> VideoEditProject] = []) -> Bool {
         guard project.id == match.projectID else {
             errorMessage = String(localized: "편집 프로젝트가 바뀌어 화자를 맞추지 않았습니다.")
             return false
         }
         // 창이 열린 동안 자막이 바뀌었을 수 있어 지금 자막으로 다시 셉니다.
-        let speakers = EditorSpeakers(project, preferring: project.subtitleTracks.first { $0.id == match.trackID })
-        let next = speakers.applying(names: choice.names, voices: choice.voices, tones: choice.tones, to: project)
+        let base = edits.reduce(project) { $1($0) }
+        let speakers = EditorSpeakers(base, preferring: base.subtitleTracks.first { $0.id == match.trackID })
+        var next = speakers.applying(names: choice.names, voices: choice.voices, tones: choice.tones, to: base)
+        if let voice = choice.voices[""] { next.dubbing = next.dubbing ?? DubbingSettings(); next.dubbing?.voices[""] = voice }
+        let outdated = edits.isEmpty ? 0 : EditorSpeakers.outdatedDubs(from: project, to: base)
         let isChanged = next != project
         if isChanged, !commitProject(next, rebuildComposition: false) {
             errorMessage = statusMessage
@@ -58,20 +128,23 @@ extension VideoEditorModel {
         }
         let count = speakers.speakers.count { names[$0.id] != $0.label }
         if isChanged { statusMessage = count > 0 ? String(localized: "화자 \(count)명의 이름과 목소리를 맞췄습니다. ⌘Z로 되돌릴 수 있습니다.")
-            : String(localized: "화자의 더빙 목소리를 맞췄습니다. ⌘Z로 되돌릴 수 있습니다.") }
+            : String(localized: "화자와 더빙 목소리를 맞췄습니다. ⌘Z로 되돌릴 수 있습니다.") }
+        if outdated > 0 { statusMessage += " " + String(localized: "말하는 사람이 바뀐 더빙 \(outdated)줄은 다시 만들어야 합니다.") }
         return true
     }
 }
 
-/// 얼굴·목소리·받아쓰기 화자를 맞춰 인물 뱅크에 등록하는 창을 엽니다. 타임라인 막대, 자막 탭, 인물 탭, 더빙에서 같은 창을 씁니다.
+/// 얼굴·목소리·받아쓰기 화자를 맞춰 인물 뱅크에 등록하고 더빙하는 창을 엽니다. 타임라인 막대, 자막 탭, 인물 탭, 더빙에서 같은 창을 씁니다.
 struct EditorSpeakerMatchButton: View {
     let editor: VideoEditorModel
-    var title: LocalizedStringKey = "인물 뱅크에 등록 (얼굴·목소리·화자)…"
+    var title: LocalizedStringKey = "화자 맞추기 · 인물 등록…"
+    var symbol = "person.crop.circle.badge.plus"
+    var step = SpeakerDraft.Step.people
     var fills = false
     var alignment: Alignment = .center
     /// 누를 수 없는 까닭을 버튼 아래에도 적습니다.
     var explains = false
-    @State private var match: EditorSpeakerMatch?
+    @State private var draft: SpeakerDraft?
 
     private var obstacle: String? {
         if !editor.project.subtitleTracks.contains(where: { !$0.cues.isEmpty }) { return String(localized: "받아쓴 자막이 있어야 화자를 맞출 수 있습니다.") }
@@ -85,19 +158,15 @@ struct EditorSpeakerMatchButton: View {
         VStack(alignment: .leading, spacing: 4) {
             Button {
                 editor.pause()
-                match = editor.speakerMatch()
+                draft = editor.speakerSource().map { SpeakerDraft($0, step: step, registers: true) }
             } label: {
-                Label(title, systemImage: "person.crop.circle.badge.plus").frame(maxWidth: fills ? .infinity : nil, alignment: alignment)
+                Label(title, systemImage: symbol).frame(maxWidth: fills ? .infinity : nil, alignment: alignment)
             }
             .disabled(obstacle != nil)
-            .help(obstacle ?? String(localized: "받아쓰기의 화자를 얼굴과 목소리에 맞춰 확인하고, 이름·얼굴·목소리를 인물 뱅크에 등록합니다"))
+            .help(obstacle ?? String(localized: "받아쓰기의 화자를 얼굴과 목소리에 맞춰 확인하고, 더빙 목소리를 고르고, 인물 뱅크에 등록합니다"))
             if explains, let obstacle { Text(obstacle).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
         }
-        .sheet(item: $match) { match in
-            SpeakerPeopleView(finder: SpeakerPeopleFinder(match.cast, people: match.people), match: match, registered: { count in
-                editor.statusMessage = String(localized: "\(count)명의 얼굴과 목소리를 인물 뱅크에 등록했습니다.")
-            }) { editor.applySpeakerMatch($0, match) }
-        }
+        .sheet(item: $draft) { SpeakerMatchView(draft: $0) }
     }
 }
 

@@ -139,21 +139,6 @@ extension VideoEditorModel {
         return cast.speakers.isEmpty ? nil : cast
     }
 
-    /// 비교 창에서 같은 사람으로 확인한 화자들을 합칩니다. ⌘Z 한 번으로 되돌립니다.
-    func mergeSpeakers(_ names: [String], into keep: String) -> VoiceCompare.Merged? {
-        let before = project
-        let next = EditorSpeakers(project, preferring: dubbingCaptions).merging(names, into: keep, in: project)
-        guard next != before, commitProject(next, rebuildComposition: false), let cast = voiceCast() else { return nil }
-        let after = project
-        statusMessage = String(localized: "같은 인물을 ‘\(keep)’(으)로 합쳤습니다. ⌘Z로 되돌릴 수 있습니다.")
-        return .init(cast: cast) { [weak self] in
-            // 그사이 다른 편집을 했으면 엉뚱한 것을 되돌리지 않습니다.
-            guard let self, project == after else { return nil }
-            undo()
-            return project == after ? nil : voiceCast()
-        }
-    }
-
     /// 타임라인의 대사를 원본 파일과 그 안의 시각으로 바꿉니다.
     func sourceLocator() -> (DubbingLine) -> (url: URL, start: Double, end: Double)? {
         let placements = EditTimelineEngine.clipPlacements(in: project.clips)

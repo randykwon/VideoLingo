@@ -5,7 +5,6 @@ import VideoLingoCore
 struct EditorDubbingSection: View {
     @Environment(AppModel.self) private var model
     @State private var onlyRange = false
-    @State private var cast: VoiceCast?
 
     private var editor: VideoEditorModel { model.editor }
     private var range: Range<Double>? { onlyRange ? editor.markedInterval : nil }
@@ -45,10 +44,8 @@ struct EditorDubbingSection: View {
             if !speakers.isEmpty { voices(speakers.map(\.name), counts: speakers.map(\.lines))
                 EditorSpeakerMatchButton(editor: editor)
                     .buttonStyle(.borderless)
-                Button("원본과 비교해서 고르기…", systemImage: "person.crop.square.badge.video") { cast = editor.voiceCast() }
+                EditorSpeakerMatchButton(editor: editor, title: "원본과 비교해서 목소리 고르기…", symbol: "person.crop.square.badge.video", step: .voices)
                     .buttonStyle(.borderless)
-                    .disabled(editor.dubbingItem != nil || editor.voiceMatching != nil)
-                    .help("화자의 얼굴을 보고 원본 목소리와 더빙 목소리를 번갈아 들으며 고릅니다")
                 Button("원본에 맞춰 자동으로 정하기", systemImage: "wand.and.stars") { editor.matchDubbingVoices(again: true) }
                     .buttonStyle(.borderless)
                     .disabled(editor.dubbingItem != nil || editor.voiceMatching != nil)
@@ -106,10 +103,6 @@ struct EditorDubbingSection: View {
         }
         .task { await FaceBankManager.shared.load() }
         .onDisappear { VoicePreview.shared.stop() }
-        .sheet(item: $cast) { cast in
-            let names = cast.speakers.map(\.name)
-            VoiceCompareView(cast: cast, voices: { editor.dubbingVoices(for: names) }, merge: { editor.mergeSpeakers($0, into: $1) }) { editor.setDubbingVoice($0, for: $1) }
-        }
     }
 
     @ViewBuilder private func readingControls(_ track: EditableSubtitleTrack?) -> some View {

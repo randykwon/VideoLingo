@@ -68,7 +68,11 @@ final class VoiceCompare {
 
     // MARK: 모으기
 
-    func load() async { await readVoices() }
+    func load() async {
+        guard reading == nil else { return }
+        reading = Task { await readVoices() }
+        await reading?.value
+    }
 
     private func readVoices() async {
         let folder = scratch, samples = Self.samples
@@ -300,7 +304,7 @@ final class VoiceCompare {
     }
 }
 
-/// 화자의 얼굴과 원본 목소리를 더빙 목소리와 견주어 고르는 창입니다.
+/// 화자 맞추기의 두 번째 단계입니다. 원본 목소리를 더빙 목소리와 견주어 고르고 같은 사람을 합칩니다.
 struct VoiceCompareView: View {
     let draft: SpeakerDraft
     let compare: VoiceCompare
