@@ -8,7 +8,8 @@ struct SpeakerMatchView: View {
     @Environment(AppModel.self) private var app: AppModel?
     @AppStorage("speakerMatch.usesLLM") private var usesLLM = true
     @AppStorage("speakerMatch.usesVision") private var usesVision = true
-    @AppStorage("speakerMatch.usesVoiceprint") private var usesVoiceprint = true
+    /// 토론 영상에서 이 Mac의 모델과 오류율이 같아(27.7% 대 28.9%) 소리를 보내지 않는 쪽을 기본으로 둡니다.
+    @AppStorage("speakerMatch.usesVoiceprint") private var usesVoiceprint = false
     /// 비어 있으면 설치된 모델을 알아서 고릅니다.
     @AppStorage("speakerMatch.visionModel") private var visionModel = ""
     @State private var draft: SpeakerDraft
@@ -136,7 +137,7 @@ struct SpeakerMatchView: View {
             if hears {
                 Toggle("목소리는 워커의 ReDimNet2로 구별하기", isOn: $usesVoiceprint)
             } else {
-                Text("워커 관리에서 ‘목소리 구별’을 설치하면 목소리를 더 정확히 가립니다")
+                Text("워커 관리에서 ‘목소리 구별’을 설치하면 다른 성문 모델과 견줄 수 있습니다")
             }
             Toggle("성문 모델의 오류율 보기", isOn: $showsVoices)
                 .disabled(draft.studied?.voices.isEmpty != false)

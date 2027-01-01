@@ -1328,7 +1328,7 @@
 "설치는 끝났지만 그림 읽기가 켜지지 않았습니다. 서버 기록을 확인하세요." = "Installation finished, but image reading did not turn on. Check the server log.";
 "얼굴·목소리 비교" = "Face & Voice Comparison";
 "목소리는 워커의 ReDimNet2로 구별하기" = "Tell voices apart with ReDimNet2 on a worker";
-"워커 관리에서 ‘목소리 구별’을 설치하면 목소리를 더 정확히 가립니다" = "Install Voice Identification in Manage Workers to tell voices apart more accurately";
+"워커 관리에서 ‘목소리 구별’을 설치하면 다른 성문 모델과 견줄 수 있습니다" = "Install Voice Identification in Manage Workers to compare another voiceprint model";
 "성문 모델의 오류율 보기" = "Show voiceprint error rates";
 "%@: 목소리 구별 오류 %@ · 입 움직임으로 아는 대사 %lld줄%@" = "%@: voice error %@ · %lld lines known from lip movement%@";
 " · 사용함" = " · in use";
@@ -1341,7 +1341,7 @@
 "두 사람의 목소리를 제대로 구별하는지 시험한 뒤 켭니다. 하던 일이 끝나면 서버가 잠깐 꺼졌다 켜집니다" = "Turned on after a test with two voices. The server restarts briefly once current work is done";
 "목소리 구별 (ReDimNet2)" = "Voice Identification (ReDimNet2)";
 "성문으로 말한 사람 가리기 · 쓸 때만 메모리에 올립니다" = "Tells speakers apart by voiceprint · loaded only while in use";
-"‘화자 맞추기’에서 누구 목소리인지 더 정확히 가립니다 · 약 30MB와 실행 도구를 내려받음" = "Tells voices apart more accurately in Match Speakers · downloads about 30 MB plus its runtime";
+"‘화자 맞추기’에서 이 Mac의 모델 대신 쓰거나 견줄 수 있습니다 · 약 30MB와 실행 도구를 내려받음" = "Use it in Match Speakers instead of this Mac’s model, or compare the two · downloads about 30 MB plus its runtime";
 "Apple Silicon Mac에만 설치할 수 있습니다" = "Can only be installed on an Apple silicon Mac";
 "Apple Silicon Mac이 필요합니다" = "Requires an Apple silicon Mac";
 "인물 뱅크의 ‘%@’와 목소리가 같습니다." = "Sounds like “%@” in the People Bank.";

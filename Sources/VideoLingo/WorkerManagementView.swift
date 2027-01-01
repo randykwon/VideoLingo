@@ -442,7 +442,7 @@ private struct WorkerServerSection: View {
         } label: {
             Text("목소리 구별 (ReDimNet2)")
             if isInstalled { Text("성문으로 말한 사람 가리기 · 쓸 때만 메모리에 올립니다") }
-            else if fits { Text("‘화자 맞추기’에서 누구 목소리인지 더 정확히 가립니다 · 약 30MB와 실행 도구를 내려받음") }
+            else if fits { Text("‘화자 맞추기’에서 이 Mac의 모델 대신 쓰거나 견줄 수 있습니다 · 약 30MB와 실행 도구를 내려받음") }
             else { Text("Apple Silicon Mac이 필요합니다") }
         }
     }
