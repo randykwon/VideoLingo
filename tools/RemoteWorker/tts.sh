@@ -43,8 +43,13 @@ esac
 ram=$(( $(sysctl -n hw.memsize) / 1073741824 ))
 (( ram >= ${TTS_MIN_RAM_GB:-16} )) || fail "음성 합성에는 메모리 16GB 이상이 필요합니다. 이 Mac은 ${ram}GB입니다."
 wanted="$revision $(cat tts_requirements.txt tts_server.py voice_*.wav | shasum -a 256 | cut -d' ' -f1)"
+# 더빙 목소리는 VoxCPM2로 만듭니다. 몇 개를 못 만들어도 나머지 목소리로 더빙할 수 있으므로 설치를 멈추지 않습니다.
+make_voices() {
+  [[ "$engine" == voxcpm2 ]] || return 0
+  tts/env/bin/python tts_server.py --voices || echo "⚠️ 일부 더빙 목소리를 만들지 못했습니다. 다시 설치하면 남은 것만 만듭니다." >&2
+}
 # 설치를 마친 그대로면 다시 받거나 시험하지 않습니다.
-[[ "$(cat "$ready" 2>/dev/null)" != "$wanted" ]] || exit 0
+[[ "$(cat "$ready" 2>/dev/null)" != "$wanted" ]] || { make_voices; exit 0; }
 
 mkdir -p "$model"
 size_of() { stat -f %z "$1" 2>/dev/null || echo 0; }
@@ -110,4 +115,5 @@ done 3<<< "$files"
 
 echo "==> 시험 음성 만드는 중"
 tts/env/bin/python tts_server.py --check "$engine"
+make_voices
 echo "$wanted" > "$ready"

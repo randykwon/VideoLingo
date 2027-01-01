@@ -2,15 +2,19 @@
 
     POST /v1/audio/speech  {"text": "...", "language": "ko", "voice": "woman", "model": "voxcpm2", "take": 0}  →  audio/wav (모노)
 
+    GET  /v1/audio/voices/{이름}  →  그 목소리의 견본(audio/wav)
+
 `model`을 빼면 설치한 엔진 가운데 첫 번째를 씁니다. `take`를 바꾸면 같은 글을 다르게 다시 말합니다. 메모리가 모자라지 않게 엔진은 한 번에 하나만 올립니다.
 
 음성 모델은 받아쓰기·번역과 다른 버전의 라이브러리를 쓰므로 tts/env 의 파이썬으로 따로 띄워 맡깁니다.
 한 번에 한 줄씩 만들고, 한동안 쓰지 않으면 꺼서 메모리를 비웁니다. 설치는 tts.sh가 합니다.
 
     python tts_server.py --check [엔진]     시험 합성(지금 켜진 서버는 건드리지 않음)
+    python tts_server.py --voices     아직 없는 목소리를 VoxCPM2로 만듦(다 있으면 바로 끝남)
     tts/env/bin/python tts_server.py engine [엔진]     서버가 띄우는 엔진
 """
 import atexit
+import hashlib
 import io
 import json
 import os
@@ -30,6 +34,23 @@ ENGINES = {
 }
 # VoxCPM2로 만든 가상의 목소리입니다. 실제 사람의 목소리가 아닙니다.
 VOICES = ("woman", "man")
+# 이 컴퓨터에서 VoxCPM2가 설명만 읽고 만드는 가상의 성인 목소리입니다. 이름 · 설명 · 바라는 높이(Hz).
+# 이름과 높이는 앱의 SpeechVoice와 같아야 합니다. 설명이나 높이를 바꾸면 새로 만듭니다.
+MADE = {
+    "womanYoung": ("A Korean woman in her mid twenties, light lively cheerful natural conversational voice", 255),
+    "womanClear": ("A Korean woman in her late thirties, clear crisp confident news announcer voice", 215),
+    "womanHusky": ("A Korean woman in her thirties, husky breathy slightly raspy low natural conversational voice", 190),
+    "womanMature": ("A Korean woman in her fifties, mellow rich composed mature natural conversational voice", 200),
+    "womanElder": ("An elderly Korean woman in her seventies, aged slightly shaky slow warm voice", 180),
+    "manYoung": ("A Korean man in his mid twenties, light energetic bright natural conversational voice", 140),
+    "manSoft": ("A Korean man in his thirties, soft gentle tender quiet natural conversational voice", 120),
+    "manClear": ("A Korean man in his forties, clear crisp confident news announcer voice", 110),
+    "manDeep": ("A Korean man in his fifties, very deep thick resonant husky voice", 85),
+    "manElder": ("An elderly Korean man in his seventies, aged gravelly slow warm voice", 125),
+}
+MADE_FOLDER = ROOT / "voices"
+# 높이가 이만큼(반음의 1/100) 안이면 바로 고르고, 씨앗을 다 써도 FAR를 넘으면 그 목소리는 만들지 않습니다.
+NEAR_CENTS, FAR_CENTS, VOICE_SEEDS = 100, 300, 10
 VOICE_TEXT = "안녕하세요. 오늘은 날씨가 참 좋네요. 창문을 열어 두고 따뜻한 차를 마시면서 천천히 책을 읽고 있었어요."
 LANGUAGES = {"ko": "korean", "en": "english", "ja": "japanese", "zh": "chinese", "de": "german", "fr": "french",
              "ru": "russian", "pt": "portuguese", "es": "spanish", "it": "italian"}
@@ -45,7 +66,98 @@ def longest_seconds(text):
     return 3 + 0.45 * sum(4 if c.isdigit() else 1 for c in text)
 
 
+def design_id(voice):
+    return hashlib.sha256(f"{MADE[voice]}|{VOICE_TEXT}".encode()).hexdigest()[:12]
+
+
+def voice_file(voice):
+    """목소리의 견본 파일입니다. 모르는 이름이거나 아직 만들지 않았으면 None입니다."""
+    if voice in VOICES:
+        return HOME / f"voice_{voice}.wav"
+    if voice not in MADE:
+        return None
+    file = MADE_FOLDER / f"{voice}-{design_id(voice)}.wav"
+    return file if file.exists() else None
+
+
 # MARK: 엔진(tts/env에서 돎)
+
+def pitch_of(audio, rate, np):
+    """말소리의 가운데 높이(Hz)입니다. 앱의 VoiceMatch.pitch와 같은 방법입니다."""
+    step = max(1, rate // 16000)
+    audio, rate = audio[:len(audio) // step * step].reshape(-1, step).mean(1).astype(np.float64), rate / step
+    window, hop, shortest, longest = int(rate * 0.04), int(rate * 0.02), int(rate / 400), int(rate / 70)
+    if len(audio) <= window + longest:
+        return None
+    loudest, found = np.abs(audio).max(), []
+    for start in range(0, len(audio) - window - longest, hop):
+        base = audio[start:start + window]
+        energy = (base ** 2).sum()
+        if np.sqrt(energy / window) <= loudest * 0.06:
+            continue
+        span = audio[start:start + window + longest]
+        products = np.correlate(span, base, "valid")
+        squares = np.concatenate([[0], np.cumsum(span ** 2)])
+        scores = products / np.maximum(1e-9, np.sqrt(energy * (squares[window:] - squares[:-window])))
+        best = scores[shortest:].max()
+        if best <= 0.6:
+            continue
+        # 두 배, 세 배 긴 주기도 잘 맞으므로 가장 짧은 봉우리를 고릅니다.
+        for lag in range(shortest + 1, longest):
+            if scores[lag] >= best * 0.92 and scores[lag] >= scores[lag - 1] and scores[lag] >= scores[lag + 1]:
+                found.append(rate / lag)
+                break
+    return float(np.median(found)) if len(found) >= 8 else None
+
+
+def make_voices():
+    """아직 없는 목소리를 만듭니다. 못 만든 목소리가 있으면 그 이름들을 돌려줍니다."""
+    import mlx.core as mx
+    import numpy as np
+    from mlx_audio.tts.utils import load
+
+    model, failed = load(str(ENGINES[VOX][0])), []
+    MADE_FOLDER.mkdir(parents=True, exist_ok=True)
+    for number, (voice, (words, wanted)) in enumerate(MADE.items(), 1):
+        if voice_file(voice):
+            continue
+        print(f"==> 더빙 목소리 만드는 중 {number}/{len(MADE)}", flush=True)
+        best = None
+        for seed in range(7, 7 + VOICE_SEEDS):
+            mx.random.seed(seed)
+            limit = longest_seconds(VOICE_TEXT)
+            parts = [part.audio.reshape(-1).astype(mx.float32) for part in model.generate(
+                text=VOICE_TEXT, instruct=words, max_tokens=int(limit * ENGINES[VOX][3]))]
+            audio = np.array(mx.concatenate(parts)) if parts else np.zeros(0, np.float32)
+            mx.clear_cache()
+            seconds = len(audio) / model.sample_rate
+            # 글을 빠뜨리거나 끝맺지 못한 것은 버립니다.
+            if not 5 < seconds < limit - 0.2 or seconds > 18:
+                continue
+            pitch = pitch_of(audio, model.sample_rate, np)
+            if pitch is None:
+                continue
+            far = abs(1200 * np.log2(pitch / wanted))
+            if best is None or far < best[0]:
+                best = (far, audio)
+            if far <= NEAR_CENTS:
+                break
+        if best is None or best[0] > FAR_CENTS:
+            failed.append(voice)
+            continue
+        file = MADE_FOLDER / f"{voice}-{design_id(voice)}.wav"
+        part = file.with_suffix(".part")
+        audio = best[1] * min(1, 0.95 / max(1e-6, float(np.abs(best[1]).max())))
+        with wave.open(str(part), "wb") as out:
+            out.setnchannels(1)
+            out.setsampwidth(2)
+            out.setframerate(model.sample_rate)
+            out.writeframes((audio * 32767).astype("<i2").tobytes())
+        for old in MADE_FOLDER.glob(f"{voice}-*.wav"):
+            old.unlink()
+        part.rename(file)
+    return failed
+
 
 def engine(name):
     # 라이브러리가 표준 출력에 쓰는 글이 답과 섞이지 않게 합니다.
@@ -64,7 +176,7 @@ def engine(name):
     def speak(text, language, voice, seed):
         mx.random.seed(seed)
         limit = longest_seconds(text)
-        options = {"text": text, "ref_audio": str(HOME / f"voice_{voice}.wav"), "max_tokens": int(limit * frames_per_second)}
+        options = {"text": text, "ref_audio": str(voice_file(voice)), "max_tokens": int(limit * frames_per_second)}
         if name == QWEN:  # VoxCPM2는 글을 보고 언어를 스스로 압니다.
             options |= {"lang_code": LANGUAGES[language], "ref_text": VOICE_TEXT}
         parts = [part.audio.reshape(-1).astype(mx.float32) for part in model.generate(**options)]
@@ -184,7 +296,19 @@ class Speaker:
 
     def status(self):
         models, loaded = installed(), self.loaded
-        return {"model": models[0] if models else None, "models": models, "loaded_model": self.model if loaded else None, "voices": list(VOICES), "languages": list(LANGUAGES), "waiting": self.waiting, "loaded": loaded}
+        return {"model": models[0] if models else None, "models": models, "loaded_model": self.model if loaded else None, "voices": [*VOICES, *(voice for voice in MADE if voice_file(voice))], "made_voices": {voice: sample_id(voice) for voice in MADE if voice_file(voice)}, "languages": list(LANGUAGES), "waiting": self.waiting, "loaded": loaded}
+
+
+SAMPLE_IDS = {}
+
+
+def sample_id(voice):
+    """견본 내용의 지문입니다. 컴퓨터마다 따로 만든 목소리는 조금 다를 수 있어 앱이 같은 것끼리만 섞어 쓰게 합니다."""
+    file = voice_file(voice)
+    key = (str(file), file.stat().st_mtime_ns)
+    if key not in SAMPLE_IDS:
+        SAMPLE_IDS[key] = hashlib.sha256(file.read_bytes()).hexdigest()[:16]
+    return SAMPLE_IDS[key]
 
 
 def installed():
@@ -211,7 +335,7 @@ def attach():
 
     def speech(body: SpeechRequest) -> Response:
         text = " ".join(body.text.split())
-        if not text or body.language not in LANGUAGES or body.voice not in VOICES:
+        if not text or body.language not in LANGUAGES or voice_file(body.voice) is None:
             raise APIError("읽을 글, 언어, 목소리를 확인하세요.", status_code=400, code="invalid_speech_request")
         models = installed()
         model = body.model or next(iter(models), None)
@@ -224,8 +348,15 @@ def attach():
         except RuntimeError as error:
             raise APIError(f"음성을 만들지 못했습니다: {error}", status_code=500, code="speech_failed") from error
 
+    def sample(voice: str) -> Response:
+        file = voice_file(voice)
+        if file is None:
+            raise APIError("이 컴퓨터에 없는 목소리입니다.", status_code=404, code="voice_missing")
+        return Response(file.read_bytes(), media_type="audio/wav")
+
     # 이 라우터의 주소는 모두 /v1/audio 로 시작합니다.
     stt.router.add_api_route("/speech", speech, methods=["POST"], summary="글 → 음성 (Qwen3-TTS, VoxCPM2)", response_class=Response)
+    stt.router.add_api_route("/voices/{voice}", sample, methods=["GET"], summary="더빙 목소리 견본", response_class=Response)
 
     plain = ModelPool.status
 
@@ -257,6 +388,11 @@ if __name__ == "__main__":
         sys.exit(f"✗ 모르는 음성 엔진입니다: {name}")
     if task == "engine":
         engine(name)
+    elif task == "--voices":
+        if any(voice_file(voice) is None for voice in MADE):
+            os.environ["HF_HUB_OFFLINE"] = "1"
+            if failed := make_voices():
+                sys.exit(f"✗ 만들지 못한 목소리: {', '.join(failed)}")
     elif task == "--check":
         try:
             check(name)
