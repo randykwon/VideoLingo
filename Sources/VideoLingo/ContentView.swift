@@ -245,6 +245,8 @@ struct ContentView: View {
                                 Text("품질 강화").tag(ProcessingQualityMode.enhanced)
                                 Text("최고 품질").tag(ProcessingQualityMode.maximum)
                             }
+                            Toggle("한국어 번역을 말 길이에 맞추기", isOn: $model.fitsDubbing)
+                                .help("줄마다 원래 말한 시간 안에 읽을 수 있는 길이로 번역합니다. 더빙이 빨라지거나 밀리는 일이 줄어듭니다")
                             Toggle("완료 후 자동 품질 개선", isOn: $model.continuousImprovement)
                             if model.continuousImprovement {
                                 Picker("최대 개선 회차", selection: $model.maximumRefinementPasses) {
@@ -4271,6 +4273,10 @@ private struct GeneralSettingsView: View {
                 .disabled(!model.speakerDiarization)
             }
             Section("번역 품질 개선") {
+                Toggle(isOn: $model.fitsDubbing) {
+                    Text("한국어 번역을 말 길이에 맞추기")
+                    Text("줄마다 원래 말한 시간 안에 읽을 수 있는 길이로 번역합니다. 더빙이 빨라지거나 밀리는 일이 줄어듭니다.")
+                }
                 Toggle("완료 후 자동 품질 개선", isOn: $model.continuousImprovement)
                 Picker("최대 개선 회차", selection: $model.maximumRefinementPasses) {
                     ForEach(1...5, id: \.self) { Text("\($0)회").tag($0) }

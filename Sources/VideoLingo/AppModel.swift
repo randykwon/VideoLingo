@@ -351,6 +351,13 @@ final class AppModel {
             broadcastSharedPreferences()
         }
     }
+    /// 한국어 번역을 원래 말의 길이에 맞춥니다.
+    var fitsDubbing = UserDefaults.standard.object(forKey: "fitsDubbing") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(fitsDubbing, forKey: "fitsDubbing")
+            broadcastSharedPreferences()
+        }
+    }
     var autoRetryUntranslated = UserDefaults.standard.object(forKey: "autoRetryUntranslated") as? Bool
         ?? UserDefaults.standard.object(forKey: "autoRetryReviewedAndUntranslated") as? Bool
         ?? true {
@@ -994,6 +1001,7 @@ final class AppModel {
             if other.glossaryText != glossaryText { other.glossaryText = glossaryText }
             if other.continuousImprovement != continuousImprovement { other.continuousImprovement = continuousImprovement }
             if other.speakerDiarization != speakerDiarization { other.speakerDiarization = speakerDiarization }
+            if other.fitsDubbing != fitsDubbing { other.fitsDubbing = fitsDubbing }
             if other.voiceRefinement != voiceRefinement { other.voiceRefinement = voiceRefinement }
             if other.maximumRefinementPasses != maximumRefinementPasses { other.maximumRefinementPasses = maximumRefinementPasses }
             if other.autoRetryUntranslated != autoRetryUntranslated { other.autoRetryUntranslated = autoRetryUntranslated }
@@ -1981,6 +1989,7 @@ final class AppModel {
                     snapshot = nil
                 }
                 currentJobID = jobID
+                await FaceBankManager.shared.load()
                 var options = currentProcessingOptions()
                 if namesSpeakers { options.forceSpeakerReanalysis = true }
                 if options.synthesizeSpeech { await DubbingServer.prepare() }
@@ -2000,6 +2009,8 @@ final class AppModel {
 
     /// 원격을 골랐으면 맡을 워커를 확인합니다. 없으면 이 Mac에서 몰래 하지 않고 까닭을 알립니다.
     private func prepareWorkers() async throws {
+        // 인물 뱅크에 등록한 사람의 정보를 번역에 씁니다.
+        await FaceBankManager.shared.load()
         await WorkServer.prepare()
         // 받아쓰기가 이미 끝났으면 번역할 워커만 있으면 됩니다.
         let needsSTT = transcript.isEmpty || (snapshot?.sttProgress ?? 0) < 1
@@ -2643,6 +2654,64 @@ final class AppModel {
         }
     }
 
+    /// 이 영상의 화자마다 사용자가 직접 정한 정보입니다.
+    var speakerCards: [String: SpeakerCard] {
+        get {
+            access(keyPath: \.speakerCards)
+            guard let currentJobID, let data = UserDefaults.standard.dictionary(forKey: "speakerCards")?[currentJobID.uuidString] as? Data,
+                  let saved = try? JSONDecoder().decode([String: SpeakerCard].self, from: data) else { return [:] }
+            return saved.filter { speakerLabels.contains($0.key) }
+        }
+        set {
+            guard let currentJobID else { return }
+            withMutation(keyPath: \.speakerCards) {
+                var all = UserDefaults.standard.dictionary(forKey: "speakerCards") ?? [:]
+                // 적는 중인 메모의 띄어쓰기를 지우지 않도록, 빈 카드만 뺍니다.
+                let kept = newValue.filter { $0.value != SpeakerCard() }
+                all[currentJobID.uuidString] = kept.isEmpty ? nil : try? JSONEncoder().encode(kept)
+                UserDefaults.standard.set(all, forKey: "speakerCards")
+            }
+        }
+    }
+
+    /// 인물 뱅크에 등록한 목소리로 아는 정보입니다.
+    private var bankCards: [String: SpeakerCard] {
+        let bank = FaceBankManager.shared.bank
+        return Dictionary(uniqueKeysWithValues: speakerLabels.compactMap { label in
+            SpeakerCard.gender(bank.person(named: label)?.voice?.tone).map { (label, SpeakerCard(gender: $0)) }
+        })
+    }
+
+    /// 목소리와 말끝, 인물 뱅크로 알아낸 화자 정보입니다. 사용자가 정하지 않은 것을 채웁니다.
+    func heardCards() async -> [String: SpeakerCard] {
+        await FaceBankManager.shared.load()
+        guard let currentJobID, let folder = try? AppPaths().workspace(for: currentJobID) else { return [:] }
+        let transcript = transcript, bank = bankCards
+        let heard = await Task.detached { SpeakerCard.heard(in: transcript, timeline: SpeakerTimeline.load(from: folder)) }.value
+        return SpeakerCard.merged(bank, with: heard)
+    }
+
+    /// 받아쓰기는 그대로 두고, 화자 정보와 말 길이에 맞춰 번역만 처음부터 다시 합니다.
+    func retranslate() {
+        guard canEditSpeakers, supportsLLMTranslationControls, let mediaURL, let currentJobID else { return }
+        errorMessage = nil
+        Task {
+            do {
+                try await prepareManagedRuntimesIfNeeded()
+                try await prepareWorkers()
+                // 준비하는 사이 다른 영상을 열었으면 그만둡니다.
+                guard self.currentJobID == currentJobID, canEditSpeakers else { return }
+                let request = try makeRequest(jobID: currentJobID, mediaURL: mediaURL, paths: AppPaths(),
+                                              options: currentProcessingOptions(), speakerTask: .retranslate)
+                currentRequest = request
+                snapshot = JobSnapshot(id: currentJobID, status: .queued, message: String(localized: "다시 번역할 준비 중"))
+                sendStart(request)
+            } catch {
+                errorMessage = String(localized: "다시 번역하지 못했습니다: \(error.localizedDescription)")
+            }
+        }
+    }
+
     /// 원본 목소리와 얼굴을 보며 목소리를 고를 때 쓰는 화자와 대사입니다.
     func voiceCast(limit: Int = 3) -> VoiceCast? {
         guard let mediaURL else { return nil }
@@ -2667,6 +2736,11 @@ final class AppModel {
             // 인물 뱅크에 등록한 사람은 영상이 달라도 같은 목소리로 읽습니다.
             dubbingVoices = EditorDubbing.voices(for: speakers, chosen: FaceBankManager.shared.bank.dubbingVoices(for: speakers), tones: tones, among: SpeechVoice.choices)
             mixedSpeakers = speakers.filter { tones[$0]?.isMixed == true }
+            // 예전에 나눈 화자에는 잰 목소리가 없으므로, 들은 김에 적어 번역에도 씁니다.
+            if canEditSpeakers, let folder = try? AppPaths().workspace(for: currentJobID), var timeline = SpeakerTimeline.load(from: folder) {
+                timeline.hear(tones)
+                try? timeline.save(to: folder)
+            }
         }
     }
 
@@ -2725,6 +2799,8 @@ final class AppModel {
             let request = try makeRequest(jobID: currentJobID, mediaURL: mediaURL, paths: AppPaths(),
                                           options: currentProcessingOptions(), speakerTask: .redo)
             currentRequest = request
+            // 번호의 뜻이 바뀌므로 옛 번호에 적은 정보는 다른 사람 것이 됩니다.
+            speakerCards = [:]
             snapshot = JobSnapshot(id: currentJobID, status: .queued, message: String(localized: "화자 나누기 준비 중"))
             sendStart(request)
         } catch {
@@ -2735,6 +2811,8 @@ final class AppModel {
     func renameSpeaker(_ old: String, to raw: String, undo: UndoManager?) {
         let new = SpeakerLabelRewriter.sanitizedSpeakerName(raw.replacingOccurrences(of: "\n", with: " "))
         guard !new.isEmpty, new.count <= 40, new != old else { return }
+        let cards = speakerCards
+        defer { if speakerLabels.contains(new), !speakerLabels.contains(old) { moveCards(cards, names: [old: new], undo: undo) } }
         editSpeakers(undo: undo, action: String(localized: "화자 이름 바꾸기")) { segments, translations, timeline in
             segments = segments.map { SpeakerLines.rename(old, to: new, in: $0) }
             translations = translations.map { SpeakerLabelRewriter.rewrite($0, using: [old: new]) }
@@ -2789,7 +2867,7 @@ final class AppModel {
     private func saveSpeakerMatch(_ choice: SpeakerDraft.Choice, recast: [CastEngine.CueKey: String], undo: UndoManager?) -> String? {
         let names = choice.names.mapValues { SpeakerLabelRewriter.sanitizedSpeakerName($0.replacingOccurrences(of: "\n", with: " ")) }
             .filter { !$0.value.isEmpty && $0.value.count <= 40 && $0.value != $0.key }
-        let old = dubbingVoices, failure = errorMessage
+        let old = dubbingVoices, cards = speakerCards, failure = errorMessage
         if !recast.isEmpty || !names.isEmpty {
             guard canEditSpeakers else { return String(localized: "이 영상을 처리하는 중에는 화자를 고칠 수 없습니다") }
             errorMessage = nil
@@ -2809,7 +2887,31 @@ final class AppModel {
             dubbingVoices = voices
             registerVoiceUndo(undo, back: old, forward: voices)
         }
+        moveCards(cards, names: names, undo: undo)
         return nil
+    }
+
+    /// 이름을 바꾼 화자에게 정보를 옮깁니다. 한 이름으로 합치면 먼저 정한 것을 남기고 빈 곳만 채웁니다.
+    private func moveCards(_ old: [String: SpeakerCard], names: [String: String], undo: UndoManager?) {
+        var moved: [String: SpeakerCard] = [:]
+        for (speaker, card) in old.sorted(by: { (names[$0.key] == nil ? 0 : 1, $0.key) < (names[$1.key] == nil ? 0 : 1, $1.key) }) {
+            let name = names[speaker] ?? speaker
+            moved[name] = moved[name]?.filled(with: card) ?? card
+        }
+        guard moved != old else { return }
+        speakerCards = moved
+        registerCardUndo(undo, back: old, forward: moved)
+    }
+
+    private func registerCardUndo(_ undo: UndoManager?, back: [String: SpeakerCard], forward: [String: SpeakerCard]) {
+        guard let undo, let job = currentJobID else { return }
+        undo.registerUndo(withTarget: self) { [weak undo] model in
+            MainActor.assumeIsolated {
+                guard model.currentJobID == job else { return }
+                model.speakerCards = back
+                model.registerCardUndo(undo, back: forward, forward: back)
+            }
+        }
     }
 
     private func registerVoiceUndo(_ undo: UndoManager?, back: [String: SpeechVoice], forward: [String: SpeechVoice]) {
@@ -3730,7 +3832,7 @@ final class AppModel {
         case .cohere: CohereSTTModel.id
         case .deepgram: "deepgram:\(deepgramModel)"
         }
-        return ProcessingOptions(
+        var options = ProcessingOptions(
             sourceLanguage: sourceLanguage.isEmpty ? nil : sourceLanguage,
             targetLanguages: targetLanguages,
             chunkDuration: processingChunkDuration,
@@ -3760,6 +3862,12 @@ final class AppModel {
             speakerCount: !forNewVideos && speakerCount > 0 ? speakerCount : nil,
             speechVoice: speechVoice
         ).refiningByVoice(voiceRefinement)
+        options.fitsDubbing = fitsDubbing
+        if !forNewVideos {
+            let cards = SpeakerCard.merged(speakerCards, with: bankCards)
+            options.speakerCards = cards.isEmpty ? nil : cards
+        }
+        return options
     }
 
     private func makeRequest(

@@ -46,6 +46,10 @@ public struct ProcessingOptions: Codable, Sendable, Equatable {
     public var speechVoice: SpeechVoice?
     /// 화자마다 다른 목소리로 더빙합니다. 없는 화자는 `speechVoice`로 읽습니다.
     public var speakerVoices: [String: SpeechVoice]?
+    /// 사용자가 고치거나 인물 뱅크에서 가져온 화자 정보입니다. 번역할 때 목소리와 말끝으로 알아낸 것보다 먼저 씁니다.
+    public var speakerCards: [String: SpeakerCard]?
+    /// 한국어 번역을 원래 말의 길이에 맞춥니다. nil이면 켠 것입니다.
+    public var fitsDubbing: Bool?
     public var qualityMode: ProcessingQualityMode?
     public var glossary: [GlossaryEntry]?
     public var continuousImprovement: Bool?
@@ -179,6 +183,8 @@ public enum SpeakerTask: String, Codable, Sendable {
     case label
     /// 처음부터 다시 나눠 모든 줄에 새로 붙입니다.
     case redo
+    /// 저장된 받아쓰기로 번역만 처음부터 다시 합니다. 새 번역이 더 나쁜 구간은 옛 번역을 둡니다.
+    case retranslate
     /// 이미 번역한 구간까지 목소리 분석과 견줘 다듬고, 글이 바뀐 구간만 다시 번역합니다.
     case refine
 }

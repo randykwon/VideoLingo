@@ -54,9 +54,12 @@ actor SpeakerTimelineEngine {
             progressCallback: { onProgress($0.fractionCompleted) }
         )
         try Task.checkCancellation()
-        return SpeakerTimeline(turns: result.segments.compactMap { segment in
+        var timeline = SpeakerTimeline(turns: result.segments.compactMap { segment in
             segment.speaker.speakerId.map { SpeakerTurn(speaker: $0, start: Double(segment.startTime), end: Double(segment.endTime)) }
         })
+        // 소리를 들고 있는 김에 번역할 때 알려 줄 목소리 높이도 잽니다.
+        timeline.measureTones(samples, sampleRate: Double(Self.sampleRate))
+        return timeline
     }
 
     /// 16kHz 모노 소리입니다. 소리 트랙이 늦게 시작하거나 중간이 비어도 영상 시각과 어긋나지 않게 채웁니다.

@@ -140,7 +140,8 @@ public enum TranslationContextBuilder {
         previousContext: [String],
         previousTranslations: [String] = [],
         nextContext: [String],
-        glossary: [GlossaryEntry]
+        glossary: [GlossaryEntry],
+        speakers: String? = nil
     ) -> String {
         let trimmedPrev = trimPreviousContext(previousContext, maxCharacters: 400)
         let trimmedPrevTranslations = trimPreviousContext(previousTranslations, maxCharacters: 400)
@@ -148,6 +149,7 @@ public enum TranslationContextBuilder {
         let filteredGlossary = relevantGlossary(glossary, for: text)
 
         var sections: [String] = []
+        if let speakers { sections.append("SPEAKERS:\n\(speakers)") }
         if !trimmedPrev.isEmpty {
             let formatted = trimmedPrev.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")
             sections.append("PREVIOUS CONTEXT (reference only; do not translate):\n\(formatted)")

@@ -636,7 +636,13 @@ extension SpeakerTimeline {
             guard names[key] == nil, let source = raw.first(where: { $0.start == turn.start && $0.end == turn.end }) else { continue }
             names[key] = labels[source.speaker]
         }
-        return SpeakerTimeline(turns: plain.turns, names: names.filter { $0.key != $0.value })
+        var result = SpeakerTimeline(turns: plain.turns, names: names.filter { $0.key != $0.value })
+        if tones != nil {
+            result.tones = Dictionary(uniqueKeysWithValues: (0..<max(1, result.speakerCount)).compactMap { number in
+                tone(of: result.label(number)).map { ("화자 \(number + 1)", $0) }
+            })
+        }
+        return result
     }
 }
 

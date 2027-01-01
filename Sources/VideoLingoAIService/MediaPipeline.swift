@@ -161,14 +161,15 @@ final class MediaPipeline: @unchecked Sendable {
             }
 
             // 다듬기를 켰으면 받아쓰기를 마친 뒤 목소리를 분석하고, 다듬은 글을 번역합니다.
+            let retranslating = request.speakerTask == .retranslate
             let refinesAfterSTT = (request.retryChunkIndices ?? []).isEmpty
                 && (request.speakerTask == .refine || (request.speakerTask == nil && request.options.refinesByVoice))
             var refinedCount = 0
-            var timeline = refinesAfterSTT ? nil : try await prepareSpeakers(
+            var timeline = refinesAfterSTT || retranslating ? nil : try await prepareSpeakers(
                 request: request, mediaURL: mediaURL, duration: duration, modelsURL: modelsURL, store: store, sidecar: sidecar,
                 snapshot: &snapshot, transcripts: &existingByChunk, translations: &existingTranslations
             )
-            if let task = request.speakerTask, task != .refine {
+            if let task = request.speakerTask, task != .refine, task != .retranslate {
                 // 다른 컴퓨터가 받아쓴 글입니다. 이 Mac에 받아쓰기 모델이 있을 때만 다시 듣습니다.
                 if task == .label, request.options.refinesByVoice, let timeline, remoteSTT != nil || hasLocalSTT(request.options, modelsURL: modelsURL) {
                     refinedCount = try await refineByVoice(
@@ -193,7 +194,9 @@ final class MediaPipeline: @unchecked Sendable {
             let total = max(1, Int(ceil(duration / chunkDuration)))
             snapshot.totalChunks = total
             // 앞부분만 하기로 했으면 그만큼만 받아쓰고 번역합니다.
-            let limit = PartialWork.chunks(until: request.untilTime, chunkDuration: chunkDuration, total: total)
+            // 다시 번역할 때는 받아쓴 데까지만 합니다.
+            let limit = retranslating ? min(total, (existingByChunk.keys.max() ?? -1) + 1)
+                : PartialWork.chunks(until: request.untilTime, chunkDuration: chunkDuration, total: total)
             let targetCount = request.options.targetLanguages.count
             let transcriptIDs = Set(existingByChunk.values.map(\.id))
             var completedTranslations = existingTranslations.values.reduce(into: 0) { count, translations in
@@ -267,6 +270,10 @@ final class MediaPipeline: @unchecked Sendable {
                 await finished.markSTTFinished()
                 try await runTranslationStage(
                     coordinator: finished, request: request, total: total, modelsURL: modelsURL, glossary: glossary, qualityMode: qualityMode, targetCount: targetCount)
+            } else if retranslating {
+                await coordinator.markSTTFinished()
+                try await runTranslationStage(
+                    coordinator: coordinator, request: request, total: total, modelsURL: modelsURL, glossary: glossary, qualityMode: qualityMode, targetCount: targetCount)
             } else if retryChunkIndices.isEmpty {
                 let timeline = timeline
                 try await withThrowingTaskGroup(of: Void.self) { group in
@@ -334,6 +341,16 @@ final class MediaPipeline: @unchecked Sendable {
                     request: request, goal: goal, total: total, chunkDuration: chunkDuration, asset: asset, duration: duration,
                     speechFolder: speechFolder, modelsURL: modelsURL, store: store, snapshot: &snapshot,
                     transcripts: existingByChunk, translations: existingTranslations)
+                return
+            }
+            if retranslating {
+                snapshot.status = .completed
+                snapshot.progress = 1
+                snapshot.message = "번역을 다시 마쳤습니다"
+                snapshot.liveTranslationText = nil
+                snapshot.updatedAt = .now
+                try store.save(snapshot: snapshot)
+                publish(snapshot)
                 return
             }
 
@@ -688,7 +705,7 @@ final class MediaPipeline: @unchecked Sendable {
         let whole = TranscriptCoverage.missingChunkIndices(transcripts: transcripts.values, totalChunks: total).isEmpty && missing(transcripts.values) == 0
         let end = min(duration, Double(goal) * chunkDuration), failed = missing(done)
         var speechNote: String?
-        if request.options.synthesizeSpeech {
+        if request.options.synthesizeSpeech, request.speakerTask != .retranslate {
             speechNote = try await makeSpeech(
                 request: request, asset: asset, duration: end, speechFolder: speechFolder, modelsURL: modelsURL,
                 transcripts: Array(done), translations: translations, snapshot: &snapshot)
@@ -697,7 +714,7 @@ final class MediaPipeline: @unchecked Sendable {
         snapshot.progress = whole ? 1 : combinedProgress(snapshot)
         snapshot.currentChunk = goal
         let work = languages.isEmpty ? "받아쓰기" : "받아쓰기·번역"
-        snapshot.message = whole ? "STT와 번역 완료" : "\(PersonIndex.clock(end))까지 \(work) 완료 · 나머지는 시작/재개로 이어집니다"
+        snapshot.message = request.speakerTask == .retranslate ? "번역을 다시 마쳤습니다" : whole ? "STT와 번역 완료" : "\(PersonIndex.clock(end))까지 \(work) 완료 · 나머지는 시작/재개로 이어집니다"
         if failed > 0 { snapshot.message += " · 번역 못 한 구간 \(failed)개" }
         for note in [snapshot.speakerNote, speechNote].compactMap(\.self) { snapshot.message += " · \(note)" }
         snapshot.liveTranscriptText = nil
@@ -931,6 +948,9 @@ final class MediaPipeline: @unchecked Sendable {
     ) async throws {
         guard targetCount > 0 else { return }
         let retryChunkIndices = Set(request.retryChunkIndices ?? [])
+        let retranslating = request.speakerTask == .retranslate
+        // 목소리 높이는 이 작업에서 화자를 나눴을 때와 예전에 나눠 둔 것을 모두 씁니다.
+        let timeline = SpeakerTimeline.load(from: request.workspaceURL)
 
         let work = { @Sendable (transcript: TranscriptSegment, index: Int, language: String, onPartialText: @escaping @Sendable (String) -> Void) in
             try await self.translateLine(
@@ -944,6 +964,7 @@ final class MediaPipeline: @unchecked Sendable {
                 previousTranslations: await coordinator.previousTranslations(before: index, language: language),
                 nextContext: await coordinator.translationContextAfter(index: index),
                 glossary: glossary,
+                brief: await coordinator.brief(for: transcript, language: language, options: request.options, timeline: timeline),
                 qualityMode: qualityMode,
                 options: request.options,
                 onPartialText: onPartialText
@@ -1002,7 +1023,7 @@ final class MediaPipeline: @unchecked Sendable {
                     }
                 } else if let existing,
                    !existing.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                   !retryChunkIndices.contains(index) {
+                   !retranslating, !retryChunkIndices.contains(index) {
                     translation = existing
                 } else {
                     try await coordinator.markTranslating(index: index, language: language, message: "\(language) 번역 \(index + 1)/\(total)" + (remoteLLM == nil ? "" : " · 분산 워커"))
@@ -1020,7 +1041,7 @@ final class MediaPipeline: @unchecked Sendable {
                                 for language in request.options.targetLanguages {
                                     guard sent.tasks.count < remoteLLM.ahead else { break search }
                                     let old = await coordinator.existingTranslation(language: language, transcriptID: next.id)?.text ?? ""
-                                    guard retryChunkIndices.contains(number) || old.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                                    guard retranslating || retryChunkIndices.contains(number) || old.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                                           sent.begin(number, language) else { continue }
                                     sent.tasks[.init(number, language)] = Task { try await work(next, number, language) { _ in } }
                                 }
@@ -1054,7 +1075,8 @@ final class MediaPipeline: @unchecked Sendable {
                         qualityNotes: translated.qualityNotes
                     )
                     translation = existing.map {
-                        SegmentQualityComparator.prefersCandidate(candidate, over: $0) ? candidate : $0
+                        (retranslating ? SegmentQualityComparator.keepsQuality(candidate, comparedTo: $0)
+                            : SegmentQualityComparator.prefersCandidate(candidate, over: $0)) ? candidate : $0
                     } ?? candidate
                     if existing == nil || translation != existing {
                         try await coordinator.commitTranslation(translation, index: index, language: language)
@@ -1474,6 +1496,7 @@ final class MediaPipeline: @unchecked Sendable {
                         previousTranslations: previousTranslations(before: index, language: language, transcripts: transcripts, translations: translations),
                         nextContext: translationContext(after: index, transcripts: transcripts),
                         glossary: glossary,
+                        brief: Self.brief(for: currentTranscript, among: transcripts, language: language, options: request.options, timeline: timeline),
                         qualityMode: .maximum,
                         options: request.options,
                         onPartialText: { [onLiveTranslation] text in
@@ -1787,17 +1810,26 @@ final class MediaPipeline: @unchecked Sendable {
         }
     }
 
+    /// 번역할 때 함께 알려 줄 화자 정보와 줄마다 말할 수 있는 길이입니다.
+    fileprivate static func brief(
+        for segment: TranscriptSegment, among transcripts: [Int: TranscriptSegment], language: String, options: ProcessingOptions, timeline: SpeakerTimeline?
+    ) -> TranslationBrief {
+        let next = transcripts[segment.chunkIndex + 1].map { $0.cues?.first?.startTime ?? $0.startTime }
+        return .init(speakers: SpeakerCard.merged(options.speakerCards ?? [:], with: SpeakerCard.heard(in: transcripts.values, timeline: timeline)),
+                     limits: options.fitsDubbing != false ? TranslationBrief.limits(for: segment, next: next, language: language) : [])
+    }
+
     /// 한 구간을 번역합니다. 원격을 골랐으면 분산 워커의 모델에 같은 지시와 문맥을 보냅니다.
     private func translateLine(
         _ text: String, jobID: UUID, sourceLanguage: String?, targetLanguage: String, modelID: String, modelsURL: URL,
         previousContext: [String], previousTranslations: [String], nextContext: [String], glossary: [GlossaryEntry],
-        qualityMode: ProcessingQualityMode, options: ProcessingOptions, onPartialText: @escaping @Sendable (String) -> Void
+        brief: TranslationBrief, qualityMode: ProcessingQualityMode, options: ProcessingOptions, onPartialText: @escaping @Sendable (String) -> Void
     ) async throws -> FoundationTranslationEngine.TranslationOutput {
         @Sendable func ask(_ server: ExternalLLMClient.Configuration?, _ options: ProcessingOptions, _ modelID: String) async throws -> FoundationTranslationEngine.TranslationOutput {
             try await translator.translate(
                 text, jobID: jobID, sourceLanguage: sourceLanguage, targetLanguage: targetLanguage, modelID: modelID, modelsURL: modelsURL,
                 previousContext: previousContext, previousTranslations: previousTranslations, nextContext: nextContext, glossary: glossary,
-                qualityMode: qualityMode, externalServer: server, options: options, onPartialText: onPartialText)
+                brief: brief, qualityMode: qualityMode, externalServer: server, options: options, onPartialText: onPartialText)
         }
         guard let remoteLLM else { return try await ask(externalServerConfiguration(options), options, modelID) }
         var away = options
@@ -1925,6 +1957,10 @@ private actor PipelineCoordinator {
             .sorted { $0.chunkIndex < $1.chunkIndex }
             .prefix(1)
             .map(\.text)
+    }
+
+    func brief(for segment: TranscriptSegment, language: String, options: ProcessingOptions, timeline: SpeakerTimeline?) -> TranslationBrief {
+        MediaPipeline.brief(for: segment, among: transcripts, language: language, options: options, timeline: timeline)
     }
 
     func previousTranslations(before index: Int, language: String) -> [String] {

@@ -55,6 +55,7 @@ struct DubbingControls: View {
     @AppStorage(DubbingFolder.key) private var folder = ""
     @State private var showVoices = false
     @State private var showRedub = false
+    @State private var showCards = false
     @Environment(\.undoManager) private var undoManager
     @State private var draft: SpeakerDraft?
 
@@ -127,6 +128,9 @@ struct DubbingControls: View {
                     .popover(isPresented: $showVoices, arrowEdge: .trailing) { SpeakerVoicesView() }
                 }
                 if !model.speakerLabels.isEmpty {
+                    Button("번역에 알려 줄 화자 정보…", systemImage: "person.text.rectangle") { showCards = true }
+                        .help("성별과 말투, 역할을 확인하고 고칩니다. 번역할 때 호칭과 말끝을 정하는 데 씁니다")
+                        .popover(isPresented: $showCards, arrowEdge: .trailing) { SpeakerCardsView() }
                     Button("화자 맞추기 · 인물 등록…", systemImage: "person.crop.circle.badge.plus") { open(.people) }
                         .disabled(!model.canEditSpeakers)
                         .help(model.canEditSpeakers ? "받아쓰기의 화자를 얼굴과 목소리에 맞춰 확인하고, 더빙 목소리를 고르고, 인물 뱅크에 등록합니다" : "이 영상을 처리하는 중에는 화자를 고칠 수 없습니다")
@@ -217,4 +221,99 @@ private struct SpeakerVoicesView: View {
         .frame(minWidth: 260, alignment: .leading)
         .onDisappear { VoicePreview.shared.stop() }
     }
+}
+
+/// 번역할 때 알려 줄 화자 정보를 보고 고칩니다. 정하지 않은 것은 알아낸 값을 쓰고, 모르면 알려 주지 않습니다.
+struct SpeakerCardsView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State private var heard: [String: SpeakerCard] = [:]
+    @State private var isLoading = true
+    @State private var confirms = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("번역에 알려 줄 화자 정보").font(.headline)
+                Text("자동은 원본 목소리와 말끝으로 알아낸 것입니다. 틀리면 직접 고르세요. 모르는 것은 번역에 쓰지 않습니다.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if model.speakerLabels.count > 8 { ScrollView { table }.frame(height: 300) } else { table }
+            Divider()
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text(problem ?? String(localized: "다음 번역부터 적용됩니다."))
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Button("번역 다시 하기…") { confirms = true }
+                    .disabled(problem != nil || model.translations.isEmpty)
+                    .help("받아쓰기는 그대로 두고 이 정보로 번역만 처음부터 다시 합니다")
+            }
+        }
+        .padding(16)
+        .frame(width: 480, alignment: .leading)
+        .task(id: model.transcript.count) {
+            heard = await model.heardCards()
+            isLoading = false
+        }
+        .confirmationDialog("이 영상을 처음부터 다시 번역할까요?", isPresented: $confirms, titleVisibility: .visible) {
+            Button("다시 번역", role: .destructive) { model.retranslate(); dismiss() }
+            Button("취소", role: .cancel) {}
+        } message: {
+            Text("\(model.targetLanguages.map { $0.uppercased() }.formatted(.list(type: .and))) 번역을 새로 만들어 바꿉니다. 직접 고친 번역도 바뀌며 되돌릴 수 없습니다. 받아쓰기와 화자는 그대로입니다.")
+        }
+    }
+
+    private var problem: String? {
+        if !model.supportsLLMTranslationControls { return String(localized: "지금 고른 번역 엔진은 화자 정보를 쓰지 않습니다. LLM 번역 모델을 고르면 적용됩니다.") }
+        return model.canEditSpeakers ? nil : String(localized: "이 영상의 작업이 끝나면 다시 번역할 수 있습니다.")
+    }
+
+    private var table: some View {
+        Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
+            GridRow {
+                Text("화자"); Text("성별"); Text("말투"); Text("역할이나 관계")
+            }
+            .font(.caption).foregroundStyle(.secondary)
+            ForEach(model.speakerLabels, id: \.self) { speaker in
+                GridRow {
+                    Text(verbatim: speaker).lineLimit(1).frame(maxWidth: 110, alignment: .leading)
+                    Picker("\(speaker) 성별", selection: value(speaker, \.gender)) {
+                        Text(automatic(heard[speaker]?.gender?.title)).tag(SpeakerCard.Gender?.none)
+                        Divider()
+                        ForEach(SpeakerCard.Gender.allCases, id: \.self) { Text($0.title).tag(Optional($0)) }
+                    }
+                    .frame(width: 104, alignment: .leading)
+                    Picker("\(speaker) 말투", selection: value(speaker, \.level)) {
+                        Text(automatic(heard[speaker]?.level?.title)).tag(SpeakerCard.Level?.none)
+                        Divider()
+                        ForEach(SpeakerCard.Level.allCases, id: \.self) { Text($0.title).tag(Optional($0)) }
+                    }
+                    .frame(width: 112, alignment: .leading)
+                    TextField("\(speaker) 역할이나 관계", text: Binding(
+                        get: { model.speakerCards[speaker]?.note ?? "" },
+                        set: { value(speaker, \.note).wrappedValue = $0.isEmpty ? nil : String($0.prefix(SpeakerCard.maximumNote)) }),
+                        prompt: Text("예: 팀장"))
+                        .textFieldStyle(.roundedBorder)
+                }
+                .labelsHidden()
+            }
+        }
+    }
+
+    private func automatic(_ found: String?) -> String {
+        if let found { return String(localized: "자동: \(found)") }
+        return isLoading ? String(localized: "자동") : String(localized: "자동: 모름")
+    }
+
+    private func value<Value>(_ speaker: String, _ path: WritableKeyPath<SpeakerCard, Value?>) -> Binding<Value?> {
+        Binding(get: { model.speakerCards[speaker]?[keyPath: path] }, set: { model.speakerCards[speaker, default: .init()][keyPath: path] = $0 })
+    }
+}
+
+extension SpeakerCard.Gender {
+    var title: String { self == .female ? String(localized: "여성") : String(localized: "남성") }
+}
+
+extension SpeakerCard.Level {
+    var title: String { self == .polite ? String(localized: "존댓말") : String(localized: "반말") }
 }

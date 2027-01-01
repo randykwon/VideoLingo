@@ -26,6 +26,8 @@ public struct SpeakerTimeline: Codable, Equatable, Sendable {
     public let turns: [SpeakerTurn]
     /// 사용자가 바꾼 이름. 구간을 다시 받아써도 같은 이름을 붙입니다.
     public private(set) var names: [String: String]
+    /// 분석할 때 잰 목소리. 열쇠는 이름을 바꾸기 전의 `화자 1`입니다. 예전 결과에는 없습니다.
+    public internal(set) var tones: [String: VoiceTone]?
 
     public init(turns raw: [SpeakerTurn], names: [String: String] = [:]) {
         version = 1
@@ -50,6 +52,34 @@ public struct SpeakerTimeline: Codable, Equatable, Sendable {
     public func label(_ speaker: Int) -> String {
         let label = "화자 \(speaker + 1)"
         return names[label] ?? label
+    }
+
+    /// 지금 이름이 `label`인 화자의 목소리
+    public func tone(of label: String) -> VoiceTone? {
+        tones?.first { (names[$0.key] ?? $0.key) == label }?.value
+    }
+
+    /// 화자마다 말한 곳을 골라 목소리 높이를 잽니다. 소리를 통째로 들고 있을 때 한 번만 합니다.
+    public mutating func measureTones(_ samples: [Float], sampleRate: Double) {
+        var measured: [String: VoiceTone] = [:]
+        for (speaker, turns) in Dictionary(grouping: turns, by: \.speaker) {
+            // 짧은 맞장구보다 길게 말한 곳이 정확합니다. 한 곳에서 4초면 충분합니다.
+            let pitches = turns.sorted { $0.end - $0.start > $1.end - $1.start }.prefix(12).compactMap { turn -> Double? in
+                let from = max(0, Int(turn.start * sampleRate)), to = min(samples.count, Int(min(turn.end, turn.start + 4) * sampleRate))
+                return from < to ? VoiceMatch.pitch(Array(samples[from..<to]), sampleRate: sampleRate) : nil
+            }
+            // 한두 번만 들린 높이는 믿지 않습니다.
+            if pitches.count >= 3 { measured["화자 \(speaker + 1)"] = VoiceMatch.tone(pitches) }
+        }
+        tones = measured
+    }
+
+    /// 다른 데서 들은 목소리를 적어 둡니다. 이미 잰 화자는 그대로 둡니다.
+    public mutating func hear(_ heard: [String: VoiceTone]) {
+        for number in 0..<speakerCount {
+            let key = "화자 \(number + 1)"
+            if tones?[key] == nil, let tone = heard[label(number)] { tones = (tones ?? [:]).merging([key: tone]) { $1 } }
+        }
     }
 
     public mutating func rename(_ old: String, to new: String) {

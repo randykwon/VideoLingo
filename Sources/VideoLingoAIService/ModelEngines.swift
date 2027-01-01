@@ -500,6 +500,7 @@ actor FoundationTranslationEngine {
         previousTranslations: [String] = [],
         nextContext: [String],
         glossary: [GlossaryEntry],
+        brief: TranslationBrief = .init(),
         qualityMode: ProcessingQualityMode,
         externalServer: ExternalLLMClient.Configuration? = nil,
         options: ProcessingOptions? = nil,
@@ -517,6 +518,7 @@ actor FoundationTranslationEngine {
             )
         }
 
+        let script = TranslationScript(trimmedText, brief: brief)
         let engine = options?.effectiveTranslationEngine ?? inferredEngine(for: modelID)
         switch engine {
         case .appleTranslation:
@@ -598,7 +600,7 @@ actor FoundationTranslationEngine {
             }
             do {
                 let draft = try await translateWithExternalServer(
-                    trimmedText,
+                    script,
                     sourceLanguage: sourceLanguage,
                     targetLanguage: targetLanguage,
                     externalServer: managedConfig,
@@ -610,7 +612,7 @@ actor FoundationTranslationEngine {
                 )
                 translationFailureStreaks[jobID] = 0
                 return try await finalizeTranslation(
-                    source: trimmedText, draft: draft, sourceLanguage: sourceLanguage, targetLanguage: targetLanguage,
+                    script: script, draft: draft, sourceLanguage: sourceLanguage, targetLanguage: targetLanguage,
                     modelID: ProcessingOptions.externalServerModelID, modelsURL: modelsURL, glossary: glossary,
                     qualityMode: qualityMode, externalServer: managedConfig, onPartialText: onPartialText
                 )
@@ -629,6 +631,7 @@ actor FoundationTranslationEngine {
                         previousTranslations: [],
                         nextContext: [],
                         glossary: glossary,
+                        brief: brief,
                         qualityMode: .fast,
                         externalServer: managedConfig,
                         options: options,
@@ -642,7 +645,7 @@ actor FoundationTranslationEngine {
         case .externalOpenAI:
             do {
                 let draft = try await translateWithExternalServer(
-                    trimmedText,
+                    script,
                     sourceLanguage: sourceLanguage,
                     targetLanguage: targetLanguage,
                     externalServer: externalServer,
@@ -654,7 +657,7 @@ actor FoundationTranslationEngine {
                 )
                 translationFailureStreaks[jobID] = 0
                 return try await finalizeTranslation(
-                    source: trimmedText, draft: draft, sourceLanguage: sourceLanguage, targetLanguage: targetLanguage,
+                    script: script, draft: draft, sourceLanguage: sourceLanguage, targetLanguage: targetLanguage,
                     modelID: modelID, modelsURL: modelsURL, glossary: glossary, qualityMode: qualityMode,
                     externalServer: externalServer, onPartialText: onPartialText
                 )
@@ -673,6 +676,7 @@ actor FoundationTranslationEngine {
                         previousTranslations: [],
                         nextContext: [],
                         glossary: glossary,
+                        brief: brief,
                         qualityMode: .fast,
                         externalServer: externalServer,
                         options: options,
@@ -686,7 +690,7 @@ actor FoundationTranslationEngine {
         case .mlx:
             do {
                 var draft = try await translateWithMLX(
-                    trimmedText,
+                    script,
                     sourceLanguage: sourceLanguage,
                     targetLanguage: targetLanguage,
                     modelID: modelID,
@@ -699,7 +703,7 @@ actor FoundationTranslationEngine {
                 )
                 if draft.isEmpty && attempt == 0 {
                     draft = try await translateWithMLX(
-                        trimmedText,
+                        script,
                         sourceLanguage: sourceLanguage,
                         targetLanguage: targetLanguage,
                         modelID: modelID,
@@ -716,7 +720,7 @@ actor FoundationTranslationEngine {
                 }
                 translationFailureStreaks[jobID] = 0
                 return try await finalizeTranslation(
-                    source: trimmedText, draft: draft, sourceLanguage: sourceLanguage, targetLanguage: targetLanguage,
+                    script: script, draft: draft, sourceLanguage: sourceLanguage, targetLanguage: targetLanguage,
                     modelID: modelID, modelsURL: modelsURL, glossary: glossary, qualityMode: qualityMode,
                     externalServer: externalServer, onPartialText: onPartialText
                 )
@@ -738,6 +742,7 @@ actor FoundationTranslationEngine {
                         previousTranslations: [],
                         nextContext: [],
                         glossary: glossary,
+                        brief: brief,
                         qualityMode: .fast,
                         externalServer: externalServer,
                         options: options,
@@ -763,29 +768,30 @@ actor FoundationTranslationEngine {
             PREVIOUS CONTEXT·PREVIOUS TRANSLATION·NEXT CONTEXT는 문맥·말투·용어 일관성 확인에만 사용하고 CURRENT SUBTITLE만 번역하세요.
             대괄호 안의 화자 라벨(예: [화자 1], [김민수], [진행자])은 번역하거나 제거하지 말고 각 화자의 줄 구분을 그대로 유지하세요.
             의미, 이름, 숫자, 존댓말과 말투를 보존하고 설명이나 따옴표를 추가하지 마세요.
-            자연스럽고 간결한 번역문만 출력하세요.
+            자연스럽고 간결한 번역문만 출력하세요.\(script.rules)
             """)
         var translated = ""
         let prompt = TranslationContextBuilder.buildPrompt(
-            text: trimmedText,
+            text: script.numbered(),
             previousContext: previousContext,
             previousTranslations: previousTranslations,
             nextContext: nextContext,
-            glossary: glossary
+            glossary: glossary,
+            speakers: script.speakers
         )
         let options = GenerationOptions(
             sampling: .greedy,
             temperature: 0,
-            maximumResponseTokens: TranslationContextBuilder.maxResponseTokens(for: trimmedText, backend: .appleFoundation)
+            maximumResponseTokens: TranslationContextBuilder.maxResponseTokens(for: script.numbered(), backend: .appleFoundation)
         )
         do {
             for try await partial in session.streamResponse(to: prompt, options: options) {
                 translated = TranslationTextSanitizer.cleanLLMOutput(partial.content, source: trimmedText)
-                if !translated.isEmpty { onPartialText(translated) }
+                if !translated.isEmpty { onPartialText(script.shown(translated)) }
             }
             translationFailureStreaks[jobID] = 0
             return try await finalizeTranslation(
-                source: trimmedText, draft: translated, sourceLanguage: sourceLanguage, targetLanguage: targetLanguage,
+                script: script, draft: translated, sourceLanguage: sourceLanguage, targetLanguage: targetLanguage,
                 modelID: modelID, modelsURL: modelsURL, glossary: glossary, qualityMode: qualityMode,
                 onPartialText: onPartialText
             )
@@ -802,6 +808,7 @@ actor FoundationTranslationEngine {
                 previousTranslations: previousTranslations,
                 nextContext: nextContext,
                 glossary: glossary,
+                brief: brief,
                 qualityMode: qualityMode,
                 attempt: attempt,
                 onPartialText: onPartialText
@@ -825,6 +832,7 @@ actor FoundationTranslationEngine {
         previousTranslations: [String],
         nextContext: [String],
         glossary: [GlossaryEntry],
+        brief: TranslationBrief,
         qualityMode: ProcessingQualityMode,
         attempt: Int,
         onPartialText: @escaping @Sendable (String) -> Void
@@ -853,6 +861,7 @@ actor FoundationTranslationEngine {
                 previousTranslations: dropContext ? [] : previousTranslations,
                 nextContext: dropContext ? [] : nextContext,
                 glossary: glossary,
+                brief: brief,
                 qualityMode: downgrade ? .fast : qualityMode,
                 attempt: attempt + 1,
                 onPartialText: onPartialText
@@ -953,7 +962,7 @@ actor FoundationTranslationEngine {
 
     /// OpenAI 호환 외부 서버로 한 청크를 번역합니다.
     private func translateWithExternalServer(
-        _ text: String,
+        _ script: TranslationScript,
         sourceLanguage: String?,
         targetLanguage: String,
         externalServer: ExternalLLMClient.Configuration?,
@@ -967,32 +976,37 @@ actor FoundationTranslationEngine {
             throw VideoLingoError.modelUnavailable("외부 LLM 서버 주소와 모델 이름을 설정에서 입력하세요.")
         }
         let client = ExternalLLMClient(configuration: externalServer)
-        let instructions = """
-            영상 자막을 \(languageName(sourceLanguage))에서 \(languageName(targetLanguage))로 번역하세요.
-            PREVIOUS CONTEXT·PREVIOUS TRANSLATION·NEXT CONTEXT는 문맥·말투·용어 일관성 확인에만 사용하고 CURRENT SUBTITLE만 번역하세요.
-            대괄호 안의 화자 라벨(예: [화자 1], [김민수])은 번역하거나 제거하지 말고 각 화자의 줄 구분을 그대로 유지하세요.
-            의미, 이름, 숫자, 존댓말과 말투를 보존하고 설명이나 따옴표를 추가하지 마세요.
-            자연스럽고 간결한 번역문만 출력하세요.
-            """
+        let instructions = instructions(script, from: sourceLanguage, to: targetLanguage)
         let prompt = TranslationContextBuilder.buildPrompt(
-            text: text,
+            text: script.numbered(),
             previousContext: previousContext,
             previousTranslations: previousTranslations,
             nextContext: nextContext,
-            glossary: glossary
+            glossary: glossary,
+            speakers: script.speakers
         )
         let value = try await client.complete(
             instructions: instructions,
             prompt: prompt,
-            maximumTokens: TranslationContextBuilder.maxResponseTokens(for: text, backend: .externalServer)
+            maximumTokens: TranslationContextBuilder.maxResponseTokens(for: script.numbered(), backend: .externalServer)
         )
-        let cleaned = TranslationTextSanitizer.cleanLLMOutput(value, source: text)
-        if !cleaned.isEmpty { onPartialText(cleaned) }
+        let cleaned = TranslationTextSanitizer.cleanLLMOutput(value, source: script.numbered())
+        if !cleaned.isEmpty { onPartialText(script.shown(cleaned)) }
         return cleaned
     }
 
+    private func instructions(_ script: TranslationScript, from sourceLanguage: String?, to targetLanguage: String) -> String {
+        """
+            영상 자막을 \(languageName(sourceLanguage))에서 \(languageName(targetLanguage))로 번역하세요.
+            PREVIOUS CONTEXT·PREVIOUS TRANSLATION·NEXT CONTEXT는 문맥·말투·용어 일관성 확인에만 사용하고 CURRENT SUBTITLE만 번역하세요.
+            대괄호 안의 화자 라벨(예: [화자 1], [김민수])은 번역하거나 제거하지 말고 각 화자의 줄 구분을 그대로 유지하세요.
+            의미, 이름, 숫자, 존댓말과 말투를 보존하고 설명이나 따옴표를 추가하지 마세요.
+            자연스럽고 간결한 번역문만 출력하세요.\(script.rules)
+            """
+    }
+
     private func translateWithMLX(
-        _ text: String,
+        _ script: TranslationScript,
         sourceLanguage: String?,
         targetLanguage: String,
         modelID: String,
@@ -1012,10 +1026,10 @@ actor FoundationTranslationEngine {
                 Use PREVIOUS CONTEXT, PREVIOUS TRANSLATION, and NEXT CONTEXT only to maintain continuity, tone, honorifics, and terminology; translate only CURRENT SUBTITLE.
                 Preserve every bracketed speaker label exactly (for example [화자 1], [Kim], or [Host]) and keep each speaker on a separate line.
                 Preserve meaning, names, numbers, politeness, and tone. Be natural and concise.
-                Return only the translated subtitle with the original speaker labels; add no quotes, notes, or explanations.
+                Return only the translated subtitle with the original speaker labels; add no quotes, notes, or explanations.\(script.rules)
                 """,
             generateParameters: GenerateParameters(
-                maxTokens: TranslationContextBuilder.maxResponseTokens(for: text, backend: .mlx),
+                maxTokens: TranslationContextBuilder.maxResponseTokens(for: script.numbered(), backend: .mlx),
                 temperature: 0.1,
                 topP: 0.9,
                 repetitionPenalty: 1.05,
@@ -1024,23 +1038,24 @@ actor FoundationTranslationEngine {
         )
         var response = ""
         let prompt = TranslationContextBuilder.buildPrompt(
-            text: text,
+            text: script.numbered(),
             previousContext: previousContext,
             previousTranslations: previousTranslations,
             nextContext: nextContext,
-            glossary: glossary
+            glossary: glossary,
+            speakers: script.speakers
         ) + "\n/no_think"
         for try await token in session.streamResponse(to: prompt) {
             response += token
-            let cleaned = TranslationTextSanitizer.cleanLLMOutput(response, source: text)
-            if !cleaned.isEmpty { onPartialText(cleaned) }
+            let cleaned = TranslationTextSanitizer.cleanLLMOutput(response, source: script.numbered())
+            if !cleaned.isEmpty { onPartialText(script.shown(cleaned)) }
         }
         mlxInferenceCounter += 1
         if mlxInferenceCounter >= 6 {
             mlxInferenceCounter = 0
             MLXMemoryGuard.clearCache()
         }
-        return TranslationTextSanitizer.cleanLLMOutput(response, source: text)
+        return TranslationTextSanitizer.cleanLLMOutput(response, source: script.numbered())
     }
 
     private func cleanMLXResponse(_ value: String) -> String {
@@ -1119,7 +1134,100 @@ actor FoundationTranslationEngine {
         return String(response[start...end])
     }
 
+    /// 번호로 줄을 되찾아 빠진 줄을 다시 묻고, 2차 검수를 거친 뒤 시간을 넘긴 줄만 짧게 고칩니다.
     private func finalizeTranslation(
+        script: TranslationScript,
+        draft: String,
+        sourceLanguage: String?,
+        targetLanguage: String,
+        modelID: String,
+        modelsURL: URL,
+        glossary: [GlossaryEntry],
+        qualityMode: ProcessingQualityMode,
+        externalServer: ExternalLLMClient.Configuration? = nil,
+        onPartialText: @escaping @Sendable (String) -> Void
+    ) async throws -> TranslationOutput {
+        // 어느 줄인지 전혀 알 수 없는 답은 예전처럼 받은 그대로 씁니다.
+        var found = script.read(draft, strict: true), missing: [Int] = []
+        if !found.isEmpty {
+            for _ in 0..<2 {
+                missing = script.lines.indices.filter { found[$0] == nil }
+                guard !missing.isEmpty else { break }
+                let prompt = TranslationContextBuilder.buildPrompt(
+                    text: script.numbered(only: missing),
+                    previousContext: [script.lines.joined(separator: "\n")],
+                    previousTranslations: [found.keys.sorted().compactMap { found[$0] }.joined(separator: "\n")],
+                    nextContext: [], glossary: glossary, speakers: script.speakers)
+                guard let answer = try await ask(
+                    instructions(script, from: sourceLanguage, to: targetLanguage), prompt, sized: script.numbered(only: missing),
+                    modelID: modelID, modelsURL: modelsURL, externalServer: externalServer) else { break }
+                let more = script.read(answer, only: missing)
+                // 한 줄도 더 못 받았으면 다시 물어도 같습니다.
+                guard !more.isEmpty else { break }
+                found.merge(more) { old, _ in old }
+            }
+            // 다시 물어도 못 받았으면 화자가 달라 뺐던 줄이라도 씁니다.
+            found.merge(script.read(draft)) { old, _ in old }
+            missing = script.lines.indices.filter { found[$0] == nil }
+        }
+        let source = script.lines.joined(separator: "\n")
+        var output = try await reviewTranslation(
+            source: source, draft: found.isEmpty ? script.shown(draft) : script.joined(found), sourceLanguage: sourceLanguage,
+            targetLanguage: targetLanguage, modelID: modelID, modelsURL: modelsURL, glossary: glossary, qualityMode: qualityMode,
+            externalServer: externalServer, onPartialText: onPartialText)
+        // 검수가 말을 늘리기도 하므로 길이는 맨 끝에 맞춥니다.
+        let rows = output.text.split(separator: "\n").map(String.init)
+        if rows.count == script.lines.count {
+            var texts = Dictionary(uniqueKeysWithValues: zip(rows.indices, rows))
+            for index in script.overlong(texts) {
+                for _ in 0..<(qualityMode == .fast ? 1 : 2) {
+                    guard let text = texts[index], script.overlong([index: text]) == [index], let answer = try await ask(
+                        TranslationScript.shortenInstructions, script.shortenPrompt(text, line: index), sized: text,
+                        modelID: modelID, modelsURL: modelsURL, externalServer: externalServer),
+                        // 줄지 않는 줄은 다시 물어도 같은 답이 옵니다.
+                        let shorter = script.shortened(text, with: answer, line: index, glossary: glossary) else { break }
+                    texts[index] = shorter
+                }
+            }
+            output = TranslationOutput(text: script.joined(texts), qualityStatus: output.qualityStatus, qualityNotes: output.qualityNotes)
+            onPartialText(output.text)
+        }
+        guard !missing.isEmpty else { return output }
+        return TranslationOutput(text: output.text, qualityStatus: .warning, qualityNotes: output.qualityNotes + ["\(missing.count)줄 번역 누락"])
+    }
+
+    /// 지금 쓰는 번역 모델에 한 번 더 묻습니다. 실패하면 nil이고, 그때는 이미 받은 번역을 그대로 씁니다.
+    private func ask(
+        _ instructions: String, _ prompt: String, sized: String, modelID: String, modelsURL: URL, externalServer: ExternalLLMClient.Configuration?
+    ) async throws -> String? {
+        do {
+            let value: String
+            if modelID == "apple-foundation-models" {
+                let model = SystemLanguageModel.default
+                guard case .available = model.availability else { return nil }
+                value = try await LanguageModelSession(model: model, instructions: instructions).respond(
+                    to: prompt, options: GenerationOptions(sampling: .greedy, temperature: 0, maximumResponseTokens:
+                        TranslationContextBuilder.maxResponseTokens(for: sized, backend: .appleFoundation))).content
+            } else if modelID == ProcessingOptions.externalServerModelID {
+                guard let externalServer else { return nil }
+                value = try await ExternalLLMClient(configuration: externalServer).complete(
+                    instructions: instructions, prompt: prompt, maximumTokens: TranslationContextBuilder.maxResponseTokens(for: sized, backend: .externalServer))
+            } else {
+                let session = ChatSession(
+                    try await mlxContainer(modelID: modelID, modelsURL: modelsURL), instructions: instructions,
+                    generateParameters: GenerateParameters(maxTokens: TranslationContextBuilder.maxResponseTokens(for: sized, backend: .mlx), temperature: 0.1))
+                value = try await session.respond(to: prompt + "\n/no_think")
+            }
+            try Task.checkCancellation()
+            return TranslationTextSanitizer.cleanLLMOutput(value)
+        } catch {
+            try Task.checkCancellation()
+            if error is CancellationError { throw error }
+            return nil
+        }
+    }
+
+    private func reviewTranslation(
         source: String,
         draft: String,
         sourceLanguage: String?,
@@ -1251,7 +1359,10 @@ actor FoundationTranslationEngine {
             targetLanguage: targetLanguage,
             glossary: glossary
         )
-        let adoptRepaired = TranslationQualityValidator.prefersRepaired(
+        // 줄이 맞던 번역을 검수가 합치거나 나누면 더빙 시각이 어긋납니다.
+        let rows = source.split(separator: "\n").count
+        let breaksLines = alignedDraft.split(separator: "\n").count == rows && repaired.split(separator: "\n").count != rows
+        let adoptRepaired = !breaksLines && !TranslationScript.isRunaway(repaired) && TranslationQualityValidator.prefersRepaired(
             draft: alignedDraft,
             repaired: repaired,
             draftIssues: draftIssues,
