@@ -87,6 +87,8 @@ python3 tools/dubbing-prompt-test/compare.py --url http://127.0.0.1:8080 --model
 
 방향은 연구와 같습니다. 시간을 주면 넘치는 줄이 줄고, 화자 카드는 혼자서는 효과가 없다가 장면·시간과 함께일 때 말투가 좋아졌습니다. 다만 이 모델은 사람 이름을 틀리고, 원문에 없는 "두 시"를 더한 줄도 있었는데 핵심어 점수에는 잡히지 않았습니다. 실제로 쓰는 번역 모델로 세 번씩 돌리고 번역을 읽어 본 뒤에 정해야 합니다.
 
+뒤에 장면을 8개(58줄)로 늘려 다시 쟀습니다. 정보를 뽑는 방법과 함께 [더빙용 정보 뽑기](dubbing-metadata-extraction-ko.md)에 정리했습니다.
+
 ## 출처
 
 1. Won 외, [End-to-End Multilingual Automatic Dubbing via Duration-based Translation](https://aclanthology.org/2025.emnlp-demos.37/), EMNLP 2025 Demo
