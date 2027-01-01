@@ -14,6 +14,10 @@ final class MediaPipeline: @unchecked Sendable {
     private let tts = LocalTTSEngine.shared
     /// 사용자가 "여기까지만"을 눌렀는지와, 받아쓰기가 이미 끝나 더 끊을 것이 없는지입니다.
     private let stopping = Mutex((asked: false, closed: false))
+    /// 원격을 골랐을 때만 있습니다. 작업마다 이 객체를 새로 만들므로 작업 하나의 것입니다.
+    private let remote = Mutex<(stt: RemoteTranscriber?, llm: RemoteTranslator?)>((nil, nil))
+    private var remoteSTT: RemoteTranscriber? { remote.withLock { $0.stt } }
+    private var remoteLLM: RemoteTranslator? { remote.withLock { $0.llm } }
     private let onSnapshot: @Sendable (JobSnapshot) -> Void
     private let onLiveTranscript: @Sendable (UUID, Int, Int, String) -> Void
     private let onLiveTranslation: @Sendable (UUID, Int, Int, String, String) -> Void
@@ -40,6 +44,7 @@ final class MediaPipeline: @unchecked Sendable {
     func run(_ request: StartJobRequest) async {
         refinementQueue.withLock { $0.beginWork(request.jobID) }
         defer { refinementQueue.withLock { $0.endWork(request.jobID, now: uptime) } }
+        remote.withLock { $0 = (request.sttWorkers.map(RemoteTranscriber.init), request.translationWorkers.map(RemoteTranslator.init)) }
         if let lines = request.speechLines { return await speak(lines, request: request) }
         var snapshot = JobSnapshot(id: request.jobID)
         var accessedURL: URL?
@@ -165,7 +170,7 @@ final class MediaPipeline: @unchecked Sendable {
             )
             if let task = request.speakerTask, task != .refine {
                 // 다른 컴퓨터가 받아쓴 글입니다. 이 Mac에 받아쓰기 모델이 있을 때만 다시 듣습니다.
-                if task == .label, request.options.refinesByVoice, let timeline, hasLocalSTT(request.options, modelsURL: modelsURL) {
+                if task == .label, request.options.refinesByVoice, let timeline, remoteSTT != nil || hasLocalSTT(request.options, modelsURL: modelsURL) {
                     refinedCount = try await refineByVoice(
                         request: request, asset: asset, duration: duration, chunksFolder: chunksFolder, modelsURL: modelsURL, timeline: timeline,
                         store: store, sidecar: sidecar, snapshot: &snapshot, transcripts: &existingByChunk, translations: &existingTranslations)
@@ -350,20 +355,26 @@ final class MediaPipeline: @unchecked Sendable {
                 try store.save(snapshot: snapshot)
                 publish(snapshot)
                 do {
-                    let mapping = try await translator.resolveSpeakerNames(
-                        in: Array(existingByChunk.values),
-                        labels: genericSpeakerLabels,
-                        sourceLanguage: request.options.sourceLanguage,
-                        modelID: request.options.translationModel,
-                        modelsURL: modelsURL,
-                        externalServer: externalServerConfiguration(request.options),
-                        translationEngine: request.options.effectiveTranslationEngine,
-                        managedTranslationURL: request.options.managedTranslationURL,
-                        managedTranslationAPIKey: request.options.managedTranslationAPIKey,
-                        onPartialText: { [onLiveTranscript] text in
-                            onLiveTranscript(request.jobID, total, total, text)
-                        }
-                    )
+                    let speaking = Array(existingByChunk.values), options = request.options
+                    let names = { @Sendable [translator, onLiveTranscript] (server: ExternalLLMClient.Configuration?, engine: TranslationEngineKind) in
+                        try await translator.resolveSpeakerNames(
+                            in: speaking,
+                            labels: genericSpeakerLabels,
+                            sourceLanguage: options.sourceLanguage,
+                            modelID: options.translationModel,
+                            modelsURL: modelsURL,
+                            externalServer: server,
+                            translationEngine: engine,
+                            managedTranslationURL: options.managedTranslationURL,
+                            managedTranslationAPIKey: options.managedTranslationAPIKey,
+                            onPartialText: { onLiveTranscript(request.jobID, total, total, $0) }
+                        )
+                    }
+                    let mapping = if let remoteLLM {
+                        try await remoteLLM.run { try await names($0, .externalOpenAI) }
+                    } else {
+                        try await names(externalServerConfiguration(options), options.effectiveTranslationEngine)
+                    }
                     if !mapping.isEmpty {
                         if var saved = SpeakerTimeline.load(from: request.workspaceURL) {
                             for (old, new) in mapping { saved.rename(old, to: SpeakerLabelRewriter.sanitizedSpeakerName(new)) }
@@ -590,7 +601,7 @@ final class MediaPipeline: @unchecked Sendable {
         translations: inout [String: [UUID: TranslationSegment]]
     ) async throws -> Int {
         // Deepgram은 다시 들을 때마다 요금이 듭니다.
-        guard !timeline.turns.isEmpty, request.options.effectiveSTTEngine != .deepgram else { return 0 }
+        guard !timeline.turns.isEmpty, remoteSTT != nil || request.options.effectiveSTTEngine != .deepgram else { return 0 }
         let chunkDuration = max(10, request.options.chunkDuration), again = request.speakerTask == .refine
         var changes = 0
         do {
@@ -736,8 +747,13 @@ final class MediaPipeline: @unchecked Sendable {
         var reached = limit
         // 한 조각을 받아쓰는 동안 다음 조각의 소리를 미리 뽑아 둡니다.
         var ahead: (index: Int, url: URL, task: Task<Void, Error>)?
+        // 원격이면 여러 구간을 한꺼번에 맡겨 둡니다.
+        var sent: [Int: Task<WhisperSTTEngine.Output, Error>] = [:]
         do {
-            defer { ahead?.task.cancel() }
+            defer {
+                ahead?.task.cancel()
+                sent.values.forEach { $0.cancel() }
+            }
             for index in 0..<limit {
                 try Task.checkCancellation()
                 guard needsWork(index) else { continue }
@@ -751,49 +767,68 @@ final class MediaPipeline: @unchecked Sendable {
                 let start = Double(index) * chunkDuration
                 let end = min(duration, start + chunkDuration)
 
-                try await coordinator.markStatus(.extracting, index: index, message: "오디오 청크 \(index + 1)/\(total) 추출 중")
-
                 let (extractionStart, extractionLength) = range(index)
-                let audioURL = chunksFolder.appending(path: String(format: "chunk-%@-%05d.m4a", qualityMode.rawValue, index))
-                if let ready = ahead, ready.index == index {
-                    ahead = nil
-                    // 미리 뽑지 못했으면 아래에서 다시 뽑습니다.
-                    if case .success = await withTaskCancellationHandler(operation: { await ready.task.result }, onCancel: { ready.task.cancel() }),
-                       !FileManager.default.fileExists(atPath: audioURL.path) {
-                        try? FileManager.default.moveItem(at: ready.url, to: audioURL)
-                    }
-                    try? FileManager.default.removeItem(at: ready.url)
-                    try Task.checkCancellation()
-                }
-                if !FileManager.default.fileExists(atPath: audioURL.path) {
-                    try await exportAudio(asset: asset, start: extractionStart, duration: extractionLength, to: audioURL)
-                }
-                defer { try? FileManager.default.removeItem(at: audioURL) }
-
-                if let next = (index + 1..<max(index + 1, limit)).first(where: needsWork), !stopping.withLock({ $0.asked }) {
-                    let url = chunksFolder.appending(path: "ahead-\(UUID().uuidString).m4a"), (from, length) = range(next)
-                    ahead = (next, url, Task {
-                        do {
+                let sttOutput: WhisperSTTEngine.Output
+                if let remoteSTT {
+                    try await coordinator.markStatus(.transcribing, index: index, message: "STT \(index + 1)/\(total) 분산 워커에서 처리 중")
+                    // 워커 수만큼 다음 구간도 미리 맡기고, 저장은 순서대로 합니다.
+                    let next = stopping.withLock({ $0.asked }) ? [] : (index + 1..<max(index + 1, limit)).filter(needsWork).prefix(remoteSTT.ahead - 1)
+                    for number in [index] + next where sent[number] == nil {
+                        let (from, length) = range(number), language = detectedLanguage
+                        sent[number] = Task {
+                            let url = chunksFolder.appending(path: "remote-\(UUID().uuidString).m4a")
+                            defer { try? FileManager.default.removeItem(at: url) }
                             try await self.exportAudio(asset: asset, start: from, duration: length, to: url)
-                            try Task.checkCancellation()
-                        } catch {
-                            try? FileManager.default.removeItem(at: url)
-                            throw error
+                            return try await remoteSTT.transcribe(audioURL: url, language: language)
                         }
-                    })
-                }
-
-                try await coordinator.markStatus(.transcribing, index: index, message: "STT \(index + 1)/\(total) 처리 중")
-                let sttOutput = try await transcribeAudioChunk(
-                    audioURL: audioURL,
-                    options: request.options,
-                    language: detectedLanguage,
-                    modelsURL: modelsURL,
-                    qualityMode: qualityMode,
-                    onPartialText: { [onLiveTranscript] text in
-                        onLiveTranscript(request.jobID, index, total, text)
                     }
-                )
+                    guard let task = sent.removeValue(forKey: index) else { continue }
+                    sttOutput = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+                    if !sttOutput.text.isEmpty { onLiveTranscript(request.jobID, index, total, sttOutput.text) }
+                } else {
+                    try await coordinator.markStatus(.extracting, index: index, message: "오디오 청크 \(index + 1)/\(total) 추출 중")
+
+                    let audioURL = chunksFolder.appending(path: String(format: "chunk-%@-%05d.m4a", qualityMode.rawValue, index))
+                    if let ready = ahead, ready.index == index {
+                        ahead = nil
+                        // 미리 뽑지 못했으면 아래에서 다시 뽑습니다.
+                        if case .success = await withTaskCancellationHandler(operation: { await ready.task.result }, onCancel: { ready.task.cancel() }),
+                           !FileManager.default.fileExists(atPath: audioURL.path) {
+                            try? FileManager.default.moveItem(at: ready.url, to: audioURL)
+                        }
+                        try? FileManager.default.removeItem(at: ready.url)
+                        try Task.checkCancellation()
+                    }
+                    if !FileManager.default.fileExists(atPath: audioURL.path) {
+                        try await exportAudio(asset: asset, start: extractionStart, duration: extractionLength, to: audioURL)
+                    }
+                    defer { try? FileManager.default.removeItem(at: audioURL) }
+
+                    if let next = (index + 1..<max(index + 1, limit)).first(where: needsWork), !stopping.withLock({ $0.asked }) {
+                        let url = chunksFolder.appending(path: "ahead-\(UUID().uuidString).m4a"), (from, length) = range(next)
+                        ahead = (next, url, Task {
+                            do {
+                                try await self.exportAudio(asset: asset, start: from, duration: length, to: url)
+                                try Task.checkCancellation()
+                            } catch {
+                                try? FileManager.default.removeItem(at: url)
+                                throw error
+                            }
+                        })
+                    }
+
+                    try await coordinator.markStatus(.transcribing, index: index, message: "STT \(index + 1)/\(total) 처리 중")
+                    sttOutput = try await transcribeAudioChunk(
+                        audioURL: audioURL,
+                        options: request.options,
+                        language: detectedLanguage,
+                        modelsURL: modelsURL,
+                        qualityMode: qualityMode,
+                        onPartialText: { [onLiveTranscript] text in
+                            onLiveTranscript(request.jobID, index, total, text)
+                        }
+                    )
+                }
                 let timedCues = TranscriptTextSanitizer.assignChunkCues(
                     sttOutput.cues,
                     extractionStart: extractionStart,
@@ -958,7 +993,7 @@ final class MediaPipeline: @unchecked Sendable {
                     // 취소와 모델 자체를 쓸 수 없는 systemic 실패만 위로 전파합니다.
                     let translated: FoundationTranslationEngine.TranslationOutput
                     do {
-                        translated = try await translator.translate(
+                        translated = try await translateLine(
                             transcript.text,
                             jobID: request.jobID,
                             sourceLanguage: transcript.language ?? request.options.sourceLanguage,
@@ -970,7 +1005,6 @@ final class MediaPipeline: @unchecked Sendable {
                             nextContext: nextContext,
                             glossary: glossary,
                             qualityMode: qualityMode,
-                            externalServer: externalServerConfiguration(request.options),
                             options: request.options,
                             onPartialText: { [onLiveTranslation] text in
                                 onLiveTranslation(request.jobID, index, total, language, text)
@@ -1397,7 +1431,7 @@ final class MediaPipeline: @unchecked Sendable {
                     try store.save(snapshot: snapshot)
                     publish(snapshot)
 
-                    let candidate = try await translator.translate(
+                    let candidate = try await translateLine(
                         currentTranscript.text,
                         jobID: request.jobID,
                         sourceLanguage: currentTranscript.language ?? request.options.sourceLanguage,
@@ -1409,7 +1443,6 @@ final class MediaPipeline: @unchecked Sendable {
                         nextContext: translationContext(after: index, transcripts: transcripts),
                         glossary: glossary,
                         qualityMode: .maximum,
-                        externalServer: externalServerConfiguration(request.options),
                         options: request.options,
                         onPartialText: { [onLiveTranslation] text in
                             onLiveTranslation(request.jobID, index, total, language, "품질 개선 후보 · \(text)")
@@ -1518,6 +1551,11 @@ final class MediaPipeline: @unchecked Sendable {
         qualityMode: ProcessingQualityMode,
         onPartialText: @escaping @Sendable (String) -> Void
     ) async throws -> WhisperSTTEngine.Output {
+        if let remoteSTT {
+            let output = try await remoteSTT.transcribe(audioURL: audioURL, language: language)
+            if !output.text.isEmpty { onPartialText(output.text) }
+            return output
+        }
         switch options.effectiveSTTEngine {
         case .whisperKit:
             return try await stt.transcribe(
@@ -1715,6 +1753,24 @@ final class MediaPipeline: @unchecked Sendable {
         for url in files where url.pathExtension == "m4a" {
             try? fileManager.removeItem(at: url)
         }
+    }
+
+    /// 한 구간을 번역합니다. 원격을 골랐으면 분산 워커의 모델에 같은 지시와 문맥을 보냅니다.
+    private func translateLine(
+        _ text: String, jobID: UUID, sourceLanguage: String?, targetLanguage: String, modelID: String, modelsURL: URL,
+        previousContext: [String], previousTranslations: [String], nextContext: [String], glossary: [GlossaryEntry],
+        qualityMode: ProcessingQualityMode, options: ProcessingOptions, onPartialText: @escaping @Sendable (String) -> Void
+    ) async throws -> FoundationTranslationEngine.TranslationOutput {
+        func ask(_ server: ExternalLLMClient.Configuration?, _ options: ProcessingOptions, _ modelID: String) async throws -> FoundationTranslationEngine.TranslationOutput {
+            try await translator.translate(
+                text, jobID: jobID, sourceLanguage: sourceLanguage, targetLanguage: targetLanguage, modelID: modelID, modelsURL: modelsURL,
+                previousContext: previousContext, previousTranslations: previousTranslations, nextContext: nextContext, glossary: glossary,
+                qualityMode: qualityMode, externalServer: server, options: options, onPartialText: onPartialText)
+        }
+        guard let remoteLLM else { return try await ask(externalServerConfiguration(options), options, modelID) }
+        var away = options
+        away.translationEngine = .externalOpenAI
+        return try await remoteLLM.run { [away] in try await ask($0, away, ProcessingOptions.externalServerModelID) }
     }
 
     /// 외부 LLM 서버 설정을 작업 옵션에서 만듭니다. 설정이 불완전하면 nil이라 엔진이 명확히 오류를 냅니다.

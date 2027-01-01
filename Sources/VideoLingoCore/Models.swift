@@ -206,8 +206,12 @@ public struct StartJobRequest: Codable, Sendable {
     public let dubbingFolderURL: URL?
     /// 있으면 이 시각까지만 받아쓰고 번역합니다. 나머지는 다음에 이어서 합니다.
     public var untilTime: TimeInterval?
+    /// 받아쓰기를 맡길 분산 워커입니다. nil이면 이 Mac에서 하고, 비어 있으면 원격을 골랐지만 연결된 워커가 없는 것입니다.
+    public var sttWorkers: [AIWorker]?
+    /// 번역을 맡길 분산 워커입니다. 뜻은 `sttWorkers`와 같습니다.
+    public var translationWorkers: [AIWorker]?
 
-    public init(jobID: UUID, mediaURL: URL, securityScopedBookmark: Data?, options: ProcessingOptions, databaseURL: URL, workspaceURL: URL, alternateResultDirectoryURL: URL? = nil, alternateResultDirectoryBookmark: Data? = nil, retryChunkIndices: [Int] = [], speakerTask: SpeakerTask? = nil, speechWorkers: [SpeechWorker] = [], speechOnly: Bool = false, speechLines: [SpeechLine]? = nil, dubbingFolderURL: URL? = nil, untilTime: TimeInterval? = nil) {
+    public init(jobID: UUID, mediaURL: URL, securityScopedBookmark: Data?, options: ProcessingOptions, databaseURL: URL, workspaceURL: URL, alternateResultDirectoryURL: URL? = nil, alternateResultDirectoryBookmark: Data? = nil, retryChunkIndices: [Int] = [], speakerTask: SpeakerTask? = nil, speechWorkers: [SpeechWorker] = [], speechOnly: Bool = false, speechLines: [SpeechLine]? = nil, dubbingFolderURL: URL? = nil, untilTime: TimeInterval? = nil, sttWorkers: [AIWorker]? = nil, translationWorkers: [AIWorker]? = nil) {
         self.jobID = jobID
         self.mediaURL = mediaURL
         self.securityScopedBookmark = securityScopedBookmark
@@ -223,6 +227,8 @@ public struct StartJobRequest: Codable, Sendable {
         self.speechLines = speechLines
         self.dubbingFolderURL = dubbingFolderURL
         self.untilTime = untilTime
+        self.sttWorkers = sttWorkers
+        self.translationWorkers = translationWorkers
     }
 }
 

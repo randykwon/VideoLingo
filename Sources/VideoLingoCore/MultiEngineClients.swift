@@ -697,6 +697,15 @@ public struct ManagedWhisperClient: Sendable {
                 let word: String?
                 let start: Double?
                 let end: Double?
+
+                init(from decoder: Decoder) throws {
+                    enum Key: String, CodingKey { case word, start, end, t, s, e }
+                    let c = try decoder.container(keyedBy: Key.self)
+                    // 다른 Mac의 이 앱은 낱말을 짧은 이름으로 보냅니다.
+                    word = try c.decodeIfPresent(String.self, forKey: .word) ?? c.decodeIfPresent(String.self, forKey: .t)
+                    start = try c.decodeIfPresent(Double.self, forKey: .start) ?? c.decodeIfPresent(Double.self, forKey: .s)
+                    end = try c.decodeIfPresent(Double.self, forKey: .end) ?? c.decodeIfPresent(Double.self, forKey: .e)
+                }
             }
 
             enum CodingKeys: String, CodingKey {

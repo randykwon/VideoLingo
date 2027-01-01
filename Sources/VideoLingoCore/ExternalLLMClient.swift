@@ -31,6 +31,8 @@ public struct ExternalLLMClient: Sendable {
         public let endpoint: URL
         public let model: String
         public let apiKey: String?
+        /// Qwen3가 사고 과정을 쓰지 않고 바로 답하게 합니다.
+        public var skipsThinking = false
 
         /// 사용자가 넣은 주소를 관대하게 받아들입니다.
         /// `http://localhost:11434`, `.../v1`, `.../v1/chat/completions` 모두 같은 곳을 가리키게 만듭니다.
@@ -85,6 +87,8 @@ public struct ExternalLLMClient: Sendable {
             // Qwen3는 이 표시가 없으면 사고 과정에 토큰을 다 씁니다.
             if configuration.model.lowercased().contains("qwen3") { instructions += "\n/no_think" }
             schema = nil
+        } else if configuration.skipsThinking, configuration.model.lowercased().contains("qwen3") {
+            instructions += "\n/no_think"
         }
         let messages: [[String: Any]] = [
             ["role": "system", "content": instructions],
