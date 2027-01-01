@@ -32,7 +32,7 @@ public enum SegmentQualityComparator {
         if candidateRank != existingRank { return candidateRank > existingRank }
 
         return existing.qualityStatus == .warning
-            && (candidate.qualityNotes?.count ?? 0) < (existing.qualityNotes?.count ?? 0)
+            && WorkerNote.qualityCount(candidate.qualityNotes) < WorkerNote.qualityCount(existing.qualityNotes)
     }
 
     private static func qualityRank(_ status: SegmentQualityStatus?) -> Int {

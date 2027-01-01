@@ -54,15 +54,17 @@ struct ContentView: View {
                 SimpleSidebarView(simpleSidebar: $simpleSidebar)
             } else {
             VStack(spacing: 0) {
+                HStack(spacing: 6) {
+                    PlayerModePicker(selection: $model.playerMode)
+                    Button("심플 메뉴로 전환", systemImage: "list.bullet") { simpleSidebar = true }
+                        .labelStyle(.iconOnly)
+                        .controlSize(.small)
+                        .help("핵심 버튼만 표시하는 심플 메뉴로 전환")
+                }
+                .controlSize(.large)
+                .padding([.horizontal, .top], 12)
+                FittingScroll {
                 VStack(alignment: .leading, spacing: 12) {
-                    HStack(spacing: 6) {
-                        PlayerModePicker(selection: $model.playerMode)
-                        Button("심플 메뉴로 전환", systemImage: "list.bullet") { simpleSidebar = true }
-                            .labelStyle(.iconOnly)
-                            .controlSize(.small)
-                            .help("핵심 버튼만 표시하는 심플 메뉴로 전환")
-                    }
-
                     HStack(spacing: 6) {
                         Button { model.openVideo() } label: {
                             Label("영상 열기", systemImage: "film")
@@ -153,6 +155,7 @@ struct ContentView: View {
                 }
                 .controlSize(.large)
                 .padding(12)
+                }
 
                 Divider()
                 VSplitView {
@@ -434,6 +437,8 @@ struct ContentView: View {
             .scrollContentBackground(theme.translucent ? .hidden : .automatic)
             .frame(minHeight: 80)
                 }
+                // 위쪽 묶음이 길어져도 목록과 설정이 설 자리는 남깁니다.
+                .frame(minHeight: 220)
             }
             }
             }
@@ -598,6 +603,7 @@ private struct SimpleSidebarView: View {
                 .frame(maxWidth: .infinity, minHeight: 100, maxHeight: .infinity, alignment: .top)
                 .clipped()
             Divider()
+            FittingScroll {
             VStack(alignment: .leading, spacing: 8) {
                 SidebarModelQuickCard()
                 if isRunning {
@@ -637,9 +643,27 @@ private struct SimpleSidebarView: View {
                 .buttonStyle(.borderless)
             }
             .controlSize(.small)
+            }
         }
         .padding(12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
+/// 자리가 넉넉하면 내용 높이만큼만 차지하고, 창이 낮아 모자라면 아래와 겹치는 대신 안에서 스크롤합니다.
+private struct FittingScroll<Content: View>: View {
+    @ViewBuilder let content: Content
+    @State private var height: CGFloat?
+
+    var body: some View {
+        ScrollView {
+            content
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(maxHeight: height)
+        .layoutPriority(1)
     }
 }
 

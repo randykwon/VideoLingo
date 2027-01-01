@@ -32,6 +32,8 @@ public final class MediaSidecarStore: @unchecked Sendable {
         let jobID: UUID
         let sttModel: String
         let sourceLanguage: String?
+        /// 분산 워커가 했으면 실제로 일한 워커와 모델입니다.
+        var workers: [String]?
         let updatedAt: Date
         let segments: [TranscriptSegment]
     }
@@ -41,6 +43,7 @@ public final class MediaSidecarStore: @unchecked Sendable {
         let jobID: UUID
         let language: String
         let modelID: String
+        var workers: [String]?
         let updatedAt: Date
         let segments: [TranslationSegment]
     }
@@ -327,8 +330,7 @@ public final class MediaSidecarStore: @unchecked Sendable {
 
     public func loadTranscripts() throws -> [TranscriptSegment] {
         try lock.withLock {
-            let url = transcriptJSONURL
-            guard FileManager.default.fileExists(atPath: url.path) else { return [] }
+            guard let url = transcriptFile() else { return [] }
             let document = try WireCodec.decode(TranscriptDocument.self, from: Data(contentsOf: url))
             guard document.jobID == jobID else { return [] }
             return document.segments.map { segment in
@@ -359,8 +361,7 @@ public final class MediaSidecarStore: @unchecked Sendable {
 
     public func loadTranslations(language: String, modelID: String) throws -> [TranslationSegment] {
         try lock.withLock {
-            let url = translationJSONURL(language: language, modelID: modelID)
-            guard FileManager.default.fileExists(atPath: url.path) else { return [] }
+            guard let url = translationFile(language: language, modelID: modelID) else { return [] }
             let document = try WireCodec.decode(TranslationDocument.self, from: Data(contentsOf: url))
             guard document.jobID == jobID,
                   document.language == language,
@@ -388,13 +389,18 @@ public final class MediaSidecarStore: @unchecked Sendable {
                 jobID: jobID,
                 sttModel: sttModel,
                 sourceLanguage: sourceLanguage,
+                workers: Self.workers(sorted.map { ($0.text, $0.qualityNotes) }),
                 updatedAt: .now,
                 segments: sorted
             )
-            try WireCodec.encode(document).write(to: transcriptJSONURL, options: .atomic)
-            try plainText(transcripts: sorted).write(to: transcriptTextURL, atomically: true, encoding: .utf8)
+            let model = Self.workerSlug(sorted.map { ($0.text, $0.qualityNotes) }) ?? slug(sttModel)
+            let url = directoryURL.appending(path: "stt-\(model)-\(slug(sourceLanguage ?? "auto")).json")
+            let old = transcriptFiles().filter { $0.lastPathComponent != url.lastPathComponent }
+            try WireCodec.encode(document).write(to: url, options: .atomic)
+            try plainText(transcripts: sorted).write(to: url.sibling("txt"), atomically: true, encoding: .utf8)
             try SubtitleExporter.srt(transcript: sorted, translations: [:])
-                .write(to: transcriptSRTURL, atomically: true, encoding: .utf8)
+                .write(to: url.sibling("srt"), atomically: true, encoding: .utf8)
+            old.forEach(Self.removeResult)
         }
     }
 
@@ -414,26 +420,30 @@ public final class MediaSidecarStore: @unchecked Sendable {
                 jobID: jobID,
                 language: language,
                 modelID: modelID,
+                workers: Self.workers(sorted.map { ($0.text, $0.qualityNotes) }),
                 updatedAt: .now,
                 segments: sorted
             )
-            try WireCodec.encode(document).write(to: translationJSONURL(language: language, modelID: modelID), options: .atomic)
+            let model = Self.workerSlug(sorted.map { ($0.text, $0.qualityNotes) }) ?? slug(modelID)
+            let url = directoryURL.appending(path: "translation-\(slug(language))-\(model).json")
+            let old = translationFiles(language: language, modelID: modelID).filter { $0.lastPathComponent != url.lastPathComponent }
+            try WireCodec.encode(document).write(to: url, options: .atomic)
             let mapped = Dictionary(uniqueKeysWithValues: sorted.map { ($0.transcriptID, $0) })
             try plainText(transcripts: transcripts, translations: mapped)
-                .write(to: translationTextURL(language: language, modelID: modelID), atomically: true, encoding: .utf8)
+                .write(to: url.sibling("txt"), atomically: true, encoding: .utf8)
             try SubtitleExporter.srt(transcript: transcripts, translations: mapped)
-                .write(to: translationSRTURL(language: language, modelID: modelID), atomically: true, encoding: .utf8)
+                .write(to: url.sibling("srt"), atomically: true, encoding: .utf8)
+            old.forEach(Self.removeResult)
         }
     }
 
     public func deleteTranslationResults(language: String, modelID: String) throws {
         try lock.withLock {
-            for url in [
-                translationJSONURL(language: language, modelID: modelID),
-                translationTextURL(language: language, modelID: modelID),
-                translationSRTURL(language: language, modelID: modelID)
-            ] where FileManager.default.fileExists(atPath: url.path) {
-                try FileManager.default.removeItem(at: url)
+            let plain = directoryURL.appending(path: "translation-\(slug(language))-\(slug(modelID)).json")
+            for url in Set(translationFiles(language: language, modelID: modelID) + [plain]) {
+                for file in [url, url.sibling("txt"), url.sibling("srt")] where FileManager.default.fileExists(atPath: file.path) {
+                    try FileManager.default.removeItem(at: file)
+                }
             }
         }
     }
@@ -447,28 +457,52 @@ public final class MediaSidecarStore: @unchecked Sendable {
         }
     }
 
-    private var transcriptStem: String {
-        "stt-\(slug(sttModel))-\(slug(sourceLanguage ?? "auto"))"
+    // 분산 워커가 한 결과는 이 Mac에서 고른 모델이 아니라 실제로 일한 모델로 이름을 짓습니다(stt-worker-…, translation-ko-worker-…).
+    // 어느 작업의 결과인지는 파일 안의 모델 이름으로 찾습니다.
+
+    private static func workers(_ lines: [(text: String, notes: [String]?)]) -> [String]? {
+        let found = Set(lines.compactMap { WorkerNote.worker(in: $0.notes) })
+        return found.isEmpty ? nil : found.sorted()
     }
 
-    private var transcriptJSONURL: URL { directoryURL.appending(path: "\(transcriptStem).json") }
-    private var transcriptTextURL: URL { directoryURL.appending(path: "\(transcriptStem).txt") }
-    private var transcriptSRTURL: URL { directoryURL.appending(path: "\(transcriptStem).srt") }
-
-    private func translationStem(language: String, modelID: String) -> String {
-        "translation-\(slug(language))-\(slug(modelID))"
+    /// 말이 있는 구간을 모두 워커가 했을 때의 이름입니다. 이 Mac에서 한 구간이 섞였으면 nil입니다.
+    private static func workerSlug(_ lines: [(text: String, notes: [String]?)]) -> String? {
+        let spoken = lines.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        let models = spoken.compactMap { WorkerNote.model(in: $0.notes) }
+        guard !models.isEmpty, models.count == spoken.count else { return nil }
+        return "worker-" + String(Set(models.map(slug)).sorted().joined(separator: "-").prefix(120))
     }
 
-    private func translationJSONURL(language: String, modelID: String) -> URL {
-        directoryURL.appending(path: "\(translationStem(language: language, modelID: modelID)).json")
+    /// 이름이 정해진 파일과, 워커 이름으로 지은 파일 가운데 이 작업 설정의 것입니다. 새것이 먼저입니다.
+    private func files<Document: Decodable>(named plain: String, workers prefix: String, as type: Document.Type, updated: (Document) -> Date, matches: (Document) -> Bool) -> [URL] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: directoryURL.path)) ?? []
+        return names.filter { $0 == plain || ($0.hasPrefix(prefix) && $0.hasSuffix(".json")) }.compactMap { name -> (URL, Date)? in
+            let url = directoryURL.appending(path: name)
+            guard let document = try? WireCodec.decode(type, from: Data(contentsOf: url)), matches(document) else {
+                // 읽지 못하는 파일은 예전처럼 부른 쪽이 오류로 알립니다.
+                return name == plain ? (url, .distantPast) : nil
+            }
+            return (url, updated(document))
+        }.sorted { $0.1 > $1.1 }.map(\.0)
     }
 
-    private func translationTextURL(language: String, modelID: String) -> URL {
-        directoryURL.appending(path: "\(translationStem(language: language, modelID: modelID)).txt")
+    private func transcriptFiles() -> [URL] {
+        files(named: "stt-\(slug(sttModel))-\(slug(sourceLanguage ?? "auto")).json", workers: "stt-worker-", as: TranscriptDocument.self, updated: \.updatedAt) {
+            $0.jobID == jobID && $0.sttModel == sttModel && $0.sourceLanguage == sourceLanguage
+        }
     }
 
-    private func translationSRTURL(language: String, modelID: String) -> URL {
-        directoryURL.appending(path: "\(translationStem(language: language, modelID: modelID)).srt")
+    private func translationFiles(language: String, modelID: String) -> [URL] {
+        files(named: "translation-\(slug(language))-\(slug(modelID)).json", workers: "translation-\(slug(language))-worker-", as: TranslationDocument.self, updated: \.updatedAt) {
+            $0.jobID == jobID && $0.language == language && $0.modelID == modelID
+        }
+    }
+
+    private func transcriptFile() -> URL? { transcriptFiles().first }
+    private func translationFile(language: String, modelID: String) -> URL? { translationFiles(language: language, modelID: modelID).first }
+
+    private static func removeResult(_ url: URL) {
+        for file in [url, url.sibling("txt"), url.sibling("srt")] { try? FileManager.default.removeItem(at: file) }
     }
 
     private func slug(_ value: String) -> String { Self.slug(value) }
@@ -497,6 +531,10 @@ public final class MediaSidecarStore: @unchecked Sendable {
         let millis = milliseconds % 1_000
         return String(format: "%02d:%02d:%02d.%03d", hours, minutes, secs, millis)
     }
+}
+
+private extension URL {
+    func sibling(_ kind: String) -> URL { deletingPathExtension().appendingPathExtension(kind) }
 }
 
 private extension NSLock {

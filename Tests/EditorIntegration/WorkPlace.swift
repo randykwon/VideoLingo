@@ -117,7 +117,16 @@ private final class CheckWindow: NSWindow {
     check(model.translationServer == .thisMac, "다른 창에도 바로 적용됨")
     model.translationServer = .remote
     try await shot("3-원격", ContentView(), NSSize(width: 1500, height: 1000))
+    // 낮은 창에서 작업 중일 때도 카드가 아래 목록과 겹치지 않습니다.
+    let busy = UUID()
+    model.transcript = [TranscriptSegment(jobID: busy, chunkIndex: 0, startTime: 0, endTime: 5, text: "안녕하세요.")]
+    model.snapshot = JobSnapshot(id: busy, status: .translating, progress: 0.5, message: "번역 1/3 · 분산 워커")
+    try await shot("5-낮은 창", ContentView(), NSSize(width: 1100, height: 732))
+    try await shot("6-낮은 창 아래", ContentView(), NSSize(width: 1100, height: 732), scroll: 400)
     UserDefaults.standard.set(true, forKey: "simpleSidebar")
+    try await shot("7-낮은 창 심플", ContentView(), NSSize(width: 1100, height: 680))
+    model.snapshot = nil
+    model.transcript = []
     try await shot("4-심플", ContentView(), NSSize(width: 1500, height: 1000))
     print("PASS WorkPlace")
     finish(0)

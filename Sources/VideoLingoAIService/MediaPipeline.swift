@@ -371,7 +371,7 @@ final class MediaPipeline: @unchecked Sendable {
                         )
                     }
                     let mapping = if let remoteLLM {
-                        try await remoteLLM.run { try await names($0, .externalOpenAI) }
+                        try await remoteLLM.run { server, _ in try await names(server, .externalOpenAI) }
                     } else {
                         try await names(externalServerConfiguration(options), options.effectiveTranslationEngine)
                     }
@@ -1474,7 +1474,7 @@ final class MediaPipeline: @unchecked Sendable {
                     let candidateImproved = existing == nil
                         || transcriptChanged
                         || qualityRank(candidate.qualityStatus) > qualityRank(existing?.qualityStatus ?? .warning)
-                        || (existing?.qualityStatus == .warning && candidate.qualityNotes.count < (existing?.qualityNotes?.count ?? .max))
+                        || (existing?.qualityStatus == .warning && WorkerNote.qualityCount(candidate.qualityNotes) < WorkerNote.qualityCount(existing?.qualityNotes))
                     let candidateText = timeline == nil ? candidate.text : SpeakerLines.matching(candidate.text, to: currentTranscript)
                     if candidateImproved,
                        !candidate.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -1793,7 +1793,10 @@ final class MediaPipeline: @unchecked Sendable {
         guard let remoteLLM else { return try await ask(externalServerConfiguration(options), options, modelID) }
         var away = options
         away.translationEngine = .externalOpenAI
-        return try await remoteLLM.run { [away] in try await ask($0, away, ProcessingOptions.externalServerModelID) }
+        return try await remoteLLM.run { [away] server, note in
+            let done = try await ask(server, away, ProcessingOptions.externalServerModelID)
+            return .init(text: done.text, qualityStatus: done.qualityStatus, qualityNotes: done.qualityNotes + [note])
+        }
     }
 
     /// 외부 LLM 서버 설정을 작업 옵션에서 만듭니다. 설정이 불완전하면 nil이라 엔진이 명확히 오류를 냅니다.

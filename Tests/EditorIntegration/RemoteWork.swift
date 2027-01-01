@@ -115,6 +115,9 @@ import VideoLingoCore
     check(first["bad"] == 0 && second["bad"] == 0, "키·낱말 시각·문맥·모델 이름을 함께 보냄")
     let lines = try store.transcript(jobID: job).sorted { $0.chunkIndex < $1.chunkIndex }
     check(lines.allSatisfy { ($0.cues ?? []).count == 1 && $0.startTime >= Double($0.chunkIndex) * 60 && $0.qualityNotes?.contains { $0.contains("워커") } == true }, "구간마다 제자리에 저장됨")
+    let results = try fm.contentsOfDirectory(atPath: folder.appending(path: "a.videolingo").path).sorted()
+    check(results == ["json", "srt", "txt"].map { "stt-worker-qwen3-8b-ja." + $0 } + ["json", "srt", "txt"].map { "translation-ko-worker-qwen3-8b." + $0 }, "결과 파일 이름은 워커의 모델: \(results)")
+    check(try store.translations(jobID: job, language: "ko", modelID: options.translationModel).values.allSatisfy { WorkerNote.worker(in: $0.qualityNotes)?.hasSuffix("Qwen3-8B") == true }, "번역마다 맡은 워커와 모델을 남김")
     let bytes = try [database, URL(filePath: database.path + "-wal")].filter { fm.fileExists(atPath: $0.path) }.map { try Data(contentsOf: $0) }
     check(bytes.allSatisfy { $0.range(of: Data("\"token\"".utf8)) == nil }, "워커 키는 저장하지 않음")
 

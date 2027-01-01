@@ -16,7 +16,7 @@ final class RemoteTranscriber: Sendable {
     func transcribe(audioURL: URL, language: String?) async throws -> WhisperSTTEngine.Output {
         let wav = try await AudioWAVConverter.wavData(from: audioURL)
         do {
-            let (heard, name) = try await rota.run { (try await $0.transcribe(wav: wav, language: language), $0.name) }
+            let (heard, note) = try await rota.run { (try await $0.transcribe(wav: wav, language: language), WorkerNote.text(name: $0.name, model: $0.model)) }
             return WhisperSTTEngine.Output(
                 text: heard.text,
                 language: heard.language ?? VideoLingoLanguageCatalog.detectLanguage(for: heard.text)?.whisperCode,
@@ -25,7 +25,7 @@ final class RemoteTranscriber: Sendable {
                 retryCount: 0,
                 qualityNotes: heard.text.isEmpty
                     ? [TranscriptCoverage.verifiedSilenceNote, TranscriptCoverage.promptFreeVerificationNote]
-                    : ["분산 워커 · \(name)"]
+                    : [note]
             )
         } catch is CancellationError {
             throw CancellationError()
@@ -50,12 +50,12 @@ final class RemoteTranslator: Sendable {
         ahead = min(16, max(1, rota.slots))
     }
 
-    /// 워커의 모델에 말을 거는 주소를 건네받아 일합니다.
-    func run<Output: Sendable>(_ work: @Sendable (ExternalLLMClient.Configuration) async throws -> Output) async throws -> Output {
+    /// 워커의 모델에 말을 거는 주소와, 누가 했는지 남길 표시를 건네받아 일합니다.
+    func run<Output: Sendable>(_ work: @Sendable (ExternalLLMClient.Configuration, String) async throws -> Output) async throws -> Output {
         do {
             let output = try await rota.run { worker in
                 guard let chat = worker.chat else { throw Missed(errorDescription: "\(worker.name)에 번역 모델이 없습니다.") }
-                return try await work(chat)
+                return try await work(chat, WorkerNote.text(name: worker.name, model: worker.model))
             }
             misses.withLock { $0 = 0 }
             return output
