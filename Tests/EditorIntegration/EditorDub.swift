@@ -100,6 +100,25 @@ import VideoLingoCore
     stage.orderOut(nil)
     stage.contentView = nil
 
+    // 일부 화자만 다시: 같은 글·목소리라도 새 파일로 읽고, 멈추면 이어서 하고, 다른 화자는 건드리지 않습니다.
+    func base(_ line: VideoEditorModel.Spoken) -> URL { folder.appending(path: "line-\(line.text.hashValue)-\(line.voice.rawValue).wav") }
+    var saved: Set<URL> = []
+    func files(_ lines: [VideoEditorModel.Spoken]) -> [SpeechLine] { VideoEditorModel.speechFiles(lines, base: base) { saved.contains($0) } }
+    typealias Spoken = VideoEditorModel.Spoken
+    let plain = Spoken(text: "가", voice: .woman, language: "ko")
+    saved.insert(base(plain))
+    let again = files([Spoken(text: "가", voice: .woman, language: "ko", current: base(plain), again: "화자 1"), Spoken(text: "나", voice: .man, language: "ko", again: "화자 2")])
+    check(again[0].take == 1 && again[0].file != base(plain) && again[1].take == nil, "목소리가 그대로면 다르게 다시 읽고, 처음 만드는 줄은 그냥 만듦")
+    saved.insert(again[0].file)
+    check(files([Spoken(text: "가", voice: .woman, language: "ko", current: again[0].file)])[0].file == again[0].file, "전체를 다시 만들어도 다시 만든 음성을 씀")
+    check(files([Spoken(text: "가", voice: .woman, language: "ko", current: base(plain), again: "화자 1")])[0].take == 2, "되돌린 뒤 다시 만들면 또 다르게 읽음")
+    check(files([Spoken(text: "가", voice: .man, language: "ko", current: again[0].file, again: "화자 1")])[0].take == nil, "목소리를 바꾸면 그 목소리로 만듦")
+    check(e.redubSpeakers(range: nil).map(\.lines) == [2, 2] && e.redubSpeakers(range: 7..<17).map(\.lines) == [1, 1], "화자마다 다시 만들 줄을 셈")
+    let usual = e.redubSpeakers(range: nil).first!.voice
+    e.setDubbingVoice(usual == .man ? .manLow : .man, for: "화자 1")
+    check(e.redubSpeakers(range: nil).map(\.isChosen) == [true, false], "더빙한 뒤 목소리를 바꾼 화자는 미리 체크됨")
+    e.setDubbingVoice(usual, for: "화자 1")
+
     // 읽을 말
     project = e.project
     project.subtitleTracks[0].name = "KO 번역 자막"
@@ -127,7 +146,9 @@ import VideoLingoCore
         }
         window.orderOut(nil)
       }
-      try await shot("dub-panel", EditorDubbingSection().padding(12), NSSize(width: 340, height: 460))
+      try await shot("dub-panel", EditorDubbingSection().padding(12), NSSize(width: 340, height: 560))
+      try await shot("dub-again", RedubSpeakersView(speakers: [.init(name: "화자 1", lines: 12, voice: .man, isChosen: true), .init(name: "화자 2", lines: 8, voice: .woman)],
+                                                     note: "다 되면 타임라인의 클립이 바뀌고, ⌘Z로 되돌릴 수 있습니다.", start: { _ in }), NSSize(width: 380, height: 260))
       try await shot("dub-editor", VideoEditorWorkspaceView(), NSSize(width: 1500, height: 1000))
       e.project = long
       e.duration = 1800

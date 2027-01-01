@@ -5,6 +5,7 @@ import VideoLingoCore
 struct EditorDubbingSection: View {
     @Environment(AppModel.self) private var model
     @State private var onlyRange = false
+    @State private var showRedub = false
 
     private var editor: VideoEditorModel { model.editor }
     private var range: Range<Double>? { onlyRange ? editor.markedInterval : nil }
@@ -82,6 +83,17 @@ struct EditorDubbingSection: View {
             }
 
             if !editor.dubClips.isEmpty {
+                Button("일부 화자만 다시 더빙…", systemImage: "person.fill.checkmark") { showRedub = true }
+                    .buttonStyle(.borderless)
+                    .disabled(editor.dubbingItem != nil || editor.voiceMatching != nil || (onlyRange && range == nil))
+                    .help("만들어 둔 더빙에서 고른 화자의 목소리만 다시 만듭니다. 클립의 자리와 음량, 다른 화자의 더빙은 그대로입니다")
+                    .popover(isPresented: $showRedub, arrowEdge: .leading) {
+                        RedubSpeakersView(speakers: editor.redubSpeakers(range: range),
+                                          note: range == nil ? "다 되면 타임라인의 클립이 바뀌고, ⌘Z로 되돌릴 수 있습니다." : "정한 구간의 클립만 바뀌고, ⌘Z로 되돌릴 수 있습니다.",
+                                          problem: noServer ? DubbingServer.missing(model.speechEngine) : nil) {
+                            editor.remakeDubbing(speakers: $0, range: range)
+                        }
+                    }
                 HStack {
                     Text("더빙 클립 \(editor.dubClips.count)개").font(.caption2).foregroundStyle(.secondary)
                     Spacer()

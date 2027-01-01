@@ -54,6 +54,7 @@ struct DubbingControls: View {
     @Environment(\.openWindow) private var openWindow
     @AppStorage(DubbingFolder.key) private var folder = ""
     @State private var showVoices = false
+    @State private var showRedub = false
     @Environment(\.undoManager) private var undoManager
     @State private var draft: SpeakerDraft?
 
@@ -144,6 +145,15 @@ struct DubbingControls: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .help(folder.isEmpty ? String(localized: "다 만든 더빙 영상을 저장할 곳입니다. 다음 더빙부터 적용됩니다") : folder)
                 if let video = model.dubbedVideoURL {
+                    if !model.speakerLabels.isEmpty {
+                        Button("일부 화자만 다시 더빙…", systemImage: "person.fill.checkmark") { showRedub = true }
+                            .disabled(!model.canDub)
+                            .help("고른 화자의 목소리만 다시 만듭니다. 나머지 화자는 만들어 둔 음성을 그대로 씁니다")
+                            .popover(isPresented: $showRedub, arrowEdge: .trailing) {
+                                RedubSpeakersView(speakers: model.redubSpeakers(), note: "새 더빙 영상을 따로 저장하고, 전에 만든 영상은 그대로 둡니다.",
+                                                  problem: remote && servers.isEmpty ? DubbingServer.missing(model.speechEngine) : nil) { model.startRedubbing($0) }
+                            }
+                    }
                     HStack(spacing: 8) {
                         Button("더빙 영상 보기", systemImage: "play.rectangle") { DubbingCenter.shared.open(video) }
                             .help("만든 더빙 영상을 기본 플레이어로 엽니다")

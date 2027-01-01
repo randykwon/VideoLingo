@@ -6733,6 +6733,8 @@ struct AudioTrackActions: View {
             .disabled(editor.dubbingItem != nil)
             Button("고친 자막으로 다시 더빙") { editor.remakeDubbing(track, voice: dub.voice) }
                 .disabled(editor.dubbingItem != nil)
+            Button("이 화자의 더빙 모두 다시 만들기") { editor.remakeDubbingOfSpeaker(track) }
+                .disabled(editor.dubbingItem != nil)
             Divider()
         }
         Section(track.isLooping ? "반복을 끄면 자를 수 있습니다" : "재생 헤드에서") {
