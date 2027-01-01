@@ -17,12 +17,15 @@ import atexit
 import hashlib
 import io
 import json
+import math
 import os
 import pathlib
+import statistics
 import subprocess
 import sys
 import threading
 import wave
+from operator import mul
 
 HOME = pathlib.Path(__file__).resolve().parent
 ROOT = HOME / "tts"
@@ -82,24 +85,25 @@ def voice_file(voice):
 
 # MARK: 엔진(tts/env에서 돎)
 
-def pitch_of(audio, rate, np):
+def pitch_of(audio, rate):
     """말소리의 가운데 높이(Hz)입니다. 앱의 VoiceMatch.pitch와 같은 방법입니다."""
     step = max(1, rate // 16000)
-    audio, rate = audio[:len(audio) // step * step].reshape(-1, step).mean(1).astype(np.float64), rate / step
-    window, hop, shortest, longest = int(rate * 0.04), int(rate * 0.02), int(rate / 400), int(rate / 70)
+    audio, rate = [sum(audio[i:i + step]) / step for i in range(0, len(audio) - step + 1, step)], rate / step
+    window, hop, shortest, longest = int(rate * 0.04), int(rate * 0.04), int(rate / 400), int(rate / 70)
     if len(audio) <= window + longest:
         return None
-    loudest, found = np.abs(audio).max(), []
+    loudest, found = max(map(abs, audio)), []
     for start in range(0, len(audio) - window - longest, hop):
         base = audio[start:start + window]
-        energy = (base ** 2).sum()
-        if np.sqrt(energy / window) <= loudest * 0.06:
+        energy = sum(map(mul, base, base))
+        if math.sqrt(energy / window) <= loudest * 0.06:
             continue
-        span = audio[start:start + window + longest]
-        products = np.correlate(span, base, "valid")
-        squares = np.concatenate([[0], np.cumsum(span ** 2)])
-        scores = products / np.maximum(1e-9, np.sqrt(energy * (squares[window:] - squares[:-window])))
-        best = scores[shortest:].max()
+        scores, shifted = [0.0] * (longest + 1), sum(map(mul, *[audio[start + shortest:start + shortest + window]] * 2))
+        for lag in range(shortest, longest + 1):
+            at = start + lag
+            scores[lag] = sum(map(mul, base, audio[at:at + window])) / max(1e-9, math.sqrt(max(0, energy * shifted)))
+            shifted += audio[at + window] ** 2 - audio[at] ** 2
+        best = max(scores)
         if best <= 0.6:
             continue
         # 두 배, 세 배 긴 주기도 잘 맞으므로 가장 짧은 봉우리를 고릅니다.
@@ -107,7 +111,7 @@ def pitch_of(audio, rate, np):
             if scores[lag] >= best * 0.92 and scores[lag] >= scores[lag - 1] and scores[lag] >= scores[lag + 1]:
                 found.append(rate / lag)
                 break
-    return float(np.median(found)) if len(found) >= 8 else None
+    return statistics.median(found) if len(found) >= 8 else None
 
 
 def make_voices():
@@ -134,10 +138,10 @@ def make_voices():
             # 글을 빠뜨리거나 끝맺지 못한 것은 버립니다.
             if not 5 < seconds < limit - 0.2 or seconds > 18:
                 continue
-            pitch = pitch_of(audio, model.sample_rate, np)
+            pitch = pitch_of(audio.tolist(), model.sample_rate)
             if pitch is None:
                 continue
-            far = abs(1200 * np.log2(pitch / wanted))
+            far = abs(1200 * math.log2(pitch / wanted))
             if best is None or far < best[0]:
                 best = (far, audio)
             if far <= NEAR_CENTS:

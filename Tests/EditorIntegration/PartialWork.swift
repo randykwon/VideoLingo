@@ -167,6 +167,19 @@ import VideoLingoCore
     let man = try await dub(["화자 2"], engine: .vox)
     check(man.asked.contains("\(words[1]) man 0") && man.asked.allSatisfy { $0.hasPrefix(words[1]) } && man.files.intersection(one.files).count == 2,
           "목소리와 엔진을 바꿔도 고른 화자만 새로 만듦: \(man.asked.sorted())")
+    // 워커에 없는 목소리는 조용히 빠뜨리지 않고 만들기 전에 알립니다.
+    options.speakerVoices = ["화자 2": .manDeep]
+    let count = try await spoken().count
+    try await Task.sleep(for: .milliseconds(500))
+    try await start(request(pair, workers: [SpeechWorker(name: "가짜", baseURL: URL(string: base)!, token: "")]))
+    let lacking = try await ended(pair)
+    check("\(lacking.message) \(lacking.error ?? "")".contains("연결된 워커에 없습니다"), "없는 목소리는 까닭을 알림: \(lacking.message) \(lacking.error ?? "")")
+    check(try await spoken().count == count, "없는 목소리를 골랐으면 아무 줄도 맡기지 않음")
+    try await Task.sleep(for: .milliseconds(500))
+    try await start(request(pair, workers: [SpeechWorker(name: "없음", baseURL: URL(string: base + "/none")!, token: ""),
+                                            SpeechWorker(name: "있음", baseURL: URL(string: base)!, token: "", madeVoices: [.manDeep])]))
+    _ = try await ended(pair)
+    check(try await spoken().contains("\(words[1]) manDeep 0"), "그 목소리가 있는 워커에 맡김")
     options.speakerVoices = nil
 
     // 4. 나머지까지

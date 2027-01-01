@@ -34,6 +34,26 @@ import VideoLingoCore
     }
     project = EditorDubbing.placing(made(cues), language: "ko", range: nil, in: project)
 
+    // 워커가 만든 목소리: 견본을 받은 뒤에만 고를 수 있습니다.
+    let store = MadeVoices.shared, sample = try Data(contentsOf: speech), id = MadeVoices.id(sample)
+    check(store.ready.isEmpty && SpeechVoice.choices.count == 6, "견본을 받기 전에는 원래 목소리만")
+    let site = folder.appending(path: "site/v1/audio/voices")
+    try FileManager.default.createDirectory(at: site, withIntermediateDirectories: true)
+    for name in ["manDeep", "womanHusky", "manElder"] { try sample.write(to: site.appending(path: name)) }
+    let web = Process(), log = Pipe()
+    web.executableURL = URL(filePath: "/usr/bin/python3")
+    web.arguments = ["-u", "-c", "import http.server,sys,functools;s=http.server.ThreadingHTTPServer(('127.0.0.1',0),functools.partial(http.server.SimpleHTTPRequestHandler,directory=sys.argv[1]));print(s.server_address[1],flush=True);s.serve_forever()", folder.appending(path: "site").path]
+    web.standardOutput = log
+    web.standardError = FileHandle.nullDevice
+    try web.run()
+    defer { web.terminate() }
+    let port = String(decoding: log.fileHandleForReading.availableData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    let maker = SpeechWorker(name: "가짜", baseURL: URL(string: "http://127.0.0.1:\(port)")!, token: "")
+    await store.update(from: [(maker, ["manDeep": id, "womanHusky": id, "manElder": "다른 지문", "later": id])])
+    check(store.ready == [.womanHusky, .manDeep], "지문이 맞는 견본만 받음: \(store.ready)")
+    check(SpeechVoice.women.last == .womanHusky && SpeechVoice.men.last == .manDeep && SpeechVoice.manDeep.sample != nil, "받은 목소리는 남녀 목록에 나오고 미리 들을 수 있음")
+    check(store.usable(["manDeep": id, "womanHusky": "다른 지문"]) == [.manDeep], "견본이 다른 워커와는 섞어 쓰지 않음")
+
     // 내보내는 소리
     let built = try await VideoEditCompositionBuilder.build(project: project)
     let out = folder.appending(path: "mix.m4a")
