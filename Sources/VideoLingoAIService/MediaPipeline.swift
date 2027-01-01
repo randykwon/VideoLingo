@@ -1079,7 +1079,7 @@ final class MediaPipeline: @unchecked Sendable {
             publish(snapshot)
             if !workers.isEmpty {
                 let started = snapshot
-                try await RemoteSpeech.make(missing.map { .init(text: $0.text, language: $0.language, voice: $0.voice, url: $0.file) }, on: workers) { [onSnapshot] done, name in
+                try await RemoteSpeech.make(missing.map { .init(text: $0.text, language: $0.language, voice: $0.voice, url: $0.file, take: $0.take ?? 0) }, on: workers) { [onSnapshot] done, name in
                     var current = started
                     current.message = "더빙 음성 \(done)/\(missing.count) · \(name)"
                     current.progress = Double(done) / Double(max(1, missing.count))
@@ -1165,24 +1165,30 @@ final class MediaPipeline: @unchecked Sendable {
         func voice(_ line: DubbingLine) -> SpeechVoice { line.speaker.flatMap { chosen[$0] } ?? standard }
         /// 화자별로 고른 적이 없으면 전과 같은 목소리라 만들어 둔 음성을 그대로 씁니다.
         func localVoice(_ line: DubbingLine) -> SpeechVoice? { chosen.isEmpty ? nil : voice(line) }
-        func file(_ line: DubbingLine, _ language: String) -> URL {
+        func file(_ line: DubbingLine, _ language: String, plain: Bool = false) -> URL {
             // 글이 그대로인 줄은 전에 만든 음성을 다시 씁니다.
-            let voiceID = workers.isEmpty ? LocalTTSEngine.voiceID(for: language, localVoice(line)) : "\(workers[0].engine.cacheID)-\(voice(line).rawValue)"
+            let voiceID = workers.isEmpty ? LocalTTSEngine.voiceID(for: language, plain ? nil : localVoice(line)) : "\(workers[0].engine.cacheID)-\(voice(line).rawValue)"
             let key = SHA256.hash(data: Data("\(voiceID)|\(language)|\(line.text)".utf8))
             return speechFolder.appending(path: "line-" + key.prefix(12).map { String(format: "%02x", $0) }.joined() + (workers.isEmpty ? ".m4a" : ".wav"))
         }
         let languages = request.options.targetLanguages
+        let ledgerURL = speechFolder.appending(path: "lines.json"), exists = { (url: URL) in FileManager.default.fileExists(atPath: url.path) }
+        let ledger = (try? JSONDecoder().decode(SpeechLedger.self, from: Data(contentsOf: ledgerURL))) ?? SpeechLedger()
+        var nextLedger = SpeechLedger()
         for (turn, language) in languages.enumerated() {
             // 음성이 90%, 영상으로 합치는 일이 10%입니다. 언어가 여럿이면 똑같이 나눕니다.
             let overall: @Sendable (Double) -> Double = { (Double(turn) + $0) / Double(max(1, languages.count)) }
             let lines = DubbingPlan.lines(transcript: transcripts, translations: translations[language] ?? [:])
+            let bases = lines.map { file($0, language) }
+            let files = ledger.choose(lines, language: language, remaking: request.remakingSpeakers.map(Set.init), bases: bases,
+                                      older: lines.map { file($0, language, plain: true) }, exists: exists)
             var clips: [(url: URL, duration: TimeInterval)?] = []
             if !workers.isEmpty {
                 var asked = Set<URL>()
-                let missing = lines.compactMap { line -> RemoteSpeech.Line? in
-                    let url = file(line, language)
+                let missing = lines.indices.compactMap { index -> RemoteSpeech.Line? in
+                    let line = lines[index], url = files[index]
                     guard !FileManager.default.fileExists(atPath: url.path), asked.insert(url).inserted else { return nil }
-                    return .init(text: line.text, language: language, voice: voice(line), url: url)
+                    return .init(text: line.text, language: language, voice: voice(line), url: url, take: SpeechTake.take(of: url, from: bases[index]) ?? 0)
                 }
                 snapshot.status = .synthesizing
                 snapshot.message = "\(language) 번역 음성 준비 중 · \(workers.map(\.name).joined(separator: ", "))"
@@ -1199,8 +1205,9 @@ final class MediaPipeline: @unchecked Sendable {
             }
             for (index, line) in lines.enumerated() {
                 try Task.checkCancellation()
-                let url = file(line, language)
+                let url = files[index]
                 used.insert(url.lastPathComponent)
+                nextLedger.record(url, for: line, language: language)
                 if !workers.isEmpty {
                     // 위에서 만들지 못한 줄은 비워 둡니다. 한 영상에 다른 목소리를 섞지 않습니다.
                     if FileManager.default.fileExists(atPath: url.path), let length = try? await AVURLAsset(url: url).load(.duration).seconds {
@@ -1252,6 +1259,8 @@ final class MediaPipeline: @unchecked Sendable {
                 onSnapshot(current)
             }
         }
+        // 기록하지 못하면 다음에 일부 화자만 다시 만들 때 지금 설정의 파일 이름으로 찾습니다.
+        try? JSONEncoder().encode(nextLedger).write(to: ledgerURL, options: .atomic)
         for file in (try? FileManager.default.contentsOfDirectory(atPath: speechFolder.path)) ?? []
         where file.hasPrefix("line-") && !used.contains(file) {
             try? FileManager.default.removeItem(at: speechFolder.appending(path: file))

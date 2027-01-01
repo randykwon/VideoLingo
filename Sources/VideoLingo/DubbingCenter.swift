@@ -20,6 +20,8 @@ final class DubbingCenter {
         var folder: URL?
         /// 편집 모드가 맡긴 줄입니다. 있으면 영상을 만들지 않고 이 음성만 만듭니다.
         var lines: [SpeechLine]?
+        /// 이 화자들의 음성만 다시 만듭니다. 나머지는 마지막 더빙의 음성을 그대로 씁니다.
+        var speakers: [String]?
         /// 음성이 다 되면 부르고, 막대에 보여 줄 말을 받습니다.
         var onLines: (@MainActor () async -> String)?
         var title: String?
@@ -42,8 +44,8 @@ final class DubbingCenter {
     func item(_ id: UUID?) -> Item? { id.flatMap { id in items.first { $0.id == id } } }
     var isActive: Bool { items.contains(where: \.isActive) }
 
-    func start(jobID: UUID, video: URL, options: ProcessingOptions, paths: AppPaths) {
-        enqueue(Item(id: jobID, video: video, options: options, paths: paths, folder: DubbingFolder.chosen))
+    func start(jobID: UUID, video: URL, options: ProcessingOptions, paths: AppPaths, speakers: [String]? = nil) {
+        enqueue(Item(id: jobID, video: video, options: options, paths: paths, folder: DubbingFolder.chosen, speakers: speakers))
     }
 
     func enqueue(_ item: Item) {
@@ -93,9 +95,11 @@ final class DubbingCenter {
                 let workspace = item.paths.workspace(for: id)
                 try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
                 let bookmark = try? item.video.bookmarkData(options: [.withSecurityScope], includingResourceValuesForKeys: nil, relativeTo: nil)
-                return try WireCodec.encode(StartJobRequest(
+                var request = StartJobRequest(
                     jobID: id, mediaURL: item.video, securityScopedBookmark: bookmark, options: item.options,
-                    databaseURL: item.paths.database, workspaceURL: workspace, speechWorkers: workers, speechOnly: true, speechLines: item.lines))
+                    databaseURL: item.paths.database, workspaceURL: workspace, speechWorkers: workers, speechOnly: true, speechLines: item.lines)
+                request.remakingSpeakers = item.speakers
+                return try WireCodec.encode(request)
             }.value
             var restarts = 0
             // 준비하는 동안 중단했으면 시작하지 않습니다.

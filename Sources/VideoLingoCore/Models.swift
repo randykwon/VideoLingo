@@ -202,6 +202,8 @@ public struct StartJobRequest: Codable, Sendable {
     public let speechOnly: Bool?
     /// 있으면 영상과 저장된 번역은 보지 않고 이 줄들의 음성만 만듭니다.
     public let speechLines: [SpeechLine]?
+    /// 더빙 영상에서 음성을 다시 만들 화자입니다. 나머지 화자는 만들어 둔 음성을 그대로 씁니다.
+    public var remakingSpeakers: [String]?
     /// 다 만든 더빙 영상을 옮겨 놓을 폴더입니다. 없으면 작업 폴더에 남깁니다.
     public let dubbingFolderURL: URL?
     /// 있으면 이 시각까지만 받아쓰고 번역합니다. 나머지는 다음에 이어서 합니다.

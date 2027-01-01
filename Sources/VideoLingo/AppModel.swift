@@ -2678,7 +2678,8 @@ final class AppModel {
     }
 
     /// 받아쓰기와 번역은 그대로 두고, 저장된 번역으로 음성을 입힌 영상만 만듭니다.
-    func startDubbing() {
+    /// `speakers`를 주면 그 화자들의 음성만 다시 만들고, 나머지는 마지막 더빙의 음성을 그대로 씁니다.
+    func startDubbing(remaking speakers: [String]? = nil) {
         guard canDub, let mediaURL, let currentJobID else { return }
         errorMessage = nil
         do {
@@ -2686,7 +2687,7 @@ final class AppModel {
             options.speakerVoices = dubbingVoices.isEmpty ? nil : dubbingVoices
             // 화자가 없는 줄은 빈 이름으로 고릅니다.
             if let voice = dubbingVoices[""] { options.speechVoice = voice }
-            DubbingCenter.shared.start(jobID: currentJobID, video: mediaURL, options: options, paths: try AppPaths())
+            DubbingCenter.shared.start(jobID: currentJobID, video: mediaURL, options: options, paths: try AppPaths(), speakers: speakers)
         } catch {
             errorMessage = String(localized: "더빙을 시작하지 못했습니다: \(error.localizedDescription)")
         }

@@ -8,6 +8,7 @@ enum RemoteSpeech {
         let language: String
         let voice: SpeechVoice
         let url: URL
+        var take = 0
     }
 
     private struct Rejected: LocalizedError {
@@ -65,10 +66,10 @@ enum RemoteSpeech {
     /// 다시 만들지 못해도 처음 받은 음성이 있으므로 실패로 치지 않습니다.
     private static func steadiest(_ first: Data, _ line: Line, _ worker: SpeechWorker) async throws -> (data: Data, drift: Double?) {
         var best = (data: first, drift: VoiceMatch.drift(VoiceShift.pitch(first), from: line.voice))
-        for take in 1...2 {
+        for retry in 1...2 {
             guard let drift = best.drift, abs(drift) > VoiceMatch.farDrift else { break }
             try Task.checkCancellation()
-            guard let (data, response) = try? await URLSession.shared.data(for: worker.request(text: line.text, language: line.language, voice: line.voice, take: take)),
+            guard let (data, response) = try? await URLSession.shared.data(for: worker.request(text: line.text, language: line.language, voice: line.voice, take: SpeechTake.seed(take: line.take, retry: retry))),
                   (response as? HTTPURLResponse)?.statusCode == 200, data.starts(with: Data("RIFF".utf8)), data != first else { break }
             if let other = VoiceMatch.drift(VoiceShift.pitch(data), from: line.voice), abs(other) < abs(drift) { best = (data, other) }
         }
@@ -84,7 +85,7 @@ enum RemoteSpeech {
             try Task.checkCancellation()
             let line = lines[number]
             do {
-                let (data, response) = try await URLSession.shared.data(for: worker.request(text: line.text, language: line.language, voice: line.voice))
+                let (data, response) = try await URLSession.shared.data(for: worker.request(text: line.text, language: line.language, voice: line.voice, take: SpeechTake.seed(take: line.take)))
                 let status = (response as? HTTPURLResponse)?.statusCode ?? 0
                 unreachable = 0
                 switch status {

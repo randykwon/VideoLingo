@@ -7,8 +7,11 @@ public struct SpeechLine: Codable, Sendable, Equatable {
     public let language: String
     public let voice: SpeechVoice
     public let file: URL
+    /// 같은 글을 다르게 다시 읽을 때의 번호입니다.
+    public var take: Int?
 
-    public init(text: String, language: String, voice: SpeechVoice, file: URL) {
+    public init(text: String, language: String, voice: SpeechVoice, file: URL, take: Int? = nil) {
+        self.take = take
         self.text = text
         self.language = language
         self.voice = voice
@@ -203,12 +206,70 @@ public enum EditorDubbing {
         return next
     }
 
+    /// 타임라인에 놓인 더빙 한 줄입니다. 둘로 자른 클립은 한 줄로 봅니다.
+    public struct Placed: Sendable, Equatable {
+        public let clips: [UUID]
+        /// 자막을 고쳤으면 고친 글이고, 화자를 바꿨으면 바꾼 화자입니다.
+        public let text: String
+        public let speaker: String
+        public let language: String
+        public let voice: SpeechVoice
+        public let file: URL
+    }
+
+    /// 만들어 둔 더빙을 지금 자막의 화자와 글로 봅니다.
+    public static func placed(in project: VideoEditProject, range: Range<Double>? = nil) -> [Placed] {
+        let clips = project.audioTracks.filter { $0.dub != nil }.sorted { $0.timelineStart < $1.timelineStart }
+        guard !clips.isEmpty else { return [] }
+        let tracks = project.subtitleTracks.map { (code: language(of: $0), lines: lines($0.cues, range: nil, voices: [:])) }
+        let byID = Dictionary(tracks.flatMap(\.lines).map { ($0.cueID, $0) }) { first, _ in first }
+        var groups: [[AudioBGMTrack]] = []
+        for clip in clips {
+            // 복사한 클립은 같은 곳부터 다시 읽지만, 자른 클립은 앞 조각이 끝난 곳부터 이어집니다.
+            let front = groups.lastIndex { group in
+                guard let last = group.last, last.dub?.cueID == clip.dub?.cueID, last.sourcePath == clip.sourcePath,
+                      let end = last.segment?.end, let start = clip.segment?.start else { return false }
+                return start >= end - 0.01
+            }
+            if let front { groups[front].append(clip) } else { groups.append([clip]) }
+        }
+        return groups.compactMap { group in
+            guard let first = group.first, let dub = first.dub, range?.contains(first.timelineStart) != false else { return nil }
+            // 컷 편집으로 자막이 새로 만들어졌으면 같은 자리에서 같은 말을 찾습니다.
+            let line = dub.cueID.flatMap { byID[$0] } ?? tracks.lazy.filter { $0.code == dub.language }.flatMap(\.lines)
+                .first { $0.start - 0.05 <= first.timelineStart && first.timelineStart < $0.end && $0.text == dub.text }
+            return Placed(clips: group.map(\.id), text: line?.text ?? dub.text, speaker: (line == nil ? dub.speaker : line?.speaker) ?? "",
+                          language: dub.language, voice: dub.voice, file: first.sourceURL)
+        }
+    }
+
+    /// 여러 줄을 다시 만든 음성으로 바꿉니다. 자리와 음량, 다른 화자의 더빙은 그대로 둡니다.
+    public static func remaking(_ made: [(line: Placed, file: URL, duration: Double, voice: SpeechVoice)], in project: VideoEditProject) -> VideoEditProject {
+        var next = project
+        let pieces = Set(made.flatMap { $0.line.clips.dropFirst() })
+        next.audioTracks.removeAll { pieces.contains($0.id) }
+        for item in made {
+            guard let id = item.line.clips.first else { continue }
+            next = replacing(id, with: item.file, duration: item.duration, voice: item.voice, text: item.line.text, in: next)
+            if let index = next.audioTracks.firstIndex(where: { $0.id == id }), var dub = next.audioTracks[index].dub {
+                dub.speaker = item.line.speaker.isEmpty ? nil : item.line.speaker
+                next.audioTracks[index].dub = dub
+                next.audioTracks[index].displayName = name(dub)
+            }
+        }
+        next.updatedAt = .now
+        return next
+    }
+
     /// 한 줄만 다시 만든 음성으로 바꿉니다. 자리와 음량은 그대로 둡니다.
     public static func replacing(_ id: UUID, with file: URL, duration: Double, voice: SpeechVoice, text: String, in project: VideoEditProject) -> VideoEditProject {
         guard let old = project.audioTracks.first(where: { $0.id == id }), var dub = old.dub else { return project }
         dub.voice = voice
         dub.text = text
-        let following = project.audioTracks.filter { $0.id != id && $0.lane == old.lane && $0.timelineStart > old.timelineStart }.map(\.timelineStart).min()
+        // 길어져도 같은 트랙의 다음 클립이나 다른 화자의 다음 말과 겹치지 않게 합니다. 원래 겹쳐 있던 말은 그대로 둡니다.
+        let following = project.audioTracks.filter {
+            $0.id != id && $0.timelineStart > old.timelineStart && ($0.lane == old.lane || ($0.dub != nil && $0.timelineStart >= old.timelineEnd - 0.05))
+        }.map(\.timelineStart).min()
         let room = min(following ?? .infinity, project.totalDuration) - old.timelineStart
         let rate = room > 0 ? min(DubbingPlan.maximumSpeed, max(1, duration / room)) : 1
         return EditTimelineEngine.updateAudio(in: project, id: id) {
