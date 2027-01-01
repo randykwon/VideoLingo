@@ -139,7 +139,7 @@ def score(scene, texts):
             spoken = syllables(text) / RATE
             row |= {"ratio": spoken / (end - start), "squeezed": spoken / (following - start) > 1.0, "cut": spoken / (following - start) > MAXIMUM_SPEED,
                     "overlap": max(0, 1 - abs(spoken / (end - start) - 1)), "level": level(text) == scene["speakers"][speaker]["level"],
-                    "keys": sum(bool(re.search(key, text)) for key in keys), "asked": len(keys)}
+                    "foreign": bool(re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", text)), "keys": sum(bool(re.search(key, text)) for key in keys), "asked": len(keys)}
         else:
             row |= {"asked": len(keys), "keys": 0}
         rows.append(row)
@@ -152,7 +152,7 @@ def summary(rows):
         return None
     percent = lambda name: 100 * statistics.mean(row[name] for row in good)
     return {"줄 유지": 100 * len(good) / len(rows), "길이 겹침": percent("overlap"), "1.25배 넘게 김": 100 * statistics.mean(row["ratio"] > 1.25 for row in good),
-            "빨리 읽어야 함": percent("squeezed"), "말투 맞음": percent("level"), "핵심어 남음": 100 * sum(row["keys"] for row in rows) / sum(row["asked"] for row in rows)}
+            "빨리 읽어야 함": percent("squeezed"), "말투 맞음": percent("level"), "한자·가나 섞임": percent("foreign"), "핵심어 남음": 100 * sum(row["keys"] for row in rows) / sum(row["asked"] for row in rows)}
 
 
 def check(scenes):
