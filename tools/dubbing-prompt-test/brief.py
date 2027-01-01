@@ -75,18 +75,15 @@ def settle(scene, raw):
         row = said.get(name, {})
         pitch = fact["pitch"] or 0
         heard = "여성" if pitch >= HIGH else "남성" if 0 < pitch <= LOW else None
-        read_ = {"male": "남성", "female": "여성"}.get(row.get("gender")) if proved(scene, name, row.get("gender_lines")) else None
-        # 소리로 갈리면 소리를 따르고, 애매한 높이에서는 근거 줄이 있는 답만 씁니다.
-        gender = heard or read_
         polite, total = fact.get("polite", (0, 0))
         level = None
         if total >= 2:
             level = "polite" if polite / total >= 0.6 else "casual" if polite / total <= 0.25 else None
         if level is None and row.get("level") in ("polite", "casual") and proved(scene, name, row.get("level_lines")):
             level = row["level"]
-        role = row.get("role") if proved(scene, name, row.get("role_lines")) else None
-        role = role if isinstance(role, str) and re.fullmatch(r"[가-힣 ]{2,12}", role) else None
-        out["speakers"][name] = {"gender": gender, "level": level, "role": role}
+        # 글만 보고 답한 성별과 역할은 근거 줄을 대게 해도 자주 틀려서 카드에 넣지 않습니다.
+        # 앱에서는 얼굴이나 사용자가 확인한 값으로 채웁니다.
+        out["speakers"][name] = {"gender": heard, "level": level, "role": None}
     # 영어처럼 말끝에 높임이 드러나지 않는 말에서, 한쪽만 반말이라는 답은 짐작일 때가 많아 쓰지 않습니다.
     if scene["source"] != "Japanese" and len({who["level"] for who in out["speakers"].values()}) > 1:
         for who in out["speakers"].values():
