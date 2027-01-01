@@ -72,8 +72,8 @@ def prompt(scene, use, found=None):
     lines = scene["lines"]
     system = [NOW.format(source=scene["source"])] + [TIME] * timed + [CARD] * (cards > 0) + [SCENE] * place + [TERMS] * bool(cards == 2 and found["terms"])
     parts = []
-    if place:
-        parts.append("SCENE:\n" + (scene["scene"] if cards != 2 else f"{found['scene']} {found['topic']}".strip()))
+    if about := place and (scene["scene"] if cards != 2 else f"{found['scene']} {found['topic']}".strip()):
+        parts.append("SCENE:\n" + about)
     if cards:
         parts.append("SPEAKERS:\n" + "\n".join(f"[{name}] {text}" for name, text in cards_of(scene, cards, found).items()))
     if cards == 2 and found["terms"]:
@@ -145,7 +145,8 @@ def shorten(scene, texts, server, seed, cards):
 
 
 def level(text):
-    """마지막 마디가 존댓말인지 봅니다."""
+    """마지막 마디가 존댓말인지 봅니다. 모델이 일본어 문장부호(。？！)를 쓰기도 합니다."""
+    text = text.translate(str.maketrans("。？！、", ".?!,"))
     last = [part for part in re.split(r"(?<=[.?!…])\s*", text) if syllables(part)][-1].strip()
     if re.fullmatch(r"(네|예)[.?!~…]*", last):
         return "polite"
@@ -187,7 +188,7 @@ def check(scenes):
         assert head in builder, head
     assert f"maximumSpeed = {MAXIMUM_SPEED}" in builder
     assert syllables("회의는 2시예요.") == 7 and syllables("안녕") == 2
-    assert level("네.") == "polite" and level("그래요? 고마워.") == "casual" and level("알겠습니다.") == "polite" and level("밥 먹었네.") == "casual"
+    assert level("오늘은 아프나요。") == "polite" and level("네。") == "polite" and level("네.") == "polite" and level("그래요? 고마워.") == "casual" and level("알겠습니다.") == "polite" and level("밥 먹었네.") == "casual"
     for scene in scenes:
         rows = [f"[{line[2]}] 가나다" for line in scene["lines"]]
         assert all(parse(scene, "\n".join(rows))) and not any(parse(scene, "\n".join(rows[1:])))
