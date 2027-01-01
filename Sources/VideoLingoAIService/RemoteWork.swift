@@ -30,7 +30,7 @@ final class RemoteTranscriber: Sendable {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            throw VideoLingoError.modelUnavailable(
+            throw VideoLingoError.workerUnavailable(
                 "원격 받아쓰기를 하지 못했습니다. \(error.localizedDescription) 워커를 확인하거나 STT를 로컬로 바꾸고 시작/재개를 누르면 이어서 합니다.")
         }
     }
@@ -65,7 +65,7 @@ final class RemoteTranslator: Sendable {
             // 한 구간만의 문제가 아니면 빈 번역을 쌓지 않고 멈춥니다.
             let many = misses.withLock { $0 += 1; return $0 >= 3 }
             guard many || error is WorkerRota.Unavailable else { throw Missed(errorDescription: error.localizedDescription) }
-            throw VideoLingoError.modelUnavailable(
+            throw VideoLingoError.workerUnavailable(
                 "원격 번역을 하지 못했습니다. \(error.localizedDescription) 워커를 확인하거나 번역을 로컬로 바꾸고 시작/재개를 누르면 이어서 합니다.")
         }
     }

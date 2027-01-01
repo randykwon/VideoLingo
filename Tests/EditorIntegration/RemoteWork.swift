@@ -130,7 +130,7 @@ import VideoLingoCore
     let none = UUID()
     try await start(request(none, stt: [], llm: []))
     end = try await ended(none)
-    check(end.status == .failed && end.error?.contains("워커가 없습니다") == true, "까닭을 알리고 멈춤: \(end.error ?? "")")
+    check(end.status == .failed && end.error?.hasPrefix("원격 받아쓰기를") == true && end.error?.contains("워커가 없습니다") == true, "까닭을 알리고 멈춤: \(end.error ?? "")")
 
     // 4. 번역할 워커가 모두 꺼지면 받아쓴 것은 남고, 이어서 할 수 있음
     try await set(0, "ok")

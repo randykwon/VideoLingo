@@ -2005,7 +2005,7 @@ final class AppModel {
         let needsSTT = transcript.isEmpty || (snapshot?.sttProgress ?? 0) < 1
         for (chosen, purpose) in [(sttServer, RemoteWorkerPool.Purpose.stt), (translationServer, .translation)] where chosen == .remote {
             if purpose == .stt, !needsSTT { continue }
-            if let problem = WorkServer.missing(purpose) { throw VideoLingoError.modelUnavailable(problem) }
+            if let problem = WorkServer.missing(purpose) { throw VideoLingoError.workerUnavailable(problem) }
         }
     }
 
