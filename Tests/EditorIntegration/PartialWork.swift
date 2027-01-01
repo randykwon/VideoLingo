@@ -7,16 +7,22 @@ import VideoLingoCore
 @main struct PartialWorkCheck {
   static let script = #"""
   import http.server, json, sys, threading, time
-  lock, count = threading.Lock(), {"stt": 0, "llm": 0}
+  lock, count, spoken = threading.Lock(), {"stt": 0, "llm": 0}, []
   class H(http.server.BaseHTTPRequestHandler):
       protocol_version = "HTTP/1.1"
       def log_message(self, *a): pass
       def reply(self, body):
           data = json.dumps(body).encode()
           self.send_response(200); self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
-      def do_GET(self): self.reply(count)
+      def do_GET(self): self.reply(spoken if "spoken" in self.path else count)
       def do_POST(self):
-          self.rfile.read(int(self.headers.get("Content-Length") or 0))
+          body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+          if "audio/speech" in self.path:
+              ask = json.loads(body)
+              with lock: spoken.append("%s %s %d" % (ask["text"], ask["voice"], ask.get("take", 0)))
+              data = open(sys.argv[1], "rb").read()
+              self.send_response(200); self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
+              return
           kind = "stt" if "inference" in self.path else "llm"
           with lock: count[kind] += 1; n = count[kind]
           time.sleep(0.8 if kind == "stt" else 0.05)
@@ -37,7 +43,7 @@ import VideoLingoCore
     func finish(_ code: Int32) -> Never { server.terminate(); try? fm.removeItem(at: folder); exit(code) }
     func check(_ ok: Bool, _ what: String) { print(ok ? "OK" : "FAIL", what); if !ok { finish(1) } }
     server.executableURL = URL(filePath: "/usr/bin/python3")
-    server.arguments = ["-c", script]
+    server.arguments = ["-c", script, CommandLine.arguments[2]]
     server.standardOutput = pipe
     try server.run()
     let port = String(decoding: pipe.fileHandleForReading.availableData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -127,6 +133,41 @@ import VideoLingoCore
     let length = fm.fileExists(atPath: dubbed.path) ? try await AVURLAsset(url: dubbed).load(.duration).seconds : 0
     check(end.status == .completed && abs(length - 240) < 0.5, "더빙 영상이 받아쓴 4분까지임: \(length)초 · \(end.message)")
     check(try store.snapshot(jobID: job)?.status == .cancelled, "더빙해도 나머지가 남은 작업임")
+
+    // 더빙한 뒤 일부 화자만 다시
+    func spoken() async throws -> Set<String> { Set(try JSONDecoder().decode([String].self, from: await URLSession.shared.data(from: URL(string: base + "/spoken")!).0)) }
+    let pair = UUID(), names = ["화자 1", "화자 2", "화자 1"], words = ["안녕하세요.", "반갑습니다.", "산책 가요."]
+    try store.createJob(id: pair, mediaURL: video, options: options)
+    let said = names.indices.map { TranscriptSegment(jobID: pair, chunkIndex: $0, startTime: Double($0) * 10, endTime: Double($0) * 10 + 5, text: "[\(names[$0])] こんにちは。", language: "ja",
+      cues: [TranscriptCue(startTime: Double($0) * 10, endTime: Double($0) * 10 + 5, text: "[\(names[$0])] こんにちは。")]) }
+    try store.saveSpeakerResolvedResults(transcripts: said, translations: said.indices.map {
+      TranslationSegment(transcriptID: said[$0].id, jobID: pair, targetLanguage: "ko", modelID: options.translationModel, text: "[\(names[$0])] \(words[$0])")
+    }, snapshot: JobSnapshot(id: pair, status: .completed, progress: 1))
+    let voices = folder.appending(path: pair.uuidString).appending(path: "TranslatedSpeech")
+    func files() -> Set<String> { Set(((try? fm.contentsOfDirectory(atPath: voices.path)) ?? []).filter { $0.hasPrefix("line-") }) }
+    func dub(_ speakers: [String]?, engine: SpeechEngine = .qwen) async throws -> (asked: Set<String>, files: Set<String>) {
+      var again = request(pair, workers: [SpeechWorker(name: "가짜", baseURL: URL(string: base)!, token: "", engine: engine)])
+      again.remakingSpeakers = speakers
+      let before = try await spoken()
+      // 끝났다고 알린 바로 뒤에는 서비스가 전 작업을 아직 정리하는 중이라 새 작업을 받지 않습니다.
+      try await Task.sleep(for: .milliseconds(500))
+      try await start(again)
+      let end = try await ended(pair)
+      check(end.status == .completed, "더빙이 끝남: \(end.message) \(end.error ?? "")")
+      return (try await spoken().subtracting(before), files())
+    }
+    let all = try await dub(nil)
+    check(all.files.count == 3 && all.asked.isSuperset(of: words.map { "\($0) woman 0" }), "처음에는 세 줄을 모두 만듦: \(all.asked.sorted())")
+    let one = try await dub(["화자 1"])
+    check(!one.asked.contains { $0.hasPrefix(words[1]) } && one.asked.isSuperset(of: ["\(words[0]) woman 3", "\(words[2]) woman 3"]), "고른 화자만 다르게 다시 읽음: \(one.asked.sorted())")
+    check(one.files.count == 3 && one.files.intersection(all.files).count == 1, "다른 화자의 음성은 그대로 씀")
+    let same = try await dub(nil)
+    check(same.asked.isEmpty && same.files == one.files, "전체를 다시 눌러도 다시 만든 음성을 씀")
+    options.speakerVoices = ["화자 2": .man]
+    let man = try await dub(["화자 2"], engine: .vox)
+    check(man.asked.contains("\(words[1]) man 0") && man.asked.allSatisfy { $0.hasPrefix(words[1]) } && man.files.intersection(one.files).count == 2,
+          "목소리와 엔진을 바꿔도 고른 화자만 새로 만듦: \(man.asked.sorted())")
+    options.speakerVoices = nil
 
     // 4. 나머지까지
     try await start(request(job))
