@@ -11,10 +11,11 @@ HERE = pathlib.Path(__file__).resolve().parent
 LOW, HIGH = 150, 180  # 이 사이의 목소리 높이로는 성별을 가르지 않습니다(Hz).
 SYSTEM = """You prepare notes for a dubbing translator. Read the numbered dialogue and return JSON only.
 Rules: use only what the lines show. Every claim needs the line numbers that prove it. If nothing proves it, answer "unknown". Do not guess.
+Write topic, scene, role and korean in Hangul only. terms: only names of people, places, companies or works. Leave it empty if there are none.
 A word used to TALK ABOUT someone ("my dad's car") is not a word used to CALL the listener.
 {"topic": "one short Korean sentence: what they talk about",
  "scene": "one short Korean sentence: place and situation",
- "terms": [{"source": "name or key noun as written", "korean": "translation", "lines": [1]}],
+ "terms": [{"source": "name as written", "korean": "translation", "lines": [1]}],
  "speakers": [{"id": "화자 1", "gender": "male|female|unknown", "gender_lines": [], "role": "short Korean noun or unknown", "role_lines": [],
    "speaks_to": "화자 2", "level": "polite|casual|unknown", "level_lines": []}]}"""
 POLITE = re.compile(r"(です|ます|ました|ません|でした|でしょう|ください|下さい|ございます|ですか|ますか|ましたか|ませんか|でしょうか|いただけますか|ですね|ますね|ますよ|ですよ|ますので|ですから|ませんから|ますから|いらっしゃいませ)[。.?？!！]*$")
@@ -53,17 +54,23 @@ def proved(scene, name, lines):
     return [n for n in lines or [] if isinstance(n, int) and 1 <= n <= len(scene["lines"])] if isinstance(lines, list) else []
 
 
+def korean(text, most):
+    """한글로 쓴 짧은 답만 받습니다. 작은 모델은 원문을 베끼거나 다른 글자를 섞습니다."""
+    text = text.strip() if isinstance(text, str) else ""
+    return text if re.fullmatch(r"[가-힣0-9 .,·'()~-]+", text) and re.search("[가-힣]", text) and len(text) <= most else ""
+
+
 def settle(scene, raw):
     """LLM의 답과 잰 값을 견줘 확실한 것만 남깁니다. 어긋나면 비워 둡니다. 모르는 것이 틀린 것보다 낫습니다."""
     facts, said = measured(scene), {}
     for row in raw.get("speakers") or []:
         if isinstance(row, dict) and row.get("id") in facts:
             said[row["id"]] = row
-    out = {"topic": str(raw.get("topic") or ""), "scene": str(raw.get("scene") or ""), "speakers": {}}
+    out = {key: korean(raw.get(key), 60) for key in ("topic", "scene")} | {"speakers": {}}
     everything = " ".join(line[3] for line in scene["lines"])
     out["terms"] = {t["source"]: t["korean"] for t in raw.get("terms") or []
                     if isinstance(t, dict) and isinstance(t.get("source"), str) and isinstance(t.get("korean"), str)
-                    and t["source"] in everything and re.search("[가-힣0-9]", t["korean"]) and not re.search("[\u3040-\u30ff\u4e00-\u9fff]", t["korean"])}
+                    and t["source"] in everything and len(t["source"]) <= 20 and korean(t["korean"], 20)}
     for name, fact in facts.items():
         row = said.get(name, {})
         pitch = fact["pitch"] or 0
@@ -80,6 +87,10 @@ def settle(scene, raw):
         role = row.get("role") if proved(scene, name, row.get("role_lines")) else None
         role = role if isinstance(role, str) and re.fullmatch(r"[가-힣 ]{2,12}", role) else None
         out["speakers"][name] = {"gender": gender, "level": level, "role": role}
+    # 영어처럼 말끝에 높임이 드러나지 않는 말에서, 한쪽만 반말이라는 답은 짐작일 때가 많아 쓰지 않습니다.
+    if scene["source"] != "Japanese" and len({who["level"] for who in out["speakers"].values()}) > 1:
+        for who in out["speakers"].values():
+            who["level"] = None
     return out
 
 
