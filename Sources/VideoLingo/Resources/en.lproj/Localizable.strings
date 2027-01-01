@@ -1037,6 +1037,16 @@
 "남성 · 밝은" = "Male · Bright";
 "여성 · 낮은" = "Female · Low";
 "여성 · 밝은" = "Female · Bright";
+"여성 · 20대 발랄한" = "Female · 20s, Lively";
+"여성 · 또렷한 아나운서" = "Female · Clear Announcer";
+"여성 · 허스키한" = "Female · Husky";
+"여성 · 50대 차분한" = "Female · 50s, Calm";
+"여성 · 70대 어르신" = "Female · 70s";
+"남성 · 20대 활기찬" = "Male · 20s, Energetic";
+"남성 · 부드러운" = "Male · Soft";
+"남성 · 또렷한 아나운서" = "Male · Clear Announcer";
+"남성 · 50대 굵은" = "Male · 50s, Deep";
+"남성 · 70대 어르신" = "Male · 70s";
 "넣을 수 있는 더빙이 없습니다" = "There is no dubbing to insert";
 "더빙 %lld줄을 넣었습니다 · %lld줄은 만들지 못했거나, 자막이 바뀌었거나, 자리가 없었습니다" = "Added %lld dubbed lines · %lld could not be made, had changed captions, or did not fit";
 "더빙 %lld줄을 오디오 트랙에 넣었습니다" = "Added %lld dubbed lines to the audio tracks";
@@ -1288,7 +1298,7 @@
 "듣기" = "Listen";
 "들려줄 만한 대사가 없습니다." = "No lines are suitable for listening.";
 "견본을 모두 만들지는 못했습니다. 다시 누르면 남은 것만 만듭니다." = "Some samples couldn’t be made. Press again to make only the remaining ones.";
-"고른 대사를 여섯 가지 목소리로 읽어 봅니다" = "Reads the chosen line in six voices";
+"고른 대사를 %lld가지 목소리로 읽어 봅니다" = "Reads the chosen line in %lld voices";
 "목소리 견본" = "Voice Samples";
 "목소리 견본을 만들었습니다" = "Voice samples are ready";
 "비교에 쓰는 대사" = "Line used for comparison";

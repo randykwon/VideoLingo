@@ -149,7 +149,17 @@ final class RemoteWorkerPool {
                   case let .available(status) = states[worker.id], status.capabilities.makesSpeech == true,
                   (status.capabilities.speechEngines ?? [.qwen]).contains(engine),
                   let ready = authorized(worker.id) else { return nil }
-            return SpeechWorker(name: ready.displayName, baseURL: ready.baseURL, token: ready.usesAuthentication ? ready.authenticationToken : "", engine: engine)
+            return SpeechWorker(name: ready.displayName, baseURL: ready.baseURL, token: ready.usesAuthentication ? ready.authenticationToken : "", engine: engine,
+                                madeVoices: MadeVoices.shared.usable(status.capabilities.madeVoices))
+        }
+    }
+
+    /// 더빙 목소리를 만들어 둔 서버들입니다.
+    private var voiceOffers: [(worker: SpeechWorker, offered: [String: String])] {
+        workers.compactMap { worker in
+            guard worker.isEnabled, case let .available(status) = states[worker.id], let offered = status.capabilities.madeVoices, !offered.isEmpty,
+                  let ready = authorized(worker.id) else { return nil }
+            return (SpeechWorker(name: ready.displayName, baseURL: ready.baseURL, token: ready.usesAuthentication ? ready.authenticationToken : ""), offered)
         }
     }
 
@@ -511,6 +521,7 @@ final class RemoteWorkerPool {
         do {
             let status = try await checkConnection(to: workerUsingDefaultTokenIfNeeded(worker))
             states[id] = .available(status)
+            if status.capabilities.madeVoices?.isEmpty == false { Task { await MadeVoices.shared.update(from: voiceOffers) } }
             let combinedSlots = max(1, status.capabilities.sttSlots + status.capabilities.translationSlots)
             if status.activeJobs >= combinedSlots, !recoveringWorkerIDs.contains(id) {
                 // 연결은 정상이지만 서버 내부 대기열이 가득 찬 경우도 주기적으로 다시 확인합니다.
@@ -587,6 +598,7 @@ final class RemoteWorkerPool {
                 translationModels: [defaults["llm_model"] as? String].compactMap { $0 },
                 makesSpeech: runtime["tts"] != nil,
                 speechEngines: (runtime["tts"] as? [String: Any]).map { SpeechEngine.installed($0["models"] as? [String]) },
+                madeVoices: (runtime["tts"] as? [String: Any])?["made_voices"] as? [String: String],
                 visionModels: ((runtime["vision"] as? [String: Any])?["models"] as? [String])?.compactMap(VisionModel.init),
                 makesVoiceprints: runtime["voiceprint"] != nil
             )

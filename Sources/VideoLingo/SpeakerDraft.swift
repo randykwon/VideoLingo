@@ -175,7 +175,7 @@ final class SpeakerDraft: Identifiable {
         }
         // 고르지 않은 화자만 원본 목소리에 맞춥니다. 듣지 못한 화자는 자동으로 둡니다.
         let heard = speakers.map(\.name).filter { finder.tones[$0] != nil }
-        state.voices.merge(EditorDubbing.voices(for: heard, chosen: state.voices, tones: finder.tones)) { old, _ in old }
+        state.voices.merge(EditorDubbing.voices(for: heard, chosen: state.voices, tones: finder.tones, among: SpeechVoice.choices)) { old, _ in old }
     }
 
     // MARK: 읽기

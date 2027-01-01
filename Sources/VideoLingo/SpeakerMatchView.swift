@@ -291,13 +291,13 @@ struct SpeakerMatchView: View {
                     warning("인물 뱅크에 등록한 목소리(약 \(Int(before.pitch.rounded()))Hz)와 높이가 많이 다릅니다. 같은 사람인지 확인하세요.")
                 }
             }
-            if let tone, !tone.isMixed, let voice = voices[name], (voice.base == .man) != tone.isLow {
+            if let tone, !tone.isMixed, let voice = voices[name], voice.isWoman == tone.isLow {
                 HStack(spacing: 8) {
                     warning(tone.isLow ? "원본은 낮은 목소리인데 여성 목소리로 더빙합니다." : "원본은 높은 목소리인데 남성 목소리로 더빙합니다.")
                     Button("원본에 맞추기") {
                         var others = voices
                         others[name] = nil
-                        draft.setVoice(EditorDubbing.voices(for: finder.cast.speakers.map(\.name).filter { others[$0] != nil } + [name], chosen: others, tones: [name: tone])[name], for: name)
+                        draft.setVoice(EditorDubbing.voices(for: finder.cast.speakers.map(\.name).filter { others[$0] != nil } + [name], chosen: others, tones: [name: tone], among: SpeechVoice.choices)[name], for: name)
                     }
                     .controlSize(.small)
                 }

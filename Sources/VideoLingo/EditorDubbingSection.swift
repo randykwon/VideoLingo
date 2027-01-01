@@ -228,7 +228,10 @@ struct VoicePicker: View {
                 Text("자동").tag(SpeechVoice?.none)
                 Divider()
             }
-            ForEach(SpeechVoice.choices) { Text($0.title).tag(Optional($0)) }
+            Section("여성") { ForEach(SpeechVoice.women) { Text($0.title).tag(Optional($0)) } }
+            Section("남성") { ForEach(SpeechVoice.men) { Text($0.title).tag(Optional($0)) } }
+            // 전에 고른 목소리의 견본이 지워졌어도 무엇을 골랐는지 보여 줍니다.
+            if let voice, !SpeechVoice.choices.contains(voice) { Text(voice.title).tag(Optional(voice)) }
         }
         .labelsHidden()
         .fixedSize()

@@ -1,22 +1,47 @@
 import Foundation
 
 /// 더빙 목소리입니다. 실제 사람이 아닌 만들어 낸 목소리입니다.
-/// 분산 워커는 `base` 두 가지만 읽고(tools/RemoteWorker/tts_server.py의 VOICES), 나머지는 받은 음성의 높이와 음색을 바꿔 만듭니다.
+/// 분산 워커는 `base`만 읽습니다(tools/RemoteWorker/tts_server.py의 VOICES와 MADE). 밝은·낮은 목소리는 받은 음성의 높이와 음색을 바꿔 만듭니다.
 public enum SpeechVoice: String, Codable, Sendable, CaseIterable, Identifiable {
     case woman, man, womanBright, manBright, womanLow, manLow
+    // 워커가 만들어 둔 목소리입니다. 앱에는 견본이 없어 워커에서 받은 뒤에 고를 수 있습니다.
+    case womanYoung, womanClear, womanHusky, womanMature, womanElder
+    case manYoung, manSoft, manClear, manDeep, manElder
     public var id: String { rawValue }
 
-    public var base: SpeechVoice { [.woman, .womanBright, .womanLow].contains(self) ? .woman : .man }
-    /// 앱에 든 견본(voice_woman.wav, voice_man.wav)에서 잰 높이(Hz)입니다.
-    var pitch: Double { (base == .woman ? 238 : 93) * pow(2, cents / 1200) }
+    /// 어느 워커에나 있는 목소리입니다.
+    public static let standard: [SpeechVoice] = [.woman, .man, .womanBright, .manBright, .womanLow, .manLow]
+    /// 워커가 따로 만들어야 하는 목소리입니다.
+    public static let made = allCases.filter { !standard.contains($0) }
+    public var isMade: Bool { !Self.standard.contains(self) }
+    public var isWoman: Bool { rawValue.hasPrefix("woman") }
+
+    public var base: SpeechVoice { isMade ? self : isWoman ? .woman : .man }
+    /// 앱에 든 견본(voice_woman.wav, voice_man.wav)에서 잰 높이(Hz)입니다. 워커가 만드는 목소리는 tts_server.py의 MADE와 같은 값입니다.
+    var pitch: Double {
+        let basis: Double = switch base {
+        case .womanYoung: 255
+        case .womanClear: 215
+        case .womanHusky: 190
+        case .womanMature: 200
+        case .womanElder: 180
+        case .manYoung: 140
+        case .manSoft: 120
+        case .manClear: 110
+        case .manDeep: 85
+        case .manElder: 125
+        default: isWoman ? 238 : 93
+        }
+        return basis * pow(2, cents / 1200)
+    }
     /// 반음의 1/100 단위입니다.
     public var cents: Double {
         switch self {
-        case .woman, .man: 0
         case .womanBright: 220
         case .womanLow: -240
         case .manBright: 260
         case .manLow: -200
+        default: 0
         }
     }
 }
@@ -49,12 +74,24 @@ public struct SpeechWorker: Codable, Sendable, Equatable {
     public let token: String
     /// 이 작업을 만들 엔진입니다.
     public let engine: SpeechEngine
+    /// 이 워커에 있는 `made` 목소리입니다.
+    public let madeVoices: Set<SpeechVoice>?
 
-    public init(name: String, baseURL: URL, token: String, engine: SpeechEngine = .qwen) {
+    public init(name: String, baseURL: URL, token: String, engine: SpeechEngine = .qwen, madeVoices: Set<SpeechVoice> = []) {
         self.name = name
         self.baseURL = baseURL
         self.token = token
         self.engine = engine
+        self.madeVoices = madeVoices.isEmpty ? nil : madeVoices
+    }
+
+    public func speaks(_ voice: SpeechVoice) -> Bool { !voice.isMade || madeVoices?.contains(voice) == true }
+
+    /// 목소리의 견본을 받습니다.
+    public func sampleRequest(_ voice: SpeechVoice) -> URLRequest {
+        var request = URLRequest(url: baseURL.appending(path: "v1/audio/voices/\(voice.rawValue)"), timeoutInterval: 30)
+        if !token.isEmpty { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        return request
     }
 
     /// `take`를 바꾸면 같은 글을 다르게 다시 말합니다. 예전 서버는 이 값을 몰라 늘 같은 음성을 줍니다.

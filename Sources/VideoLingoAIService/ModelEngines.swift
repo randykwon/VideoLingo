@@ -1340,12 +1340,14 @@ actor LocalTTSEngine {
     static func voiceID(for code: String, _ voice: SpeechVoice? = nil) -> String {
         switch voice {
         case nil: break
-        case .woman: return code == "ja" ? "ono-anna" : code == "zh" ? "vivian" : "sohee"
-        case .womanBright: return code == "zh" ? "sohee" : "vivian"
-        case .womanLow: return "serena"
-        case .man: return "ryan"
-        case .manBright: return "aiden"
-        case .manLow: return "uncle-fu"
+        // 이 Mac의 모델에는 정해진 목소리만 있어 워커의 목소리는 가장 비슷한 것으로 읽습니다.
+        case .woman, .womanClear: return code == "ja" ? "ono-anna" : code == "zh" ? "vivian" : "sohee"
+        case .womanBright, .womanYoung: return code == "zh" ? "sohee" : "vivian"
+        case .womanLow, .womanHusky, .womanMature, .womanElder: return "serena"
+        case .man, .manSoft: return "ryan"
+        case .manBright, .manYoung: return "aiden"
+        case .manClear: return "eric"
+        case .manLow, .manDeep, .manElder: return "uncle-fu"
         }
         return switch code {
         case "ko": "sohee"

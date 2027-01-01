@@ -276,10 +276,9 @@ struct ContentView: View {
                                 let servers = DubbingServer.workers(engine: model.speechEngine)
                                 if model.dubbingServer == .remote { SpeechEnginePicker() }
                                 Picker("목소리", selection: $model.speechVoice) {
-                                    Text("여성").tag(SpeechVoice.woman)
-                                    Text("남성").tag(SpeechVoice.man)
+                                    Section("여성") { ForEach(SpeechVoice.women) { Text($0.title).tag($0) } }
+                                    Section("남성") { ForEach(SpeechVoice.men) { Text($0.title).tag($0) } }
                                 }
-                                .pickerStyle(.segmented)
                                 .disabled(servers.isEmpty)
                                 .help("실제 사람이 아닌 만들어 낸 목소리입니다")
                                 Text(servers.isEmpty

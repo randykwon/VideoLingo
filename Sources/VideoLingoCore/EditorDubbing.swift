@@ -136,17 +136,17 @@ public enum EditorDubbing {
 
     /// 아직 고르지 않은 화자에게 목소리를 줍니다. 원본 목소리를 들어 봤으면 남녀를 맞추고 그 안에서 겹치지 않게 합니다.
     /// 듣지 못한 화자는 남은 목소리를 차례로 받습니다.
-    public static func voices(for speakers: [String], chosen: [String: SpeechVoice], tones: [String: VoiceTone] = [:]) -> [String: SpeechVoice] {
+    public static func voices(for speakers: [String], chosen: [String: SpeechVoice], tones: [String: VoiceTone] = [:], among available: [SpeechVoice] = SpeechVoice.standard) -> [String: SpeechVoice] {
         var result = chosen.filter { speakers.contains($0.key) }
         for speaker in speakers where result[speaker] == nil {
             guard let tone = tones[speaker] else { continue }
-            let fitting = SpeechVoice.allCases.filter { $0.base == (tone.isLow ? .man : .woman) }
+            let fitting = available.filter { $0.isWoman != tone.isLow }
             let unused = fitting.filter { !result.values.contains($0) }
             result[speaker] = (unused.isEmpty ? fitting : unused).min { abs(log2($0.pitch / tone.pitch)) < abs(log2($1.pitch / tone.pitch)) }
         }
-        var free = SpeechVoice.allCases.filter { !result.values.contains($0) }
+        var free = available.filter { !result.values.contains($0) }
         for speaker in speakers where result[speaker] == nil {
-            if free.isEmpty { free = SpeechVoice.allCases }
+            if free.isEmpty { free = available.isEmpty ? SpeechVoice.standard : available }
             result[speaker] = free.removeFirst()
         }
         return result

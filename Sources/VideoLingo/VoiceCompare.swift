@@ -143,15 +143,13 @@ final class VoiceCompare {
 
     nonisolated private static var samples: [SpeechVoice: URL] {
         var urls: [SpeechVoice: URL] = [:]
-        for voice in SpeechVoice.allCases {
-            urls[voice] = Bundle.main.url(forResource: "voice_\(voice.base.rawValue)", withExtension: "wav", subdirectory: "RemoteWorker")
-        }
+        for voice in SpeechVoice.allCases { urls[voice] = voice.sample }
         return urls
     }
 
     nonisolated private static func pitches(of samples: [SpeechVoice: URL]) -> [SpeechVoice: Double] {
         var bases: [SpeechVoice: Double] = [:]
-        for base in [SpeechVoice.woman, .man] { bases[base] = samples[base].flatMap { VoiceMatch.pitch(read($0), sampleRate: 16_000) } }
+        for base in Set(SpeechVoice.allCases.map(\.base)) { bases[base] = samples[base].flatMap { VoiceMatch.pitch(read($0), sampleRate: 16_000) } }
         var result: [SpeechVoice: Double] = [:]
         for voice in SpeechVoice.allCases { result[voice] = bases[voice.base].map { $0 * pow(2, voice.cents / 1200) } }
         return result
@@ -179,10 +177,10 @@ final class VoiceCompare {
     /// 원본과 높이가 가장 가까운 목소리입니다. 이 Mac의 목소리는 앱에 든 견본과 달라 대사 견본을 만든 뒤에만 견줍니다.
     func closest(for speaker: String, sample: VoiceCast.Sample?) -> SpeechVoice? {
         guard let pitch = pitches[speaker] else { return nil }
-        let real = Dictionary(uniqueKeysWithValues: SpeechVoice.allCases.compactMap { voice in
+        let real = Dictionary(uniqueKeysWithValues: SpeechVoice.choices.compactMap { voice in
             sample.flatMap { madePitch[file($0, voice)] }.map { (voice, $0) }
         })
-        if real.count == SpeechVoice.allCases.count { return VoiceMatch.closest(to: pitch, among: real) }
+        if real.count == SpeechVoice.choices.count { return VoiceMatch.closest(to: pitch, among: real) }
         return DubbingServer.chosen == .remote ? VoiceMatch.closest(to: pitch, among: standardPitch) : nil
     }
 
@@ -198,7 +196,7 @@ final class VoiceCompare {
     }
 
     var job: DubbingCenter.Item? { DubbingCenter.shared.item(Self.jobID).flatMap { $0.isActive ? $0 : nil } }
-    func isMade(_ sample: VoiceCast.Sample) -> Bool { SpeechVoice.allCases.allSatisfy { made.contains(file(sample, $0)) } }
+    func isMade(_ sample: VoiceCast.Sample) -> Bool { SpeechVoice.choices.allSatisfy { made.contains(file(sample, $0)) } }
 
     /// 전에 만든 견본을 찾고, 오래된 견본은 지웁니다.
     private func madeAlready() {
@@ -612,7 +610,7 @@ struct VoiceCompareView: View {
             Button("이 대사로 견본 만들기", systemImage: "waveform.badge.plus") { compare.make(sample) }
                 .controlSize(.small)
                 .disabled(noServer)
-                .help(noServer ? "음성을 만들 수 있는 서버가 연결되어 있지 않습니다" : "고른 대사를 여섯 가지 목소리로 읽어 봅니다")
+                .help(noServer ? "음성을 만들 수 있는 서버가 연결되어 있지 않습니다" : "고른 대사를 \(SpeechVoice.choices.count)가지 목소리로 읽어 봅니다")
         }
     }
 

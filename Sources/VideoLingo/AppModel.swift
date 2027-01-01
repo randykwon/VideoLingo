@@ -2665,7 +2665,7 @@ final class AppModel {
             voiceMatching = nil
             guard !Task.isCancelled, self.currentJobID == currentJobID else { return }
             // 인물 뱅크에 등록한 사람은 영상이 달라도 같은 목소리로 읽습니다.
-            dubbingVoices = EditorDubbing.voices(for: speakers, chosen: FaceBankManager.shared.bank.dubbingVoices(for: speakers), tones: tones)
+            dubbingVoices = EditorDubbing.voices(for: speakers, chosen: FaceBankManager.shared.bank.dubbingVoices(for: speakers), tones: tones, among: SpeechVoice.choices)
             mixedSpeakers = speakers.filter { tones[$0]?.isMixed == true }
         }
     }

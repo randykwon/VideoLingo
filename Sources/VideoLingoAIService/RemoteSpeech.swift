@@ -21,7 +21,13 @@ enum RemoteSpeech {
         private(set) var done = 0
         private(set) var lastProblem: String?
 
-        init(count: Int) { waiting = Array(0..<count) }
+        init(_ lines: [Line], _ workers: [SpeechWorker]) {
+            waiting = Array(lines.indices)
+            // 그 목소리가 없는 워커에는 처음부터 맡기지 않습니다.
+            for (number, line) in lines.enumerated() where line.voice.isMade {
+                refused[number] = Set(workers.indices.filter { !workers[$0].speaks(line.voice) })
+            }
+        }
 
         var left: Int { waiting.count }
         func next(for worker: Int) -> Int? {
@@ -41,7 +47,11 @@ enum RemoteSpeech {
     static func make(_ lines: [Line], on workers: [SpeechWorker],
                      progress: @escaping @Sendable (_ done: Int, _ worker: String) -> Void) async throws {
         guard !lines.isEmpty else { return }
-        let queue = Queue(count: lines.count)
+        // 몇 시간 만든 뒤에 그 화자만 빠진 것을 알게 하지 않습니다.
+        guard lines.allSatisfy({ line in workers.contains { $0.speaks(line.voice) } }) else {
+            throw Rejected(errorDescription: "고른 목소리가 연결된 워커에 없습니다. 워커 관리에서 워커를 업데이트하거나 다른 목소리를 고르세요.")
+        }
+        let queue = Queue(lines, workers)
         var alive = Set(workers.indices)
         while !alive.isEmpty {
             let before = await queue.left

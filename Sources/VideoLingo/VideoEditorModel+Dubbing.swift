@@ -12,10 +12,28 @@ extension SpeechVoice {
         case .man: String(localized: "남성")
         case .manBright: String(localized: "남성 · 밝은")
         case .manLow: String(localized: "남성 · 낮은")
+        case .womanYoung: String(localized: "여성 · 20대 발랄한")
+        case .womanClear: String(localized: "여성 · 또렷한 아나운서")
+        case .womanHusky: String(localized: "여성 · 허스키한")
+        case .womanMature: String(localized: "여성 · 50대 차분한")
+        case .womanElder: String(localized: "여성 · 70대 어르신")
+        case .manYoung: String(localized: "남성 · 20대 활기찬")
+        case .manSoft: String(localized: "남성 · 부드러운")
+        case .manClear: String(localized: "남성 · 또렷한 아나운서")
+        case .manDeep: String(localized: "남성 · 50대 굵은")
+        case .manElder: String(localized: "남성 · 70대 어르신")
         }
     }
-    /// 고르는 목록의 순서입니다.
-    static let choices: [SpeechVoice] = [.woman, .womanBright, .womanLow, .man, .manBright, .manLow]
+    /// 지금 고를 수 있는 목소리입니다. 여성, 남성 순서입니다.
+    @MainActor static var choices: [SpeechVoice] { women + men }
+    @MainActor static var women: [SpeechVoice] { [.woman, .womanBright, .womanLow] + MadeVoices.shared.ready.filter(\.isWoman) }
+    @MainActor static var men: [SpeechVoice] { [.man, .manBright, .manLow] + MadeVoices.shared.ready.filter { !$0.isWoman } }
+
+    /// 목소리의 견본입니다. 워커가 만든 목소리는 받아 둔 것이 있을 때만 있습니다.
+    var sample: URL? {
+        if isMade { return MadeVoices.file(self).flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil } }
+        return Bundle.main.url(forResource: "voice_\(base.rawValue)", withExtension: "wav", subdirectory: "RemoteWorker")
+    }
 }
 
 /// 고르기 전에 들어 보는 목소리입니다. 앱에 든 견본을 음성 서버와 같은 방법으로 바꿔 들려줍니다.
@@ -29,7 +47,7 @@ final class VoicePreview {
     func toggle(_ voice: SpeechVoice) {
         let wasPlaying = playing
         stop()
-        guard wasPlaying != voice, let url = Bundle.main.url(forResource: "voice_\(voice.base.rawValue)", withExtension: "wav", subdirectory: "RemoteWorker"),
+        guard wasPlaying != voice, let url = voice.sample,
               let file = try? AVAudioFile(forReading: url) else { return }
         let engine = AVAudioEngine(), player = AVAudioPlayerNode(), pitch = AVAudioUnitTimePitch()
         pitch.pitch = Float(voice.cents)
@@ -94,7 +112,7 @@ extension VideoEditorModel {
                 // 듣는 동안 직접 고른 목소리는 그대로 둡니다. 다시 정할 때는 듣기 시작할 때의 목소리만 지웁니다.
                 let fixed = settings.voices.filter { !asked.contains($0.key) || !again }
                     .merging(FaceBankManager.shared.bank.dubbingVoices(for: speakers)) { chosen, _ in chosen }
-                settings.voices = settings.voices.merging(EditorDubbing.voices(for: speakers, chosen: fixed, tones: tones)) { $1 }
+                settings.voices = settings.voices.merging(EditorDubbing.voices(for: speakers, chosen: fixed, tones: tones, among: SpeechVoice.choices)) { $1 }
                 settings.tones = (settings.tones ?? [:]).filter { !asked.contains($0.key) }.merging(tones) { $1 }
             }
             finish()

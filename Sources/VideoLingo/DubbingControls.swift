@@ -87,11 +87,11 @@ struct DubbingControls: View {
                 .help("원격은 음성 합성을 설치한 다른 컴퓨터에서, 로컬은 이 Mac에서 음성을 만듭니다")
                 if remote {
                     Picker("목소리", selection: $model.speechVoice) {
-                        Text("여성").tag(SpeechVoice.woman)
-                        Text("남성").tag(SpeechVoice.man)
+                        Section("여성") { ForEach(SpeechVoice.women) { Text($0.title).tag($0) } }
+                        Section("남성") { ForEach(SpeechVoice.men) { Text($0.title).tag($0) } }
                     }
                     .labelsHidden()
-                    .fixedSize()
+                    .frame(maxWidth: 110)
                     .disabled(!model.canMutateStorage || servers.isEmpty)
                     .help("실제 사람이 아닌 만들어 낸 목소리입니다")
                 }

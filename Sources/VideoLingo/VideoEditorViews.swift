@@ -6724,9 +6724,13 @@ struct AudioTrackActions: View {
     var body: some View {
         if let dub = track.dub {
             Menu("다른 목소리로 다시 더빙", systemImage: "person.wave.2") {
-                ForEach(SpeechVoice.choices) { voice in
-                    Button { editor.remakeDubbing(track, voice: voice) } label: {
-                        if voice == dub.voice { Label(voice.title, systemImage: "checkmark") } else { Text(voice.title) }
+                ForEach([SpeechVoice.women, SpeechVoice.men], id: \.self) { voices in
+                    Section {
+                        ForEach(voices) { voice in
+                            Button { editor.remakeDubbing(track, voice: voice) } label: {
+                                if voice == dub.voice { Label(voice.title, systemImage: "checkmark") } else { Text(voice.title) }
+                            }
+                        }
                     }
                 }
             }
