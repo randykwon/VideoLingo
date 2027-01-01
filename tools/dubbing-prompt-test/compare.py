@@ -7,7 +7,9 @@
 열쇠가 필요한 서버는 환경 변수 DUB_TEST_KEY에 넣습니다. 결과는 --out 폴더(기본 results/)에 남습니다.
 대본은 scenes.json의 일반 대화입니다. 사용자의 영상이나 자막은 쓰지 않습니다.
 """
-import argparse, json, os, pathlib, re, statistics, sys, time, urllib.request
+import argparse, concurrent.futures, json, os, pathlib, re, statistics, sys, threading, time, urllib.request
+
+import brief
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parent.parent
@@ -26,6 +28,9 @@ TIME = """더빙 대본입니다. 줄 앞의 ⟨최소~최대⟩는 그 줄을 �
 CARD = "SPEAKERS의 성별·나이·관계에 맞는 호칭과 말투를 쓰고, 같은 사람의 말투를 끝까지 지키세요."
 SCENE = "SCENE은 상황을 알려 줄 뿐입니다. 대사에 없는 내용을 더하지 마세요."
 
+TERMS = "TERMS의 번역을 그대로 쓰세요."
+
+# 화자 카드: 1 사람이 적은 것, 2 자동으로 뽑은 것, 3 일부러 틀린 것
 CONDITIONS = {  # 이름: (시간, 화자, 장면, 넘친 줄 다시 쓰기)
     "A 지금 규칙": (0, 0, 0, 0),
     "B +시간": (1, 0, 0, 0),
@@ -34,6 +39,8 @@ CONDITIONS = {  # 이름: (시간, 화자, 장면, 넘친 줄 다시 쓰기)
     "E 모두": (1, 1, 1, 0),
     "F 모두+다시 쓰기": (1, 1, 1, 1),
     "G 화자+다시 쓰기": (0, 1, 0, 1),
+    "H 자동으로 뽑은 정보+다시 쓰기": (1, 2, 1, 1),
+    "W 틀린 화자 정보+다시 쓰기": (1, 3, 1, 1),
 }
 
 
@@ -53,15 +60,24 @@ def budget(scene, index):
     return max(1, round((end - start) * RATE * 0.7)), max(2, round(most * RATE))
 
 
-def prompt(scene, use):
+def cards_of(scene, kind, found):
+    """화자마다 카드 한 줄."""
+    if kind == 2:
+        return {name: brief.card(who) for name, who in found["speakers"].items()}
+    return {name: brief.wrong(who) if kind == 3 else who["card"] for name, who in scene["speakers"].items()}
+
+
+def prompt(scene, use, found=None):
     timed, cards, place, _ = use
     lines = scene["lines"]
-    system = [NOW.format(source=scene["source"])] + [TIME] * timed + [CARD] * cards + [SCENE] * place
+    system = [NOW.format(source=scene["source"])] + [TIME] * timed + [CARD] * (cards > 0) + [SCENE] * place + [TERMS] * bool(cards == 2 and found["terms"])
     parts = []
     if place:
-        parts.append("SCENE:\n" + scene["scene"])
+        parts.append("SCENE:\n" + (scene["scene"] if cards != 2 else f"{found['scene']} {found['topic']}".strip()))
     if cards:
-        parts.append("SPEAKERS:\n" + "\n".join(f"[{name}] {who['card']}" for name, who in scene["speakers"].items()))
+        parts.append("SPEAKERS:\n" + "\n".join(f"[{name}] {text}" for name, text in cards_of(scene, cards, found).items()))
+    if cards == 2 and found["terms"]:
+        parts.append("TERMS:\n" + "\n".join(f"{a} = {b}" for a, b in found["terms"].items()))
     parts.append("PREVIOUS CONTEXT (reference only; do not translate):\n1. " + "\n".join(f"[{s}] {a}" for s, a, _ in scene["before"]))
     parts.append("PREVIOUS TRANSLATION (match tone, honorifics, and terminology; do not repeat):\n" + "\n".join(f"[{s}] {b}" for s, _, b in scene["before"]))
     body = []
@@ -74,7 +90,7 @@ def prompt(scene, use):
 
 class Server:
     def __init__(self, url, model):
-        self.url, self.model, self.tokens, self.seconds = url.rstrip("/"), model, 0, 0.0
+        self.url, self.model, self.tokens, self.seconds, self.lock = url.rstrip("/"), model, 0, 0.0, threading.Lock()
 
     def ask(self, system, user, seed):
         if "qwen3" in self.model.lower():
@@ -87,9 +103,15 @@ class Server:
         began = time.time()
         with urllib.request.urlopen(urllib.request.Request(self.url + "/v1/chat/completions", json.dumps(body).encode(), headers), timeout=180) as reply:
             answer = json.load(reply)
-        self.seconds += time.time() - began
-        self.tokens += (answer.get("usage") or {}).get("total_tokens", 0)
+        with self.lock:
+            self.seconds += time.time() - began
+            self.tokens += (answer.get("usage") or {}).get("total_tokens", 0)
         return re.sub(r"(?s)<think>.*?</think>", "", answer["choices"][0]["message"]["content"] or "").strip()
+
+
+def each(parallel, work, items):
+    with concurrent.futures.ThreadPoolExecutor(parallel) as pool:
+        return list(pool.map(work, items))
 
 
 def parse(scene, answer):
@@ -104,14 +126,14 @@ def parse(scene, answer):
     return out
 
 
-def shorten(scene, texts, server, seed):
+def shorten(scene, texts, server, seed, cards):
     """최대를 넘긴 줄만 두 번까지 다시 쓰게 하고, 꼭 남길 말이 줄지 않은 가장 가까운 것을 고릅니다."""
     for index, text in enumerate(texts):
         line, (_, high) = scene["lines"][index], budget(scene, index)
         for turn in range(2):
             if text is None or syllables(text) <= high:
                 break
-            who = scene["speakers"][line[2]]["card"]
+            who = cards[line[2]]
             again = server.ask("더빙 대사를 뜻과 말투를 지키며 짧게 고쳐 씁니다. 이름·숫자·부정은 남기고, 고친 대사 한 줄만 출력하세요.",
                                f"말하는 사람: {who}\n원문: {line[3]}\n지금 번역({syllables(text)}음절): {text}\n{high}음절 이하로 고치세요.", seed + turn)
             again = re.sub(r"^\[[^\]]*\]\s*", "", again.splitlines()[0].strip().strip('"“”')) if again else ""
@@ -156,6 +178,7 @@ def summary(rows):
 
 
 def check(scenes):
+    brief.check(scenes)
     source = (REPO / "Sources/VideoLingoAIService/ModelEngines.swift").read_text(encoding="utf-8")
     for row in NOW.splitlines()[1:]:
         assert row in source, f"앱의 지시문이 바뀌었습니다. NOW를 맞추세요: {row}"
@@ -172,6 +195,10 @@ def check(scenes):
         assert all(line[0] < line[1] for line in scene["lines"]) and {line[2] for line in scene["lines"]} <= set(scene["speakers"])
     system, user = prompt(scenes[0], CONDITIONS["A 지금 규칙"])
     assert "⟨" not in user and "SPEAKERS" not in user and system.count("\n") == 4
+    found = brief.settle(scenes[0], {"scene": "사무실", "terms": [{"source": "グラフ", "korean": "그래프"}]})
+    system, user = prompt(scenes[0], (1, 2, 1, 1), found)
+    assert "グラフ = 그래프" in user and "[화자 1] 여성, 반말을 씀" in user and scenes[0]["scene"] not in user and TERMS in system, user
+    assert "[화자 1] 남성, 존댓말을 씀" in prompt(scenes[0], (1, 3, 1, 1))[1]
     print(f"OK 지시문이 앱과 같고 채점도 맞습니다. 장면 {len(scenes)}개, 대사 {sum(len(s['lines']) for s in scenes)}줄")
 
 
@@ -180,6 +207,7 @@ def main():
     options.add_argument("--url")
     options.add_argument("--model", default="local")
     options.add_argument("--repeat", type=int, default=3, help="조건마다 되풀이하는 횟수")
+    options.add_argument("--parallel", type=int, default=2, help="한꺼번에 보내는 요청 수")
     options.add_argument("--only", help="조건 글자만. 예: AEF")
     options.add_argument("--out", type=pathlib.Path, default=HERE / "results")
     options.add_argument("--check", action="store_true")
@@ -195,12 +223,17 @@ def main():
         if options.only and name[0] not in options.only:
             continue
         server, rows = Server(options.url, options.model), []
-        for turn in range(options.repeat):
-            for scene in scenes:
-                texts = parse(scene, server.ask(*prompt(scene, use), seed=100 + turn))
-                if use[3]:
-                    texts = shorten(scene, texts, server, 200 + turn * 10)
-                rows += [row | {"condition": name, "turn": turn} for row in score(scene, texts)]
+
+        def work(job):
+            turn, scene = job
+            found = brief.settle(scene, brief.read(server.ask(*brief.request(scene), seed=7 + turn))) if use[1] == 2 else None
+            texts = parse(scene, server.ask(*prompt(scene, use, found), seed=100 + turn))
+            if use[3]:
+                texts = shorten(scene, texts, server, 200 + turn * 10, cards_of(scene, use[1], found))
+            return [row | {"condition": name, "turn": turn} for row in score(scene, texts)]
+
+        for part in each(options.parallel, work, [(turn, scene) for turn in range(options.repeat) for scene in scenes]):
+            rows += part
         everything += rows
         if result := summary(rows):
             table[name] = result | {"토큰": server.tokens / options.repeat, "초": server.seconds / options.repeat}
