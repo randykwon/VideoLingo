@@ -153,6 +153,18 @@ final class RemoteWorkerPool {
         }
     }
 
+    /// 번역 모드의 받아쓰기나 번역을 맡길 서버입니다. 지금 바빠도 자리가 나면 쓰도록 넣습니다.
+    func aiWorkers(for purpose: Purpose) -> [AIWorker] {
+        workers.compactMap { worker in
+            guard worker.isEnabled, !pausedWorkerIDs.contains(worker.id), case let .available(status) = states[worker.id],
+                  let ready = authorized(worker.id) else { return nil }
+            let count = slots(for: purpose, worker: worker, status: status)
+            let model = (purpose == .stt ? status.capabilities.sttModels : status.capabilities.translationModels).first ?? ""
+            guard count > 0, purpose == .stt || !model.isEmpty else { return nil }
+            return AIWorker(name: ready.displayName, baseURL: ready.baseURL, token: ready.usesAuthentication ? ready.authenticationToken : "", slots: count, model: model)
+        }
+    }
+
     /// 그림을 읽는 모델이 켜진 서버입니다. 사진은 이 서버에만 보냅니다.
     func visionServers(_ model: VisionModel) -> [(name: String, configuration: ExternalLLMClient.Configuration)] {
         workers.compactMap { worker in

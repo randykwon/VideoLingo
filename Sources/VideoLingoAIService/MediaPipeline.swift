@@ -932,6 +932,26 @@ final class MediaPipeline: @unchecked Sendable {
         guard targetCount > 0 else { return }
         let retryChunkIndices = Set(request.retryChunkIndices ?? [])
 
+        let work = { @Sendable (transcript: TranscriptSegment, index: Int, language: String, onPartialText: @escaping @Sendable (String) -> Void) in
+            try await self.translateLine(
+                transcript.text,
+                jobID: request.jobID,
+                sourceLanguage: transcript.language ?? request.options.sourceLanguage,
+                targetLanguage: language,
+                modelID: request.options.translationModel,
+                modelsURL: modelsURL,
+                previousContext: await coordinator.translationContextBefore(index: index),
+                previousTranslations: await coordinator.previousTranslations(before: index, language: language),
+                nextContext: await coordinator.translationContextAfter(index: index),
+                glossary: glossary,
+                qualityMode: qualityMode,
+                options: request.options,
+                onPartialText: onPartialText
+            )
+        }
+        var sent = SentTranslations()
+        defer { sent.tasks.values.forEach { $0.cancel() } }
+
         // STT가 5% 진행될 때까지 대기한 뒤 번역을 시작합니다.
         while await coordinator.sttGoalProgress() < 0.05, await coordinator.isSTTFinished() == false {
             try Task.checkCancellation()
@@ -985,31 +1005,34 @@ final class MediaPipeline: @unchecked Sendable {
                    !retryChunkIndices.contains(index) {
                     translation = existing
                 } else {
-                    try await coordinator.markTranslating(index: index, language: language, message: "\(language) 번역 \(index + 1)/\(total)")
-                    let previousContext = await coordinator.translationContextBefore(index: index)
-                    let previousTranslations = await coordinator.previousTranslations(before: index, language: language)
-                    let nextContext = await coordinator.translationContextAfter(index: index)
+                    try await coordinator.markTranslating(index: index, language: language, message: "\(language) 번역 \(index + 1)/\(total)" + (remoteLLM == nil ? "" : " · 분산 워커"))
                     // 한 청크의 번역 실패가 작업 전체를 중단시키지 않도록 격리합니다.
                     // 취소와 모델 자체를 쓸 수 없는 systemic 실패만 위로 전파합니다.
                     let translated: FoundationTranslationEngine.TranslationOutput
                     do {
-                        translated = try await translateLine(
-                            transcript.text,
-                            jobID: request.jobID,
-                            sourceLanguage: transcript.language ?? request.options.sourceLanguage,
-                            targetLanguage: language,
-                            modelID: request.options.translationModel,
-                            modelsURL: modelsURL,
-                            previousContext: previousContext,
-                            previousTranslations: previousTranslations,
-                            nextContext: nextContext,
-                            glossary: glossary,
-                            qualityMode: qualityMode,
-                            options: request.options,
-                            onPartialText: { [onLiveTranslation] text in
+                        if let remoteLLM {
+                            // 워커의 빈자리만큼 다음 구간도 미리 맡기고, 저장은 순서대로 합니다.
+                            if sent.begin(index, language) { sent.tasks[.init(index, language)] = Task { try await work(transcript, index, language) { _ in } } }
+                            search: for number in await index..<coordinator.currentGoal() {
+                                guard sent.tasks.count < remoteLLM.ahead, let next = await coordinator.transcript(at: number) else { break }
+                                if number + 1 < total, await coordinator.transcript(at: number + 1) == nil, await !coordinator.isSTTFinished() { break }
+                                if next.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
+                                for language in request.options.targetLanguages {
+                                    guard sent.tasks.count < remoteLLM.ahead else { break search }
+                                    let old = await coordinator.existingTranslation(language: language, transcriptID: next.id)?.text ?? ""
+                                    guard retryChunkIndices.contains(number) || old.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                                          sent.begin(number, language) else { continue }
+                                    sent.tasks[.init(number, language)] = Task { try await work(next, number, language) { _ in } }
+                                }
+                            }
+                            guard let task = sent.tasks[.init(index, language)] else { continue }
+                            defer { sent.tasks[.init(index, language)] = nil }
+                            translated = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+                        } else {
+                            translated = try await work(transcript, index, language) { [onLiveTranslation] text in
                                 onLiveTranslation(request.jobID, index, total, language, text)
                             }
-                        )
+                        }
                     } catch is CancellationError {
                         throw CancellationError()
                     } catch let error as VideoLingoError {
@@ -1786,6 +1809,20 @@ final class MediaPipeline: @unchecked Sendable {
     private func publish(_ snapshot: JobSnapshot) {
         onSnapshot(snapshot)
     }
+}
+
+/// 분산 워커에 미리 맡긴 번역입니다.
+private struct SentTranslations {
+    struct Key: Hashable {
+        let index: Int, language: String
+        init(_ index: Int, _ language: String) { self.index = index; self.language = language }
+    }
+
+    var tasks: [Key: Task<FoundationTranslationEngine.TranslationOutput, Error>] = [:]
+    private var begun: Set<Key> = []
+
+    /// 이번 작업에서 아직 맡긴 적이 없으면 true입니다.
+    mutating func begin(_ index: Int, _ language: String) -> Bool { begun.insert(.init(index, language)).inserted }
 }
 
 /// STT와 번역 태스크가 공유하는 스냅샷·전사·번역 상태를 직렬화해 데이터 경합 없이 갱신합니다.

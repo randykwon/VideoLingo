@@ -3,14 +3,39 @@ import SwiftUI
 import UniformTypeIdentifiers
 import VideoLingoCore
 
+/// 번역 모드에서 받아쓰기와 번역을 할 곳입니다.
+enum WorkServer: String {
+    case thisMac, remote
+
+    static func key(_ purpose: RemoteWorkerPool.Purpose) -> String { purpose == .stt ? "sttServer" : "translationServer" }
+    static func chosen(_ purpose: RemoteWorkerPool.Purpose) -> WorkServer {
+        WorkServer(rawValue: UserDefaults.standard.string(forKey: key(purpose)) ?? "") ?? .thisMac
+    }
+
+    /// 앱을 막 켜서 워커를 아직 모르면 확인을 기다립니다.
+    @MainActor static func prepare() async {
+        let pool = RemoteWorkerPool.shared
+        let lacking = [RemoteWorkerPool.Purpose.stt, .translation].contains { chosen($0) == .remote && pool.aiWorkers(for: $0).isEmpty }
+        if lacking { await pool.refreshUnavailable() }
+    }
+
+    /// 맡을 워커가 없는 까닭입니다. 있거나 아직 확인하는 중이면 nil입니다.
+    @MainActor static func missing(_ purpose: RemoteWorkerPool.Purpose) -> String? {
+        let pool = RemoteWorkerPool.shared
+        guard !pool.isCheckingServers, pool.aiWorkers(for: purpose).isEmpty else { return nil }
+        return purpose == .stt ? String(localized: "받아쓰기를 맡을 워커가 연결되어 있지 않습니다.") : String(localized: "번역을 맡을 워커가 연결되어 있지 않습니다.")
+    }
+}
+
 /// 번역 모드·심플 메뉴 사이드바에서 현재 STT·번역 LLM을 한눈에 보고
 /// 1클릭 메뉴로 즉시 전환하거나 통합 관리 시트를 열 수 있는 컴팩트 카드입니다.
 struct SidebarModelQuickCard: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.openWindow) private var openWindow
     @State private var runtime = ManagedRuntimeManager.shared
 
     var body: some View {
-        let locked = !model.canChangeSettings
+        @Bindable var model = model
         let sttWarning = model.sttReadinessWarning
         let trWarning = model.translationReadinessWarning
 
@@ -29,69 +54,13 @@ struct SidebarModelQuickCard: View {
                 .help("STT·번역 LLM 선택, 다운로드, 삭제 및 서버 관리를 한 창에서 수행합니다 (⌘⇧L)")
             }
 
-            // STT 1클릭 전환 행
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(sttWarning == nil ? Color.green : Color.orange)
-                    .frame(width: 6, height: 6)
-                Text("STT")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 28, alignment: .leading)
-                Menu {
-                    sttQuickMenuItems
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(model.activeSTTDisplayName)
-                            .font(.caption)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Spacer(minLength: 2)
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(.background.opacity(0.7), in: RoundedRectangle(cornerRadius: 5))
-                }
-                .menuStyle(.borderlessButton)
-                .disabled(locked)
-                .help(locked ? "작업 진행 중에는 STT 모델을 변경할 수 없습니다." : "클릭해 STT 엔진·모델을 바로 전환합니다.")
-            }
-
-            // 번역 LLM 1클릭 전환 행
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(trWarning == nil ? Color.green : Color.orange)
-                    .frame(width: 6, height: 6)
-                Text("번역")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 28, alignment: .leading)
-                Menu {
-                    translationQuickMenuItems
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(model.activeTranslationDisplayName)
-                            .font(.caption)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Spacer(minLength: 2)
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(.background.opacity(0.7), in: RoundedRectangle(cornerRadius: 5))
-                }
-                .menuStyle(.borderlessButton)
-                .disabled(locked)
-                .help(locked ? "작업 진행 중에는 번역 LLM을 변경할 수 없습니다." : "클릭해 번역 엔진·LLM을 바로 전환합니다.")
-            }
+            row("STT", server: $model.sttServer, purpose: .stt, warning: sttWarning, modelName: model.activeSTTDisplayName,
+                help: "클릭해 STT 엔진·모델을 바로 전환합니다.") { sttQuickMenuItems }
+            row("번역", server: $model.translationServer, purpose: .translation, warning: trWarning, modelName: model.activeTranslationDisplayName,
+                help: "클릭해 번역 엔진·LLM을 바로 전환합니다.") { translationQuickMenuItems }
 
             if let warning = sttWarning ?? trWarning {
+                let isRemote = (sttWarning != nil ? model.sttServer : model.translationServer) == .remote
                 HStack(spacing: 6) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.caption2)
@@ -99,10 +68,12 @@ struct SidebarModelQuickCard: View {
                     Text(warning)
                         .font(.caption2)
                         .foregroundStyle(.orange)
-                        .lineLimit(1)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 4)
-                    Button("해결") {
-                        model.openModelManager(section: sttWarning != nil ? "stt" : "translation")
+                    Button(isRemote ? "워커 관리…" : "해결") {
+                        if isRemote { openWindow(id: "worker-deploy-center") }
+                        else { model.openModelManager(section: sttWarning != nil ? "stt" : "translation") }
                     }
                     .buttonStyle(.borderless)
                     .font(.caption2.weight(.semibold))
@@ -111,6 +82,74 @@ struct SidebarModelQuickCard: View {
         }
         .padding(10)
         .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
+        .task(id: [model.sttServer, model.translationServer]) {
+            if [model.sttServer, model.translationServer].contains(.remote) { await RemoteWorkerPool.shared.refreshUnchecked() }
+        }
+    }
+
+    /// 할 곳을 고르는 줄과, 로컬이면 모델 메뉴·원격이면 맡을 워커를 보여 주는 줄입니다.
+    private func row(
+        _ title: LocalizedStringKey, server: Binding<WorkServer>, purpose: RemoteWorkerPool.Purpose, warning: String?,
+        modelName: String, help: LocalizedStringKey, @ViewBuilder menu: () -> some View
+    ) -> some View {
+        let locked = !model.canChangeSettings
+        let workers = server.wrappedValue == .remote ? RemoteWorkerPool.shared.aiWorkers(for: purpose) : []
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(warning == nil ? Color.green : Color.orange)
+                    .frame(width: 6, height: 6)
+                Text(title)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 4)
+                Picker(purpose == .stt ? "STT 서버" : "번역 서버", selection: server) {
+                    Text("원격").tag(WorkServer.remote)
+                    Text("로컬").tag(WorkServer.thisMac)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+                .controlSize(.small)
+                .disabled(locked)
+                .help(locked ? "작업이 끝나거나 중지된 뒤에 바꿀 수 있습니다" : "원격은 연결된 분산 워커들이 나눠서, 로컬은 이 Mac에서 처리합니다. 다음 시작/재개부터 적용됩니다")
+            }
+            if server.wrappedValue == .remote {
+                if !workers.isEmpty {
+                    let names = workers.map { $0.model.isEmpty ? $0.name : "\($0.name) (\($0.model))" }.formatted(.list(type: .and))
+                    Text("\(workers.map(\.name).formatted(.list(type: .and)))에서 처리합니다.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .help(Text(verbatim: names))
+                } else if RemoteWorkerPool.shared.isCheckingServers {
+                    Text("워커를 확인하는 중…")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                Menu {
+                    menu()
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(modelName)
+                            .font(.caption)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer(minLength: 2)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(.background.opacity(0.7), in: RoundedRectangle(cornerRadius: 5))
+                }
+                .menuStyle(.borderlessButton)
+                .disabled(locked)
+                .help(locked ? "작업 진행 중에는 모델을 변경할 수 없습니다." : help)
+            }
+        }
     }
 
     @ViewBuilder
@@ -487,7 +526,7 @@ struct UnifiedModelManagerSheet: View {
                 roleTitle: "현재 STT",
                 value: model.activeSTTDisplayName,
                 engineTitle: model.sttEngine.displayName,
-                warning: model.sttReadinessWarning,
+                warning: model.localSTTReadinessWarning,
                 isActiveTab: tab == .stt
             ) {
                 tab = .stt
@@ -496,7 +535,7 @@ struct UnifiedModelManagerSheet: View {
                 roleTitle: "현재 번역 LLM",
                 value: model.activeTranslationDisplayName,
                 engineTitle: model.translationEngine.displayName,
-                warning: model.translationReadinessWarning,
+                warning: model.localTranslationReadinessWarning,
                 isActiveTab: tab == .translation
             ) {
                 tab = .translation

@@ -215,10 +215,10 @@ struct ContentView: View {
                         // MARK: 1. STT · 번역 모델 (통합 관리 시트 바로가기)
                         HStack(spacing: 8) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("STT: \(model.activeSTTDisplayName)")
+                                Text("STT: \(model.sttPlaceName)")
                                     .font(.caption)
                                     .lineLimit(1)
-                                Text("번역: \(model.activeTranslationDisplayName)")
+                                Text("번역: \(model.translationPlaceName)")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)

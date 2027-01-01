@@ -298,6 +298,19 @@ final class AppModel {
             broadcastSharedPreferences()
         }
     }
+    /// 번역 모드의 받아쓰기와 번역을 할 곳입니다. 대량 번역은 따로 고른 서버를 씁니다.
+    var sttServer = WorkServer.chosen(.stt) {
+        didSet {
+            UserDefaults.standard.set(sttServer.rawValue, forKey: WorkServer.key(.stt))
+            broadcastSharedPreferences()
+        }
+    }
+    var translationServer = WorkServer.chosen(.translation) {
+        didSet {
+            UserDefaults.standard.set(translationServer.rawValue, forKey: WorkServer.key(.translation))
+            broadcastSharedPreferences()
+        }
+    }
     var speechEngine = SpeechEngine.chosen {
         didSet {
             UserDefaults.standard.set(speechEngine.rawValue, forKey: SpeechEngine.key)
@@ -974,6 +987,8 @@ final class AppModel {
             if other.synthesizeSpeech != synthesizeSpeech { other.synthesizeSpeech = synthesizeSpeech }
             if other.speechVoice != speechVoice { other.speechVoice = speechVoice }
             if other.dubbingServer != dubbingServer { other.dubbingServer = dubbingServer }
+            if other.sttServer != sttServer { other.sttServer = sttServer }
+            if other.translationServer != translationServer { other.translationServer = translationServer }
             if other.speechEngine != speechEngine { other.speechEngine = speechEngine }
             if other.qualityMode != qualityMode { other.qualityMode = qualityMode }
             if other.glossaryText != glossaryText { other.glossaryText = glossaryText }
@@ -1333,6 +1348,10 @@ final class AppModel {
         }
     }
 
+    /// 원격을 골랐으면 모델 대신 할 곳을 보여 줍니다.
+    var sttPlaceName: String { sttServer == .remote ? String(localized: "분산 워커") : activeSTTDisplayName }
+    var translationPlaceName: String { translationServer == .remote ? String(localized: "분산 워커") : activeTranslationDisplayName }
+
     var hasDownloadingManagedModels: Bool {
         managedModels.contains { $0.state == .downloading }
     }
@@ -1343,11 +1362,13 @@ final class AppModel {
         case .enhanced: "품질 강화"
         case .maximum: "최고 품질"
         }
-        return "\(activeSTTDisplayName) · \(activeTranslationDisplayName) · \(qualityLabel)"
+        return "\(sttPlaceName) · \(translationPlaceName) · \(qualityLabel)"
     }
 
     /// 선택한 STT 엔진을 바로 실행하기 전에 확인이 필요한 항목을 알려줍니다.
-    var sttReadinessWarning: String? {
+    var sttReadinessWarning: String? { sttServer == .remote ? WorkServer.missing(.stt) : localSTTReadinessWarning }
+
+    var localSTTReadinessWarning: String? {
         _ = keyStoreRevision
         switch sttEngine {
         case .whisperKit, .appleSpeech:
@@ -1375,7 +1396,9 @@ final class AppModel {
     }
 
     /// 선택한 번역 엔진을 바로 실행하기 전에 확인이 필요한 항목을 알려줍니다.
-    var translationReadinessWarning: String? {
+    var translationReadinessWarning: String? { translationServer == .remote ? WorkServer.missing(.translation) : localTranslationReadinessWarning }
+
+    var localTranslationReadinessWarning: String? {
         _ = keyStoreRevision
         switch translationEngine {
         case .mlx, .appleTranslation, .appleFoundation:
@@ -1961,6 +1984,7 @@ final class AppModel {
                 var options = currentProcessingOptions()
                 if namesSpeakers { options.forceSpeakerReanalysis = true }
                 if options.synthesizeSpeech { await DubbingServer.prepare() }
+                try await prepareWorkers()
                 var request = try makeRequest(jobID: jobID, mediaURL: mediaURL, paths: paths, options: options)
                 request.untilTime = until
                 currentRequest = request
@@ -1974,15 +1998,26 @@ final class AppModel {
         }
     }
 
+    /// 원격을 골랐으면 맡을 워커를 확인합니다. 없으면 이 Mac에서 몰래 하지 않고 까닭을 알립니다.
+    private func prepareWorkers() async throws {
+        await WorkServer.prepare()
+        // 받아쓰기가 이미 끝났으면 번역할 워커만 있으면 됩니다.
+        let needsSTT = transcript.isEmpty || (snapshot?.sttProgress ?? 0) < 1
+        for (chosen, purpose) in [(sttServer, RemoteWorkerPool.Purpose.stt), (translationServer, .translation)] where chosen == .remote {
+            if purpose == .stt, !needsSTT { continue }
+            if let problem = WorkServer.missing(purpose) { throw VideoLingoError.modelUnavailable(problem) }
+        }
+    }
+
     private func prepareManagedRuntimesIfNeeded() async throws {
         let manager = ManagedRuntimeManager.shared
-        if sttEngine == .managedWhisper {
+        if sttEngine == .managedWhisper, sttServer == .thisMac {
             if let id = currentJobID {
                 snapshot = JobSnapshot(id: id, status: .queued, message: "자체 whisper.cpp 서버 준비 중…")
             }
             try await manager.ensureReady(.stt)
         }
-        if translationEngine == .managedLlama {
+        if translationEngine == .managedLlama, translationServer == .thisMac {
             if let id = currentJobID {
                 snapshot = JobSnapshot(id: id, status: .queued, message: "자체 llama.cpp 서버 준비 중…")
             }
@@ -2219,6 +2254,7 @@ final class AppModel {
         Task {
             do {
                 try await prepareManagedRuntimesIfNeeded()
+                try await prepareWorkers()
                 let paths = try AppPaths()
                 let options = currentProcessingOptions()
                 let request = try makeRequest(
@@ -3151,7 +3187,16 @@ final class AppModel {
         guard pendingResumeAfterRestart, let request = currentRequest else { return }
         pendingResumeAfterRestart = false
         serviceMessage = String(localized: "내장 AI 서버 정상 · 저장 지점에서 재개 중")
-        sendStart(request)
+        guard request.sttWorkers?.isEmpty == true || request.translationWorkers?.isEmpty == true else { return sendStart(request) }
+        // 앱을 막 켜서 워커를 아직 확인하지 못한 채 되살린 작업입니다.
+        Task {
+            await WorkServer.prepare()
+            guard var request = currentRequest, request.jobID == currentJobID else { return }
+            if request.sttWorkers != nil { request.sttWorkers = RemoteWorkerPool.shared.aiWorkers(for: .stt) }
+            if request.translationWorkers != nil { request.translationWorkers = RemoteWorkerPool.shared.aiWorkers(for: .translation) }
+            currentRequest = request
+            sendStart(request)
+        }
     }
 
     private func upsertManagedModel(_ record: ManagedModelRecord) {
@@ -3745,7 +3790,9 @@ final class AppModel {
             retryChunkIndices: retryChunkIndices,
             speakerTask: speakerTask,
             speechWorkers: options.synthesizeSpeech ? DubbingServer.workers() : [],
-            dubbingFolderURL: DubbingFolder.destination(for: mediaURL)
+            dubbingFolderURL: DubbingFolder.destination(for: mediaURL),
+            sttWorkers: sttServer == .remote ? RemoteWorkerPool.shared.aiWorkers(for: .stt) : nil,
+            translationWorkers: translationServer == .remote ? RemoteWorkerPool.shared.aiWorkers(for: .translation) : nil
         )
     }
 
