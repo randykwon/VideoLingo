@@ -1013,7 +1013,7 @@ final class MediaPipeline: @unchecked Sendable {
                         if let remoteLLM {
                             // 워커의 빈자리만큼 다음 구간도 미리 맡기고, 저장은 순서대로 합니다.
                             if sent.begin(index, language) { sent.tasks[.init(index, language)] = Task { try await work(transcript, index, language) { _ in } } }
-                            search: for number in await index..<coordinator.currentGoal() {
+                            search: for number in await index..<max(index, coordinator.currentGoal()) {
                                 guard sent.tasks.count < remoteLLM.ahead, let next = await coordinator.transcript(at: number) else { break }
                                 if number + 1 < total, await coordinator.transcript(at: number + 1) == nil, await !coordinator.isSTTFinished() { break }
                                 if next.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
@@ -1784,7 +1784,7 @@ final class MediaPipeline: @unchecked Sendable {
         previousContext: [String], previousTranslations: [String], nextContext: [String], glossary: [GlossaryEntry],
         qualityMode: ProcessingQualityMode, options: ProcessingOptions, onPartialText: @escaping @Sendable (String) -> Void
     ) async throws -> FoundationTranslationEngine.TranslationOutput {
-        func ask(_ server: ExternalLLMClient.Configuration?, _ options: ProcessingOptions, _ modelID: String) async throws -> FoundationTranslationEngine.TranslationOutput {
+        @Sendable func ask(_ server: ExternalLLMClient.Configuration?, _ options: ProcessingOptions, _ modelID: String) async throws -> FoundationTranslationEngine.TranslationOutput {
             try await translator.translate(
                 text, jobID: jobID, sourceLanguage: sourceLanguage, targetLanguage: targetLanguage, modelID: modelID, modelsURL: modelsURL,
                 previousContext: previousContext, previousTranslations: previousTranslations, nextContext: nextContext, glossary: glossary,
