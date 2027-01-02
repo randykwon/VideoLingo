@@ -89,15 +89,20 @@ import VideoLingoCore
 
     let first = folder.appending(path: "first.mp4")
     try? fm.copyItem(at: URL(filePath: movie), to: first)
-    let app = AppModel(autoloadLastVideo: false), e = app.editor, chat = e.editChat
+    let app = AppModel(autoloadLastVideo: false)
+    // 앱은 영상을 열 때 편집기를 새로 만듭니다.
+    var e: VideoEditorModel { app.editor }
+    var chat: EditChat { app.editor.editChat }
     app.sttServer = .remote; app.translationServer = .remote; app.dubbingServer = .remote
     app.speakerDiarization = false; app.qualityMode = .fast; app.continuousImprovement = false
     // 앱에 정해 둔 언어가 달라도 영상의 말과 요청한 언어를 따릅니다.
     app.sourceLanguage = "ja"; app.targetLanguages = ["ko"]; app.selectedLanguage = "ko"
-    app.mediaURL = first
-    e.syncFromAppModel(app)
+    app.openDownloadedVideo(first, switchToEditing: true)
+    app.syncEditor()
+    check(e.primarySourceURL?.lastPathComponent == "first.mp4", "첫 영상을 편집 화면에 엶")
     e.aiEditPreference.mode = .customEndpoint; e.aiEditPreference.customEndpoint = base + "/v1"; e.aiEditPreference.customModel = "plan"
     chat.speakReplies = false; chat.proactive = false
+    chat.attach(e)
     func ask(_ text: String, seconds: Double = 90) async throws {
       chat.draft = text
       chat.submit(e, app: app)
@@ -110,11 +115,12 @@ import VideoLingoCore
 
     // 1. 번역 도중 워커가 키를 거절해도 이어서 끝까지
     _ = try await get("/deny/3")
-    let before = e.project.id
+    let before = e.project.id, old = e
     try await ask(sentence)
     var seen = try await get("/seen")
     let said = chat.messages.map(\.text)
     check(e.project.id != before && e.primarySourceURL?.lastPathComponent.contains("ccccccccccc") == true, "공식 채널의 이서진 편을 받아 편집 화면에 엶: \(e.primarySourceURL?.lastPathComponent ?? "-")")
+    check(e !== old && old.isRetired && app.pendingProjectTarget == nil, "편집기를 새로 만들어도 묻지 않고 이어 감")
     check(said.contains(sentence) && said.contains { $0.contains("다른 후보") }, "요청과 진행 이야기가 새 영상의 채팅으로 따라옴")
     check(app.targetLanguages == ["en"] && app.sourceLanguage == "ko", "영상의 말은 한국어, 번역은 영어")
     let track = e.translatedTrack("en")
@@ -139,7 +145,7 @@ import VideoLingoCore
 
     // 4. 지금 연 영상 더빙과 중지
     app.openDownloadedVideo(first, switchToEditing: true)
-    e.syncFromAppModel(app)
+    app.syncEditor()
     chat.attach(e)
     chat.draft = "이 영상 영어로 더빙해줘"
     seen = try await get("/seen")
@@ -150,12 +156,6 @@ import VideoLingoCore
     for _ in 0..<300 where app.isWorking || chat.busy { try await Task.sleep(for: .milliseconds(50)) }
     check(!app.isWorking && !chat.busy && e.dubClips.isEmpty, "중지를 누르면 번역 작업까지 멈춤")
     try await ask("이 영상 영어로 더빙해줘")
-    if e.dubClips.isEmpty {
-      chat.messages.suffix(3).forEach { print("  ", $0.text) }
-      print("  편집:", e === app.editor, e.isRetired, e.lockedLanes, e.statusMessage ?? "-", e.project.clips.map(\.sourcePath), app.mediaURL?.path ?? "-", e.project.subtitleTracks.count)
-      e.importSubtitlesFromAppModel(app)
-      print("  다시:", e.errorMessage ?? "-", e.statusMessage ?? "-", e.project.subtitleTracks.map { ($0.name, $0.language, $0.cues.count) })
-    }
     check(!e.dubClips.isEmpty && e.primarySourceURL?.lastPathComponent == "first.mp4", "다시 말하면 이어서 마침")
     check(e.project.subtitleTracks.allSatisfy { !$0.cues.isEmpty }, "지금 연 영상도 자막이 들어감")
     e.teardown()
