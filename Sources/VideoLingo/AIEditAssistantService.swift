@@ -13,7 +13,7 @@ enum AIEditLLMMode: String, CaseIterable, Identifiable, Sendable {
     case managedLocal
     /// 앱 번역 설정(자체 llama.cpp / 외부 LLM 서버 / 로컬 Ollama)을 자동으로 공유합니다.
     case inheritApp
-    /// 분산 서버에 설치한 Qwen 4를 번역과 함께 씁니다. 연결되지 않으면 이 Mac의 자체 모델로 합니다.
+    /// 분산 워커가 번역에 쓰는 모델을 함께 씁니다. 연결되지 않으면 이 Mac으로 넘기지 않고 알립니다.
     case remoteWorker
     /// 편집 전용 OpenAI 호환 API(OpenAI · Gemini · OpenRouter · Ollama · LM Studio 등)를 직접 지정합니다.
     case customEndpoint
@@ -24,7 +24,7 @@ enum AIEditLLMMode: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .managedLocal: "자체 LLM 서버 (llama.cpp)"
         case .inheritApp: "앱 LLM 설정 자동 공유"
-        case .remoteWorker: "원격 서버의 Qwen 4"
+        case .remoteWorker: "분산 워커의 모델"
         case .customEndpoint: "외부 · 직접 지정 LLM"
         }
     }
@@ -90,9 +90,23 @@ final class EditingLLMSettings {
     private(set) var saveError: String?
     private(set) var preference = AIEditLLMPreference.load()
 
+    /// 편집을 분산 워커에 맡기는지입니다. 끄면 전에 쓰던 로컬 연결 방식으로 돌아갑니다.
+    var usesWorker: Bool {
+        get { preference.mode == .remoteWorker }
+        set {
+            guard newValue != usesWorker else { return }
+            var next = preference
+            next.mode = newValue ? .remoteWorker : UserDefaults.standard.string(forKey: Self.localModeKey).flatMap(AIEditLLMMode.init) ?? .managedLocal
+            update(next)
+        }
+    }
+    private static let localModeKey = "aiEdit.localMode"
+
     func update(_ next: AIEditLLMPreference) {
         do {
             try next.save(previous: preference)
+            if next.mode != .remoteWorker { UserDefaults.standard.set(next.mode.rawValue, forKey: Self.localModeKey) }
+            else if preference.mode != .remoteWorker { UserDefaults.standard.set(preference.mode.rawValue, forKey: Self.localModeKey) }
             preference = next
             saveError = nil
         } catch {
@@ -483,13 +497,14 @@ struct ResolvedAIEditLLM: Sendable {
 
     /// 원격 Qwen 4 서버가 요청 하나에 쓸 수 있는 길이입니다(qwen4_server.py의 CONTEXT).
     static let remoteContext = 16384
+    /// Qwen 4가 아닌 모델을 쓰는 서버의 길이입니다(qwen4_server.py의 GGUF_CONTEXT).
+    static let sharedContext = 8192
 
     private func tokenCount(_ text: String) async -> Int? {
-        // 원격 서버는 토큰 수를 알려 주지 않아 넉넉하게 어림합니다(한글 한 글자는 3바이트, 1토큰 안팎).
-        if configuration.model == STTServerModel.qwen4ID { return text.utf8.count / 2 }
         struct Result: Decodable { let tokens: [Int] }
-        guard let port = configuration.endpoint.port,
-              let role = [ManagedRuntimeRole.editing, .translation].first(where: { $0.port == port }) else { return nil }
+        // 원격 서버는 토큰 수를 알려 주지 않아 넉넉하게 어림합니다(한글 한 글자는 3바이트, 1토큰 안팎).
+        guard ["127.0.0.1", "localhost"].contains(configuration.endpoint.host() ?? ""), let port = configuration.endpoint.port,
+              let role = [ManagedRuntimeRole.editing, .translation].first(where: { $0.port == port }) else { return text.utf8.count / 2 }
         var request = URLRequest(url: role.baseURL.appending(path: "tokenize"), timeoutInterval: 5)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -578,16 +593,9 @@ actor AIEditPlannerService {
             throw VideoLingoError.modelUnavailable("자체 LLM 서버를 시작할 수 없습니다.")
 
         case .remoteWorker:
-            if let server = await EditLLMPool.qwen4Server() {
-                return ResolvedAIEditLLM(configuration: server.configuration, displayLabel: "Qwen 4 (\(server.name))",
-                                         contextSize: ResolvedAIEditLLM.remoteContext, maxOutputTokens: 2048)
-            }
-            do {
-                if let local = try await resolveManagedLocalLLM(requireExplicit: true) { return local }
-            } catch {
-                throw VideoLingoError.modelUnavailable("Qwen 4가 켜진 원격 서버에 연결할 수 없고, 이 Mac의 자체 모델도 쓸 수 없습니다. \(error.localizedDescription)")
-            }
-            throw VideoLingoError.modelUnavailable("Qwen 4가 켜진 원격 서버에 연결할 수 없습니다.")
+            if let server = await EditLLMPool.editingServer() { return server }
+            try Task.checkCancellation()
+            throw VideoLingoError.modelUnavailable("편집을 맡을 분산 워커에 연결할 수 없습니다. 워커를 켜거나, 편집 채팅 위쪽에서 ‘로컬’을 고른 뒤 다시 요청해 주세요.")
 
         case .customEndpoint:
             guard let config = ExternalLLMClient.Configuration(

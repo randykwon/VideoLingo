@@ -1446,3 +1446,12 @@
 "미디어 빈에 추가" = "Add to Media Bin";
 "이 영상으로 새 프로젝트" = "New Project from This Video";
 "지금 프로젝트에서 쓰는 영상이라 삭제할 수 없습니다. 타임라인과 미디어 빈에서 먼저 빼 주세요." = "This video is used in the current project, so it can’t be deleted. Remove it from the timeline and media bin first.";
+"편집 모델 위치" = "Editing model location";
+"편집 채팅의 답을 이 Mac의 모델로 만들지, 연결된 분산 워커의 모델로 만들지 고릅니다. 다음 요청부터 적용됩니다" = "Choose whether the edit chat uses this Mac’s model or a connected distributed worker’s model. Applies from your next request";
+"연결된 워커 없음" = "No worker connected";
+"편집을 맡을 워커가 연결되어 있지 않습니다." = "No connected worker can handle editing.";
+"앱 번역 설정과 같은 모델" = "Same model as the app’s translation";
+"모델 미설치" = "No model installed";
+"%@ 워커의 %@ 모델로 편집합니다." = "Editing with %2$@ on %1$@.";
+"번역에 쓰는 모델을 함께 쓰므로 대량 번역 중에는 답이 늦어질 수 있습니다. 그림을 읽는 모델이 켜진 워커가 없어 장면 이미지는 이 Mac의 모델이 봅니다." = "Shares the translation model, so replies may be slower during batch translation. No worker has an image model on, so this Mac’s model looks at scene images.";
+"번역에 쓰는 모델을 함께 쓰므로 대량 번역 중에는 답이 늦어질 수 있습니다. 장면 이미지도 워커로 보냅니다." = "Shares the translation model, so replies may be slower during batch translation. Scene images are also sent to a worker.";

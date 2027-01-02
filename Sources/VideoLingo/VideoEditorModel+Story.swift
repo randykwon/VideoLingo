@@ -7,18 +7,25 @@ extension VideoEditorModel {
     var footageIndex: FootageIndex? { project.footageIndex }
     var footageIndexIsCurrent: Bool { project.footageIndex?.covers(project) ?? false }
 
-    /// 비전 LLM을 쓸 클라이언트(설정에서 끄거나 편집 LLM이 없으면 nil).
-    /// 원격 Qwen 4 서버는 글만 받으므로 장면 이미지는 이 Mac의 모델이 봅니다.
-    private var visionPreference: AIEditLLMPreference {
+    /// 장면 이미지를 볼 모델입니다. 워커의 편집 모델은 글만 받으므로, 워커에 켜 둔 그림 읽기 모델을 쓰고 없으면 이 Mac의 모델이 봅니다.
+    func resolveEditingVision(appModel: AppModel) async throws -> (llm: ResolvedAIEditLLM, onWorker: Bool) {
         var preference = aiEditPreference
-        if preference.mode == .remoteWorker { preference.mode = .managedLocal }
-        return preference
+        if preference.mode == .remoteWorker {
+            if let server = await EditLLMPool.visionServer() { return (server, true) }
+            preference.mode = .managedLocal
+        }
+        return (try await AIEditPlannerService.resolveLLM(preference: preference, appModel: appModel), false)
+    }
+
+    /// 비전 LLM을 쓸 클라이언트(편집 LLM이 없으면 nil). 직접 적은 비전 모델 이름은 워커에는 쓰지 않습니다.
+    private func visionClient(appModel: AppModel) async -> (client: ExternalLLMClient, label: String)? {
+        let found = try? await resolveEditingVision(appModel: appModel)
+        return FootageIndexService.visionClient(for: found?.llm, modelOverride: found?.onWorker == true ? "" : aiVisionModel)
     }
 
     private func resolveVision(appModel: AppModel) async -> (client: ExternalLLMClient, label: String)? {
         guard aiUseVisionLLM else { return nil }
-        let llm = try? await AIEditPlannerService.resolveLLM(preference: visionPreference, appModel: appModel)
-        return FootageIndexService.visionClient(for: llm, modelOverride: aiVisionModel)
+        return await visionClient(appModel: appModel)
     }
 
     func buildFootageIndex(appModel: AppModel, binIDs: Set<UUID>? = nil, localOnly: Bool = false, agentVision: Bool = false) {
@@ -344,8 +351,7 @@ extension VideoEditorModel {
     private func resolveVisionForCritique(appModel: AppModel) async -> (client: ExternalLLMClient, label: String)? {
         // 색인할 때 비전 LLM이 이미지를 못 읽었으면 컷 화면은 보내지 않습니다.
         guard aiUseVisionLLM, project.footageIndex?.usesVisionLLM == true else { return nil }
-        let llm = try? await AIEditPlannerService.resolveLLM(preference: visionPreference, appModel: appModel)
-        return FootageIndexService.visionClient(for: llm, modelOverride: aiVisionModel)
+        return await visionClient(appModel: appModel)
     }
 
     // MARK: 6. 대화형 편집 조수

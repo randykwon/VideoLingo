@@ -201,28 +201,90 @@ final class EditLLMPool {
         }
     }
 
-    /// Qwen 4를 켜 둔 서버 가운데 지금 응답하는 것입니다. 편집 판단까지 맡길 때 씁니다.
-    static func qwen4Server() async -> (configuration: ExternalLLMClient.Configuration, name: String)? {
+    /// 편집 판단까지 맡길 때 고르는 범위입니다. ‘이 Mac만’은 글 작업을 나누지 않겠다는 뜻이라 여기서는 모든 서버로 봅니다.
+    var editingSelection: WorkerSelection { selection.mode == .localOnly ? .all : selection }
+
+    /// 편집 판단까지 맡길 수 있는 서버입니다. 답 형식을 강제하고 입력도 긴 Qwen 4를 먼저 씁니다.
+    var editingWorkers: [(worker: RemoteWorkerConfiguration, model: String)] {
         let pool = RemoteWorkerPool.shared
-        await pool.refreshUnavailable()
-        for worker in pool.workers where worker.isEnabled && pool.usesQwen4(worker.id) {
-            if await answers(worker), let configuration = ExternalLLMClient.Configuration(
-                endpoint: worker.baseURL.appending(path: "v1").absoluteString, model: STTServerModel.qwen4ID, apiKey: worker.authenticationToken
-            ) { return (configuration, worker.displayName) }
+        let found = pool.workers.compactMap { worker -> (worker: RemoteWorkerConfiguration, model: String)? in
+            guard worker.isEnabled, editingSelection.allows(worker.id), !pool.pausedWorkerIDs.contains(worker.id),
+                  case let .available(status) = pool.states[worker.id], pool.handlesTranslation(worker, status: status),
+                  let model = status.capabilities.translationModels.first, !model.isEmpty, let ready = pool.authorized(worker.id) else { return nil }
+            return (ready, model)
+        }
+        return found.filter { $0.model == STTServerModel.qwen4ID } + found.filter { $0.model != STTServerModel.qwen4ID }
+    }
+
+    static func modelTitle(_ model: String) -> String { model == STTServerModel.qwen4ID ? "Qwen 4" : model }
+
+    /// 편집을 맡을 서버 가운데 지금 응답하는 것입니다. 꺼진 서버는 맡을 곳이 하나도 없을 때만 다시 확인합니다.
+    static func editingServer() async -> ResolvedAIEditLLM? {
+        let pool = RemoteWorkerPool.shared
+        for again in [false, true] {
+            if again { await pool.refreshUnavailable() }
+            for (worker, model) in shared.editingWorkers {
+                guard await answers(worker), var configuration = ExternalLLMClient.Configuration(
+                    endpoint: worker.baseURL.appending(path: "v1").absoluteString, model: model, apiKey: worker.usesAuthentication ? worker.authenticationToken : nil
+                ) else { continue }
+                let format = await format(of: model, on: worker)
+                configuration.writesSchemaInPrompt = !format.enforced
+                return ResolvedAIEditLLM(configuration: configuration, displayLabel: "\(modelTitle(model)) (\(worker.displayName))",
+                                         contextSize: format.context, maxOutputTokens: format.context > 8192 ? 2048 : 1536)
+            }
         }
         return nil
+    }
+
+    private static var formats: [String: (enforced: Bool, context: Int)] = [:]
+
+    /// 서버가 답 형식을 강제하는지와, 요청 하나에 쓸 수 있는 길이입니다.
+    private static func format(of model: String, on worker: RemoteWorkerConfiguration) async -> (enforced: Bool, context: Int) {
+        if model == STTServerModel.qwen4ID { return (true, ResolvedAIEditLLM.remoteContext) }
+        let key = worker.baseURL.absoluteString + "|" + model
+        if let known = formats[key] { return known }
+        struct Models: Decodable {
+            struct Item: Decodable { let id: String; let backend: String?; let context_length: Int? }
+            let data: [Item]
+        }
+        var request = URLRequest(url: worker.baseURL.appending(path: "v1/models"), timeoutInterval: 5)
+        if worker.usesAuthentication, !worker.authenticationToken.isEmpty { request.setValue("Bearer \(worker.authenticationToken)", forHTTPHeaderField: "Authorization") }
+        guard let (data, _) = try? await URLSession.shared.data(for: request),
+              let item = try? JSONDecoder().decode(Models.self, from: data).data.first(where: { $0.id == model }) else {
+            return (false, ResolvedAIEditLLM.sharedContext)
+        }
+        // Mac 서버의 GGUF 모델은 앱과 같은 llama-server가 돌려 형식을 강제하고, 요청마다 8천 토큰을 줍니다(qwen4_server.py의 GGUF_CONTEXT).
+        var metal = false
+        if case let .available(status) = RemoteWorkerPool.shared.states[worker.id] { metal = status.version.lowercased().hasSuffix("metal") }
+        let found = item.backend == "llama_cpp"
+            ? (enforced: metal, context: ResolvedAIEditLLM.sharedContext)
+            : (enforced: false, context: min(item.context_length ?? ResolvedAIEditLLM.sharedContext, ResolvedAIEditLLM.remoteContext))
+        formats[key] = found
+        return found
+    }
+
+    /// 장면 이미지를 볼 서버입니다. 편집을 서버에 맡겼을 때 씁니다.
+    static func visionServer() async -> ResolvedAIEditLLM? {
+        let pool = RemoteWorkerPool.shared
+        func find() -> ResolvedAIEditLLM? {
+            [VisionModel.qwen, .gemma].lazy.compactMap { model in
+                pool.visionServers(model).first.map { ResolvedAIEditLLM(configuration: $0.configuration, displayLabel: "\(model.title) (\($0.name))") }
+            }.first
+        }
+        if let found = find() { return found }
+        await pool.refreshUnchecked()
+        return find()
     }
 
     private static func client(for worker: RemoteWorkerConfiguration, model state: RemoteWorkerConnectionState?) -> ExternalLLMClient? {
         guard case let .available(status) = state,
               let model = status.capabilities.translationModels.first,
-              let configuration = ExternalLLMClient.Configuration(
+              var configuration = ExternalLLMClient.Configuration(
                 endpoint: worker.baseURL.appending(path: "v1").absoluteString, model: model, apiKey: worker.authenticationToken
               ) else { return nil }
-        var client = ExternalLLMClient(configuration: configuration, timeout: 120, maxAttempts: 1)
         // Qwen 4 서버는 답 형식을 강제할 수 있어 지시문에 적지 않아도 됩니다.
-        client.writesSchemaInPrompt = model != STTServerModel.qwen4ID
-        return client
+        configuration.writesSchemaInPrompt = model != STTServerModel.qwen4ID
+        return ExternalLLMClient(configuration: configuration, timeout: 120, maxAttempts: 1)
     }
 
     private static func answers(_ worker: RemoteWorkerConfiguration) async -> Bool {
@@ -296,27 +358,95 @@ struct EditLLMWorkerSection: View {
     }
 }
 
-/// 편집을 원격 서버의 Qwen 4에 맡길 때, 지금 쓸 수 있는지 알려 줍니다.
+/// 편집을 분산 워커에 맡길 때, 지금 어느 워커가 맡는지 알려 주고 쓸 워커를 고릅니다.
 struct EditRemoteModelStatus: View {
+    @Environment(\.openWindow) private var openWindow
+    @State private var pool = EditLLMPool.shared
     @State private var workers = RemoteWorkerPool.shared
 
     var body: some View {
-        let ready = workers.workers.filter { $0.isEnabled && workers.usesQwen4($0.id) }
-        VStack(alignment: .leading, spacing: 6) {
-            if ready.isEmpty {
-                Label("Qwen 4가 켜진 서버가 없습니다. 지금은 이 Mac의 자체 모델로 편집합니다.", systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.orange)
-                Text("대량 번역의 ‘처리 설정’에서 서버 옆의 ‘모델’을 눌러 Qwen 4를 설치하세요. 메모리 32GB 이상인 Apple Silicon Mac에 설치할 수 있습니다.")
-                    .foregroundStyle(.secondary)
-            } else {
-                Label("\(ready.map(\.displayName).joined(separator: ", ")) 연결됨", systemImage: "checkmark.circle.fill")
+        let ready = pool.editingWorkers, ids = workers.workers.map(\.id)
+        let vision = [VisionModel.qwen, .gemma].first { !workers.visionServers($0).isEmpty }
+        VStack(alignment: .leading, spacing: 8) {
+            if let first = ready.first {
+                Label("\(first.worker.displayName) 워커의 \(EditLLMPool.modelTitle(first.model)) 모델로 편집합니다.", systemImage: "checkmark.circle.fill")
                     .foregroundStyle(.green)
-                Text("번역에 쓰는 모델을 함께 씁니다. 대량 번역 중에는 답이 늦어질 수 있습니다. 장면 이미지는 이 Mac의 모델이 봅니다.")
-                    .foregroundStyle(.secondary)
+            } else if workers.isCheckingServers {
+                Label("워커를 확인하는 중…", systemImage: "arrow.triangle.2.circlepath").foregroundStyle(.secondary)
+            } else {
+                Label("편집을 맡을 워커가 연결되어 있지 않습니다.", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                Button("워커 관리…") { openWindow(id: "worker-deploy-center") }.controlSize(.small)
             }
+            ForEach(workers.workers) { worker in
+                Toggle(worker.displayName, isOn: Binding(
+                    get: { pool.editingSelection.allows(worker.id) },
+                    set: {
+                        var next = pool.editingSelection
+                        next.set(worker.id, used: $0, registered: ids)
+                        pool.selection = next
+                    }
+                ))
+                .toggleStyle(.checkbox)
+                .disabled(!worker.isEnabled)
+            }
+            Text(vision == nil
+                ? "번역에 쓰는 모델을 함께 쓰므로 대량 번역 중에는 답이 늦어질 수 있습니다. 그림을 읽는 모델이 켜진 워커가 없어 장면 이미지는 이 Mac의 모델이 봅니다."
+                : "번역에 쓰는 모델을 함께 쓰므로 대량 번역 중에는 답이 늦어질 수 있습니다. 장면 이미지도 워커로 보냅니다.")
+                .foregroundStyle(.secondary)
         }
         .font(.caption)
         .fixedSize(horizontal: false, vertical: true)
-        .task { await workers.refreshUnavailable() }
+        .task { await workers.refreshUnchecked() }
+    }
+}
+
+/// 편집 채팅의 답을 이 Mac에서 만들지, 분산 워커에서 만들지 고르는 줄입니다.
+struct EditModelPlaceBar: View {
+    @Environment(\.openWindow) private var openWindow
+    @State private var settings = EditingLLMSettings.shared
+    @State private var pool = EditLLMPool.shared
+    @State private var workers = RemoteWorkerPool.shared
+    @State private var runtime = ManagedRuntimeManager.shared
+    let locked: Bool
+
+    var body: some View {
+        let worker = pool.editingWorkers.first
+        HStack(spacing: 8) {
+            Picker("편집 모델 위치", selection: Binding(get: { settings.usesWorker }, set: { settings.usesWorker = $0 })) {
+                Text("로컬").tag(false)
+                Text("분산 워커").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            .controlSize(.small)
+            .disabled(locked)
+            .help(locked ? "작업이 끝나거나 중지된 뒤에 바꿀 수 있습니다" : "편집 채팅의 답을 이 Mac의 모델로 만들지, 연결된 분산 워커의 모델로 만들지 고릅니다. 다음 요청부터 적용됩니다")
+            if !settings.usesWorker {
+                Text(verbatim: localName).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary).help(Text(verbatim: localName))
+            } else if let worker {
+                let name = "\(worker.worker.displayName) · \(EditLLMPool.modelTitle(worker.model))"
+                Text(verbatim: name).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary).help(Text(verbatim: name))
+            } else if workers.isCheckingServers {
+                Text("워커를 확인하는 중…").foregroundStyle(.secondary)
+            } else {
+                Label("연결된 워커 없음", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).lineLimit(1)
+                    .help("편집을 맡을 워커가 연결되어 있지 않습니다.")
+                Button("워커 관리…") { openWindow(id: "worker-deploy-center") }.buttonStyle(.borderless)
+            }
+            Spacer(minLength: 0)
+        }
+        .font(.caption2)
+        .task(id: settings.usesWorker) {
+            if settings.usesWorker { await workers.refreshUnchecked() }
+        }
+    }
+
+    private var localName: String {
+        switch settings.preference.mode {
+        case .customEndpoint: settings.preference.customModel
+        case .inheritApp: String(localized: "앱 번역 설정과 같은 모델")
+        case .managedLocal, .remoteWorker: runtime.selected(.editing)?.name ?? String(localized: "모델 미설치")
+        }
     }
 }

@@ -16,7 +16,9 @@ import VideoLingoCore
           self.send_response(code); self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
       def do_GET(self):
           if self.path.endswith("/health"): self.reply({"status": "ok", "version": "t", "accelerator": "cpu" if name == "cpu" else "metal"})
-          else: self.reply({"effective_performance": {"stt_concurrency": 1, "llm_concurrency": 2}, "defaults": {"llm_model": "qwen4-35b-a3b" if name == "qwen4" else "qwen3-8b-test"}})
+          elif self.path.endswith("/v1/models") and name == "gguf": self.reply({"data": [{"id": "qwen3-8b-test", "backend": "llama_cpp", "context_length": None}]})
+          else: self.reply({"effective_performance": {"stt_concurrency": 1, "llm_concurrency": 2}, "defaults": {"llm_model": "qwen4-35b-a3b" if name == "qwen4" else "qwen3-8b-test"},
+              "runtime": {"vision": {"models": ["gemma3-4b", "qwen3-vl-4b"]}} if name == "gguf" else {}})
       def do_POST(self):
           b = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
           system, user = b["messages"][0]["content"], b["messages"][1]["content"]
@@ -25,7 +27,7 @@ import VideoLingoCore
           if name == "away":
               ok = "response_format" not in b and "conforming to this schema" in system and "/no_think" in system
               if not ok: return self.reply({"error": "schema"}, 400)
-          if name == "qwen4" and ("response_format" not in b or "conforming to this schema" in system): return self.reply({"error": "schema"}, 400)
+          if name in ("qwen4", "gguf") and ("response_format" not in b or "conforming to this schema" in system): return self.reply({"error": "schema"}, 400)
           # 한글은 실행 인자로 넘어오며 자모로 풀리므로, 번호로만 줄을 찾습니다.
           rows = re.findall(r"^(\\d+)\\. (.*)$", user, re.M)
           lines = [{"n": int(i), "text": name + t} for i, t in rows]
@@ -143,20 +145,49 @@ import VideoLingoCore
     }
     share.isOwnModel = { $0.absoluteString.hasPrefix(here) }
 
-    // 편집 판단까지 원격 Qwen 4에 맡기기
+    // 편집 판단까지 분산 워커에 맡기기
     let app = AppModel(autoloadLastVideo: false)
     var preference = AIEditLLMPreference.load()
     preference.mode = .remoteWorker
     var refused = false
-    do { _ = try await AIEditPlannerService.resolveLLM(preference: preference, appModel: app) } catch { refused = error.localizedDescription.contains("원격 서버") }
-    check(refused, "Qwen 4 서버도 이 Mac의 모델도 없으면 이유를 알림")
     pool.remove(pool.workers[0].id)
+    do { _ = try await AIEditPlannerService.resolveLLM(preference: preference, appModel: app) } catch { refused = error.localizedDescription.contains("‘로컬’") }
+    check(refused, "맡을 워커가 없으면 이 Mac으로 넘기지 않고 알림")
+    /// 워커에게 맡긴 편집 모델로 자막을 다시 써 봅니다.
+    func judged(_ llm: ResolvedAIEditLLM) async throws -> [SubtitleRewrite] {
+      let made = try await EditAgentService.rewritten("짧게", project: project, client: ExternalLLMClient(configuration: llm.configuration, timeout: 20, maxAttempts: 1)) { _ in }
+      guard case .rewriteSubtitles(_, let lines) = made.action.kind else { return [] }
+      return lines
+    }
+    try await pool.connectAndAdd(name: "거실", address: serve("away"), token: "", usesAuthentication: false)
+    share.selection.setMode(.localOnly, registered: pool.workers.map(\.id))
+    let plain = try await AIEditPlannerService.resolveLLM(preference: preference, appModel: app)
+    check(plain.displayLabel == "qwen3-8b-test (거실)" && plain.contextSize == 8192, "Qwen 4가 아니어도 번역 워커의 모델로 편집함")
+    let plainLines = try await judged(plain)
+    check(whole(plainLines) && plainLines.allSatisfy { $0.text.hasPrefix("away") }, "형식을 강제하지 못하는 워커에는 지시문에 적어 보냄")
+    share.selection.setMode(.all, registered: [])
+    let localSight = try? await app.editor.resolveEditingVision(appModel: app)
+    check(localSight?.onWorker != true, "그림 모델이 없는 워커에는 장면 이미지를 보내지 않음")
+    try await pool.connectAndAdd(name: "작업실", address: serve("gguf"), token: "", usesAuthentication: false)
+    share.selection.set(pool.workers[0].id, used: false, registered: pool.workers.map(\.id))
+    let gguf = try await AIEditPlannerService.resolveLLM(preference: preference, appModel: app)
+    let ggufLines = try await judged(gguf)
+    check(gguf.displayLabel == "qwen3-8b-test (작업실)" && ggufLines.allSatisfy { $0.text.hasPrefix("gguf") } && whole(ggufLines), "고른 워커만 쓰고, GGUF 모델은 서버가 형식을 강제함")
+    EditingLLMSettings.shared.update({ var next = preference; next.mode = .inheritApp; return next }())
+    EditingLLMSettings.shared.usesWorker = true
+    let sight = try await app.editor.resolveEditingVision(appModel: app)
+    check(sight.onWorker && sight.llm.configuration.model == "qwen3-vl-4b" && AIEditLLMPreference.load().mode == .remoteWorker, "장면 이미지도 워커의 그림 모델이 봄")
+    EditingLLMSettings.shared.usesWorker = false
+    check(EditingLLMSettings.shared.preference.mode == .inheritApp && AIEditLLMPreference.load().mode == .inheritApp, "로컬로 바꾸면 전에 쓰던 방식으로 돌아감")
+    share.selection = .all
+    while let first = pool.workers.first { pool.remove(first.id) }
+    try await pool.connectAndAdd(name: "거실", address: serve("away"), token: "", usesAuthentication: false)
     try await pool.connectAndAdd(name: "서재", address: serve("qwen4"), token: "", usesAuthentication: false)
     let remote = try await AIEditPlannerService.resolveLLM(preference: preference, appModel: app)
-    check(remote.displayLabel == "Qwen 4 (서재)" && remote.configuration.model == STTServerModel.qwen4ID, "편집 모델로 원격 Qwen 4를 씀")
-    let judged = try await EditAgentService.rewritten("짧게", project: project, client: ExternalLLMClient(configuration: remote.configuration, timeout: 20, maxAttempts: 1)) { _ in }
-    guard case .rewriteSubtitles(_, let judgedLines) = judged.action.kind else { check(false, "원격 답"); return }
+    check(remote.displayLabel == "Qwen 4 (서재)" && remote.configuration.model == STTServerModel.qwen4ID, "여러 워커 중 Qwen 4를 먼저 씀")
+    let judgedLines = try await judged(remote)
     check(whole(judgedLines) && judgedLines.allSatisfy { $0.text.hasPrefix("qwen4") }, "답 형식을 서버가 강제하도록 보냄")
+    pool.remove(pool.workers[0].id)
     let shared = try await rewrite()
     check(whole(shared.lines) && count("서재") >= 1, "이 Mac의 모델을 쓸 때도 Qwen 4 서버와 나눔")
 
@@ -173,6 +204,18 @@ import VideoLingoCore
       let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
       view.cacheDisplay(in: view.bounds, to: rep)
       try rep.representation(using: .png, properties: [:])!.write(to: URL(filePath: out).appending(path: "share.png"))
+      // 편집 채팅의 로컬·분산 워커 선택과 모델 설정
+      for (name, worker, alive) in [("local", false, true), ("worker", true, true), ("none", true, false)] {
+        EditingLLMSettings.shared.usesWorker = worker
+        if !alive { while let first = pool.workers.first { pool.remove(first.id) } }
+        let view = NSHostingView(rootView: VStack(alignment: .leading, spacing: 16) { EditModelPlaceBar(locked: false); EditRemoteModelStatus() }.padding(12).frame(width: 340).background(.background))
+        window.setContentSize(view.fittingSize)
+        window.contentView = view
+        try await Task.sleep(for: .milliseconds(500))
+        let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+        view.cacheDisplay(in: view.bounds, to: rep)
+        try rep.representation(using: .png, properties: [:])!.write(to: URL(filePath: out).appending(path: "place-\(name).png"))
+      }
     }
     finish(0)
   }

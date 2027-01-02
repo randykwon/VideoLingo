@@ -2096,6 +2096,7 @@ struct EditChatPane: View {
             .buttonStyle(.borderless)
 
             EditRoomTabs(editor: editor)
+            EditModelPlaceBar(locked: disabled || AppModel.isEditingLLMBusy)
 
             // 에이전트 동작 옵션 바
             HStack(spacing: 10) {
@@ -2313,9 +2314,11 @@ struct EditChatPane: View {
         case .listening: chat.handsFreeVoice ? "듣고 있습니다… 말을 멈추면 1.6초 후 자동 전송됩니다." : "듣고 있습니다. 중지 후 문장을 확인하고 보내세요."
         case .finishing: "받아쓰기를 마무리하고 있습니다."
         case .idle:
-            editor.aiEditPreference.mode == .managedLocal
-                ? "기기 내 한국어 받아쓰기 · 24종 로컬 도구 + 자체 LLM 에이전트"
-                : "기기 내 받아쓰기 · 24종 로컬 도구 + 설정된 외부 LLM 에이전트"
+            switch editor.aiEditPreference.mode {
+            case .managedLocal: "기기 내 한국어 받아쓰기 · 24종 로컬 도구 + 자체 LLM 에이전트"
+            case .remoteWorker: "기기 내 받아쓰기 · 24종 로컬 도구 + 분산 워커 LLM 에이전트"
+            default: "기기 내 받아쓰기 · 24종 로컬 도구 + 설정된 외부 LLM 에이전트"
+            }
         }
     }
 

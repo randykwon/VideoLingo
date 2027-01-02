@@ -32,8 +32,9 @@ enum EditAgentService {
 
     static func historyBudget(_ editor: VideoEditorModel) -> Int {
         switch editor.aiEditPreference.mode {
-        // 원격 서버가 꺼져 있으면 이 Mac의 모델로 바뀌므로 더 작은 쪽에 맞춥니다.
-        case .managedLocal, .remoteWorker: historyBudget(contextSize: ManagedRuntimeManager.shared.editingContext)
+        case .managedLocal: historyBudget(contextSize: ManagedRuntimeManager.shared.editingContext)
+        case .remoteWorker: historyBudget(contextSize: EditLLMPool.shared.editingWorkers.first?.model == STTServerModel.qwen4ID
+            ? ResolvedAIEditLLM.remoteContext : ResolvedAIEditLLM.sharedContext)
         case .customEndpoint where !["127.0.0.1", "localhost"].contains(URL(string: editor.aiEditPreference.customEndpoint)?.host() ?? ""): historyBudget(contextSize: nil)
         default: historyBudget(contextSize: 32768)
         }

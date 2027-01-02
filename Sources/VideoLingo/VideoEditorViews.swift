@@ -4896,7 +4896,8 @@ private struct AIEditAssistantSidebarView: View {
                 }
                 return "앱 공유 · 자체 LLM / Ollama 자동"
             case .remoteWorker:
-                return "원격 서버 · Qwen 4"
+                let worker = EditLLMPool.shared.editingWorkers.first
+                return "분산 워커 · \(worker.map { "\($0.worker.displayName) (\(EditLLMPool.modelTitle($0.model)))" } ?? "연결 안 됨")"
             case .customEndpoint:
                 let name = editor.aiEditPreference.customModel.trimmingCharacters(in: .whitespacesAndNewlines)
                 return "외부 LLM · \(name.isEmpty ? "미지정" : name)"

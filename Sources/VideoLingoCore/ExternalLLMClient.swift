@@ -33,6 +33,8 @@ public struct ExternalLLMClient: Sendable {
         public let apiKey: String?
         /// Qwen3가 사고 과정을 쓰지 않고 바로 답하게 합니다.
         public var skipsThinking = false
+        /// `response_format`을 받고도 조용히 무시하는 서버입니다. 형식을 지시문에 적어 보내고, 답은 부른 쪽이 확인합니다.
+        public var writesSchemaInPrompt = false
 
         /// 사용자가 넣은 주소를 관대하게 받아들입니다.
         /// `http://localhost:11434`, `.../v1`, `.../v1/chat/completions` 모두 같은 곳을 가리키게 만듭니다.
@@ -62,8 +64,6 @@ public struct ExternalLLMClient: Sendable {
     public let configuration: Configuration
     public var timeout: TimeInterval
     public var maxAttempts: Int
-    /// `response_format`을 받고도 조용히 무시하는 서버용입니다. 형식을 지시문에 적어 보내고, 답은 부른 쪽이 확인합니다.
-    public var writesSchemaInPrompt = false
     private let session: URLSession
 
     public init(
@@ -82,7 +82,7 @@ public struct ExternalLLMClient: Sendable {
     /// 일시적 네트워크 오류나 429/5xx 응답은 지수 백오프로 재시도하며, 작업 취소는 즉시 전파합니다.
     public func complete(instructions: String, prompt: String, maximumTokens: Int, schema: LLMResponseSchema? = nil) async throws -> String {
         var instructions = instructions, schema = schema
-        if writesSchemaInPrompt {
+        if configuration.writesSchemaInPrompt {
             if let format = schema { instructions += "\nReturn only JSON conforming to this schema.\n" + format.schemaJSON }
             // Qwen3는 이 표시가 없으면 사고 과정에 토큰을 다 씁니다.
             if configuration.model.lowercased().contains("qwen3") { instructions += "\n/no_think" }
