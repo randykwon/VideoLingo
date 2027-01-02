@@ -1988,6 +1988,9 @@ final class AppModel {
         let purpose: RemoteWorkerPool.Purpose = (snapshot?.sttProgress ?? 0) < 1 ? .stt : .translation
         guard let mediaURL, place(purpose) == .remote else { return nil }
         guard (purpose == .stt ? localSTTReadinessWarning : localTranslationReadinessWarning) == nil else { return nil }
+        // 없는 모델을 말없이 몇 GB씩 내려받지 않습니다.
+        if purpose == .stt, sttEngine == .whisperKit, managedModel(kind: .stt, modelID: sttModel)?.state != .downloaded { return nil }
+        if purpose == .translation, translationEngine == .mlx, managedModel(kind: .translation, modelID: translationModel)?.state != .downloaded { return nil }
         worksHere = (mediaURL, (worksHere?.url == mediaURL ? worksHere?.purposes ?? [] : []).union([purpose]))
         return purpose == .stt ? "받아쓰기" : "번역"
     }

@@ -117,7 +117,15 @@ final class YouTubeDownloadManager {
         syncLibraryWithDisk(scanOutputFolder: true)
     }
 
+    #if DEBUG
+    /// 검사에서 인터넷 없이 돌리려고 yt-dlp 대신 쓰는 도구입니다.
+    var testTool: URL?
+    #endif
+
     func refreshTools() {
+        #if DEBUG
+        defer { if let testTool { ytdlpPath = testTool } }
+        #endif
         ytdlpPath = Self.locateExecutable(named: "yt-dlp")
         ffmpegPath = FFmpegToolLocator.executable(named: "ffmpeg") ?? Self.locateExecutable(named: "ffmpeg")
     }

@@ -22,7 +22,7 @@ ffmpeg -v error -i "$scratch/PreviewPlayback.mp4" -c copy "$scratch/MPVPlayback.
 ffmpeg -v error -f lavfi -i color=black:s=64x36:r=5:d=2 "$scratch/blank-clip.mp4"
 ffmpeg -v error -f lavfi -i color=black:s=320x180 -frames:v 1 "$scratch/blank.png"
 # CHECKS="ChatTools EditProjects" 처럼 일부만 골라 여러 개를 동시에 돌릴 수 있습니다.
-for check in ${CHECKS:-PhotoChat FaceFinder FaceBank PersonScanLoad PreviewPlayback MPVPlayback LibraryChanges LibraryBrowsing DeleteWhilePlaying UnplayableVideos SlowDisk MultiViewFit FullScreenList SoloPreview RulerScroll ModeSwitch VideoLaneDrag EditHistoryRestart EditProjects SceneCheck RandomCut PersonIndexChat ChatHistory ChatTools AgentReview ModelFolder WorkerSelect AnalysisWorker ReleaseVersions InstallCenter TranslationWorker WorkerManage BatchLocalServer BatchQueue BatchRestore BatchIdle BatchStop PartialWork Retranslate RemoteWork WorkPlace WebDownload EditShare EnginePreference SpeakerEdit SpeakerCards SpeakerPeople Dubbing EditorDub VoiceCompare ScreenCaption PictureDirection SafeOutputs}; do
+for check in ${CHECKS:-PhotoChat FaceFinder FaceBank PersonScanLoad PreviewPlayback MPVPlayback LibraryChanges LibraryBrowsing DeleteWhilePlaying UnplayableVideos SlowDisk MultiViewFit FullScreenList SoloPreview RulerScroll ModeSwitch VideoLaneDrag EditHistoryRestart EditProjects SceneCheck RandomCut PersonIndexChat ChatHistory ChatTools AgentReview ModelFolder WorkerSelect AnalysisWorker ReleaseVersions InstallCenter TranslationWorker WorkerManage BatchLocalServer BatchQueue BatchRestore BatchIdle BatchStop PartialWork Retranslate RemoteWork ChatWebDub WorkPlace WebDownload EditShare EnginePreference SpeakerEdit SpeakerCards SpeakerPeople Dubbing EditorDub VoiceCompare ScreenCaption PictureDirection SafeOutputs}; do
     fixture="$scratch/example.mp4"
     if [[ -f "$scratch/$check.mp4" ]]; then fixture="$scratch/$check.mp4"; fi
     if [[ "$check" == MPVPlayback ]]; then fixture="$scratch/MPVPlayback.mkv"; fi
@@ -148,7 +148,7 @@ for check in ${CHECKS:-PhotoChat FaceFinder FaceBank PersonScanLoad PreviewPlayb
         CFFIXED_USER_HOME="$scratch/stop-home" "$scratch/$check" "$scratch/SceneCheck.mp4" "$scratch/hours.m4a"
         continue
     fi
-    if [[ "$check" == PartialWork || "$check" == RemoteWork || "$check" == Retranslate ]]; then
+    if [[ "$check" == PartialWork || "$check" == RemoteWork || "$check" == Retranslate || "$check" == ChatWebDub ]]; then
         # XPC 서비스는 앱 묶음 안에서만 찾을 수 있어 시험용 묶음을 만듭니다.
         bundle="$scratch/$check.app/Contents"
         mkdir -p "$bundle/MacOS" "$bundle/XPCServices" "$bundle/Frameworks"
@@ -162,6 +162,11 @@ for check in ${CHECKS:-PhotoChat FaceFinder FaceBank PersonScanLoad PreviewPlayb
         codesign -f -s - "$scratch/$check.app" 2>/dev/null
         ffmpeg -y -v error -f lavfi -i testsrc=s=160x90:r=5 -f lavfi -i sine=f=300:r=16000 -t "$([[ "$check" == Retranslate ]] && echo 600 || echo 290)" -c:v h264_videotoolbox -c:a aac "$scratch/part.mp4"
         ffmpeg -y -v error -f lavfi -i sine=f=500:r=24000 -t 1 "$scratch/part.wav"
+        if [[ "$check" == ChatWebDub ]]; then
+            mkdir -p "$scratch/web-home"
+            CFFIXED_USER_HOME="$scratch/web-home" "$bundle/MacOS/$check" "$scratch/part.mp4" "$scratch/part.wav"
+            continue
+        fi
         "$bundle/MacOS/$check" "$scratch/part.mp4" "$scratch/part.wav"
         continue
     fi
