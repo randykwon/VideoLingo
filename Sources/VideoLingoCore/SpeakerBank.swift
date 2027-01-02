@@ -47,7 +47,7 @@ public enum SpeakerBank {
     /// “화자 3은 홍길동이야”처럼 이름을 알려 주는 말입니다.
     public static func naming(_ text: String) -> (speaker: String, name: String)? {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.contains("?"), let found = text.wholeMatch(of: /화자\s*(\d+)\s*(?:번)?\s*(은|는|이|가|:|=)?\s*(.+?)[.!]*/) else { return nil }
+        guard !text.contains("?"), let found = text.wholeMatch(of: /화자\s*(\d+)(?:번)?(은|는|이|가|\s*[:=])?\s*(.+?)[.!]*/) else { return nil }
         let (_, number, particle, rest) = found.output
         var name = String(rest), isTold = false
         for ending in ["이라고 불러줘", "라고 불러줘", "이라고 해줘", "라고 해줘", "이에요", "예요", "입니다", "이야", "야", "이다"] where name.hasSuffix(ending) && name.count > ending.count + 1 {

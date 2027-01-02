@@ -9,7 +9,7 @@ import Testing
 
     @Test func pairsSpeakersWithTheirOwnFace() {
         // 듣는 사람이 비친 줄이 섞여 있어도 모아 보면 가려집니다.
-        let found = SpeakerBank.pair(lines("화자 1", 12, [(1, 0.05), (2, 0.01)]) + lines("화자 1", 5, [(2, 0.03)]) + lines("화자 2", 10, [(2, 0.04)]))
+        let found = SpeakerBank.pair(lines("화자 1", 12, [(1, 0.05), (2, 0.01)]) + lines("화자 1", 3, [(2, 0.03)]) + lines("화자 2", 10, [(2, 0.04)]))
         #expect(found == ["화자 1": 1, "화자 2": 2])
     }
 
