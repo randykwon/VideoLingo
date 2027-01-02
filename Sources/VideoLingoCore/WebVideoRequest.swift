@@ -26,6 +26,8 @@ public struct WebVideoRequest: Sendable, Equatable {
     public var partLength: Double?
     /// 더빙한 영상을 파일로 만들어 달라고 했습니다. 나눠 달라고 했으면 편마다 만듭니다.
     public var exports = false
+    /// 하이라이트로 줄일 길이(초)입니다. 없으면 영상 전체를 씁니다.
+    public var highlight: Double?
 
     public init() {}
 
@@ -65,12 +67,20 @@ public struct WebVideoRequest: Sendable, Equatable {
         guard !has(s, "(?:하|받|더빙하)?지(?:마|말)|방법|어떻게|할수있(?:어|나|을까|니)|되나요|가능해") else { return nil }
         let link = url(in: text), named = has(s, "유튜브|유튭|youtube|채널")
         let asksFetch = has(s, "다운(?:로드|받|해)|내려받|받아(?:줘|서|와|주|$)|받은|가져와|가져다|구해|찾아서?[^.]{0,12}더빙|저장해")
-        let dubs = has(s, "더빙(?:해|하|을|까지|본|된|버전|영상|좀|부탁|시켜|으로|테스트|작업|$)")
+        let reel = has(s, highlights) && has(s, "만들|만드|뽑|골라|추려|편집|제작|모아|줄여|해줘|해주|부탁|더빙")
+        let dubs = has(s, "더빙(?:\(highlights)|해|하|을|까지|본|된|버전|영상|좀|부탁|시켜|으로|테스트|작업|$)")
         guard !has(s, "더빙(?:을|은|된것|트랙|소리|음성)?(?:을|를)?(?:지워|삭제|빼|없애|꺼|취소|중지|멈|다시)") else { return nil }
         var request = WebVideoRequest()
         request.dubbing = dubs ? target(text, before: "더빙") : nil
         request.readDelivery(s)
-        if link != nil || named, asksFetch || dubs {
+        if reel {
+            request.highlight = ChatHighlight.seconds(text) ?? 180
+            request.partLength = nil
+            request.exports = true
+        }
+        // "유튜브에 올릴 하이라이트"는 지금 열린 영상으로 만듭니다.
+        let fromSite = !reel || link != nil || asksFetch || has(s, "(?:유튜브|유튭|youtube)(?:채널)?(?:에서|의|에있는)|채널(?:에서|의|최신|최근|영상)")
+        if link != nil || named, fromSite, asksFetch || dubs || reel {
             request.url = link
         } else if dubs, request.dubbing != nil, request.exports || (EditAgentIntent.clauseCount(text) <= 1 && !EditAgentLocalParser.scoped(text)) {
             // 찾을 영상을 말하지 않았으면 지금 열린 영상을 더빙합니다.
@@ -90,7 +100,7 @@ public struct WebVideoRequest: Sendable, Equatable {
     public static func followUp(_ text: String) -> String? {
         guard let match = text.firstMatch(of: /(?:더빙|번역)(?:을|도)?\s*(?:까지\s*)?(?:하고\s*나서|한\s*다음에?|한\s*(?:뒤|후)에?|하고|해서|해주고)[,\s]+(.+)$/) else { return nil }
         let rest = String(match.1).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard rest.count >= 5, !has(rest, "더빙|번역"), !has(squeezed(rest), exporting), !has(squeezed(rest), splitting), !has(squeezed(rest), "^(?:나한테|나에게)?(?:보여|들려|알려|저장해|올려|열어|틀어)") else { return nil }
+        guard rest.count >= 5, !has(rest, "더빙|번역"), !has(squeezed(rest), highlights), !has(squeezed(rest), exporting), !has(squeezed(rest), splitting), !has(squeezed(rest), "^(?:나한테|나에게)?(?:보여|들려|알려|저장해|올려|열어|틀어)") else { return nil }
         return rest
     }
 
@@ -112,6 +122,8 @@ public struct WebVideoRequest: Sendable, Equatable {
         // 나눠 달라는 것은 나눈 파일을 바라는 말입니다.
         exports = partLength != nil || Self.has(s, Self.exporting)
     }
+
+    private static let highlights = "(?:하[이일]라이트|highlight)"
 
     private static let amounts: [String: Int] = ["한": 1, "일": 1, "두": 2, "이": 2, "세": 3, "석": 3, "삼": 3, "네": 4, "넉": 4, "다섯": 5, "여섯": 6, "육": 6, "반": 6]
 
@@ -138,7 +150,9 @@ public struct WebVideoRequest: Sendable, Equatable {
                   let range = Range(match.range(at: 1), in: text) else { return nil }
             return Self.clean(String(text[range]))
         }
-        channel = first(#"[‘'"“]([^’'"”]{1,40})[’'"”]\s*채널"#) ?? first("(?:^|\(Self.site)(?:의|에서|에)?\\s+)([^\\s‘'\"]{1,30}(?:\\s[^\\s‘'\"]{1,20})?)\\s*채널")
+        // "겸손은 힘들다 뉴스공장 유튜브에서", "침착맨 유튜브 채널에서"처럼 이름을 앞에 적기도 합니다.
+        let ahead = first("^\\s*(?:(?:최근|최신|요즘|오늘|어제)\\s+)?(.{2,30}?)\\s*\(Self.site)\\s*(?:채널)?(?:에서|의|에)\\s").flatMap { Self.has($0, "나온|나오는|찾아|받아|있는|좋아하는|이영상|이 영상") ? nil : $0 }
+        channel = ahead ?? first(#"[‘'"“]([^’'"”]{1,40})[’'"”]\s*채널"#) ?? first("(?:^|\(Self.site)(?:의|에서|에)?\\s+)([^\\s‘'\"]{1,30}(?:\\s[^\\s‘'\"]{1,20})?)\\s*채널")
         if let people = first("([^\\s]{2,12}(?:\\s*(?:,|와|과|하고|랑)\\s*[^\\s]{2,12})?)(?:이|가|씨가|씨)?\\s*(?:나온|나오는|출연한|출연하는|출연|등장하는|등장한|게스트)") {
             self.people = people.replacing(/\s*(?:,|와 |과 |하고 |랑 )\s*/, with: ",").split(separator: ",").map { Self.person(String($0)) }.filter { $0.count >= 2 && !Self.filler.contains($0) }
         }
@@ -171,7 +185,7 @@ public struct WebVideoRequest: Sendable, Equatable {
     public static let instructions = """
         사용자가 유튜브에서 찾으려는 영상을 낱말로 나눠 적습니다. 사용자가 쓴 말만 그대로 옮기고, 없으면 빈 글자로 둡니다. 지어내거나 번역하지 마세요.
         channel: 채널이나 프로그램 이름. people: 영상에 나와야 하는 사람 이름. topic: 그 밖에 찾을 주제나 제목. order: relevance(기본), latest(최신·최근), oldest(가장 오래된), popular(인기·조회수).
-        다운로드, 더빙, 번역, 자막, 언어 이름은 찾을 말이 아닙니다.
+        다운로드, 더빙, 번역, 자막, 하이라이트, 언어 이름은 찾을 말이 아닙니다.
         예: "침착맨 채널 최신 영상 받아서 일본어로 더빙" → {"channel":"침착맨","people":[],"topic":"","order":"latest"}
         예: "유튜브에서 김연아가 나온 인터뷰 내려받아줘" → {"channel":"","people":["김연아"],"topic":"인터뷰","order":"relevance"}
         """
@@ -188,14 +202,14 @@ public struct WebVideoRequest: Sendable, Equatable {
         let source = Self.squeezed(text)
         func said(_ value: String) -> String? {
             guard let value = Self.clean(value), value.count >= 2, source.contains(Self.squeezed(value)),
-                  !Self.has(Self.squeezed(value), "다운로드|더빙|번역|자막|해줘|최근|조회수|힛트|히트|폴더|분짜리|쪼개") else { return nil }
+                  !Self.has(Self.squeezed(value), "다운로드|더빙|번역|자막|하[이일]라이트|해줘|최근|조회수|힛트|히트|폴더|분짜리|쪼개") else { return nil }
             return value
         }
         var next = self
         if next.people.isEmpty { next.people = words.people.compactMap(said).map(Self.person) }
         if next.channel == nil { next.channel = said(words.channel) }
         // 모델은 사람을 채널로도 적곤 합니다. 같은 말을 두 번 조건으로 쓰지 않습니다.
-        if let channel = next.channel { next.people.removeAll { Self.squeezed($0) == Self.squeezed(channel) } }
+        if let channel = next.channel { next.people.removeAll { Self.squeezed(channel).contains(Self.squeezed($0)) } }
         let used = ([next.channel].compactMap { $0 } + next.people).map(Self.squeezed)
         if let topic = said(words.topic), !used.contains(where: { Self.squeezed(topic).contains($0) || $0.contains(Self.squeezed(topic)) }),
            !["영상", "동영상", "비디오"].contains(topic) { next.topic = topic }
@@ -291,6 +305,12 @@ public enum WebVideoFinder {
         let topic = key(topic)
         guard topic.count >= 2 else { return nil }
         return entries(data).first { ($0.id?.hasPrefix("PL") ?? false) && key($0.title ?? "").contains(topic) }?.id
+    }
+
+    /// 채널 이름이 곧 프로그램 이름이면 그 프로그램의 영상만 남깁니다. '뉴스공장' 채널에는 다른 방송도 올라옵니다.
+    public static func program(_ name: String, in found: [WebVideoCandidate]) -> [WebVideoCandidate] {
+        let name = key(name), own = found.filter { key($0.title).contains(name) }
+        return own.isEmpty ? found : own
     }
 
     /// 조회수가 많은 순서입니다. 목록의 날짜는 "3개월 전"을 어림한 값이라 넉넉히 남기고, 정확한 날짜는 고른 뒤에 확인합니다.

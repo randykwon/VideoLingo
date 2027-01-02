@@ -93,10 +93,15 @@ private final class WebVideoRun {
             try step("내려받은 영상을 여는 중…")
             try await openVideo(got.file, note: got.note)
         }
+        if let length = request.highlight {
+            let reel = try await makeHighlight(length, language: request.language, spoken: spoken)
+            try await openVideo(reel.file, note: reel.note)
+            if request.language == nil { return chat.say("하이라이트를 편집 화면에 열었습니다.\n저장한 곳: \(reel.file.path)") }
+        }
         guard let language = request.language else {
             return chat.say("영상을 내려받아 편집 화면에 열었습니다.")
         }
-        try await translate(into: language, spoken: spoken, isNew: request.fetches)
+        try await translate(into: language, spoken: spoken, isNew: request.fetches || request.highlight != nil)
         let track = try await captions(language)
         guard request.dubbing != nil else {
             return chat.say("\(name(language)) 번역 자막 \(track.cues.count)개를 넣었습니다.", steps: [.init(summary: "번역 자막 \(track.cues.count)개", succeeded: true)])
@@ -260,6 +265,92 @@ private final class WebVideoRun {
         await app.finishLoadingVideo()
         for _ in 0..<300 where editor.isMeasuring { try step("영상 길이를 확인하는 중…"); try await Task.sleep(for: .milliseconds(100)) }
         try step("받아쓰기 준비 중…")
+    }
+
+    // MARK: 하이라이트
+
+    /// 대사를 읽고 좋은 대목을 골라 이어 붙인 영상을 파일로 만듭니다. 번역과 더빙은 이 짧은 영상으로 합니다.
+    private func makeHighlight(_ target: Double, language: String?, spoken: String?) async throws -> (file: URL, note: String) {
+        guard let source = editor.primarySourceURL else { throw Problem(errorDescription: "하이라이트를 만들 영상이 없습니다.") }
+        let duration = editor.project.totalDuration, minutes = target >= 60 && target.truncatingRemainder(dividingBy: 60) == 0
+        let length = minutes ? "\(Int(target / 60))분" : "\(Int(target))초"
+        guard duration > target * 1.2 else { throw Problem(errorDescription: "영상이 \(Int(duration / 60))분 \(Int(duration) % 60)초라 \(length)짜리 하이라이트로 줄일 것이 없습니다. 더 짧은 길이를 말씀해 주세요.") }
+        let title = DubbingParts.fileName(source.deletingPathExtension().lastPathComponent), folder = YouTubeDownloadManager.shared.outputDirectory
+        let file = folder.appending(path: "\(title) 하이라이트 \(length).mp4")
+        if FileManager.default.fileExists(atPath: file.path) {
+            return (file, "전에 만든 \(length) 하이라이트를 씁니다. 새로 고르려면 이 파일을 지우고 다시 말씀해 주세요.\n\(file.path)")
+        }
+
+        try step("영상의 대사를 읽는 중…")
+        func transcript() -> [HighlightReel.Line] {
+            let tracks = editor.project.subtitleTracks.filter { !$0.cues.isEmpty }
+            return HighlightReel.lines((tracks.first { EditorDubbing.language(of: $0) == app.sourceLanguage.prefix(2) } ?? tracks.first)?.cues ?? [])
+        }
+        var lines = transcript()
+        // 긴 방송을 다 받아쓰지 않아도 되도록 유튜브에 있는 자막부터 봅니다.
+        if lines.isEmpty, editor.project.clips.count == 1, let id = picked.flatMap({ YouTubeURLValidator.extractVideoID($0.absoluteString) }) ?? source.lastPathComponent.firstMatch(of: /\[([A-Za-z0-9_\-]{11})\]\.\w+$/).map({ String($0.1) }) {
+            lines = await WebVideoSearch.captions(id, language: spoken ?? (app.sourceLanguage.isEmpty ? "ko" : String(app.sourceLanguage.prefix(2)))).filter { $0.end <= duration + 1 }
+            try step()
+        }
+        if lines.isEmpty {
+            let language = language ?? app.selectedLanguage
+            chat.say("유튜브에 자막이 없어 영상 전체를 받아쓴 뒤에 고릅니다. 영상이 길면 오래 걸립니다.")
+            try await translate(into: language, spoken: spoken, isNew: true)
+            _ = try await captions(language)
+            lines = transcript()
+        }
+        let want = HighlightReel.pieceLength(target), pieces = HighlightReel.pieces(lines, want: want)
+        guard !pieces.isEmpty else { throw Problem(errorDescription: "영상에 말이 거의 없어 하이라이트를 고르지 못했습니다.") }
+        let (ranked, byModel) = try await choose(pieces, of: lines, count: Int((target / want).rounded(.up)) + 2, title: title)
+        let chosen = HighlightReel.fill(ranked, of: lines, target: target)
+        guard !chosen.isEmpty else { throw Problem(errorDescription: "하이라이트로 쓸 대목을 고르지 못했습니다.") }
+        let ranges = chosen.map { HighlightReel.range($0, of: lines, duration: duration) }
+        try await export(HighlightReel.project(ranges, of: editor.project), to: file, part: "하이라이트를 ")
+        let total = Int(ranges.reduce(0) { $0 + $1.upperBound - $1.lowerBound })
+        func clock(_ time: Double) -> String { let t = Int(time); return t >= 3600 ? String(format: "%d:%02d:%02d", t / 3600, t / 60 % 60, t % 60) : String(format: "%d:%02d", t / 60, t % 60) }
+        let list = zip(chosen, ranges).enumerated().map { i, item in
+            "\(i + 1). \(clock(item.1.lowerBound)) · \(Int(item.1.upperBound - item.1.lowerBound))초 · " + (item.0.why ?? "‘\(HighlightReel.Line(start: 0, end: 0, text: lines[item.0.lines.lowerBound].text).text.prefix(30))…’")
+        }
+        return (file, "\(total / 60)분 \(total % 60)초 하이라이트를 만들었습니다. 원본에서 고른 대목입니다.\n" + list.joined(separator: "\n")
+                + (byModel ? "" : "\n편집 모델이 답하지 않아 웃음·감탄·질문 같은 신호로 골랐습니다.") + "\n저장한 곳: \(file.path)")
+    }
+
+    /// 대목을 여남은 개씩 모델에게 보여 고르고, 고른 것끼리 한 번 더 견준 뒤 앞뒤를 다듬습니다.
+    private func choose(_ pieces: [HighlightReel.Piece], of lines: [HighlightReel.Line], count: Int, title: String) async throws -> ([HighlightReel.Piece], Bool) {
+        func ask(_ pieces: [HighlightReel.Piece], _ count: Int, characters: Int = 420) async throws -> [HighlightReel.Piece]? {
+            let (system, user) = HighlightReel.prompt(pieces, of: lines, count: count, title: title, characters: characters)
+            do {
+                let reply = try await EditAgentService.complete(instructions: system, prompt: user, maximumTokens: 120 + count * 90, schema: HighlightReel.schema(pieces.count, count: count), editor: editor, app: app)
+                return HighlightReel.picked(pieces, reply: reply, count: count)
+            } catch is CancellationError { throw CancellationError() } catch { try step(); return nil }
+        }
+        let byScore = pieces.sorted { $0.score > $1.score }
+        var found: [HighlightReel.Piece] = [], failures = 0
+        let size = 10
+        for start in stride(from: 0, to: pieces.count, by: size) {
+            try step("하이라이트 고르는 중 \(start * 100 / pieces.count)%")
+            let group = Array(pieces[start..<min(start + size, pieces.count)])
+            if let picks = try await ask(group, pieces.count <= size ? count : 2) { found += picks } else {
+                failures += 1
+                // 모델이 아예 없으면 오래 기다리지 않습니다.
+                if found.isEmpty, failures == 2 { return (byScore, false) }
+            }
+        }
+        guard !found.isEmpty else { return (byScore, false) }
+        if found.count > count {
+            try step("고른 대목을 견주는 중…")
+            if let best = try await ask(found, count, characters: 200) { found = best + found.filter { item in !best.contains { $0.lines == item.lines } } }
+        }
+        for index in found.indices.prefix(count) {
+            try step("이야기의 앞뒤를 다듬는 중 \(index + 1)/\(min(count, found.count))")
+            let (system, user, near) = HighlightReel.trimPrompt(found[index], of: lines)
+            do {
+                let reply = try await EditAgentService.complete(instructions: system, prompt: user, maximumTokens: 60, schema: HighlightReel.trimSchema(near.count), editor: editor, app: app)
+                found[index] = HighlightReel.trimmed(found[index], reply: reply, near: near, of: lines)
+            } catch is CancellationError { throw CancellationError() } catch { break }
+        }
+        try step()
+        return (found + byScore.filter { item in !found.contains { $0.lines.overlaps(item.lines) } }, true)
     }
 
     // MARK: 받아쓰기와 번역
