@@ -38,6 +38,7 @@ import VideoLingoCore
               return self.reply({"text": text, "language": "ko", "segments": [{"start": 2, "end": 8, "text": text, "avg_logprob": -0.1, "no_speech_prob": 0.01}]})
           if kind == "tts": return self.reply(wav, kind="audio/wav")
           if "reel_picks" in json.dumps(asked.get("response_format")): return self.reply({"choices": [{"message": {"role": "assistant", "content": json.dumps({"picks": [{"n": 2, "why": "두 번째 이야기"}, {"n": 4, "why": "네 번째 이야기"}]})}, "finish_reason": "stop"}]})
+          if "dub_lines" in json.dumps(asked.get("response_format")): return self.reply({"choices": [{"message": {"role": "assistant", "content": json.dumps({"lines": [{"n": n + 1, "text": "Polished line."} for n in range(asked["response_format"]["json_schema"]["schema"]["properties"]["lines"]["maxItems"])]})}, "finish_reason": "stop"}]})
           content = json.dumps({"channel": "핑계고", "people": ["이서진"], "topic": "", "order": "relevance"}) if kind == "plan" else "The weather was lovely today, so we all went out for a walk."
           self.reply({"choices": [{"message": {"role": "assistant", "content": content}, "finish_reason": "stop"}]})
   s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
@@ -217,7 +218,9 @@ import VideoLingoCore
     var lengths: [Double] = []
     for reel in reels { lengths.append(try await AVURLAsset(url: reel).load(.duration).seconds) }
     check(lengths.allSatisfy { (50...66).contains($0) } && abs(lengths[0] - lengths[1]) < 0.5, "두 파일의 길이가 1분쯤: \(lengths)")
-    check(chat.messages.contains { $0.text.contains("원본에서 고른 대목") && $0.text.contains("두 번째 이야기") }, "원본의 어느 대목인지 알림: \(chat.messages.map(\.text).filter { $0.contains("하이라이트") }.last { $0.contains("대목") } ?? "-")")
+    check(chat.messages.contains { $0.text.contains("원본에서 고른 대목") && $0.text.contains("초 · ‘") && !$0.text.contains("까닭") }, "원본의 어느 대목인지 알림: \(chat.messages.map(\.text).filter { $0.contains("하이라이트") }.last { $0.contains("대목") } ?? "-")")
+    check(e.translatedTrack("en")?.cues.allSatisfy { $0.text.hasSuffix("Polished line.") } == true && e.dubClips.allSatisfy { $0.dub?.text == "Polished line." }, "더빙할 말을 편집 모델로 한 번 더 옮김")
+    check(chat.messages.last?.text.contains("원본 소리: ") == true && chat.messages.last?.text.contains("영어 더빙: ") == true, "두 파일의 위치를 함께 알림")
     check(e.primarySourceURL == reels[0] || e.primarySourceURL?.lastPathComponent == reels[0].lastPathComponent, "하이라이트를 편집 화면에 엶")
     check(try await (get("/seen")["stt"] ?? 0) - sttBefore <= 2, "긴 영상이 아니라 하이라이트만 받아씀")
     e.teardown()

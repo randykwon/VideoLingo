@@ -32,11 +32,11 @@ public enum DubScript {
         return result
     }
 
-    /// 다른 줄의 번역을 그대로 되풀이한 줄입니다. 짧은 대답은 같아도 됩니다.
+    /// 원문은 다른데 번역이 똑같은 줄들입니다. 어느 쪽이 틀렸는지 모르므로 모두 돌려줍니다. 짧은 대답은 같아도 됩니다.
     public static func repeated(_ texts: [String], of lines: [String]) -> Set<Int> {
         var first: [String: Int] = [:], found = Set<Int>()
         for (index, text) in texts.enumerated() where text.count > 15 {
-            if let before = first[text], lines[before] != lines[index] { found.insert(index) } else { first[text] = index }
+            if let before = first[text], lines[before] != lines[index] { found.formUnion([before, index]) } else { first[text] = index }
         }
         return found
     }

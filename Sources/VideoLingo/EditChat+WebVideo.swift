@@ -353,11 +353,9 @@ private final class WebVideoRun {
             source.cues.first { abs($0.startTime - track.cues[index].startTime) < 0.05 }.map { (index, body($0, labels)) }
         }.filter { !$0.1.isEmpty }
         guard !pairs.isEmpty else { return track }
-        let lines = pairs.map(\.1)
+        let lines = pairs.map { $0.1 }
         var texts = pairs.map { body(track.cues[$0.0], own) }, changed = Set<Int>(), failures = 0
-        for start in stride(from: 0, to: lines.count, by: DubScript.batch) where failures < 2 {
-            try step("더빙할 말을 다듬는 중 \(start * 100 / lines.count)%")
-            let range = start..<min(start + DubScript.batch, lines.count)
+        func rewrite(_ range: Range<Int>) async throws {
             let (system, user) = DubScript.prompt(lines, range, language: name(language))
             do {
                 let reply = try await EditAgentService.complete(instructions: system, prompt: user, maximumTokens: 1400, schema: DubScript.schema(range.count), editor: editor, app: app)
@@ -366,6 +364,12 @@ private final class WebVideoRun {
                 for (index, text) in found { texts[index] = text; changed.insert(index) }
             } catch is CancellationError { throw CancellationError() } catch { failures += 1 }
         }
+        for start in stride(from: 0, to: lines.count, by: DubScript.batch) where failures < 2 {
+            try step("더빙할 말을 다듬는 중 \(start * 100 / lines.count)%")
+            try await rewrite(start..<min(start + DubScript.batch, lines.count))
+        }
+        // 그래도 다른 줄과 똑같은 번역은 한 줄씩 다시 옮깁니다.
+        for index in DubScript.repeated(texts, of: lines).sorted().prefix(12) where failures < 2 { try await rewrite(index..<(index + 1)) }
         try step()
         guard !changed.isEmpty, var next = Optional(editor.project), let place = next.subtitleTracks.firstIndex(where: { $0.id == track.id }) else { return track }
         for index in changed {

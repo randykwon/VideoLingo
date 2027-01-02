@@ -98,7 +98,7 @@ import Testing
         #expect(found == [0: "The result was Chun Doo-hwan.", 2: "But now it's 800 million won."])
         #expect(DubScript.read("죄송합니다", 0..<3, of: lines, isKorean: false).isEmpty)
         #expect(DubScript.prompt(lines, 1..<2, language: "영어").user.contains("1. 네."))
-        #expect(DubScript.repeated(["What does that mean to us?", "Never.", "What does that mean to us?", "Never."], of: ["가", "나", "다", "라"]) == [2])
+        #expect(DubScript.repeated(["What does that mean to us?", "Never.", "What does that mean to us?", "Never."], of: ["가", "나", "다", "라"]) == [0, 2])
     }
 
     @Test func programOfTheChannel() {
