@@ -624,7 +624,8 @@ final class YouTubeDownloadManager {
                             await MainActor.run {
                                 self.updateItem(itemID) {
                                     $0.status = .downloading
-                                    $0.progress = max($0.progress, prog.fraction)
+                                    // 화면과 소리를 따로 받아 두 번 차오릅니다. 처음 어림한 크기가 틀려 100%로 시작하기도 하므로 지금 값을 그대로 씁니다.
+                                    $0.progress = prog.fraction
                                     if !prog.speedText.isEmpty { $0.speedText = prog.speedText }
                                     if !prog.etaText.isEmpty { $0.etaText = prog.etaText }
                                     if !prog.sizeText.isEmpty { $0.sizeText = prog.sizeText }

@@ -177,6 +177,8 @@ private final class WebVideoRun {
                     let again = tries > 1 ? " (다시 시도 \(tries - 1))" : ""
                     self.chat.statusText = switch item.status {
                     case .merging: "내려받은 영상을 합치는 중…"
+                    // yt-dlp가 합치기 시작을 알리지 않을 때가 있어, 다 받은 뒤는 합치는 중으로 봅니다.
+                    case .downloading where item.progress >= 0.999: "내려받은 영상을 합치는 중…"
                     case .downloading: "내려받는 중 \(Int(item.progress * 100))%" + (item.etaText.isEmpty ? "" : " · \(item.etaText) 남음") + again
                     default: "내려받기 준비 중…" + again
                     }
