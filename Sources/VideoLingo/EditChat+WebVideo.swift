@@ -111,7 +111,7 @@ private final class WebVideoRun {
         // 더빙하는 동안 이름을 바꾸면 목소리가 어긋나므로 다 끝난 뒤에 묻습니다.
         guard !unknown.isEmpty, chat.requestID == id else { return }
         chat.unknownSpeakers = unknown
-        chat.say("얼굴 뱅크에 없는 사람이 \(unknown.count)명 있습니다. 아래 얼굴을 보고 이름을 적거나 ‘\(unknown[0].id)은 홍길동이야’처럼 알려 주시면, 저장해 두고 다음 영상부터 같은 목소리로 더빙합니다.")
+        chat.say("얼굴 뱅크에 없는 사람이 \(unknown.count)명 있습니다. 아래 얼굴을 보고 이름을 적거나 ‘\(unknown[0].id)번은 홍길동이야’처럼 알려 주시면, 저장해 두고 다음 영상부터 같은 목소리로 더빙합니다.")
     }
 
     /// 얼굴 뱅크에 등록한 사람이 말하는 화자를 그 사람의 이름으로 바꿉니다. 이름이 붙으면 등록해 둔 목소리로 더빙합니다.
@@ -301,7 +301,7 @@ private final class WebVideoRun {
         }
         let want = HighlightReel.pieceLength(target), pieces = HighlightReel.pieces(lines, want: want)
         guard !pieces.isEmpty else { throw Problem(errorDescription: "영상에 말이 거의 없어 하이라이트를 고르지 못했습니다.") }
-        let (ranked, byModel) = try await choose(pieces, of: lines, count: Int((target / want).rounded(.up)) + 2, title: title)
+        let (ranked, problem) = try await choose(pieces, of: lines, count: Int((target / want).rounded(.up)) + 2, title: title)
         let chosen = HighlightReel.fill(ranked, of: lines, target: target)
         guard !chosen.isEmpty else { throw Problem(errorDescription: "하이라이트로 쓸 대목을 고르지 못했습니다.") }
         let ranges = chosen.map { HighlightReel.range($0, of: lines, duration: duration) }
@@ -312,17 +312,18 @@ private final class WebVideoRun {
             "\(i + 1). \(clock(item.1.lowerBound)) · \(Int(item.1.upperBound - item.1.lowerBound))초 · " + (item.0.why ?? "‘\(HighlightReel.Line(start: 0, end: 0, text: lines[item.0.lines.lowerBound].text).text.prefix(30))…’")
         }
         return (file, "\(total / 60)분 \(total % 60)초 하이라이트를 만들었습니다. 원본에서 고른 대목입니다.\n" + list.joined(separator: "\n")
-                + (byModel ? "" : "\n편집 모델이 답하지 않아 웃음·감탄·질문 같은 신호로 골랐습니다.") + "\n저장한 곳: \(file.path)")
+                + (problem.map { "\n편집 모델을 쓰지 못해 웃음·감탄·질문 같은 신호로 골랐습니다. 까닭: \($0)" } ?? "") + "\n저장한 곳: \(file.path)")
     }
 
     /// 대목을 여남은 개씩 모델에게 보여 고르고, 고른 것끼리 한 번 더 견준 뒤 앞뒤를 다듬습니다.
-    private func choose(_ pieces: [HighlightReel.Piece], of lines: [HighlightReel.Line], count: Int, title: String) async throws -> ([HighlightReel.Piece], Bool) {
+    private func choose(_ pieces: [HighlightReel.Piece], of lines: [HighlightReel.Line], count: Int, title: String) async throws -> ([HighlightReel.Piece], String?) {
+        var problem = "답을 읽을 수 없습니다."
         func ask(_ pieces: [HighlightReel.Piece], _ count: Int, characters: Int = 420) async throws -> [HighlightReel.Piece]? {
             let (system, user) = HighlightReel.prompt(pieces, of: lines, count: count, title: title, characters: characters)
             do {
                 let reply = try await EditAgentService.complete(instructions: system, prompt: user, maximumTokens: 120 + count * 90, schema: HighlightReel.schema(pieces.count, count: count), editor: editor, app: app)
                 return HighlightReel.picked(pieces, reply: reply, count: count)
-            } catch is CancellationError { throw CancellationError() } catch { try step(); return nil }
+            } catch is CancellationError { throw CancellationError() } catch { try step(); problem = error.localizedDescription; return nil }
         }
         let byScore = pieces.sorted { $0.score > $1.score }
         var found: [HighlightReel.Piece] = [], failures = 0
@@ -333,10 +334,10 @@ private final class WebVideoRun {
             if let picks = try await ask(group, pieces.count <= size ? count : 2) { found += picks } else {
                 failures += 1
                 // 모델이 아예 없으면 오래 기다리지 않습니다.
-                if found.isEmpty, failures == 2 { return (byScore, false) }
+                if found.isEmpty, failures == 2 { return (byScore, problem) }
             }
         }
-        guard !found.isEmpty else { return (byScore, false) }
+        guard !found.isEmpty else { return (byScore, problem) }
         if found.count > count {
             try step("고른 대목을 견주는 중…")
             if let best = try await ask(found, count, characters: 200) { found = best + found.filter { item in !best.contains { $0.lines == item.lines } } }
@@ -350,7 +351,7 @@ private final class WebVideoRun {
             } catch is CancellationError { throw CancellationError() } catch { break }
         }
         try step()
-        return (found + byScore.filter { item in !found.contains { $0.lines.overlaps(item.lines) } }, true)
+        return (found + byScore.filter { item in !found.contains { $0.lines.overlaps(item.lines) } }, nil)
     }
 
     // MARK: 받아쓰기와 번역
