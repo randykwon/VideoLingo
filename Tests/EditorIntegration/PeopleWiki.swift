@@ -17,14 +17,15 @@ import VideoLingoCore
     let media = URL(filePath: CommandLine.arguments[1])
     let image = NSImage(size: .init(width: 64, height: 64), flipped: false) { NSColor.systemBlue.setFill(); $0.fill(); return true }
     let jpeg = NSBitmapImageRep(data: image.tiffRepresentation!)!.representation(using: .jpeg, properties: [:])!
+    let model = await PersonRecognitionService().activeBackendName()
     func refs(_ axis: Int) -> [PersonRecognitionService.Reference] {
       (0..<3).map { n in
         var vector = [Float](repeating: 0, count: 128)
-        vector[axis] = 1; vector[100 + n] = 0.3
-        return .init(sample: FaceSample(sourcePath: media.path, sourceDuration: 12, timestamp: Double(n), faceArea: 0.1, captureQuality: 0.9, embedding: PersonStoryEngine.l2Normalize(vector), thumbnailJPEGData: jpeg), backend: "CoreML:SFace")
+        vector[axis] = 1; vector[100 + n] = 0.1
+        return .init(sample: FaceSample(sourcePath: media.path, sourceDuration: 12, timestamp: Double(n), faceArea: 0.1, captureQuality: 0.9, embedding: PersonStoryEngine.l2Normalize(vector), thumbnailJPEGData: jpeg), backend: model)
       }
     }
-    let profile = PersonProfile(occupation: "배우", summary: "시험 인물입니다.", sourceURL: "https://ko.wikipedia.org/wiki/x", sourceName: "위키백과")
+    let profile = PersonProfile(occupation: "배우", summary: "시험 인물입니다.", source: "https://ko.wikipedia.org/wiki/x")
     let ids = await bank.enroll([.init(name: "김하나", references: refs(0), profile: profile), .init(name: "이두리", references: refs(1)), .init(name: "", references: [])])
     guard ids.count == 3, let hana = ids[0], let duri = ids[1] else { return check(false, "두 사람 등록") }
     check(ids[2] == nil && bank.bank[hana]?.profile?.occupation == "배우", "이름과 얼굴이 없으면 저장하지 않고, 정보는 함께 저장")
@@ -42,7 +43,7 @@ import VideoLingoCore
     let length = try await AVURLAsset(url: wiki.video(one.id)).load(.duration).seconds
     let sound = try await AVURLAsset(url: wiki.voice(one.id)).loadTracks(withMediaType: .audio).count
     check(abs(length - 2) < 0.2 && sound == 1, "클립은 2초, 목소리 파일도 있음")
-    check(await !PeopleCollector.cut(.init(source: source, file: media.appending(path: "none"), start: 0, end: 1, text: ""), video: wiki.video(source.id == "" ? one.id : UUID()), voice: wiki.voice(UUID())), "없는 영상은 실패로 알림")
+    check(await !PeopleCollector.cut(.init(source: source, file: media.appending(path: "none"), start: 0, end: 1, text: ""), video: wiki.video(UUID()), voice: wiki.voice(UUID())), "없는 영상은 실패로 알림")
     await wiki.add([one, two], from: source, to: hana)
     await wiki.add([three], from: source, to: duri)
     wiki.edit(hana, "정보 고침") { $0.aliases = ["하나"]; $0.body = "[[이두리]]와 함께 나옴" }
