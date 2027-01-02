@@ -198,7 +198,7 @@ public struct FaceBank: Codable, Sendable, Equatable {
     }
 
     /// 이 성문과 같은 목소리로 등록한 사람입니다. 뚜렷하게 닮은 한 사람이 있을 때만 돌려줍니다.
-    /// 실제 영상 네 편에서 같은 사람은 0.71 이상, 다른 사람은 0.46 이하였습니다.
+    /// 여러 대목을 모은 성문은 영상이 달라도 같은 사람이면 0.99였고, 다른 사람은 0.67까지 올라갔습니다(예능 영상 10편, 11명).
     public func person(soundingLike prints: [String: [Float]]) -> Person? {
         for (model, print) in prints.sorted(by: { $0.key < $1.key }) {
             let near = people.compactMap { person in
@@ -209,7 +209,7 @@ public struct FaceBank: Codable, Sendable, Equatable {
         return nil
     }
 
-    static let sameVoice: Float = 0.6
+    static let sameVoice: Float = 0.72
 
     public static func alike(_ a: [Float], _ b: [Float]) -> Float? {
         guard a.count == b.count, !a.isEmpty else { return nil }
