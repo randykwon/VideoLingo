@@ -73,7 +73,11 @@ enum SpeakerBankMatch {
         let pairs = SpeakerBank.pair(byLine.map { line, all in .init(speaker: samples[line].speaker, faces: all.map { (person[$0], faces[$0].lips) }) })
 
         var result = Result()
+        let taken = Set(pairs.values.compactMap { known[$0]?.name })
+        let voices = await Self.sounding(wanted.filter { speaker in pairs[speaker.name].flatMap { known[$0] } == nil }, except: taken)
         for speaker in wanted {
+            // 얼굴이 안 보이거나 모르는 얼굴이어도 목소리가 등록한 사람과 뚜렷하게 같으면 그 사람입니다.
+            if let name = voices[speaker.name] { result.names[speaker.name] = name; continue }
             guard let number = pairs[speaker.name] else { continue }
             if let found = known[number], found.isNamed { result.names[speaker.name] = found.name; continue }
             let own = faces.indices.filter { person[$0] == number && references[$0].sample.thumbnailJPEGData != nil }.sorted { faces[$0].quality > faces[$1].quality }
@@ -82,9 +86,50 @@ enum SpeakerBankMatch {
         }
         return result
     }
+
+    /// 성문으로 찾은 사람입니다. 두 화자가 같은 사람으로 나오면 둘 다 정하지 않습니다.
+    private static func sounding(_ speakers: [VoiceCast.Speaker], except taken: Set<String>) async -> [String: String] {
+        let bank = FaceBankManager.shared.bank
+        guard VoicePrints.isReady, bank.people.contains(where: { $0.isNamed && $0.voice?.prints?[VoicePrints.model] != nil }) else { return [:] }
+        var found: [String: String] = [:]
+        for speaker in speakers {
+            let samples = SpeakerPeopleFinder.spread(speaker.samples.filter { $0.end - $0.start >= 1.5 }).prefix(12)
+            var prints: [[Float]] = []
+            for (source, own) in Dictionary(grouping: samples, by: \.source) {
+                prints += ((try? await VoicePrints.shared.prints(of: source, spans: own.map { ($0.start, $0.end) }) { _ in }) ?? []).filter { !$0.isEmpty }
+            }
+            guard !Task.isCancelled else { return [:] }
+            guard prints.count >= 3, let center = FaceBank.center(prints), let person = bank.person(soundingLike: [VoicePrints.model: center]), !taken.contains(person.name) else { continue }
+            found[speaker.name] = person.name
+        }
+        let count = Dictionary(found.values.map { ($0, 1) }, uniquingKeysWith: +)
+        return found.filter { count[$0.value] == 1 }
+    }
 }
 
 extension EditChat {
+    /// 인물 위키를 부르는 말을 처리합니다.
+    func run(_ command: PeopleWikiCommand, editor: VideoEditorModel, app: AppModel) {
+        let manager = PeopleWikiManager.shared
+        manager.app = app
+        switch command {
+        case .collect(let query):
+            manager.request = command
+            say(query.isEmpty ? "인물 위키를 열었습니다. 찾을 영상을 적어 주세요." : "인물 위키에서 ‘\(query)’ 영상을 찾고 있습니다. 영상을 고르면 말하는 사람을 모아 보여 드립니다. 이름을 확인한 사람만 저장합니다.")
+        case .open(let name):
+            manager.request = command
+            say(name.map { "인물 위키에서 ‘\($0)’을(를) 찾아 열었습니다." } ?? "인물 위키를 열었습니다.")
+        case .insert(let name):
+            Task {
+                await manager.load()
+                guard let person = manager.wiki.person(called: name, in: manager.bank.bank) else { return say("인물 위키에 ‘\(name)’이(가) 없거나 같은 이름이 둘 이상입니다.") }
+                guard let clip = manager.wiki[person.id].clips.first(where: { FileManager.default.fileExists(atPath: manager.video($0.id).path) }) else { return say("‘\(person.name)’의 저장한 영상이 없습니다. ‘유튜브에서 \(person.name) 나온 인물 수집해줘’라고 하면 모을 수 있습니다.") }
+                manager.insert([clip], name: person.name, into: editor)
+                say("‘\(person.name)’의 \(Int((clip.end - clip.start).rounded()))초 클립을 재생 위치에 넣었습니다. ⌘Z로 되돌릴 수 있습니다." + (clip.text.isEmpty ? "" : "\n“\(clip.text)”"))
+            }
+        }
+    }
+
     /// 모르는 화자의 이름을 자막과 더빙에 적고 얼굴 뱅크에 저장합니다. 다음 영상부터 알아봅니다.
     func name(_ speaker: UnknownSpeaker, as raw: String, in editor: VideoEditorModel) async {
         let name = FaceBank.cleanName(SpeakerLabelRewriter.sanitizedSpeakerName(raw))

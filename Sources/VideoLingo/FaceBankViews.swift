@@ -4,6 +4,8 @@ import VideoLingoCore
 /// 인물 탭의 "인물 뱅크". 스캔한 사람들의 얼굴과 목소리를 저장하고 관리 창을 엽니다.
 struct FaceBankSection: View {
     let editor: VideoEditorModel
+    @Environment(AppModel.self) private var app: AppModel?
+    @Environment(\.openWindow) private var openWindow
     @State private var isOpen = false
     private var bank: FaceBankManager { .shared }
     private var hasModel: Bool { FaceModelManager.shared.hasInstalledCoreMLModel }
@@ -29,6 +31,12 @@ struct FaceBankSection: View {
                     .help("아래 인물 목록의 얼굴을 모두 인물 뱅크에 저장합니다.")
             }
             .buttonStyle(.bordered)
+            Button {
+                PeopleWikiManager.shared.app = app
+                openWindow(id: "people-wiki")
+            } label: { Label("인물 위키…", systemImage: "person.text.rectangle").frame(maxWidth: .infinity) }
+                .buttonStyle(.bordered)
+                .help("인물마다 정보와 짧은 영상, 목소리를 문서로 봅니다. 유튜브에서 새 인물을 모을 수도 있습니다.")
             Toggle("스캔하면 자동으로 저장", isOn: $bank.autoSaves)
                 .toggleStyle(.checkbox).font(.caption).disabled(!hasModel)
                 .help(hasModel ? "인물 스캔이 끝나면 처음 보는 얼굴을 저장하고, 아는 얼굴에는 이름을 붙입니다. 얼굴은 이 Mac에만 저장합니다."
@@ -111,7 +119,7 @@ struct FaceBankSheet: View {
                 deleting = []
             }
         } message: {
-            Text("저장한 얼굴 사진도 함께 지웁니다. 되돌릴 수 없습니다. 영상과 인물 목록은 그대로입니다.")
+            Text("저장한 얼굴 사진과 인물 위키의 문서, 짧은 영상, 목소리도 함께 지웁니다. 되돌릴 수 없습니다. 원본 영상과 인물 목록은 그대로입니다.")
         }
     }
 

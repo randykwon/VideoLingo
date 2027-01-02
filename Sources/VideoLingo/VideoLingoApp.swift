@@ -103,6 +103,16 @@ struct VideoLingoApp: App {
         .defaultLaunchBehavior(.suppressed)
         .defaultSize(width: 740, height: 600)
         .restorationBehavior(.disabled)
+        Window("인물 위키", id: "people-wiki") {
+            PeopleWikiView()
+                .environment(\.locale, localization.locale)
+                .tint(theme.accentColor)
+                .preferredColorScheme(theme.colorScheme)
+                .frame(minWidth: 820, minHeight: 560)
+        }
+        .defaultLaunchBehavior(.suppressed)
+        .defaultSize(width: 1_080, height: 760)
+        .restorationBehavior(.disabled)
         Window("재생 안 되는 영상 찾기", id: "unplayable-videos") {
             UnplayableVideosView()
                 .environment(\.locale, localization.locale)
@@ -193,6 +203,17 @@ struct VideoLingoApp: App {
     }
 }
 
+/// 편집 채팅이 부탁하면 인물 위키 창을 엽니다.
+private struct PeopleWikiOpener: ViewModifier {
+    let app: AppModel
+    @Environment(\.openWindow) private var openWindow
+    func body(content: Content) -> some View {
+        content.onChange(of: PeopleWikiManager.shared.request) { _, request in
+            if request != nil, PeopleWikiManager.shared.app === app { openWindow(id: "people-wiki") }
+        }
+    }
+}
+
 /// 각 창마다 독립적인 AppModel(자체 AVPlayer·자체 작업)을 소유해 여러 플레이어를 동시에 실행합니다.
 private struct PlayerWindow: View {
     @Environment(LocalizationManager.self) private var localization
@@ -213,6 +234,7 @@ private struct PlayerWindow: View {
             .environment(\.locale, localization.locale)
             .id(localization.language)
             .focusedSceneValue(\.appModel, model)
+            .modifier(PeopleWikiOpener(app: model))
             .onAppear {
                 BatchProcessor.shared.configureIfNeeded(options: model.currentProcessingOptions(forNewVideos: true))
                 WebTranslationReceiver.shared.start()
@@ -248,6 +270,11 @@ private struct VideoLingoCommands: Commands {
             }
             .keyboardShortcut("y", modifiers: [.command, .shift])
             UnplayableVideosButton()
+            Button("인물 위키…", systemImage: "person.text.rectangle") {
+                if let model { PeopleWikiManager.shared.app = model }
+                openWindow(id: "people-wiki")
+            }
+            .keyboardShortcut("p", modifiers: [.command, .option, .shift])
             Button("대량 번역…") {
                 if let model { batchProcessor.configure(options: model.currentProcessingOptions(forNewVideos: true)) }
                 openWindow(id: "batch")

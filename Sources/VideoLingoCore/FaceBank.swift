@@ -211,7 +211,7 @@ public struct FaceBank: Codable, Sendable, Equatable {
 
     static let sameVoice: Float = 0.6
 
-    static func alike(_ a: [Float], _ b: [Float]) -> Float? {
+    public static func alike(_ a: [Float], _ b: [Float]) -> Float? {
         guard a.count == b.count, !a.isEmpty else { return nil }
         var dot: Float = 0, x: Float = 0, y: Float = 0
         for i in a.indices { dot += a[i] * b[i]; x += a[i] * a[i]; y += b[i] * b[i] }
