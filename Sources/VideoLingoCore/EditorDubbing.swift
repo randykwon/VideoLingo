@@ -112,7 +112,7 @@ public enum EditorDubbing {
     // MARK: 화자
 
     /// 글 앞의 `[화자 1]`이나 거의 모든 줄에 붙은 `[이름]`만 화자로 봅니다. `[웃음]` 같은 소리 설명은 아닙니다.
-    static func labels(in cues: [EditableSubtitleCue]) -> Set<String> {
+    public static func labels(in cues: [EditableSubtitleCue]) -> Set<String> {
         let leading = cues.compactMap { SpeakerLines.leadingLabel($0.text) }
         var labels = Set(leading.filter(SpeakerLines.isGeneric))
         if cues.count >= 2, Double(leading.count) >= Double(cues.count) * 0.9 { labels.formUnion(leading) }

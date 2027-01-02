@@ -26,7 +26,16 @@ enum WebVideoSearch {
             if let channel {
                 onStatus("‘\(channel.name)’ 채널에서 영상 찾는 중…")
                 let base = "https://www.youtube.com/channel/\(channel.id)/"
-                videos = WebVideoFinder.videos(try await list(words.isEmpty ? base + "videos" : base + "search?query=\(encoded(words))", 30), channel: channel)
+                if words.isEmpty {
+                    let tabs = try await uploads(channel, 30)
+                    videos = tabs.flatMap(\.self)
+                    if request.order == .latest {
+                        // 목록에는 날짜가 없고 생방송은 따로 모여 있어, 목록마다 앞의 몇 편씩 날짜를 확인합니다.
+                        let own = Set(WebVideoFinder.program(name, in: videos.filter { ($0.duration ?? 600) > 61 }).map(\.id))
+                        onStatus("‘\(channel.name)’의 최신 영상을 확인하는 중…")
+                        videos = try await details(tabs.flatMap { $0.filter { own.contains($0.id) }.prefix(4) }.map(\.id))
+                    }
+                } else { videos = WebVideoFinder.videos(try await list(base + "search?query=\(encoded(words))", 30), channel: channel) }
             }
         }
         var matches = WebVideoFinder.matches(request, channel: channel, in: videos)
@@ -79,7 +88,10 @@ enum WebVideoSearch {
         onStatus(request.order == .popular ? "조회수가 높은 영상을 추리는 중…" : "기간에 맞는 영상을 추리는 중…")
         // 1년이 넘는 기간이나 전체에서 고를 때는 목록을 더 봅니다.
         let count = (request.days ?? 9999) > 200 ? 400 : 150
-        let near = WebVideoFinder.shortlist(request, in: WebVideoFinder.videos(try await list(target, count, options: numbers), channel: channel))
+        var listed: [WebVideoCandidate]
+        if let channel, words.isEmpty { listed = try await uploads(channel, count, options: numbers).flatMap(\.self) }
+        else { listed = WebVideoFinder.videos(try await list(target, count, options: numbers), channel: channel) }
+        let near = WebVideoFinder.shortlist(request, in: listed)
         guard !near.isEmpty else { return nil }
         onStatus("올린 날짜와 조회수를 확인하는 중…")
         var checked: [WebVideoCandidate] = [], start = 0
@@ -93,6 +105,35 @@ enum WebVideoSearch {
             if !matches.isEmpty { return Found(matches: matches, others: [], channel: channel) }
         }
         return nil
+    }
+
+    /// 채널이 올린 영상과 지난 생방송입니다. 둘 중 하나만 있는 채널도 많습니다.
+    private static func uploads(_ channel: WebChannel, _ count: Int, options: [String] = []) async throws -> [[WebVideoCandidate]] {
+        let base = "https://www.youtube.com/channel/\(channel.id)/"
+        async let videos = list(base + "videos", count, options: options)
+        async let streams = list(base + "streams", count, options: options)
+        var found: [[WebVideoCandidate]] = [], problem: Error?
+        do { found.append(WebVideoFinder.videos(try await videos, channel: channel)) } catch { problem = error }
+        do { found.append(WebVideoFinder.videos(try await streams, channel: channel)) } catch { problem = problem ?? error }
+        try Task.checkCancellation()
+        if found.allSatisfy(\.isEmpty), let problem { throw problem }
+        return found
+    }
+
+    /// 유튜브에 있는 자막의 대사입니다. 사람이 단 것이 없으면 자동 자막을 읽습니다. 없으면 빈 목록입니다.
+    static func captions(_ video: String, language: String) async -> [HighlightReel.Line] {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "captions-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        _ = try? await run(["--skip-download", "--no-playlist", "--write-subs", "--write-auto-subs", "--sub-langs", "\(language),\(language)-orig", "--sub-format", "json3",
+                            "-o", folder.appending(path: "%(id)s").path, "--", "https://www.youtube.com/watch?v=\(video)"], toleratesFailure: true)
+        for name in ["\(video).\(language).json3", "\(video).\(language)-orig.json3"] {
+            if let data = try? Data(contentsOf: folder.appending(path: name)) {
+                let lines = HighlightReel.captions(data)
+                if lines.count > 10 { return lines }
+            }
+        }
+        return []
     }
 
     static func details(_ ids: [String]) async throws -> [WebVideoCandidate] {
