@@ -1,0 +1,245 @@
+import Foundation
+
+/// "유튜브 핑계고 채널에서 이서진 나온 영상을 다운로드 받아 영어로 더빙해줘"처럼 영상을 구해 더빙까지 이어 하는 요청입니다.
+/// 모델은 낱말을 나눠 적기만 하고, 사용자가 쓰지 않은 말은 앱이 버립니다.
+public struct WebVideoRequest: Sendable, Equatable {
+    public enum Order: String, Codable, Sendable, CaseIterable { case relevance, latest, oldest, popular }
+
+    /// 사용자가 적은 영상 주소입니다. 있으면 찾지 않고 바로 받습니다.
+    public var url: URL?
+    /// 채널이나 프로그램 이름입니다.
+    public var channel: String?
+    /// 영상에 나와야 하는 사람입니다.
+    public var people: [String] = []
+    /// 그 밖의 찾을 말입니다.
+    public var topic: String?
+    public var order: Order = .relevance
+    /// 더빙할 언어입니다. 없으면 더빙하지 않습니다.
+    public var dubbing: String?
+    /// 번역 자막만 바라는 언어입니다.
+    public var subtitles: String?
+    /// 지금 열린 영상에 하는 일이면 거짓입니다.
+    public var fetches = true
+
+    public init() {}
+
+    /// 번역할 언어입니다. 더빙도 번역이 있어야 합니다.
+    public var language: String? { dubbing ?? subtitles }
+    public var canSearch: Bool { channel != nil || !people.isEmpty || topic != nil }
+
+    // MARK: 요청 알아보기
+
+    private static let languages: [(String, String)] = [
+        ("한국어|한국말|우리말|korean", "ko"), ("영어|잉글리시|english", "en"), ("일본어|일어|japanese", "ja"), ("중국어|chinese", "zh-Hans"),
+        ("독일어|german", "de"), ("프랑스어|불어|french", "fr"), ("러시아어|russian", "ru"), ("포르투갈어|portuguese", "pt"),
+        ("스페인어|spanish", "es"), ("이탈리아어|italian", "it")]
+
+    private static func squeezed(_ text: String) -> String { text.lowercased().precomposedStringWithCanonicalMapping.filter { !$0.isWhitespace } }
+    private static func has(_ text: String, _ pattern: String) -> Bool { text.range(of: pattern, options: .regularExpression) != nil }
+
+    /// 낱말 뒤의 "로"를 보고 바꿀 언어를 정합니다. "영어 영상을 한국어로 더빙"이면 한국어입니다.
+    static func target(_ text: String, before job: String) -> String? {
+        let s = squeezed(text)
+        for pattern in ["(?:로|으로|버전으로)(?:[^,.]{0,14}?)\(job)", "(?:자막)?\(job)"] {
+            for (names, code) in languages where has(s, "(?:\(names))\(pattern)") { return code }
+        }
+        return nil
+    }
+
+    /// 이 기능이 맡을 말이면 규칙만으로 읽은 요청을 돌려줍니다. 방법을 묻는 말이나 하지 말라는 말은 맡지 않습니다.
+    public static func detect(_ text: String) -> WebVideoRequest? {
+        let s = squeezed(text)
+        guard !has(s, "(?:하|받|더빙하)?지(?:마|말)|방법|어떻게|할수있(?:어|나|을까|니)|되나요|가능해") else { return nil }
+        let link = url(in: text), named = has(s, "유튜브|유튭|youtube|채널")
+        let asksFetch = has(s, "다운(?:로드|받|해)|내려받|받아(?:줘|서|와|주|$)|받은|가져와|가져다|구해|찾아서?[^.]{0,12}더빙|저장해")
+        let dubs = has(s, "더빙(?:해|하|을|까지|본|된|버전|영상|좀|부탁|시켜|으로|$)")
+        guard !has(s, "더빙(?:을|은|된것|트랙|소리|음성)?(?:을|를)?(?:지워|삭제|빼|없애|꺼|취소|중지|멈|다시)") else { return nil }
+        var request = WebVideoRequest()
+        request.dubbing = dubs ? target(text, before: "더빙") : nil
+        if link != nil || named, asksFetch || dubs {
+            request.url = link
+        } else if dubs, request.dubbing != nil, EditAgentIntent.clauseCount(text) <= 1, !EditAgentLocalParser.scoped(text) {
+            // 찾을 영상을 말하지 않았으면 지금 열린 영상을 더빙합니다.
+            request.fetches = false
+            return request
+        } else {
+            return nil
+        }
+        if !dubs, has(s, "번역|자막") { request.subtitles = target(text, before: "(?:번역|자막)") }
+        // 어느 말로 더빙할지 말하지 않았으면 호출한 쪽이 앱에서 고른 언어를 씁니다.
+        if dubs, request.dubbing == nil { request.dubbing = "" }
+        if link == nil { request.readWords(text) }
+        return request
+    }
+
+    static func url(in text: String) -> URL? {
+        guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return nil }
+        let found = detector.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap(\.url)
+        // 한국어 조사가 주소에 붙어 읽히기도 하므로 주소에 쓰는 글자까지만 봅니다.
+        return found.lazy.compactMap { url -> URL? in
+            guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""), let range = text.range(of: #"(?:https?://)?[A-Za-z0-9.-]+\.[A-Za-z]{2,}[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]*"#, options: .regularExpression) else { return nil }
+            return StreamingMediaURL.normalize(String(text[range]).trimmingCharacters(in: CharacterSet(charactersIn: ".,)")))
+        }.first
+    }
+
+    private static let site = "(?:유튜브|유튭|[Yy]ou[Tt]ube)"
+
+    private mutating func readWords(_ text: String) {
+        func first(_ pattern: String) -> String? {
+            guard let regex = try? NSRegularExpression(pattern: pattern),
+                  let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+                  let range = Range(match.range(at: 1), in: text) else { return nil }
+            return Self.clean(String(text[range]))
+        }
+        channel = first(#"[‘'"“]([^’'"”]{1,40})[’'"”]\s*채널"#) ?? first("(?:^|\(Self.site)(?:의|에서|에)?\\s+)([^\\s‘'\"]{1,30}(?:\\s[^\\s‘'\"]{1,20})?)\\s*채널")
+        if let people = first("([^\\s]{2,12}(?:\\s*(?:,|와|과|하고|랑)\\s*[^\\s]{2,12})?)(?:이|가|씨가|씨)?\\s*(?:나온|나오는|출연한|출연하는|출연|등장하는|등장한|게스트)") {
+            self.people = people.replacing(/\s*(?:,|와 |과 |하고 |랑 )\s*/, with: ",").split(separator: ",").map { Self.person(String($0)) }.filter { $0.count >= 2 && !Self.filler.contains($0) }
+        }
+        let s = Self.squeezed(text)
+        if Self.has(s, "최신|최근|새로올라온|가장새") { order = .latest }
+        else if Self.has(s, "인기|조회수|제일많이본|가장많이본") { order = .popular }
+        else if Self.has(s, "가장오래된|첫영상|첫번째영상|맨처음") { order = .oldest }
+    }
+
+    private static let filler: Set<String> = ["영상", "유튜브", "채널", "사람", "인물", "최신", "최근", "인기"]
+
+    private static func clean(_ text: String) -> String? {
+        let value = text.replacing(/^(?:유튜브|유튭|[Yy]ou[Tt]ube)(?:의|에서|에)?\s*/, with: "").trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        return value.isEmpty || filler.contains(value) ? nil : value
+    }
+
+    /// "이서진이"처럼 붙은 조사를 뗍니다. 이름이 두 글자로 줄면 떼지 않습니다.
+    private static func person(_ text: String) -> String {
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        guard value.count >= 4, let last = value.last, "이가".contains(last) else { return value }
+        return String(value.dropLast())
+    }
+
+    // MARK: 모델이 나눠 적은 낱말
+
+    public static let instructions = """
+        사용자가 유튜브에서 찾으려는 영상을 낱말로 나눠 적습니다. 사용자가 쓴 말만 그대로 옮기고, 없으면 빈 글자로 둡니다. 지어내거나 번역하지 마세요.
+        channel: 채널이나 프로그램 이름. people: 영상에 나와야 하는 사람 이름. topic: 그 밖에 찾을 주제나 제목. order: relevance(기본), latest(최신·최근), oldest(가장 오래된), popular(인기·조회수).
+        다운로드, 더빙, 번역, 자막, 언어 이름은 찾을 말이 아닙니다.
+        예: "침착맨 채널 최신 영상 받아서 일본어로 더빙" → {"channel":"침착맨","people":[],"topic":"","order":"latest"}
+        예: "유튜브에서 김연아가 나온 인터뷰 내려받아줘" → {"channel":"","people":["김연아"],"topic":"인터뷰","order":"relevance"}
+        """
+    public static let schema = LLMResponseSchema(name: "web_video", schemaJSON: """
+        {"type":"object","properties":{"channel":{"type":"string"},"people":{"type":"array","maxItems":4,"items":{"type":"string"}},"topic":{"type":"string"},"order":{"type":"string","enum":["relevance","latest","oldest","popular"]}},"required":["channel","people","topic","order"],"additionalProperties":false}
+        """)
+
+    private struct Words: Decodable { let channel: String; let people: [String]; let topic: String; let order: String }
+
+    /// 모델의 답 가운데 사용자가 정말 쓴 말만 받아들입니다. 규칙으로 분명히 읽은 것은 바꾸지 않습니다.
+    public func merging(_ raw: String, from text: String) -> WebVideoRequest {
+        guard let a = raw.firstIndex(of: "{"), let b = raw.lastIndex(of: "}"), a < b,
+              let words = try? JSONDecoder().decode(Words.self, from: Data(raw[a...b].utf8)) else { return self }
+        let source = Self.squeezed(text)
+        func said(_ value: String) -> String? {
+            guard let value = Self.clean(value), value.count >= 2, source.contains(Self.squeezed(value)),
+                  !Self.has(Self.squeezed(value), "다운로드|더빙|번역|자막|해줘") else { return nil }
+            return value
+        }
+        var next = self
+        if next.people.isEmpty { next.people = words.people.compactMap(said).map(Self.person) }
+        if next.channel == nil { next.channel = said(words.channel) }
+        // 모델은 사람을 채널로도 적곤 합니다. 같은 말을 두 번 조건으로 쓰지 않습니다.
+        if let channel = next.channel { next.people.removeAll { Self.squeezed($0) == Self.squeezed(channel) } }
+        let used = ([next.channel].compactMap { $0 } + next.people).map(Self.squeezed)
+        if let topic = said(words.topic), !used.contains(where: { Self.squeezed(topic).contains($0) || $0.contains(Self.squeezed(topic)) }),
+           !["영상", "동영상", "비디오"].contains(topic) { next.topic = topic }
+        return next
+    }
+}
+
+/// yt-dlp가 찾은 영상 한 편입니다.
+public struct WebVideoCandidate: Sendable, Equatable, Identifiable {
+    public let id: String
+    public var title: String
+    public var channel: String
+    public var channelID: String
+    public var duration: Double?
+    public var views: Int?
+    public var text: String
+    public var date: String?
+    public var language: String?
+    public var isVerified: Bool
+    public var isPlayable: Bool
+
+    public var url: URL { URL(string: "https://www.youtube.com/watch?v=\(id)")! }
+}
+
+public struct WebChannel: Sendable, Equatable {
+    public let id: String
+    public let name: String
+    public let isVerified: Bool
+}
+
+/// 찾은 영상 가운데 요청에 맞는 것을 고릅니다. 조건에 맞는지는 모델이 아니라 제목과 설명 글로 확인합니다.
+public enum WebVideoFinder {
+    private struct List: Decodable { let entries: [Entry?]? }
+    private struct Entry: Decodable {
+        let id: String?, title: String?, channel: String?, uploader: String?, channel_id: String?, description: String?
+        let duration: Double?, view_count: Int?, channel_is_verified: Bool?, live_status: String?, availability: String?, upload_date: String?, language: String?
+    }
+
+    private static func entries(_ data: Data) -> [Entry] {
+        if let list = try? JSONDecoder().decode(List.self, from: data).entries { return list.compactMap(\.self) }
+        // 영상마다 한 줄씩 적는 출력도 읽습니다.
+        return data.split(separator: 0x0A).compactMap { try? JSONDecoder().decode(Entry.self, from: $0) }
+    }
+
+    public static func videos(_ data: Data, channel: WebChannel? = nil) -> [WebVideoCandidate] {
+        entries(data).compactMap { entry in
+            guard let id = entry.id, YouTubeURLValidator.isValidVideoID(id), let title = entry.title else { return nil }
+            let open = entry.availability.map { ["public", "unlisted"].contains($0) } ?? true
+            let live = entry.live_status.map { ["is_live", "is_upcoming", "post_live"].contains($0) } ?? false
+            return WebVideoCandidate(id: id, title: title, channel: entry.channel ?? entry.uploader ?? channel?.name ?? "", channelID: entry.channel_id ?? channel?.id ?? "",
+                                     duration: entry.duration, views: entry.view_count, text: entry.description ?? "", date: entry.upload_date, language: entry.language,
+                                     isVerified: entry.channel_is_verified ?? false, isPlayable: open && !live)
+        }
+    }
+
+    public static func channels(_ data: Data) -> [WebChannel] {
+        entries(data).compactMap { entry in
+            guard let id = entry.id, id.hasPrefix("UC"), let name = entry.title ?? entry.channel else { return nil }
+            return WebChannel(id: id, name: name, isVerified: entry.channel_is_verified ?? false)
+        }
+    }
+
+    static func key(_ text: String) -> String { text.lowercased().precomposedStringWithCanonicalMapping.filter { $0.isLetter || $0.isNumber } }
+
+    /// 이름이 똑같은 채널, 없으면 맨 위에 나온 인증 채널입니다. '핑계고'는 채널이 아니라 '뜬뜬'의 프로그램이라 이름이 달라도 됩니다.
+    public static func channel(_ name: String, in found: [WebChannel]) -> WebChannel? {
+        let name = key(name)
+        return found.first { key($0.name) == name && $0.isVerified } ?? found.prefix(3).first(where: \.isVerified)
+            ?? found.first { key($0.name) == name } ?? found.first { key($0.name).contains(name) }
+    }
+
+    /// 요청한 조건에 맞는 영상만 좋은 순서로 돌려줍니다.
+    public static func matches(_ request: WebVideoRequest, channel: WebChannel?, in found: [WebVideoCandidate]) -> [WebVideoCandidate] {
+        var seen = Set<String>()
+        let fitting = found.filter { video in
+            guard video.isPlayable, seen.insert(video.id).inserted, (video.duration ?? 600) > 61 else { return false }
+            let text = key(video.title + " " + video.text)
+            if let channel { guard video.channelID == channel.id else { return false } }
+            else if let name = request.channel.map(key) { guard key(video.channel).contains(name) || text.contains(name) else { return false } }
+            return request.people.allSatisfy { text.contains(key($0)) }
+        }
+        func score(_ video: WebVideoCandidate) -> Int {
+            let title = key(video.title)
+            var score = request.people.count { title.contains(key($0)) } * 4
+            // 프로그램 이름으로 찾았으면 그 프로그램의 영상이 먼저입니다.
+            if let name = request.channel.map(key), channel.map({ key($0.name).contains(name) }) != true, (title + key(video.text)).contains(name) { score += 2 }
+            if let topic = request.topic { score += topic.split(separator: " ").count { title.contains(key(String($0))) } }
+            return score
+        }
+        let ranked = fitting.enumerated().sorted { (score($0.element), -$0.offset) > (score($1.element), -$1.offset) }.map(\.element)
+        switch request.order {
+        case .relevance: return ranked
+        case .latest: return ranked.contains { $0.date != nil } ? ranked.sorted { ($0.date ?? "") > ($1.date ?? "") } : ranked
+        case .oldest: return ranked.contains { $0.date != nil } ? ranked.sorted { ($0.date ?? "9") < ($1.date ?? "9") } : ranked
+        case .popular: return ranked.sorted { ($0.views ?? 0) > ($1.views ?? 0) }
+        }
+    }
+}
