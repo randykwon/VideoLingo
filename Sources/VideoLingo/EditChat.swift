@@ -1128,6 +1128,7 @@ import VideoLingoCore
         if let command = ChatMemoryCommand.parse(text) {
             run(command, state: state); return
         }
+        if let command = PeopleWikiCommand.parse(text) { run(command, editor: e, app: app); return }
         if startWebVideo(text, editor: e, app: app) { return }
         // "지난번에 말한 대로 해줘"처럼 지난 이야기를 가리키면 정해진 말 풀이 대신 기억과 지난 대화를 붙여 모델에게 맡깁니다.
         let known = PersonIndex.entries(people: e.recognizedPeople, in: e.project)

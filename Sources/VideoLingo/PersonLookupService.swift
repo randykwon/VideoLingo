@@ -27,6 +27,25 @@ enum PersonLookupService {
         return matches
     }
 
+    /// 프로그램의 위키백과 문서입니다. 제목이 그 이름이고 방송이나 웹 예능을 다룬 문서만 씁니다.
+    static func program(_ name: String) async -> (title: String, url: String, text: String)? {
+        struct Response: Decodable {
+            struct Slot: Decodable { let content: String }
+            struct Revision: Decodable { let slots: [String: Slot] }
+            struct Query: Decodable { struct Page: Decodable { let title: String, index: Int?, revisions: [Revision]? }; let pages: [Page]? }
+            let query: Query?
+        }
+        guard let data = try? await get("ko.wikipedia.org", ["action": "query", "generator": "search", "gsrlimit": "4", "gsrsearch": name, "prop": "revisions", "rvprop": "content", "rvslots": "main"]),
+              let found = try? JSONDecoder().decode(Response.self, from: data).query?.pages else { return nil }
+        func key(_ text: String) -> String { text.replacing(/\s*\([^)]*\)/, with: "").lowercased().filter { $0.isLetter || $0.isNumber } }
+        for page in found.sorted(by: { ($0.index ?? 9) < ($1.index ?? 9) }) where key(page.title) == key(name) {
+            guard let text = page.revisions?.first?.slots["main"]?.content, text.prefix(3000).contains(/방송 프로그램|텔레비전 프로그램|예능|웹\s?예능|토크쇼|라디오/) else { continue }
+            let path = page.title.replacingOccurrences(of: " ", with: "_").addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? page.title
+            return (page.title, "https://ko.wikipedia.org/wiki/\(path)", text)
+        }
+        return nil
+    }
+
     static func imageURL(_ file: String?) -> URL? {
         guard let file, !file.isEmpty else { return nil }
         return URL(string: "https://commons.wikimedia.org/wiki/Special:FilePath")?.appending(path: file).appending(queryItems: [.init(name: "width", value: "120")])
