@@ -229,6 +229,8 @@ final class EditLLMPool {
                 ) else { continue }
                 let format = await format(of: model, on: worker)
                 configuration.writesSchemaInPrompt = !format.enforced
+                // 번역과 겹치면 2천 토큰을 읽고 답하는 데 107초가 걸렸습니다(M 시리즈 MacBook Air, Glimmer 30B 실측).
+                configuration.minimumTimeout = 300
                 return ResolvedAIEditLLM(configuration: configuration, displayLabel: "\(modelTitle(model)) (\(worker.displayName))",
                                          contextSize: format.context, maxOutputTokens: format.context > 8192 ? 2048 : 1536)
             }

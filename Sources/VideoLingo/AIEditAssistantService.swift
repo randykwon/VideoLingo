@@ -502,9 +502,9 @@ struct ResolvedAIEditLLM: Sendable {
 
     private func tokenCount(_ text: String) async -> Int? {
         struct Result: Decodable { let tokens: [Int] }
-        // 원격 서버는 토큰 수를 알려 주지 않아 넉넉하게 어림합니다(한글 한 글자는 3바이트, 1토큰 안팎).
+        // 원격 서버는 토큰 수를 알려 주지 않아 넉넉하게 어림합니다(실측: 한글 5바이트에 1토큰. 영어·JSON은 3바이트 안팎).
         guard ["127.0.0.1", "localhost"].contains(configuration.endpoint.host() ?? ""), let port = configuration.endpoint.port,
-              let role = [ManagedRuntimeRole.editing, .translation].first(where: { $0.port == port }) else { return text.utf8.count / 2 }
+              let role = [ManagedRuntimeRole.editing, .translation].first(where: { $0.port == port }) else { return text.utf8.count * 2 / 5 }
         var request = URLRequest(url: role.baseURL.appending(path: "tokenize"), timeoutInterval: 5)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")

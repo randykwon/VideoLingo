@@ -35,6 +35,8 @@ public struct ExternalLLMClient: Sendable {
         public var skipsThinking = false
         /// `response_format`을 받고도 조용히 무시하는 서버입니다. 형식을 지시문에 적어 보내고, 답은 부른 쪽이 확인합니다.
         public var writesSchemaInPrompt = false
+        /// 번역과 모델을 함께 쓰는 서버처럼 답이 늦을 수 있는 곳은 부른 쪽이 정한 것보다 오래 기다립니다.
+        public var minimumTimeout: TimeInterval = 0
 
         /// 사용자가 넣은 주소를 관대하게 받아들입니다.
         /// `http://localhost:11434`, `.../v1`, `.../v1/chat/completions` 모두 같은 곳을 가리키게 만듭니다.
@@ -73,7 +75,7 @@ public struct ExternalLLMClient: Sendable {
         session: URLSession = .shared
     ) {
         self.configuration = configuration
-        self.timeout = timeout
+        self.timeout = max(timeout, configuration.minimumTimeout)
         self.maxAttempts = max(1, maxAttempts)
         self.session = session
     }
