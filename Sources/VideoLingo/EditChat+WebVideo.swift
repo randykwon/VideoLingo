@@ -368,8 +368,8 @@ private final class WebVideoRun {
             try step("더빙할 말을 다듬는 중 \(start * 100 / lines.count)%")
             try await rewrite(start..<min(start + DubScript.batch, lines.count))
         }
-        // 그래도 다른 줄과 똑같은 번역은 한 줄씩 다시 옮깁니다.
-        for index in DubScript.repeated(texts, of: lines).sorted().prefix(12) where failures < 2 { try await rewrite(index..<(index + 1)) }
+        // 줄이 어긋나 버린 것과 다른 줄과 똑같은 번역은 한 줄씩 다시 옮깁니다.
+        for index in DubScript.repeated(texts, of: lines).union(Set(lines.indices).subtracting(changed)).sorted().prefix(20) where failures < 2 { try await rewrite(index..<(index + 1)) }
         try step()
         guard !changed.isEmpty, var next = Optional(editor.project), let place = next.subtitleTracks.firstIndex(where: { $0.id == track.id }) else { return track }
         for index in changed {

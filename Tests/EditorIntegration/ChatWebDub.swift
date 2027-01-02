@@ -38,7 +38,7 @@ import VideoLingoCore
               return self.reply({"text": text, "language": "ko", "segments": [{"start": 2, "end": 8, "text": text, "avg_logprob": -0.1, "no_speech_prob": 0.01}]})
           if kind == "tts": return self.reply(wav, kind="audio/wav")
           if "reel_picks" in json.dumps(asked.get("response_format")): return self.reply({"choices": [{"message": {"role": "assistant", "content": json.dumps({"picks": [{"n": 2, "why": "대법관 월급 소식"}, {"n": 4, "why": "중요한 이야기"}]})}, "finish_reason": "stop"}]})
-          if "dub_lines" in json.dumps(asked.get("response_format")): return self.reply({"choices": [{"message": {"role": "assistant", "content": json.dumps({"lines": [{"n": n + 1, "text": "Polished line."} for n in range(asked["response_format"]["json_schema"]["schema"]["properties"]["lines"]["maxItems"])]})}, "finish_reason": "stop"}]})
+          if "dub_lines" in json.dumps(asked.get("response_format")): return self.reply({"choices": [{"message": {"role": "assistant", "content": json.dumps({"lines": [{"n": int(x.split(". ", 1)[0]), "source": x.split(". ", 1)[1][:8], "text": "Polished line."} for x in asked["messages"][-1]["content"].split(":\n")[-1].split("\n") if ". " in x]})}, "finish_reason": "stop"}]})
           content = json.dumps({"channel": "핑계고", "people": ["이서진"], "topic": "", "order": "relevance"}) if kind == "plan" else "The weather was lovely today, so we all went out for a walk."
           self.reply({"choices": [{"message": {"role": "assistant", "content": content}, "finish_reason": "stop"}]})
   s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)

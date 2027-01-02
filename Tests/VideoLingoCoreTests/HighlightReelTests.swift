@@ -94,8 +94,9 @@ import Testing
 
     @Test func readsDubbingLines() {
         let lines = ["그 결과가 전두환.", "네.", "근데 지금 8억이야."]
-        let found = DubScript.read(#"{"lines":[{"n":1,"text":"The result was Chun Doo-hwan."},{"n":2,"text":"네, yes"},{"n":3,"text":"But now it's 800 million won."},{"n":9,"text":"no"}]}"#, 0..<3, of: lines, isKorean: false)
+        let found = DubScript.read(#"{"lines":[{"n":1,"source":"그 결과가","text":"The result was Chun Doo-hwan."},{"n":2,"source":"네.","text":"네, yes"},{"n":3,"source":"근데 지금","text":"But now it's 800 million won."},{"n":9,"text":"no"}]}"#, 0..<3, of: lines, isKorean: false)
         #expect(found == [0: "The result was Chun Doo-hwan.", 2: "But now it's 800 million won."])
+        #expect(DubScript.read(#"{"lines":[{"n":1,"source":"근데 지금","text":"But now it's 800 million won."}]}"#, 0..<3, of: lines, isKorean: false).isEmpty, "한 줄 밀린 답은 쓰지 않음")
         #expect(DubScript.read("죄송합니다", 0..<3, of: lines, isKorean: false).isEmpty)
         #expect(DubScript.prompt(lines, 1..<2, language: "영어").user.contains("1. 네."))
         #expect(DubScript.repeated(["What does that mean to us?", "Never.", "What does that mean to us?", "Never."], of: ["가", "나", "다", "라"]) == [0, 2])
