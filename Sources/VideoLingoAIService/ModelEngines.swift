@@ -422,7 +422,7 @@ actor FoundationTranslationEngine {
             - Return JSON only, with no Markdown or explanation.
 
             Schema:
-            {"speakers":[{"label":"화자 1","name":"홍길동","basis":"explicit"},{"label":"화자 2","name":"진행자","basis":"inferred"}]}
+            {"speakers":[{"label":"화자 1","name":"<name spoken in the transcript>","basis":"explicit"},{"label":"화자 2","name":"진행자","basis":"inferred"}]}
 
             SOURCE LANGUAGE: \(languageName(sourceLanguage))
             LABELS: \(labels.joined(separator: ", "))
@@ -1107,7 +1107,7 @@ actor FoundationTranslationEngine {
         var usedNames = Set<String>()
         for speaker in decoded?.speakers ?? [] where labels.contains(speaker.label) {
             var name = SpeakerLabelRewriter.sanitizedSpeakerName(speaker.name)
-            guard !name.isEmpty else { continue }
+            guard !name.isEmpty, SpeakerLabelRewriter.isGrounded(name, basis: speaker.basis, in: transcripts) else { continue }
             if usedNames.contains(name) { name = "\(name) \(mapping.count + 1)" }
             mapping[speaker.label] = name
             usedNames.insert(name)

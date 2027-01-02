@@ -68,4 +68,13 @@ struct WebVideoRequestTests {
         let found = WebVideoFinder.matches(request, channel: nil, in: WebVideoFinder.videos(Data(lines.utf8)))
         #expect(found.map(\.id) == ["bbbbbbbbbbb", "aaaaaaaaaaa"] && found[1].language == "ko")
     }
+
+    @Test func speakerNamesMustBeSpoken() {
+        let lines = [TranscriptSegment(jobID: UUID(), chunkIndex: 0, startTime: 0, endTime: 5, text: "[화자 1] 안녕하세요 이서진입니다.\n[화자 2] 반갑습니다.")]
+        #expect(SpeakerLabelRewriter.isGrounded("이서진 씨", basis: "explicit", in: lines))
+        #expect(!SpeakerLabelRewriter.isGrounded("홍길동", basis: "explicit", in: lines))
+        #expect(!SpeakerLabelRewriter.isGrounded("홍길동", basis: "inferred", in: lines))
+        #expect(!SpeakerLabelRewriter.isGrounded("화자 1", basis: "explicit", in: lines))
+        #expect(SpeakerLabelRewriter.isGrounded("진행자", basis: "inferred", in: lines))
+    }
 }
