@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Foundation
 import VideoLingoCore
 
@@ -67,8 +68,16 @@ import VideoLingoCore
     import json, os, shutil, sys
     a = sys.argv[1:]; url = a[-1]
     open(\#(String(reflecting: log.path)), "a").write(url + "\n")
+    import datetime
+    def day(n): return (datetime.date.today() - datetime.timedelta(days=n)).strftime("%Y%m%d")
     def v(i, t, d=600, **k): return dict(id=i, title=t, duration=d, **k)
-    if "search_query=" in url: print(json.dumps({"entries": [{"id": "UCofficial", "title": "뜬뜬", "channel_is_verified": True}, {"id": "UCfan", "title": "이서진 핑계고 모음"}]}))
+    if "search_query=" in url and "%EB%A7%A4%EB%B6%88%EC%87%BC" in url: print(json.dumps({"entries": [{"id": "UCshow", "title": "[팟빵] 최욱의 매불쇼"}, {"id": "UCfan2", "title": "매불쇼 좋았다"}]}))
+    elif url.endswith("/playlists"): print(json.dumps({"entries": [{"id": "PLother", "title": "수요난장판"}, {"id": "PLcinema", "title": "시네마 지옥"}]}))
+    elif url.endswith("list=PLcinema"): print(json.dumps({"entries": [v("eeeeeeeeeee", "Old hit", upload_date=day(85), view_count=942000), v("fffffffffff", "Recent hit", upload_date=day(20), view_count=853000), v("ggggggggggg", "New", upload_date=day(2), view_count=509000)]}))
+    elif "-j" in a and "-o" not in a and len([x for x in a if "watch?v=" in x]) > 1:
+        # 정확한 날짜로는 첫 영상이 기간 밖입니다.
+        for i, d, n in (("eeeeeeeeeee", 115, 942000), ("fffffffffff", 15, 853618), ("ggggggggggg", 2, 509000)): print(json.dumps(v(i, "시네마 " + i[0], upload_date=day(d), view_count=n, channel_id="UCshow", channel="[팟빵] 최욱의 매불쇼", language="ko")))
+    elif "search_query=" in url: print(json.dumps({"entries": [{"id": "UCofficial", "title": "뜬뜬", "channel_is_verified": True}, {"id": "UCfan", "title": "이서진 핑계고 모음"}]}))
     elif "/search?query=" in url: print(json.dumps({"entries": [v("aaaaaaaaaaa", "이서진 예고", 20), v("bbbbbbbbbbb", "차승원 편"), v("ccccccccccc", "포켓형은 핑계고 #이서진"), v("ddddddddddd", "새해는 핑계고 #이서진")]}))
     elif "-j" in a: print(json.dumps(v(url[-11:], "포켓형은 핑계고 #이서진", language="ko")))
     elif url.startswith("ytsearch"): print(json.dumps({"entries": []}))
@@ -158,6 +167,21 @@ import VideoLingoCore
     try await ask("이 영상 영어로 더빙해줘")
     check(!e.dubClips.isEmpty && e.primarySourceURL?.lastPathComponent == "first.mp4", "다시 말하면 이어서 마침")
     check(e.project.subtitleTracks.allSatisfy { !$0.cues.isEmpty }, "지금 연 영상도 자막이 들어감")
+
+    // 5. 기간·조회수로 골라 나눠 더빙하고 파일로 만들기
+    let parts = "유튜브에서 매불쇼 시네마 지옥 중 최근 3달간영상중에 가장 힛트수가 높은 영상을 다운로드 받아 5분짜리씩 쪼개서 영어 더빙 테스트를 해서 다운로드 폴더에 결과를 만들어 "
+    chat.attach(e)
+    try await ask(parts, seconds: 240)
+    check(e.primarySourceURL?.lastPathComponent.contains("fffffffffff") == true, "어림한 날짜에 속지 않고 기간 안에서 조회수가 가장 높은 영상: \(e.primarySourceURL?.lastPathComponent ?? "-")")
+    check(chat.messages.contains { $0.text.contains("853,618") }, "고른 까닭(날짜와 조회수)을 알림")
+    func movies() -> [URL] { (fm.enumerator(at: out, includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? []).filter { $0.lastPathComponent.contains("영어 더빙") && $0.pathExtension == "mp4" }.sorted { $0.path < $1.path } }
+    check(!movies().isEmpty && chat.messages.last?.text.contains("저장한 곳") == true, "다운로드 폴더에 파일을 만듦: \(chat.messages.last?.text ?? "")")
+    var total = 0.0
+    for movie in movies() { total += try await AVURLAsset(url: movie).load(.duration).seconds }
+    check(abs(total - e.project.totalDuration) < 1, "만든 파일 \(movies().count)개의 길이 합이 영상과 같음: \(total)초")
+    let made = try movies().map { try fm.attributesOfItem(atPath: $0.path)[.modificationDate] as? Date }
+    try await ask(parts, seconds: 240)
+    check(try movies().map { try fm.attributesOfItem(atPath: $0.path)[.modificationDate] as? Date } == made, "다시 해도 끝난 파일을 다시 만들지 않음")
     e.teardown()
     finish(0)
   }
