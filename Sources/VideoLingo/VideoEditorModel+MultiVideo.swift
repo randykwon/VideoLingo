@@ -331,6 +331,36 @@ extension VideoEditorModel {
         importSubtitlesForClips([newClip])
     }
 
+    /// 파일 목록의 영상을 미디어 빈에 넣지 않고 재생 위치의 V1에 바로 끼워 넣습니다.
+    func insertFileAtPlayheadV1(_ url: URL) {
+        let projectID = project.id
+        let url = url.standardizedFileURL
+        Task { [weak self] in
+            let asset = await MediaBinIndexerService.inspectAsset(url: url, preferredRole: nil)
+            // inspectAsset은 못 읽은 파일에도 기본 길이 5초를 넣으므로, 실제로 읽힌 영상인지 따로 봅니다.
+            var readable = !asset.codecName.isEmpty
+            if !readable { readable = (try? await AVURLAsset(url: url).loadTracks(withMediaType: .video).isEmpty) == false }
+            guard let self, self.project.id == projectID else { return }
+            guard readable else {
+                self.errorMessage = "일부 영상 파일을 읽을 수 없습니다."
+                return
+            }
+            if self.primarySourceURL == nil { self.primarySourceURL = url }
+            self.insertBinAssetAtPlayheadV1(asset)
+        }
+    }
+
+    /// 지금 프로젝트의 타임라인·미디어 빈·멀티캠이 이 파일을 쓰는지 봅니다.
+    func usesSourceFile(_ url: URL) -> Bool {
+        var paths = Set(project.clips.map(\.sourcePath))
+        paths.formUnion(project.overlayClips.map(\.sourcePath))
+        paths.formUnion(project.mediaBin.map(\.sourcePath))
+        paths.formUnion(project.multicamSession?.angles.map(\.sourcePath) ?? [])
+        paths.formUnion((project.audioTracks + [project.bgmTrack].compactMap { $0 }).map(\.sourcePath))
+        let target = url.diskFreeFileURL
+        return paths.contains { URL(filePath: $0).diskFreeFileURL == target }
+    }
+
     /// 4K / 비표준 코덱 미디어 빈 에셋에 대해 백그라운드 720p H.264 경량 프록시를 생성합니다.
     func generateProxyForAsset(id: UUID) {
         guard let asset = project.mediaBin.first(where: { $0.id == id }), !asset.isImage else { return }

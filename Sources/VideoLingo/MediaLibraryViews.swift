@@ -567,7 +567,7 @@ struct PlayerMediaLibraryView: View {
         let bgJob = batch.queueState(for: item.videoURL)
         if let editor {
             Button("V1 끝에 추가", systemImage: "plus.circle") { editor.addClips([item.videoURL]) }
-            Button("재생 위치에 삽입", systemImage: "arrow.down.to.line") { editor.addClips([item.videoURL], at: editor.currentTime) }
+            Button("재생 위치에 삽입", systemImage: "arrow.down.to.line") { editor.insertFileAtPlayheadV1(item.videoURL) }
             Button("미디어 빈에 추가", systemImage: "tray.and.arrow.down") { editor.importURLsToMediaBin([item.videoURL]) }
             Divider()
             Button("이 영상으로 새 프로젝트", systemImage: "plus.square.on.square") {
