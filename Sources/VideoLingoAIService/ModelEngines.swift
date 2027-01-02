@@ -422,7 +422,7 @@ actor FoundationTranslationEngine {
             - Return JSON only, with no Markdown or explanation.
 
             Schema:
-            {"speakers":[{"label":"화자 1","name":"홍길동","basis":"explicit"},{"label":"화자 2","name":"진행자","basis":"inferred"}]}
+            {"speakers":[{"label":"화자 1","name":"<name spoken in the transcript>","basis":"explicit"},{"label":"화자 2","name":"진행자","basis":"inferred"}]}
 
             SOURCE LANGUAGE: \(languageName(sourceLanguage))
             LABELS: \(labels.joined(separator: ", "))
@@ -1107,7 +1107,7 @@ actor FoundationTranslationEngine {
         var usedNames = Set<String>()
         for speaker in decoded?.speakers ?? [] where labels.contains(speaker.label) {
             var name = SpeakerLabelRewriter.sanitizedSpeakerName(speaker.name)
-            guard !name.isEmpty else { continue }
+            guard !name.isEmpty, SpeakerLabelRewriter.isGrounded(name, basis: speaker.basis, in: transcripts) else { continue }
             if usedNames.contains(name) { name = "\(name) \(mapping.count + 1)" }
             mapping[speaker.label] = name
             usedNames.insert(name)
@@ -1179,6 +1179,23 @@ actor FoundationTranslationEngine {
         let rows = output.text.split(separator: "\n").map(String.init)
         if rows.count == script.lines.count {
             var texts = Dictionary(uniqueKeysWithValues: zip(rows.indices, rows))
+            let stray = script.untranslated(texts, target: targetLanguage, glossary: glossary)
+            if !stray.isEmpty {
+                for index in stray {
+                    guard let answer = try await ask(
+                        TranslationScript.lineInstructions(from: languageName(sourceLanguage), to: languageName(targetLanguage)),
+                        script.linePrompt(index), sized: script.linePrompt(index),
+                        modelID: modelID, modelsURL: modelsURL, externalServer: externalServer) else { break }
+                    if let better = script.retranslated(texts[index] ?? "", with: answer, line: index, target: targetLanguage, glossary: glossary) { texts[index] = better }
+                }
+                let left = script.untranslated(texts, target: targetLanguage, glossary: glossary)
+                let issues = TranslationQualityValidator.issues(
+                    source: source, translation: script.joined(texts), sourceLanguage: sourceLanguage, targetLanguage: targetLanguage, glossary: glossary)
+                let notes = issues + (left.isEmpty ? [] : ["\(left.count)줄에 원문 글자가 남음"])
+                output = TranslationOutput(
+                    text: script.joined(texts), qualityStatus: notes.isEmpty ? .reviewed : .warning,
+                    qualityNotes: notes + ["\(stray.count)줄을 한 줄씩 다시 번역"])
+            }
             for index in script.overlong(texts) {
                 for _ in 0..<(qualityMode == .fast ? 1 : 2) {
                     guard let text = texts[index], script.overlong([index: text]) == [index], let answer = try await ask(

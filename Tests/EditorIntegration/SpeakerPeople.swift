@@ -313,6 +313,24 @@ import VideoLingoCore
     await again.show(sightings, references: references, checked: ["화자 1": 7, "화자 2": 6, "화자 3": 6], tones: ["화자 1": VoiceTone(pitch: 118), "화자 2": VoiceTone(pitch: 120)])
     check(again.faces["화자 2"]?.first?.known?.voice?.dubbing == .womanBright, "다음 영상에서 얼굴로 알아보고 목소리까지 찾음")
 
+    // 채팅 더빙이 끝난 뒤 모르는 사람의 이름을 말하면 자막·더빙·뱅크에 함께 적습니다.
+    let chat = e.editChat, face = reference(2)
+    e.project = VideoEditProject(clips: project.clips, subtitleTracks: [EditableSubtitleTrack(cues: [cue(0, "화자 1"), cue(3, "화자 2")])])
+    e.setDubbingVoice(.manBright, for: "화자 1")
+    chat.attach(e)
+    chat.unknownSpeakers = [.init(id: "화자 1", lines: 1, faces: [face], video: video.path)]
+    chat.draft = "화자 1은 민수야"
+    chat.submit(e, app: app)
+    for _ in 0..<100 where chat.messages.last?.user != false { try await Task.sleep(for: .milliseconds(50)) }
+    check(e.project.subtitleTracks[0].cues.map(\.speaker) == ["민수", "화자 2"] && e.project.dubbing?.voices["민수"] == .manBright && chat.unknownSpeakers.isEmpty,
+          "채팅으로 알려 준 이름을 자막과 더빙 목소리에 적음: \(chat.messages.last?.text ?? "-")")
+    let learned = await bank.person(like: [face])
+    check(learned?.name == "민수" && learned?.voice?.dubbing == .manBright, "얼굴과 목소리를 뱅크에 저장해 다음 영상에서 알아봄")
+    e.undo()
+    check(e.project.subtitleTracks[0].cues.map(\.speaker) == ["화자 1", "화자 2"], "이름도 ⌘Z로 되돌림")
+    if let learned { bank.remove([learned.id]) }
+    e.project = project
+
     // 두 영상의 같은 번호는 다른 사람이고, 저마다 제 영상에서 살펴봅니다.
     let second = FileManager.default.temporaryDirectory.appending(path: "second-\(UUID().uuidString).mp4")
     try FileManager.default.copyItem(at: video, to: second)

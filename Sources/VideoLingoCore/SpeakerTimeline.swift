@@ -64,12 +64,13 @@ public struct SpeakerTimeline: Codable, Equatable, Sendable {
         var measured: [String: VoiceTone] = [:]
         for (speaker, turns) in Dictionary(grouping: turns, by: \.speaker) {
             // 짧은 맞장구보다 길게 말한 곳이 정확합니다. 한 곳에서 4초면 충분합니다.
-            let pitches = turns.sorted { $0.end - $0.start > $1.end - $1.start }.prefix(12).compactMap { turn -> Double? in
+            let heard = turns.sorted { $0.end - $0.start > $1.end - $1.start }.prefix(12).compactMap { turn -> [Float]? in
                 let from = max(0, Int(turn.start * sampleRate)), to = min(samples.count, Int(min(turn.end, turn.start + 4) * sampleRate))
-                return from < to ? VoiceMatch.pitch(Array(samples[from..<to]), sampleRate: sampleRate) : nil
+                return from < to ? Array(samples[from..<to]) : nil
             }
+            let pitches = heard.compactMap { VoiceMatch.pitch($0, sampleRate: sampleRate) }
             // 한두 번만 들린 높이는 믿지 않습니다.
-            if pitches.count >= 3 { measured["화자 \(speaker + 1)"] = VoiceMatch.tone(pitches) }
+            if pitches.count >= 3 { measured["화자 \(speaker + 1)"] = VoiceMatch.tone(pitches, tracts: heard.compactMap { VoiceMatch.tract($0, sampleRate: sampleRate) }) }
         }
         tones = measured
     }

@@ -117,7 +117,15 @@ final class YouTubeDownloadManager {
         syncLibraryWithDisk(scanOutputFolder: true)
     }
 
+    #if DEBUG
+    /// 검사에서 인터넷 없이 돌리려고 yt-dlp 대신 쓰는 도구입니다.
+    var testTool: URL?
+    #endif
+
     func refreshTools() {
+        #if DEBUG
+        defer { if let testTool { ytdlpPath = testTool } }
+        #endif
         ytdlpPath = Self.locateExecutable(named: "yt-dlp")
         ffmpegPath = FFmpegToolLocator.executable(named: "ffmpeg") ?? Self.locateExecutable(named: "ffmpeg")
     }
@@ -164,6 +172,11 @@ final class YouTubeDownloadManager {
         let fm = FileManager.default
         var changed = false
         var addedCount = 0
+
+        // 합치지 못하고 남은 조각을 받은 영상으로 적어 둔 적이 있으면 지웁니다. 파일은 이어받을 때 쓰므로 둡니다.
+        let listed = items.count
+        items.removeAll { $0.status == .completed && $0.outputFileURL.map(YouTubeDownloadHistoryStore.isFragment) == true }
+        if items.count != listed { changed = true }
 
         if scanOutputFolder {
             let discovered = YouTubeDownloadHistoryStore.discoverUntrackedFiles(
@@ -252,6 +265,50 @@ final class YouTubeDownloadManager {
         urlInput = ""
         persistHistory()
         launchDownload(for: item)
+    }
+
+    struct FetchProblem: LocalizedError { let errorDescription: String? }
+
+    /// 영상 하나를 받아 파일을 돌려줍니다. 전에 받은 영상이 남아 있으면 다시 받지 않습니다.
+    func fetch(_ url: URL, onChange: (YouTubeDownloadItem) -> Void) async throws -> URL {
+        refreshTools()
+        guard isYtdlpAvailable else {
+            throw FetchProblem(errorDescription: "영상을 받는 도구(yt-dlp)가 없습니다. 터미널에서 `brew install yt-dlp ffmpeg`을 실행해 주세요.")
+        }
+        guard let normalized = StreamingMediaURL.normalize(url.absoluteString) else { throw FetchProblem(errorDescription: "영상 주소가 올바르지 않습니다.") }
+        let video = YouTubeURLValidator.extractVideoID(normalized.absoluteString)
+        func same(_ item: YouTubeDownloadItem) -> Bool { video.map { item.videoID == $0 } ?? (item.sourceURL == normalized.absoluteString) }
+        syncLibraryWithDisk(scanOutputFolder: true)
+        if let done = items.first(where: { $0.status == .completed && $0.quality != .audioOnly && same($0) && fileExists(for: $0) }),
+           let file = done.outputFileURL, file.pathExtension.lowercased() != "m4a" { return file }
+        let id: UUID
+        if let running = items.first(where: { $0.status.isActive && $0.quality != .audioOnly && same($0) }) {
+            id = running.id
+        } else {
+            // 소리만 받도록 골라 두었어도 편집할 영상은 화면이 있어야 합니다.
+            let item = YouTubeDownloadItem(
+                sourceURL: normalized.absoluteString, videoID: video, title: normalized.absoluteString,
+                quality: selectedQuality == .audioOnly ? .p1080 : selectedQuality, downloadSubtitles: false,
+                outputDirectory: outputDirectory.path, status: .fetchingInfo)
+            items.insert(item, at: 0)
+            fileExistsByID[item.id] = false
+            persistHistory()
+            launchDownload(for: item)
+            id = item.id
+        }
+        while true {
+            guard let item = items.first(where: { $0.id == id }) else { throw CancellationError() }
+            onChange(item)
+            switch item.status {
+            case .completed:
+                guard let file = item.outputFileURL else { throw FetchProblem(errorDescription: "저장된 파일이 없습니다.") }
+                return file
+            case .failed: throw FetchProblem(errorDescription: item.errorMessage ?? "다운로드에 실패했습니다.")
+            case .cancelled: throw FetchProblem(errorDescription: "다운로드가 취소되었습니다.")
+            default: break
+            }
+            do { try await Task.sleep(for: .milliseconds(300)) } catch { cancel(id: id); throw CancellationError() }
+        }
     }
 
     func retry(id: UUID) {
@@ -567,7 +624,8 @@ final class YouTubeDownloadManager {
                             await MainActor.run {
                                 self.updateItem(itemID) {
                                     $0.status = .downloading
-                                    $0.progress = max($0.progress, prog.fraction)
+                                    // 화면과 소리를 따로 받아 두 번 차오릅니다. 처음 어림한 크기가 틀려 100%로 시작하기도 하므로 지금 값을 그대로 씁니다.
+                                    $0.progress = prog.fraction
                                     if !prog.speedText.isEmpty { $0.speedText = prog.speedText }
                                     if !prog.etaText.isEmpty { $0.etaText = prog.etaText }
                                     if !prog.sizeText.isEmpty { $0.sizeText = prog.sizeText }

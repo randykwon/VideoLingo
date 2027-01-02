@@ -108,11 +108,12 @@ extension VideoEditorModel {
             guard let self else { return }
             voiceMatching = nil
             guard !Task.isCancelled, project.id == projectID else { return }
+            let genders = EditorDubbing.genders(of: speakers, in: project.subtitleTracks.flatMap(\.cues).map(\.text).joined(separator: "\n"))
             changeDubbing { settings in
                 // 듣는 동안 직접 고른 목소리는 그대로 둡니다. 다시 정할 때는 듣기 시작할 때의 목소리만 지웁니다.
                 let fixed = settings.voices.filter { !asked.contains($0.key) || !again }
                     .merging(FaceBankManager.shared.bank.dubbingVoices(for: speakers)) { chosen, _ in chosen }
-                settings.voices = settings.voices.merging(EditorDubbing.voices(for: speakers, chosen: fixed, tones: tones, among: SpeechVoice.choices)) { $1 }
+                settings.voices = settings.voices.merging(EditorDubbing.voices(for: speakers, chosen: fixed, tones: tones, genders: genders, among: SpeechVoice.choices)) { $1 }
                 settings.tones = (settings.tones ?? [:]).filter { !asked.contains($0.key) }.merging(tones) { $1 }
             }
             finish()

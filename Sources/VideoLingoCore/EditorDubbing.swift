@@ -134,15 +134,23 @@ public enum EditorDubbing {
         return SpeakerLines.sorted(Set(counts.keys)).map { ($0, counts[$0] ?? 0) }
     }
 
+    /// 대사에서 부르는 말로 안 화자마다의 성별입니다.
+    public static func genders(of speakers: [String], in text: String) -> [String: SpeakerCard.Gender] {
+        speakers.reduce(into: [:]) { $0[$1] = SpeakerCard.gender(called: $1, in: text) }
+    }
+
     /// 아직 고르지 않은 화자에게 목소리를 줍니다. 원본 목소리를 들어 봤으면 남녀를 맞추고 그 안에서 겹치지 않게 합니다.
-    /// 듣지 못한 화자는 남은 목소리를 차례로 받습니다.
-    public static func voices(for speakers: [String], chosen: [String: SpeechVoice], tones: [String: VoiceTone] = [:], among available: [SpeechVoice] = SpeechVoice.standard) -> [String: SpeechVoice] {
+    /// 듣지 못한 화자는 남은 목소리를 차례로 받습니다. `genders`는 부르는 말로 안 성별이고, 들떠서 높아진 목소리보다 믿을 만해 먼저 봅니다.
+    public static func voices(for speakers: [String], chosen: [String: SpeechVoice], tones: [String: VoiceTone] = [:], genders: [String: SpeakerCard.Gender] = [:], among available: [SpeechVoice] = SpeechVoice.standard) -> [String: SpeechVoice] {
         var result = chosen.filter { speakers.contains($0.key) }
         for speaker in speakers where result[speaker] == nil {
-            guard let tone = tones[speaker] else { continue }
-            let fitting = available.filter { $0.isWoman != tone.isLow }
-            let unused = fitting.filter { !result.values.contains($0) }
-            result[speaker] = (unused.isEmpty ? fitting : unused).min { abs(log2($0.pitch / tone.pitch)) < abs(log2($1.pitch / tone.pitch)) }
+            let called = genders[speaker]
+            guard let tone = tones[speaker] ?? called.map({ VoiceTone(pitch: $0 == .male ? 120 : 210) }) else { continue }
+            let isWoman = called.map { $0 == .female } ?? !tone.isLow
+            let fitting = available.filter { $0.isWoman == isWoman }
+            // 목소리가 모자라면 적게 쓴 목소리부터 나눠 써, 여럿이 한 목소리로 들리지 않게 합니다.
+            let used = Dictionary(result.values.map { ($0, 1) }, uniquingKeysWith: +), least = fitting.map { used[$0] ?? 0 }.min()
+            result[speaker] = fitting.filter { (used[$0] ?? 0) == least }.min { abs(log2($0.pitch / tone.pitch)) < abs(log2($1.pitch / tone.pitch)) }
         }
         var free = available.filter { !result.values.contains($0) }
         for speaker in speakers where result[speaker] == nil {

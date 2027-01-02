@@ -100,6 +100,16 @@ public enum SpeakerLabelRewriter {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// 이름이라고 답했으면 대사에 정말 나오는지 봅니다. 모델은 모르는 이름을 지어내거나 지시문의 예시를 그대로 적곤 합니다.
+    public static func isGrounded(_ name: String, basis: String?, in transcripts: [TranscriptSegment]) -> Bool {
+        if name.contains("<") || name.contains(">") { return false }
+        guard basis?.lowercased() == "explicit" else { return name != "홍길동" }
+        func key(_ text: String) -> String { text.lowercased().precomposedStringWithCanonicalMapping.filter { $0.isLetter || $0.isNumber } }
+        let wanted = key(name.replacing(/\s*(?:님|씨)$/, with: ""))
+        // 줄 앞의 화자 표시는 대사가 아닙니다.
+        return !wanted.isEmpty && transcripts.contains { key($0.text.replacing(/\[[^\]\n]*\]/, with: " ")).contains(wanted) }
+    }
+
     private static func labels(in text: String) -> [String] {
         let pattern = #"\[(화자\s+(?:\d+|미확인))\]"#
         guard let expression = try? NSRegularExpression(pattern: pattern) else { return [] }

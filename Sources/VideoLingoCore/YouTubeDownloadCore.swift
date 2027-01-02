@@ -257,6 +257,12 @@ public enum StreamingMediaURL {
         return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
     }
 
+    /// 다시 받아 봐도 달라지지 않을 실패입니다.
+    public static func isLasting(_ message: String) -> Bool {
+        let lower = message.lowercased()
+        return ["drm", "로그인", "영상을 찾지 못했습니다", "yt-dlp", "주소가 올바르지", "unavailable", "not available", "removed", "no space left"].contains { lower.contains($0) }
+    }
+
     public static func failureMessage(_ error: String) -> String {
         let lower = error.lowercased()
         if lower.contains("drm") { return "DRM으로 보호된 영상은 다운로드할 수 없습니다." }
@@ -404,6 +410,11 @@ public enum YouTubeDownloadHistoryStore {
     }
 
     /// 지정 폴더에서 기존 다운로드된 미디어 파일을 스캔해 기록에 없는 항목을 새로 생성해 반환합니다.
+    /// 화면과 소리를 합치기 전의 조각(`제목 [아이디].f616.mp4`)입니다. 받다가 실패하면 남습니다.
+    public static func isFragment(_ file: URL) -> Bool {
+        file.deletingPathExtension().lastPathComponent.range(of: #"\.(f\d+(-\w+)?|temp)$"#, options: .regularExpression) != nil
+    }
+
     public static func discoverUntrackedFiles(
         in directoryURL: URL,
         existingItems: [YouTubeDownloadItem],
@@ -420,7 +431,7 @@ public enum YouTubeDownloadHistoryStore {
 
         for fileURL in entries {
             let ext = fileURL.pathExtension.lowercased()
-            guard supportedMediaExtensions.contains(ext) else { continue }
+            guard supportedMediaExtensions.contains(ext), !isFragment(fileURL) else { continue }
             let stdPath = fileURL.standardizedFileURL.path
             guard !trackedPaths.contains(stdPath) else { continue }
 

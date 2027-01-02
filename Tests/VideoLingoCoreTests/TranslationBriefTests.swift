@@ -69,6 +69,37 @@ import Testing
         #expect(script.shown("1| ⟨2~5⟩ [화자 1] 하나\n2| [화자 2] 둘") == "[화자 1] 하나\n[화자 2] 둘")
     }
 
+    @Test func 화자_뒤에_적은_번호도_대사에_남지_않습니다() {
+        let source = TranslationScript((1...4).map { "[석삼] 말 \($0)" }.joined(separator: "\n"))
+        #expect(source.read("[석삼] 1| [석삼] One\n[석삼] 2| Two\n[석삼] 4| [석삼] Four", strict: true) == [0: "[석삼] One", 1: "[석삼] Two", 3: "[석삼] Four"])
+        // 번호가 겹치거나 깨졌어도 줄 수가 같으면 차례대로 쓰고 번호는 뗍니다.
+        #expect(source.read("[석삼] 1| [석삼] One\n[석삼] 1/S| [석삼] Two\n[석삼] 2| Three\n2| [석삼] Four")
+            == [0: "[석삼] One", 1: "[석삼] Two", 2: "[석삼] Three", 3: "[석삼] Four"])
+        #expect(source.read("1| [석삼] 10 | 20\n2| b\n3| c\n4| d")[0] == "[석삼] 10 | 20")
+    }
+
+    @Test func 원문이_남은_줄만_다시_묻습니다() {
+        let source = TranslationScript("[석삼] 누가 온다고?\n[서진] 라떼 주세요.\n[서진] 네")
+        let texts = [0: "[석삼] 누가 온다고?", 1: "[서진] 라떼 please.", 2: "[서진] Yes"]
+        #expect(source.untranslated(texts, target: "en") == [0, 1])
+        #expect(source.untranslated(texts, target: "ko").isEmpty)
+        #expect(source.untranslated(texts, target: "en", glossary: [.init(source: "라떼", target: "라떼")]) == [0])
+        #expect(source.linePrompt(0) == "누가 온다고?")
+        #expect(source.retranslated(texts[0]!, with: "\"Who's coming?\"", line: 0, target: "en") == "[석삼] Who's coming?")
+        #expect(source.retranslated(texts[0]!, with: "누가 온다고?", line: 0, target: "en") == nil)
+        #expect(source.retranslated(texts[0]!, with: " ", line: 0, target: "en") == nil)
+        #expect(TranslationScript.leftover("そうです 東京", target: "zh") == 4 && TranslationScript.leftover("東京", target: "ja") == 0)
+    }
+
+    @Test func 부르는_말로_성별을_압니다() {
+        let text = "석삼이 형 왔어? 석삼 형이 그랬어. 지수 누나! 지수누나는 서진 형수 서진 형제 민호 형 민호 누나 민호 형"
+        #expect(SpeakerCard.gender(called: "이석삼", in: text) == .male && SpeakerCard.gender(called: "지수", in: text) == .female)
+        #expect(SpeakerCard.gender(called: "서진", in: text) == nil && SpeakerCard.gender(called: "민호", in: text) == nil)
+        #expect(SpeakerCard.gender(called: "광교형", in: "") == .male && SpeakerCard.gender(called: "화자 1", in: text) == nil)
+        let voices = EditorDubbing.voices(for: ["이석삼"], chosen: [:], tones: ["이석삼": .init(pitch: 219)], genders: ["이석삼": .male])
+        #expect(voices["이석삼"]?.isWoman == false)
+    }
+
     @Test func 넘친_줄만_짧게_고칩니다() {
         let long = [0: "[화자 1] 정말로 아주 좋은 생각이에요", 1: "[화자 2] 둘이야", 2: "[화자 1] 3시에 회의실에서 만나요"]
         #expect(script.overlong(long) == [0, 2])

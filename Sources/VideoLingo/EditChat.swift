@@ -89,7 +89,7 @@ import VideoLingoCore
     /// 지금 보고 있는 대화. 첫 말을 보내면 목록에 저장됩니다.
     private(set) var record = ChatRecord(projectID: UUID())
     /// 시크릿 채팅: 저장하지 않고, 기억을 쓰거나 만들지도 않습니다.
-    private(set) var isPrivate = false
+    var isPrivate = false
     @ObservationIgnored private var attachedProject: UUID?
     @ObservationIgnored private var sourcePath: String?
     /// 답을 마친 뒤 기억을 정리하는 작업. 새 요청이 오면 모델을 내주고 멈춥니다.
@@ -119,7 +119,7 @@ import VideoLingoCore
     }
     @ObservationIgnored private var checkpoints: [UUID:(VideoEditProject,VideoEditProject,Memory)] = [:]
     /// 되물은 질문의 원래 요청(답을 고르면 함께 보냅니다).
-    private var askedRequest: String?
+    var askedRequest: String?
     /// 결과 메시지 → 배운 예시로 남긴 요청(되돌리면 지웁니다).
     @ObservationIgnored private var learned: [UUID:String] = [:]
 
@@ -223,7 +223,8 @@ import VideoLingoCore
         }
     }
 
-    private var requestID = UUID()
+    /// 채팅에서 영상을 구해 더빙하는 일이 다른 파일에 있어 함께 씁니다.
+    var requestID = UUID()
     private(set) var planningStages: [String] = []
     /// 보여 준 하이라이트 후보. 영상이 바뀌면 시각이 어긋나므로 그때의 프로젝트를 함께 둡니다.
     @ObservationIgnored private var offer: (project: VideoEditProject, list: [HighlightCandidate], shown: Range<Int>, vertical: Bool)?
@@ -231,8 +232,14 @@ import VideoLingoCore
     @ObservationIgnored private var pendingGoal: (request: String, recalled: String?)?
     var photoFaces: [PersonRecognitionService.Reference] = []
     private var photoScanRun: Int?
+    /// 더빙을 마친 뒤 이름을 물어볼 화자입니다.
+    var unknownSpeakers: [UnknownSpeaker] = []
 
-    @ObservationIgnored private var agentTask: Task<Void, Never>?
+    @ObservationIgnored var agentTask: Task<Void, Never>?
+    /// 내려받은 영상으로 편집 화면을 바꾸는 중입니다. 이때는 대화를 비워도 하던 일을 멈추지 않습니다.
+    @ObservationIgnored var keepsWebTask = false
+    /// 맞는 영상이 없을 때 고르라고 보여 준 영상입니다.
+    @ObservationIgnored var webOffers: [String: URL] = [:]
 
     func reset() {
         showsChats = false
@@ -241,6 +248,7 @@ import VideoLingoCore
         openRooms.removeAll()
         pendingLesson = nil
         photoFaces = []
+        unknownSpeakers = []
         photoScanRun = nil
         upkeep?.cancel()
         upkeep = nil
@@ -257,8 +265,13 @@ import VideoLingoCore
         voice.cancel()
         voice.error = nil
         speaker.stop()
-        agentTask?.cancel()
-        agentTask = nil
+        if !keepsWebTask {
+            agentTask?.cancel()
+            agentTask = nil
+            busy = false
+            statusText = ""
+            requestID = UUID()
+        }
         draft = ""
         messages = []
         pendingTarget = nil
@@ -267,12 +280,9 @@ import VideoLingoCore
         local = nil
         pendingAgent = nil
         review = false
-        busy = false
-        statusText = ""
         context = []
         insights = []
         dismissedInsights = []
-        requestID = UUID()
     }
 
     // MARK: 능동 분석
@@ -1068,6 +1078,10 @@ import VideoLingoCore
         voice.error = nil
         speaker.stop()
         say(text, user: true, voiceInput: spoken)
+        if let told = SpeakerBank.naming(text), let speaker = unknownSpeakers.first(where: { $0.id == told.speaker }) {
+            Task { await name(speaker, as: told.name, in: e) }
+            return
+        }
         if photoCommand.lowercased().wholeMatch(of: /(?:영상|동영상)?(?:분석용|분석)?(?:비전llm|llm|vlm|비전모델)(?:으로|로)?(?:영상|동영상)?(?:을|를)?(?:전체)?분석(?:해줘|해주세요|시작)?/) != nil {
             inspectVideo(editor: e, full: true, app: app, vision: true)
             return
@@ -1114,6 +1128,7 @@ import VideoLingoCore
         if let command = ChatMemoryCommand.parse(text) {
             run(command, state: state); return
         }
+        if startWebVideo(text, editor: e, app: app) { return }
         // "지난번에 말한 대로 해줘"처럼 지난 이야기를 가리키면 정해진 말 풀이 대신 기억과 지난 대화를 붙여 모델에게 맡깁니다.
         let known = PersonIndex.entries(people: e.recognizedPeople, in: e.project)
         if EditAgentIntent.readOnlyQuestion(text) || EditAgentIntent.needsScreenTime(text) {
@@ -1927,6 +1942,7 @@ private struct ChatPhotoSearch: View {
         .buttonStyle(.borderless).controlSize(.small)
         .help("사진을 선택하거나 이곳에 놓으세요. 이 Mac에서만 얼굴을 비교합니다.")
         .disabled(disabled)
+        UnknownSpeakerCards(chat: chat, editor: editor)
         if !chat.photoFaces.isEmpty {
             HStack {
                 ScrollView(.horizontal) {

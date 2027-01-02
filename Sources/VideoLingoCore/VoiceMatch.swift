@@ -7,11 +7,14 @@ public struct VoiceTone: Codable, Sendable, Equatable {
     public let pitch: Double
     /// 남자 목소리와 여자 목소리가 함께 들려, 두 사람이 한 화자로 묶였을 수 있습니다.
     public let isMixed: Bool
-    public var isLow: Bool { pitch < VoiceMatch.border }
+    /// 입과 목의 울림 간격(Hz)입니다. 소리를 높여도 거의 그대로라, 들뜬 남자 목소리를 높이보다 잘 가립니다.
+    public let tract: Double?
+    public var isLow: Bool { tract.map { $0 < VoiceMatch.tractBorder } ?? (pitch < VoiceMatch.border) }
 
-    public init(pitch: Double, isMixed: Bool = false) {
+    public init(pitch: Double, isMixed: Bool = false, tract: Double? = nil) {
         self.pitch = pitch
         self.isMixed = isMixed
+        self.tract = tract
     }
 }
 
@@ -85,14 +88,66 @@ public enum VoiceMatch {
     /// 남녀 목소리를 가르는 높이(Hz)입니다.
     static let border = 165.0
 
+    /// 남녀를 가르는 울림 간격(Hz)입니다. 예능에서 남자는 990~1095, 여자는 1185~1215쯤입니다.
+    static let tractBorder = 1140.0
+
+    /// 말소리의 울림 간격(Hz)입니다. 네 번째 울림까지 재서 입과 목의 길이를 어림합니다. 뚜렷한 말소리가 모자라면 nil입니다.
+    public static func tract(_ samples: [Float], sampleRate: Double) -> Double? {
+        let window = Int(sampleRate * 0.04), hop = Int(sampleRate * 0.02), order = Int(sampleRate / 1000) + 2
+        let shortest = Int(sampleRate / 400), longest = Int(sampleRate / 70)
+        guard sampleRate >= 12_000, samples.count > window + longest + 1 else { return nil }
+        let loudest = vDSP.maximumMagnitude(samples)
+        guard loudest > 0.003 else { return nil }
+        let taper = (0..<window).map { 0.54 - 0.46 * cos(2 * .pi * Double($0) / Double(window - 1)) }
+        let tones = Array(stride(from: 150.0, through: 5500, by: 25))
+        let waves = tones.map { hz in (0...order).map { (cos(2 * .pi * hz / sampleRate * Double($0)), sin(2 * .pi * hz / sampleRate * Double($0))) } }
+        var found: [Double] = []
+        for start in stride(from: 1, to: samples.count - window - longest, by: hop) {
+            let own = samples[start..<(start + window)], energy = vDSP.sumOfSquares(own)
+            guard (energy / Float(window)).squareRoot() > loudest * 0.06 else { continue }
+            // 목청이 울리는 소리만 봅니다.
+            let isVoiced = (shortest...longest).contains { lag in
+                let later = samples[(start + lag)..<(start + lag + window)]
+                return vDSP.dot(own, later) > 0.75 * max(1e-9, (energy * vDSP.sumOfSquares(later)).squareRoot())
+            }
+            guard isVoiced else { continue }
+            let frame = (0..<window).map { (Double(samples[start + $0]) - 0.97 * Double(samples[start + $0 - 1])) * taper[$0] }
+            let match = (0...order).map { lag in vDSP.dot(frame[..<(window - lag)], frame[lag...]) }
+            guard match[0] > 0 else { continue }
+            var filter = [1.0] + [Double](repeating: 0, count: order), rest = match[0]
+            for step in 1...order {
+                let miss = (0..<step).reduce(0) { $0 + filter[$1] * match[step - $1] }, turn = -miss / rest, old = filter
+                for index in 1...step { filter[index] = old[index] + turn * old[step - index] }
+                rest *= 1 - turn * turn
+                guard rest > 0 else { break }
+            }
+            guard rest > 0 else { continue }
+            let level = waves.map { wave -> Double in
+                var real = 0.0, imaginary = 0.0
+                for index in 0...order { real += filter[index] * wave[index].0; imaginary += filter[index] * wave[index].1 }
+                return -(real * real + imaginary * imaginary)
+            }
+            let peaks = (1..<(level.count - 1)).filter { level[$0] > level[$0 - 1] && level[$0] >= level[$0 + 1] }
+            if peaks.count >= 4 { found.append(tones[peaks[3]] / 3.5) }
+        }
+        guard found.count >= 8 else { return nil }
+        return found.sorted()[found.count / 2]
+    }
+
     /// 대사마다 잰 높이로 이 화자가 남자 목소리인지 여자 목소리인지 봅니다. 잰 대사가 없으면 nil입니다.
-    public static func tone(_ pitches: [Double]) -> VoiceTone? {
+    /// 울림 간격(`tracts`)도 쟀으면 그쪽을 믿습니다.
+    public static func tone(_ pitches: [Double], tracts: [Double] = []) -> VoiceTone? {
         let heard = pitches.filter { $0.isFinite && $0 > 0 }.sorted()
         guard !heard.isEmpty else { return nil }
         // 한두 줄은 배경음이나 외침일 수 있어, 뚜렷이 낮은 줄과 높은 줄이 둘 이상씩 있을 때만 섞였다고 봅니다.
         let low = heard.count { $0 < 145 }, high = heard.count { $0 > 190 }
         let mixed = min(low, high) >= 2 && Double(min(low, high)) >= Double(heard.count) * 0.15
-        return VoiceTone(pitch: heard[heard.count / 2], isMixed: mixed)
+        let spaces = tracts.filter { $0.isFinite && $0 > 0 }.sorted()
+        // 들뜬 남자는 높이만으로는 남녀가 섞인 것처럼 보입니다. 울림까지 양쪽일 때만 섞였다고 봅니다.
+        let small = spaces.count { $0 < tractBorder - 20 }, large = spaces.count { $0 > tractBorder + 20 }
+        let isMixed = mixed && (spaces.count < 3 || (min(small, large) >= 2 && Double(min(small, large)) >= Double(spaces.count) * 0.15))
+        // 한두 줄로는 흔들립니다.
+        return VoiceTone(pitch: heard[heard.count / 2], isMixed: isMixed, tract: spaces.count >= 3 ? spaces[spaces.count / 2] : nil)
     }
 
     /// 높이가 가장 가까운 목소리입니다. 귀는 비율로 들으므로 비율로 견줍니다.
