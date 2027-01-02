@@ -218,7 +218,7 @@ import VideoLingoCore
     var lengths: [Double] = []
     for reel in reels { lengths.append(try await AVURLAsset(url: reel).load(.duration).seconds) }
     check(lengths.allSatisfy { (50...66).contains($0) } && abs(lengths[0] - lengths[1]) < 0.5, "두 파일의 길이가 1분쯤: \(lengths)")
-    check(chat.messages.contains { $0.text.contains("원본에서 고른 대목") && $0.text.contains("두 번째 이야기") }, "원본의 어느 대목인지 알림")
+    check(chat.messages.contains { $0.text.contains("원본에서 고른 대목") && $0.text.contains("두 번째 이야기") }, "원본의 어느 대목인지 알림: \(chat.messages.map(\.text).filter { $0.contains("하이라이트") }.last { $0.contains("대목") } ?? "-")")
     check(e.primarySourceURL == reels[0] || e.primarySourceURL?.lastPathComponent == reels[0].lastPathComponent, "하이라이트를 편집 화면에 엶")
     check(try await (get("/seen")["stt"] ?? 0) - sttBefore <= 2, "긴 영상이 아니라 하이라이트만 받아씀")
     e.teardown()
