@@ -2327,7 +2327,7 @@ actor VideoEditExporter {
                 } else if finished.terminationReason == .uncaughtSignal {
                     continuation.resume(throwing: CancellationError())
                 } else {
-                    let msg = stderr.isEmpty ? "코드 \(finished.terminationStatus)" : stderr
+                    let msg = stderr.isEmpty ? "코드 \(finished.terminationStatus)" : FFmpegErrorText.brief(stderr)
                     continuation.resume(throwing: VideoLingoError.modelUnavailable("FFmpeg 내보내기 실패: \(msg)"))
                 }
             }

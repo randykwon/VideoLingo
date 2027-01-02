@@ -596,6 +596,11 @@ public enum StagedStoryEditor {
             clip.audioLeadIn = 0
             clip.audioTailOut = 0
             clip.punchInScale = nil
+            // 그 장면이 들어 있던 클립의 움직임만 가져옵니다.
+            clip.keyframes = []
+            if let shown = project.clips.first(where: { $0.sourcePath == card.sourcePath && $0.sourceStart <= (s + e) / 2 && $0.sourceEnd >= (s + e) / 2 }) {
+                clip.keepKeyframes(of: shown)
+            }
             clips.append(clip)
             for (track, bySource) in sourceCuesByTrack {
                 for cue in bySource[card.sourcePath] ?? [] where cue.end > s + 0.05 && cue.start < e - 0.05 {

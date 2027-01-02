@@ -120,6 +120,8 @@ public enum EditTimelineEngine {
         right.fadeInDuration = 0
         right.fadeInFloor = nil
         right.audioLeadIn = 0
+        left.keepKeyframes(of: clip)
+        right.keepKeyframes(of: clip)
         return (left, right)
     }
 

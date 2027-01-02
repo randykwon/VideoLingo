@@ -413,7 +413,7 @@ final class VideoFormatConverterModel {
                     } else if finished.terminationReason == .uncaughtSignal || Task.isCancelled {
                         continuation.resume(throwing: CancellationError())
                     } else {
-                        let msg = stderr.isEmpty ? "FFmpeg 오류 코드 \(finished.terminationStatus)" : stderr
+                        let msg = stderr.isEmpty ? "FFmpeg 오류 코드 \(finished.terminationStatus)" : FFmpegErrorText.brief(stderr)
                         continuation.resume(throwing: VideoLingoError.modelUnavailable("포맷 변환 실패: \(msg)"))
                     }
                 }

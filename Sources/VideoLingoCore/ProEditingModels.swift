@@ -591,28 +591,35 @@ public enum ProEditingFFmpegBuilder {
         func f(_ v: Double) -> String { String(format: "%.5f", v) }
         guard let first = k.first, let last = k.last else { return "0" }
         let dur = max(0.05, duration)
-        var expr = f(value(last))
-        for i in stride(from: k.count - 2, through: 0, by: -1) {
-            let a = k[i], b = k[i + 1]
+        // pieces[i]는 ends[i] 전까지의 값이고, 마지막 조각은 그 뒤의 값입니다.
+        var pieces = [f(value(first))], ends: [String] = []
+        func add(_ piece: String, from start: Double) {
+            if pieces[pieces.count - 1] == piece { return } // 값이 그대로인 구간은 합칩니다.
+            ends.append(f(start))
+            pieces.append(piece)
+        }
+        for (a, b) in zip(k, k.dropFirst()) {
             let ta = a.normalizedTime * dur, tb = b.normalizedTime * dur
             let va = value(a), vb = value(b)
-            let segment: String
-            if abs(vb - va) < 1e-6 || tb - ta < 1e-4 {
-                segment = f(vb)
-            } else {
-                let u = "((\(time)-\(f(ta)))/\(f(tb - ta)))"
-                let eased: String
-                switch b.easing {
-                case .linear: eased = u
-                case .easeIn: eased = "\(u)*\(u)"
-                case .easeOut: eased = "(1-(1-\(u))*(1-\(u)))"
-                case .easeInOut: eased = "if(lt(\(u),0.5),2*\(u)*\(u),1-pow(2-2*\(u),2)/2)"
-                }
-                segment = "\(f(va))+(\(f(vb - va)))*\(eased)"
+            guard abs(vb - va) >= 1e-6, tb - ta >= 1e-4 else { add(f(vb), from: ta); continue }
+            let u = "((\(time)-\(f(ta)))/\(f(tb - ta)))"
+            let eased: String
+            switch b.easing {
+            case .linear: eased = u
+            case .easeIn: eased = "\(u)*\(u)"
+            case .easeOut: eased = "(1-(1-\(u))*(1-\(u)))"
+            case .easeInOut: eased = "if(lt(\(u),0.5),2*\(u)*\(u),1-pow(2-2*\(u),2)/2)"
             }
-            expr = "if(lt(\(time),\(f(tb))),\(segment),\(expr))"
+            add("\(f(va))+(\(f(vb - va)))*\(eased)", from: ta)
         }
-        return "if(lt(\(time),\(f(first.normalizedTime * dur))),\(f(value(first))),\(expr))"
+        add(f(value(last)), from: last.normalizedTime * dur)
+        // FFmpeg 식은 100단계 가까이 중첩되면 실패하므로 반씩 나눠 깊이를 줄입니다.
+        func branch(_ low: Int, _ high: Int) -> String {
+            guard low < high else { return pieces[low] }
+            let middle = (low + high) / 2
+            return "if(lt(\(time),\(ends[middle])),\(branch(low, middle)),\(branch(middle + 1, high)))"
+        }
+        return branch(0, pieces.count - 1)
     }
 
     /// 축소(배율 < 1)를 위해 먼저 넣는 여백 배율.

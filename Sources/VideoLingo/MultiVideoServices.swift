@@ -181,7 +181,7 @@ actor EditorProxyManager {
                     } else if proc.terminationReason == .uncaughtSignal || Task.isCancelled {
                         continuation.resume(throwing: CancellationError())
                     } else {
-                        let msg = errors.text
+                        let msg = FFmpegErrorText.brief(errors.text)
                         continuation.resume(throwing: VideoLingoError.modelUnavailable("프록시 생성 실패: \(msg.isEmpty ? "exit \(proc.terminationStatus)" : msg)"))
                     }
                 }

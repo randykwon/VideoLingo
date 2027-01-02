@@ -235,6 +235,8 @@ extension VideoEditorModel {
                 tail.id = UUID()
                 tail.sourceStart = splitSourceTime
                 tail.transitionIn = VideoClipTransition()
+                head.keepKeyframes(of: clip)
+                tail.keepKeyframes(of: clip)
                 proj.clips.replaceSubrange(clipIndex...clipIndex, with: [head, configuredFreeze, tail])
             } else if canSplitBefore {
                 proj.clips.insert(configuredFreeze, at: clipIndex + 1)

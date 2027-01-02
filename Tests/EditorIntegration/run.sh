@@ -22,7 +22,7 @@ ffmpeg -v error -i "$scratch/PreviewPlayback.mp4" -c copy "$scratch/MPVPlayback.
 ffmpeg -v error -f lavfi -i color=black:s=64x36:r=5:d=2 "$scratch/blank-clip.mp4"
 ffmpeg -v error -f lavfi -i color=black:s=320x180 -frames:v 1 "$scratch/blank.png"
 # CHECKS="ChatTools EditProjects" 처럼 일부만 골라 여러 개를 동시에 돌릴 수 있습니다.
-for check in ${CHECKS:-PhotoChat FaceFinder FaceBank PersonScanLoad PreviewPlayback MPVPlayback LibraryChanges LibraryBrowsing EditorFiles DeleteWhilePlaying UnplayableVideos SlowDisk MultiViewFit FullScreenList SoloPreview RulerScroll ModeSwitch VideoLaneDrag EditHistoryRestart EditProjects SceneCheck RandomCut PersonIndexChat ChatHistory ChatTools AgentReview ModelFolder WorkerSelect AnalysisWorker ReleaseVersions InstallCenter TranslationWorker WorkerManage BatchLocalServer BatchQueue BatchRestore BatchIdle BatchStop PartialWork Retranslate RemoteWork ChatWebDub WorkPlace WebDownload EditShare EnginePreference SpeakerEdit SpeakerCards SpeakerPeople Dubbing EditorDub VoiceCompare ScreenCaption PictureDirection SafeOutputs}; do
+for check in ${CHECKS:-PhotoChat FaceFinder FaceBank PersonScanLoad PreviewPlayback MPVPlayback LibraryChanges LibraryBrowsing EditorFiles DeleteWhilePlaying UnplayableVideos SlowDisk MultiViewFit FullScreenList SoloPreview RulerScroll ModeSwitch VideoLaneDrag EditHistoryRestart EditProjects SceneCheck RandomCut PersonIndexChat ChatHistory ChatTools AgentReview ModelFolder WorkerSelect AnalysisWorker ReleaseVersions InstallCenter TranslationWorker WorkerManage BatchLocalServer BatchQueue BatchRestore BatchIdle BatchStop PartialWork Retranslate RemoteWork ChatWebDub WorkPlace WebDownload EditShare EnginePreference SpeakerEdit SpeakerCards SpeakerPeople Dubbing EditorDub VoiceCompare ScreenCaption PictureDirection SafeOutputs KeyframeExport}; do
     fixture="$scratch/example.mp4"
     if [[ -f "$scratch/$check.mp4" ]]; then fixture="$scratch/$check.mp4"; fi
     if [[ "$check" == MPVPlayback ]]; then fixture="$scratch/MPVPlayback.mkv"; fi
@@ -57,6 +57,13 @@ for check in ${CHECKS:-PhotoChat FaceFinder FaceBank PersonScanLoad PreviewPlayb
     if [[ "$check" == EditorFiles ]]; then
         mkdir -p "$scratch/files-home"
         CFFIXED_USER_HOME="$scratch/files-home" "$scratch/$check" ${SAMPLE:+"$SAMPLE.mp4"} "$scratch/example.mp4" "$scratch/PreviewPlayback.mp4"
+        continue
+    fi
+    if [[ "$check" == KeyframeExport ]]; then
+        mkdir -p "$scratch/keyframe-home"
+        ffmpeg -v error -f lavfi -i "color=black:s=640x360:r=30:d=60,drawbox=x=280:y=140:w=80:h=80:color=white:t=fill" \
+            -f lavfi -i sine=frequency=440:duration=60 -c:v libx264 -preset ultrafast -c:a aac "$scratch/KeyframeExport.mp4"
+        CFFIXED_USER_HOME="$scratch/keyframe-home" "$scratch/$check" "$scratch/KeyframeExport.mp4"
         continue
     fi
     if [[ "$check" == MultiViewFit ]]; then

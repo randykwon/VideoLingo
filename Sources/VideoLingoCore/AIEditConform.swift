@@ -136,6 +136,7 @@ public struct AIEditConform: Sendable {
                     clip.id = UUID()
                     clip.sourceStart = sourceIn
                     clip.sourceEnd = sourceOut
+                    clip.keepKeyframes(of: placement.clip)
                     let scale = originalRate / clip.playbackRate
                     if let previous = spans.last, abs(previous.end - first) < 0.000001 && previous.scale == scale {
                         spans[spans.count - 1].end = last
