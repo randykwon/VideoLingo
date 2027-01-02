@@ -137,6 +137,7 @@ private final class WebVideoRun {
             chat.say(note)
         }
         var last: Error = Problem(errorDescription: "영상을 내려받지 못했습니다.")
+        var swaps: [String] = []
         for (index, pick) in picks.enumerated() {
             do {
                 let file = try await download(pick.url)
@@ -149,7 +150,7 @@ private final class WebVideoRun {
                 }
                 try step()
                 let title = file.deletingPathExtension().lastPathComponent
-                return (file, language.map { String($0.prefix(2)).lowercased() }, index == 0 ? (note.isEmpty ? "내려받은 영상: \(title)" : note) : "내려받은 영상: \(pick.title)")
+                return (file, language.map { String($0.prefix(2)).lowercased() }, index == 0 ? (note.isEmpty ? "내려받은 영상: \(title)" : note) : "내려받은 영상: \(pick.title)\n" + swaps.joined(separator: "\n"))
             } catch is CancellationError { throw CancellationError() } catch {
                 last = error
                 guard index + 1 < picks.count else { break }
@@ -157,7 +158,9 @@ private final class WebVideoRun {
                 if request.order != .relevance, !StreamingMediaURL.isLasting(error.localizedDescription) {
                     throw Problem(errorDescription: "‘\(pick.title)’을(를) 내려받지 못했습니다. \(error.localizedDescription) 같은 요청을 다시 보내면 받던 곳부터 이어서 합니다.")
                 }
-                chat.say("‘\(pick.title)’을(를) 내려받지 못해 다음 후보 ‘\(picks[index + 1].title)’(으)로 합니다.\n까닭: \(error.localizedDescription)")
+                // 새 영상의 채팅에도 적어, 왜 다른 영상인지 나중에 봐도 알 수 있게 합니다.
+                swaps.append("‘\(pick.title)’을(를) 내려받지 못해 다음 후보로 바꿨습니다. 까닭: \(error.localizedDescription)")
+                chat.say(swaps[swaps.count - 1])
             }
         }
         throw Problem(errorDescription: "영상을 내려받지 못했습니다. \(last.localizedDescription)")
