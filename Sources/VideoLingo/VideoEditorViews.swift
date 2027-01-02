@@ -43,6 +43,7 @@ struct EditorSidebarView: View {
     private var visibleSidebarTabs: [SidebarTab] { SidebarTab.allCases.filter { perspective.shows($0.minimumPerspective) } }
 
     private enum SidebarTab: String, CaseIterable, Identifiable {
+        case files = "파일"
         case subtitles = "자막"
         case clips = "클립"
         case mediaBin = "빈"
@@ -53,6 +54,7 @@ struct EditorSidebarView: View {
 
         var symbol: String {
             switch self {
+            case .files: "folder"
             case .subtitles: "captions.bubble"
             case .clips: "film"
             case .mediaBin: "tray.full"
@@ -65,7 +67,7 @@ struct EditorSidebarView: View {
         /// 이 탭이 보이기 시작하는 퍼스펙티브.
         var minimumPerspective: EditorPerspective {
             switch self {
-            case .subtitles, .clips, .aiEdit: .simple
+            case .files, .subtitles, .clips, .aiEdit: .simple
             case .mediaBin, .assetBank: .standard
             case .people: .pro
             }
@@ -117,6 +119,10 @@ struct EditorSidebarView: View {
             Divider()
 
             switch sidebarTab {
+            case .files:
+                PlayerMediaLibraryView(editor: editor)
+                    .padding(12)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             case .subtitles:
                 subtitlesSidebarContent
             case .clips:

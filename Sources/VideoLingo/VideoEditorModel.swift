@@ -406,6 +406,8 @@ final class VideoEditorModel {
     var isShowingMergeSheet = false
     /// 클립 뱅크 목록에 키보드 포커스가 있으면 편집 단축키 대신 목록이 키를 받습니다.
     var clipBankHasFocus = false
+    /// 편집 사이드바의 파일 목록에 포커스가 있는지. 이때 ↑↓·Return·Delete 등은 타임라인에 쓰지 않습니다.
+    @ObservationIgnored var fileListHasFocus = false
     var pendingMergeURLs: [URL] = []
     @ObservationIgnored private var sceneCutTask: Task<Void, Never>?
 
