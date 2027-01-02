@@ -43,6 +43,7 @@ struct EditorSidebarView: View {
     private var visibleSidebarTabs: [SidebarTab] { SidebarTab.allCases.filter { perspective.shows($0.minimumPerspective) } }
 
     private enum SidebarTab: String, CaseIterable, Identifiable {
+        case files = "파일"
         case subtitles = "자막"
         case clips = "클립"
         case mediaBin = "빈"
@@ -53,6 +54,7 @@ struct EditorSidebarView: View {
 
         var symbol: String {
             switch self {
+            case .files: "folder"
             case .subtitles: "captions.bubble"
             case .clips: "film"
             case .mediaBin: "tray.full"
@@ -65,7 +67,7 @@ struct EditorSidebarView: View {
         /// 이 탭이 보이기 시작하는 퍼스펙티브.
         var minimumPerspective: EditorPerspective {
             switch self {
-            case .subtitles, .clips, .aiEdit: .simple
+            case .files, .subtitles, .clips, .aiEdit: .simple
             case .mediaBin, .assetBank: .standard
             case .people: .pro
             }
@@ -117,6 +119,10 @@ struct EditorSidebarView: View {
             Divider()
 
             switch sidebarTab {
+            case .files:
+                PlayerMediaLibraryView(editor: editor)
+                    .padding(12)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             case .subtitles:
                 subtitlesSidebarContent
             case .clips:
@@ -661,6 +667,7 @@ struct VideoEditorWorkspaceView: View {
         case clip = "클립"
         case effects = "효과·BGM·더빙"
         case style = "스타일"
+        case screenText = "화면 글자"
         case export = "내보내기"
         var id: Self { self }
 
@@ -670,6 +677,7 @@ struct VideoEditorWorkspaceView: View {
             case .clip: return "film"
             case .effects: return "wand.and.stars"
             case .style: return "textformat"
+            case .screenText: return "text.viewfinder"
             case .export: return "square.and.arrow.up"
             }
         }
@@ -1645,7 +1653,7 @@ struct EditorSubtitleToggle: View {
     }
 }
 
-// MARK: - 오른쪽 인스펙터 (자막 · 클립 · 효과·BGM·더빙 · 스타일 · 내보내기)
+// MARK: - 오른쪽 인스펙터 (자막 · 클립 · 효과·BGM·더빙 · 스타일 · 화면 글자 · 내보내기)
 
 private struct EditorInspectorPane: View {
     let editor: VideoEditorModel
@@ -1706,6 +1714,8 @@ private struct EditorInspectorPane: View {
                         effectsAndBGMInspector
                     case .style:
                         styleInspector
+                    case .screenText:
+                        ScreenTextPane(editor: editor)
                     case .export:
                         exportInspector
                     }

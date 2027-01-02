@@ -17,6 +17,8 @@ private enum MediaLibraryResultFilter: String, CaseIterable, Identifiable {
 }
 
 struct PlayerMediaLibraryView: View {
+    /// 편집 화면에서 쓸 때의 편집기. 이때는 재생 대신 타임라인에 추가하고, 클릭은 줄을 고르기만 합니다.
+    var editor: VideoEditorModel?
     @Environment(AppModel.self) private var model
     @State private var library = MediaLibrary.shared
     private var batch: BatchProcessor { .shared }
@@ -47,12 +49,15 @@ struct PlayerMediaLibraryView: View {
     }
 
     private var isTranslationMode: Bool {
-        model.playerMode == .translation
+        editor == nil && model.playerMode == .translation
     }
 
     private var currentMediaID: String? {
-        model.mediaURL?.diskFreeFileURL.path(percentEncoded: false)
+        editor == nil ? model.mediaURL?.diskFreeFileURL.path(percentEncoded: false) : nil
     }
+
+    /// 숨은 편집 화면의 단축키가 감상·번역 모드의 같은 단축키를 가로채지 않게 합니다.
+    private var shortcutsEnabled: Bool { editor?.isOffScreen != true }
 
     @State private var filterTask: Task<Void,Never>?
     private enum PendingScroll { case top, center, nearest }
@@ -64,7 +69,7 @@ struct PlayerMediaLibraryView: View {
         let prefix = folder.hasSuffix("/") ? folder : folder + "/"
         let query = searchText
         let items = library.items
-        let selected = currentMediaID
+        let selected = editor == nil ? currentMediaID : highlighted
         let sort = sort
         let durations = sort.key == .duration ? mediaInfo.durations(for: items) : [:]
         filterTask = Task {
@@ -105,7 +110,7 @@ struct PlayerMediaLibraryView: View {
             let output = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
             guard !Task.isCancelled else { return }
             cachedVisibleItems = output.0
-            model.libraryOrder = output.0.map(\.videoURL)
+            if editor == nil { model.libraryOrder = output.0.map(\.videoURL) }
             cachedMatchingCount = output.1
             downloadDates = output.2
             // 라이브러리를 아직 읽는 중이면 목록이 채워질 때까지 요청을 남겨 둡니다.
@@ -121,7 +126,7 @@ struct PlayerMediaLibraryView: View {
     }
 
     private var isViewingMultiView: Bool {
-        model.playerMode == .viewing && model.isViewingMultiView
+        editor == nil && model.playerMode == .viewing && model.isViewingMultiView
     }
 
     /// 클릭하면 재생을 바꾸지 않고 바로 작업을 실행하는 상태(백그라운드 번역·멀티 뷰)인지
@@ -137,14 +142,16 @@ struct PlayerMediaLibraryView: View {
                 let clicked = [.leftMouseDown, .leftMouseUp, .leftMouseDragged].contains(NSApp.currentEvent?.type)
                 // 같은 줄을 다시 클릭해도 실행되도록 이 상태에서는 강조를 남기지 않습니다.
                 highlighted = clicked && clickRunsAction ? nil : selected
-                if clicked { open(selected) }
+                if clicked && editor == nil { open(selected) }
             }
         )
     }
 
     private func open(_ id: String) {
         guard let item = cachedVisibleItems.first(where: { $0.id == id }) else { return }
-        if isViewingMultiView {
+        if let editor {
+            editor.addClips([item.videoURL])
+        } else if isViewingMultiView {
             model.multiView.addVideos([item.videoURL], autoPlay: true)
         } else if isTranslationMode && clickToBackgroundTranslate {
             startBackgroundTranslation(for: item)
@@ -208,8 +215,9 @@ struct PlayerMediaLibraryView: View {
 
     /// 재생 중인 영상이 검색이나 폴더에 가려져 있으면 그 조건을 풀고 보여줍니다.
     private func revealCurrent() {
-        guard let id = currentMediaID else { return }
-        highlighted = nil
+        let clipPath = editor.flatMap { $0.selectedClip?.sourcePath ?? $0.primarySourceURL?.path(percentEncoded: false) }
+        guard let id = currentMediaID ?? clipPath.map({ URL(filePath: $0).diskFreeFileURL.path(percentEncoded: false) }) else { return }
+        highlighted = editor == nil ? nil : id
         if cachedVisibleItems.contains(where: { $0.id == id }) {
             scrollRequest = ScrollRequest(id: id, centered: true)
             return
@@ -264,7 +272,7 @@ struct PlayerMediaLibraryView: View {
                     openFolder(LibraryFolderPath.parent(of: model.playerFolderPath, in: folderPaths))
                 }
                 .labelStyle(.iconOnly)
-                .keyboardShortcut(.upArrow, modifiers: .command)
+                .keyboardShortcut(shortcutsEnabled ? KeyboardShortcut(.upArrow, modifiers: .command) : nil)
                 .disabled(model.playerFolderPath.isEmpty)
                 .help("상위 폴더로 이동 (⌘↑)")
             }
@@ -274,7 +282,7 @@ struct PlayerMediaLibraryView: View {
                     .focused($focus, equals: .search)
                     .background {
                         Button("영상 검색") { focus = .search }
-                            .keyboardShortcut("f", modifiers: .command)
+                            .keyboardShortcut(shortcutsEnabled ? KeyboardShortcut("f", modifiers: .command) : nil)
                             .opacity(0)
                             .accessibilityHidden(true)
                     }
@@ -317,13 +325,16 @@ struct PlayerMediaLibraryView: View {
                 }
             }
             if !library.folders.isEmpty {
-                LibraryListHeader(sort: $sort, isCompact: $isCompact, canReveal: currentMediaID != nil, onReveal: revealCurrent)
+                LibraryListHeader(sort: $sort, isCompact: $isCompact, canReveal: editor != nil || currentMediaID != nil,
+                                  revealsClip: editor != nil, shortcutEnabled: shortcutsEnabled, onReveal: revealCurrent)
             }
             if library.folders.isEmpty {
                 ContentUnavailableView {
                     Label("영상 폴더를 추가하세요", systemImage: "folder.badge.plus")
                 } description: {
-                    Text("폴더와 하위 폴더의 영상을 목록에서 선택해 재생하거나 백그라운드 번역할 수 있습니다.")
+                    Text(editor == nil
+                        ? "폴더와 하위 폴더의 영상을 목록에서 선택해 재생하거나 백그라운드 번역할 수 있습니다."
+                        : "폴더와 하위 폴더의 영상을 목록에서 골라 타임라인에 추가할 수 있습니다.")
                 } actions: {
                     Button("영상 폴더 열기…") { model.openVideoFolder() }
                         .buttonStyle(.borderedProminent)
@@ -341,6 +352,8 @@ struct PlayerMediaLibraryView: View {
                             LibraryQueueReader(url: item.videoURL) { job in
                                 libraryRow(item, isPlayingThis: item.id == currentMediaID, bgJob: job)
                             }
+                                // 편집 화면에서만 타임라인으로 끌 수 있습니다. nil이면 끌리지 않습니다.
+                                .itemProvider { editor == nil ? nil : NSItemProvider(object: item.videoURL as NSURL) }
                                 .tag(item.id)
                                 .listRowInsets(EdgeInsets(top: isCompact ? 0 : 4, leading: 4, bottom: isCompact ? 0 : 4, trailing: 4))
                                 .listRowSeparator(.hidden)
@@ -368,7 +381,9 @@ struct PlayerMediaLibraryView: View {
                 .frame(minHeight: 100, maxHeight: .infinity)
                 .scrollIndicators(.visible)
                 .disabled(isTrashing)
-                .help("↑↓ 이동 · Return 재생 · Esc 목록에서 나가기")
+                .help(editor == nil
+                    ? "↑↓ 이동 · Return 재생 · Esc 목록에서 나가기"
+                    : "두 번 클릭하거나 Return으로 V1 끝에 추가 · 타임라인으로 끌어 놓기 · Esc 목록에서 나가기")
             }
 
             LibraryQueueBar()
@@ -379,8 +394,7 @@ struct PlayerMediaLibraryView: View {
                 Spacer(minLength: 0)
                 if isTrashing { ProgressView().controlSize(.small) }
                 Button("삭제…", systemImage: "trash", role: .destructive) {
-                    pendingDeleteMode = .moveToTrash
-                    pendingDeleteItem = selectedItem
+                    if let selectedItem { requestDelete(selectedItem, mode: .moveToTrash) }
                 }
                 .labelStyle(.titleAndIcon)
                 .disabled(isTrashing || selectedItem == nil || selectedItem.map { AppModel.videoIsBeingProcessed($0.videoURL) } == true)
@@ -408,14 +422,18 @@ struct PlayerMediaLibraryView: View {
             recomputeVisibleItems()
         }
         .onChange(of: searchText) { _, _ in recomputeVisibleItems() }
+        .onChange(of: focus) { _, focus in editor?.fileListHasFocus = focus == .list }
+        .onDisappear { editor?.fileListHasFocus = false }
         .onChange(of: model.mediaURL) { _, _ in
+            guard editor == nil else { return }
             // 다른 곳에서 연 영상도 목록에서 따라가되, 이미 보이는 줄이면 스크롤 위치를 바꾸지 않습니다.
             highlighted = nil
             pendingScroll = .nearest
             recomputeVisibleItems()
         }
         .onChange(of: model.playerFolderPath) { _, _ in
-            highlighted = nil
+            // 편집에서는 ⌘L로 찾은 줄의 강조를 폴더가 바뀐 뒤에도 남깁니다.
+            if editor == nil { highlighted = nil }
             pendingScroll = .center
             searchText = ""
             recomputeVisibleItems()
@@ -499,7 +517,13 @@ struct PlayerMediaLibraryView: View {
             } else if let date = sortDateText(item) {
                 Text(verbatim: date).font(.caption).monospacedDigit().foregroundStyle(.secondary).fixedSize()
             }
-            if isViewingMultiView {
+            if let editor {
+                Button("V1 끝에 추가", systemImage: "plus.circle") { editor.addClips([item.videoURL]) }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(.secondary)
+                    .help("이 영상을 V1 끝에 추가 (⌘Z로 되돌리기)")
+            } else if isViewingMultiView {
                 if let slot = model.multiView.slotNumber(for: item.videoURL) {
                     HStack(spacing: 4) {
                         Text("#\(slot)")
@@ -542,17 +566,17 @@ struct PlayerMediaLibraryView: View {
     @ViewBuilder
     private func rowMenu(_ item: MediaLibraryItem) -> some View {
         let bgJob = batch.queueState(for: item.videoURL)
-        Button("재생", systemImage: "play.fill") { model.playLibraryVideo(item.videoURL) }
-        if let existingTile = model.multiView.tiles.first(where: { $0.url == item.videoURL.diskFreeFileURL }) {
-            Button("멀티 뷰에서 제외", systemImage: "minus.circle", role: .destructive) {
-                model.multiView.removeTile(existingTile.id)
+        if let editor {
+            Button("V1 끝에 추가", systemImage: "plus.circle") { editor.addClips([item.videoURL]) }
+            Button("재생 위치에 삽입", systemImage: "arrow.down.to.line") { editor.insertFileAtPlayheadV1(item.videoURL) }
+            Button("미디어 빈에 추가", systemImage: "tray.and.arrow.down") { editor.importURLsToMediaBin([item.videoURL]) }
+            Divider()
+            Button("이 영상으로 새 프로젝트", systemImage: "plus.square.on.square") {
+                model.requestProject(.newFromVideo(item.videoURL.standardizedFileURL))
             }
+            Divider()
         } else {
-            Button("멀티 뷰에 추가 (1~\(ViewingMultiViewController.maxTiles))", systemImage: "rectangle.grid.2x2") {
-                model.setViewingMultiView(true)
-                model.multiView.addVideos([item.videoURL], autoPlay: true)
-            }
-            .disabled(!model.multiView.canAddMore)
+            playbackMenu(item)
         }
         if let bgJob, bgJob.isActive {
             Button("이 영상의 STT·번역 중지", systemImage: "stop.circle", role: .destructive) {
@@ -573,15 +597,29 @@ struct PlayerMediaLibraryView: View {
             .disabled(!item.hasResults)
         Divider()
         Button("영상 파일 휴지통 이동…", systemImage: "trash", role: .destructive) {
-            pendingDeleteMode = .moveToTrash
-            pendingDeleteItem = item
+            requestDelete(item, mode: .moveToTrash)
         }
         .disabled(isTrashing || AppModel.videoIsBeingProcessed(item.videoURL))
         Button("영상 파일 영구 삭제…", systemImage: "trash.slash.fill", role: .destructive) {
-            pendingDeleteMode = .permanentlyDelete
-            pendingDeleteItem = item
+            requestDelete(item, mode: .permanentlyDelete)
         }
         .disabled(isTrashing || AppModel.videoIsBeingProcessed(item.videoURL))
+    }
+
+    @ViewBuilder
+    private func playbackMenu(_ item: MediaLibraryItem) -> some View {
+        Button("재생", systemImage: "play.fill") { model.playLibraryVideo(item.videoURL) }
+        if let existingTile = model.multiView.tiles.first(where: { $0.url == item.videoURL.diskFreeFileURL }) {
+            Button("멀티 뷰에서 제외", systemImage: "minus.circle", role: .destructive) {
+                model.multiView.removeTile(existingTile.id)
+            }
+        } else {
+            Button("멀티 뷰에 추가 (1~\(ViewingMultiViewController.maxTiles))", systemImage: "rectangle.grid.2x2") {
+                model.setViewingMultiView(true)
+                model.multiView.addVideos([item.videoURL], autoPlay: true)
+            }
+            .disabled(!model.multiView.canAddMore)
+        }
     }
 
     /// 줄 맨 앞의 STT·번역 여부. 촘촘한 목록에서는 진행 중이거나 실패한 대량 번역 작업을 그 자리에 보여줍니다.
@@ -718,6 +756,16 @@ struct PlayerMediaLibraryView: View {
 
     private func startBackgroundTranslation(for item: MediaLibraryItem) {
         batch.enqueue(item.videoURL, options: model.currentProcessingOptions(forNewVideos: true))
+    }
+
+    /// 지금 편집 중인 프로젝트가 쓰는 파일은 지우면 타임라인이 비므로 묻지 않고 막습니다.
+    private func requestDelete(_ item: MediaLibraryItem, mode: MediaLibrary.VideoDeleteMode) {
+        if let editor, editor.usesSourceFile(item.videoURL) {
+            trashMessage = String(localized: "지금 프로젝트에서 쓰는 영상이라 삭제할 수 없습니다. 타임라인과 미디어 빈에서 먼저 빼 주세요.")
+            return
+        }
+        pendingDeleteMode = mode
+        pendingDeleteItem = item
     }
 
     private func deleteItem(_ item: MediaLibraryItem, mode: MediaLibrary.VideoDeleteMode) {

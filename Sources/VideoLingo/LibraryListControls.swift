@@ -28,6 +28,9 @@ struct LibraryListHeader: View {
     @Binding var sort: LibrarySort
     @Binding var isCompact: Bool
     let canReveal: Bool
+    /// 편집 화면에서는 재생 중인 영상 대신 선택한 클립의 영상을 찾습니다.
+    var revealsClip = false
+    var shortcutEnabled = true
     let onReveal: () -> Void
 
     var body: some View {
@@ -56,11 +59,11 @@ struct LibraryListHeader: View {
             .labelStyle(.iconOnly)
             .help(sort.key.directionTitle(ascending: sort.ascending))
             Spacer(minLength: 4)
-            Button("재생 중인 영상으로 이동", systemImage: "scope", action: onReveal)
+            Button(revealsClip ? "선택한 클립의 영상으로 이동" : "재생 중인 영상으로 이동", systemImage: "scope", action: onReveal)
                 .labelStyle(.iconOnly)
-                .keyboardShortcut("l", modifiers: .command)
+                .keyboardShortcut(shortcutEnabled ? KeyboardShortcut("l", modifiers: .command) : nil)
                 .disabled(!canReveal)
-                .help("재생 중인 영상을 목록에서 보기 (⌘L)")
+                .help(revealsClip ? "선택한 클립의 원본 영상을 목록에서 보기 (⌘L)" : "재생 중인 영상을 목록에서 보기 (⌘L)")
             Toggle(isOn: $isCompact) {
                 Label("촘촘한 목록", systemImage: "list.dash")
             }

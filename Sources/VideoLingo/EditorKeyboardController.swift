@@ -58,6 +58,9 @@ struct EditorKeyboardMonitorModifier: ViewModifier {
             }
         }
 
+        // 파일 목록에 포커스가 있으면 ↑↓·Page·Home/End·⏎·Esc는 목록이 쓰고, Delete로 타임라인 클립이 지워지지 않게 합니다.
+        if editor.fileListHasFocus, [126, 125, 116, 121, 115, 119, 36, 76, 53, 51, 117].contains(keyCode) { return false }
+
         if keyCode == 53, flags.isEmpty {
             if editor.sweepMode { editor.sweepMode=false;return true }
             if editor.canvasMode != .off {editor.canvasMode = .off;return true}

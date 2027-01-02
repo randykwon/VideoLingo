@@ -18,6 +18,12 @@ public enum ScreenCaptions {
         public var start: Double
         public var end: Double
         public var text: String
+
+        public init(start: Double, end: Double, text: String) {
+            self.start = start
+            self.end = end
+            self.text = text
+        }
     }
 
     /// 서로 떨어진 글자 덩어리를 나누는 표시입니다. 번역이 끝나면 줄바꿈으로 바꿉니다.
@@ -111,8 +117,20 @@ public enum ScreenCaptions {
         text.components(separatedBy: "/").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
-    /// 여러 줄로 쓴 한 문장은 잇고, 떨어진 글자는 나눠 읽는 순서대로 적습니다. 글자가 많은 화면은 큰 덩어리 네 개까지만 씁니다.
-    static func joined(_ lines: [ScreenTextSample]) -> String {
+    /// 가까이 붙은 줄을 한 덩어리로 묶은 글자입니다.
+    public struct Block: Sendable, Equatable {
+        public let lines: [ScreenTextSample]
+        public var bounds: CGRect { lines.dropFirst().reduce(lines.first?.bounds ?? .zero) { $0.union($1.bounds) } }
+        public var text: String {
+            lines.map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }.reduce("") { text, next in
+                guard let a = text.unicodeScalars.last, let b = next.unicodeScalars.first else { return text + next }
+                return text + (isEastAsian(a) && isEastAsian(b) ? "" : " ") + next
+            }
+        }
+    }
+
+    /// 여러 줄로 쓴 한 문장은 잇고, 떨어진 글자는 나눠 읽는 순서대로 돌려줍니다.
+    public static func blocks(_ lines: [ScreenTextSample]) -> [Block] {
         var blocks: [[ScreenTextSample]] = []
         for line in lines.sorted(by: { ($0.bounds.minY, $0.bounds.minX) < ($1.bounds.minY, $1.bounds.minX) }) {
             if let i = blocks.lastIndex(where: { block in
@@ -127,14 +145,52 @@ public enum ScreenCaptions {
                 blocks.append([line])
             }
         }
-        func size(_ block: [ScreenTextSample]) -> CGFloat { block.map { $0.bounds.width * $0.bounds.height }.reduce(0, +) }
+        return blocks.map(Block.init)
+    }
+
+    /// 한 화면의 글자를 자막 한 개의 문구로 적습니다. 글자가 많은 화면은 큰 덩어리 네 개까지만 씁니다.
+    static func joined(_ lines: [ScreenTextSample]) -> String {
+        let blocks = blocks(lines)
+        func size(_ block: Block) -> CGFloat { block.lines.map { $0.bounds.width * $0.bounds.height }.reduce(0, +) }
         let kept = Set(blocks.indices.sorted { size(blocks[$0]) > size(blocks[$1]) }.prefix(4))
-        return blocks.indices.filter(kept.contains).map { i in
-            blocks[i].map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "/", with: "／") }.reduce("") { text, next in
-                guard let a = text.unicodeScalars.last, let b = next.unicodeScalars.first else { return text + next }
-                return text + (isEastAsian(a) && isEastAsian(b) ? "" : " ") + next
+        return joined(blocks.indices.filter(kept.contains).map { blocks[$0].text })
+    }
+
+    /// 여러 문구를 번역에 보낼 한 줄로 잇습니다.
+    public static func joined(_ texts: [String]) -> String {
+        texts.map { $0.replacingOccurrences(of: "/", with: "／").split(whereSeparator: \.isNewline).joined(separator: " ") }.joined(separator: separator)
+    }
+
+    /// 고른 글자가 `time` 앞뒤로 계속 보이는 구간입니다. 한 장 놓친 것은 이어진 것으로 봅니다.
+    public static func visibleRange(
+        of lines: [ScreenTextSample], around time: Double, frames: [Frame], step: Double, within range: ClosedRange<Double>
+    ) -> ClosedRange<Double> {
+        let seen = frames.sorted { $0.time < $1.time }.map { frame in
+            (time: frame.time, hit: frame.lines.contains { line in lines.contains { isSimilar($0.text, line.text) } })
+        }
+        func reach(_ side: [(time: Double, hit: Bool)]) -> Double? {
+            var last: Double?, missed = 0
+            for frame in side {
+                if frame.hit { last = frame.time; missed = 0 } else { missed += 1 }
+                if missed > 1 { break }
             }
-        }.joined(separator: separator)
+            return last
+        }
+        let first = reach(seen.filter { $0.time <= time }.reversed()).map { $0 - step / 2 } ?? time
+        let last = reach(seen.filter { $0.time > time }).map { $0 + step / 2 } ?? time + step / 2
+        let start = min(max(range.lowerBound, min(first, time)), range.upperBound)
+        return start...max(start, min(range.upperBound, max(last, start + 1)))
+    }
+
+    /// 클립 안의 위치(타임라인 초)에 보이는 원본 시각입니다. 배속 곡선·역재생·정지 화면도 맞춥니다.
+    public static func sourceTime(at offset: Double, in clip: VideoClipSegment) -> Double {
+        if let freeze = clip.freezeFrame { return freeze.sourceTime }
+        var low = clip.sourceStart, high = clip.sourceEnd
+        for _ in 0..<40 {
+            let middle = (low + high) / 2
+            if (clip.sceneOffset(for: middle) < offset) != clip.isReversed { low = middle } else { high = middle }
+        }
+        return (low + high) / 2
     }
 
     static func isSimilar(_ a: String, _ b: String) -> Bool {

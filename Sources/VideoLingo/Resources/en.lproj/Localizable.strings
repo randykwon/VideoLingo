@@ -1409,3 +1409,40 @@
 "반말" = "Casual";
 "다시 번역할 준비 중" = "Preparing to translate again";
 "다시 번역하지 못했습니다: %@" = "Couldn’t translate again: %@";
+
+/* On-screen text pane */
+"화면 글자" = "On-screen Text";
+"영상 화면에 보이는 글자를 읽어 자막이나 번역 자막으로 넣습니다." = "Reads text visible in the video and adds it as captions or translated captions.";
+"지금 화면 캡처" = "Capture Current Frame";
+"다시 캡처" = "Capture Again";
+"캡처한 위치" = "Captured at";
+"재생 위치의 영상 화면을 찍어 글자를 읽습니다. 편집에서 얹은 자막은 읽지 않습니다" = "Captures the video frame at the playhead and reads its text. Captions added in the editor are not read";
+"화면 전체 읽기" = "Read Whole Frame";
+"화면에서 드래그하면 그 부분만 더 자세히 읽습니다." = "Drag on the frame to read just that part more closely.";
+"글자 읽는 중…" = "Reading text…";
+"글자를 찾지 못했습니다. 글자 부분을 드래그하거나 화면 글자 언어를 골라 보세요." = "No text found. Drag around the text or choose its language.";
+"자막에 넣기" = "Include in caption";
+"읽은 글자" = "Recognized text";
+"번역 자막 추가" = "Add Translation";
+"원문 자막 추가" = "Add Original";
+"고른 글자를 번역해, 글자가 보이는 동안 자막으로 띄웁니다" = "Translates the selected text and shows it while the text is visible";
+"고른 글자를 번역하지 않고 그대로 자막으로 넣습니다" = "Adds the selected text as a caption without translating it";
+"글자 복사" = "Copy Text";
+"고른 글자를 클립보드에 복사" = "Copy the selected text to the clipboard";
+"클립에서 한 번에 읽기" = "Read Whole Clips";
+"번역 자막 만들기" = "Create Translation";
+"원문 자막 만들기" = "Create Original";
+"다시 만들면 이 범위의 화면 글자 자막만 바뀝니다. 말 자막은 그대로 둡니다." = "Running again replaces only the on-screen text captions in this range. Speech captions are kept.";
+"캡처한 화면" = "Captured frame";
+
+/* 편집·생성 모드 파일 목록 */
+"선택한 클립의 영상으로 이동" = "Go to Selected Clip’s Video";
+"선택한 클립의 원본 영상을 목록에서 보기 (⌘L)" = "Show the selected clip’s source video in the list (⌘L)";
+"폴더와 하위 폴더의 영상을 목록에서 골라 타임라인에 추가할 수 있습니다." = "Pick videos from a folder and its subfolders to add to the timeline.";
+"두 번 클릭하거나 Return으로 V1 끝에 추가 · 타임라인으로 끌어 놓기 · Esc 목록에서 나가기" = "Double-click or press Return to add to the end of V1 · Drag to the timeline · Esc to leave the list";
+"V1 끝에 추가" = "Add to End of V1";
+"이 영상을 V1 끝에 추가 (⌘Z로 되돌리기)" = "Add this video to the end of V1 (⌘Z to undo)";
+"재생 위치에 삽입" = "Insert at Playhead";
+"미디어 빈에 추가" = "Add to Media Bin";
+"이 영상으로 새 프로젝트" = "New Project from This Video";
+"지금 프로젝트에서 쓰는 영상이라 삭제할 수 없습니다. 타임라인과 미디어 빈에서 먼저 빼 주세요." = "This video is used in the current project, so it can’t be deleted. Remove it from the timeline and media bin first.";
