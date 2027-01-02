@@ -150,6 +150,7 @@ import VideoLingoCore
     for _ in 0..<300 where app.isWorking || chat.busy { try await Task.sleep(for: .milliseconds(50)) }
     check(!app.isWorking && !chat.busy && e.dubClips.isEmpty, "중지를 누르면 번역 작업까지 멈춤")
     try await ask("이 영상 영어로 더빙해줘")
+    if e.dubClips.isEmpty { chat.messages.forEach { print("  ", $0.text, $0.steps.map(\.summary)) }; print("  ", e.project.subtitleTracks.map { ($0.language, $0.cues.count) }, app.snapshot?.status as Any, app.sourceLanguage, app.errorMessage ?? "-") }
     check(!e.dubClips.isEmpty && e.primarySourceURL?.lastPathComponent == "first.mp4", "다시 말하면 이어서 마침")
     check(e.project.subtitleTracks.allSatisfy { !$0.cues.isEmpty }, "지금 연 영상도 자막이 들어감")
     e.teardown()
