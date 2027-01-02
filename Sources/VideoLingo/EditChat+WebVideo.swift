@@ -93,21 +93,24 @@ private final class WebVideoRun {
             try step("내려받은 영상을 여는 중…")
             try await openVideo(got.file, note: got.note)
         }
+        var original: URL?
         if let length = request.highlight {
             let reel = try await makeHighlight(length, language: request.language, spoken: spoken)
             try await openVideo(reel.file, note: reel.note)
+            original = reel.file
             if request.language == nil { return chat.say("하이라이트를 편집 화면에 열었습니다.\n저장한 곳: \(reel.file.path)") }
         }
         guard let language = request.language else {
             return chat.say("영상을 내려받아 편집 화면에 열었습니다.")
         }
         try await translate(into: language, spoken: spoken, isNew: request.fetches || request.highlight != nil)
-        let track = try await captions(language)
+        var track = try await captions(language)
+        if original != nil { track = try await refine(track, language: language) }
         guard request.dubbing != nil else {
             return chat.say("\(name(language)) 번역 자막 \(track.cues.count)개를 넣었습니다.", steps: [.init(summary: "번역 자막 \(track.cues.count)개", succeeded: true)])
         }
         let unknown = try await recognizeSpeakers(for: track)
-        if request.exports { try await deliver(track, language: language, partLength: request.partLength) } else { try await dub(track.id, language: name(language)) }
+        if request.exports { try await deliver(track, language: language, partLength: request.partLength, original: original) } else { try await dub(track.id, language: name(language)) }
         // 더빙하는 동안 이름을 바꾸면 목소리가 어긋나므로 다 끝난 뒤에 묻습니다.
         guard !unknown.isEmpty, chat.requestID == id else { return }
         chat.unknownSpeakers = unknown
@@ -304,15 +307,74 @@ private final class WebVideoRun {
         let (ranked, problem) = try await choose(pieces, of: lines, count: Int((target / want).rounded(.up)) + 2, title: title)
         let chosen = HighlightReel.fill(ranked, of: lines, target: target)
         guard !chosen.isEmpty else { throw Problem(errorDescription: "하이라이트로 쓸 대목을 고르지 못했습니다.") }
-        let ranges = chosen.map { HighlightReel.range($0, of: lines, duration: duration) }
+        try step("말이 쉬는 곳에 맞춰 자르는 중…")
+        var ranges: [Range<Double>] = []
+        for piece in chosen {
+            let range = HighlightReel.range(piece, of: lines, duration: duration)
+            let start = max(0, range.lowerBound + (await pause(near: range.lowerBound, isEnd: false)))
+            let end = min(duration, range.upperBound + (await pause(near: range.upperBound, isEnd: true)))
+            ranges.append(start < end - 1 ? start..<end : range)
+        }
+        try step()
         try await export(HighlightReel.project(ranges, of: editor.project), to: file, part: "하이라이트를 ")
         let total = Int(ranges.reduce(0) { $0 + $1.upperBound - $1.lowerBound })
         func clock(_ time: Double) -> String { let t = Int(time); return t >= 3600 ? String(format: "%d:%02d:%02d", t / 3600, t / 60 % 60, t % 60) : String(format: "%d:%02d", t / 60, t % 60) }
         let list = zip(chosen, ranges).enumerated().map { i, item in
-            "\(i + 1). \(clock(item.1.lowerBound)) · \(Int(item.1.upperBound - item.1.lowerBound))초 · " + (item.0.why ?? "‘\(HighlightReel.Line(start: 0, end: 0, text: lines[item.0.lines.lowerBound].text).text.prefix(30))…’")
+            "\(i + 1). \(clock(item.1.lowerBound)) · \(Int(item.1.upperBound - item.1.lowerBound))초 · " + (item.0.why.flatMap { HighlightReel.isGrounded($0, in: item.0, of: lines) ? $0 : nil } ?? "‘\(lines[item.0.lines].map(\.text).joined(separator: " ").prefix(40))…’")
         }
         return (file, "\(total / 60)분 \(total % 60)초 하이라이트를 만들었습니다. 원본에서 고른 대목입니다.\n" + list.joined(separator: "\n")
                 + (problem.map { "\n편집 모델을 쓰지 못해 웃음·감탄·질문 같은 신호로 골랐습니다. 까닭: \($0)" } ?? "") + "\n저장한 곳: \(file.path)")
+    }
+
+    /// 타임라인의 그 시각 앞뒤 1초 남짓에서 말이 쉬는 곳까지의 거리입니다.
+    private func pause(near time: Double, isEnd: Bool) async -> Double {
+        guard let place = EditTimelineEngine.clipPlacements(in: editor.project.clips).first(where: { $0.timelineStart <= time && time <= $0.timelineEnd }) else { return 0 }
+        let rate = (place.clip.sourceEnd - place.clip.sourceStart) / max(0.01, place.timelineEnd - place.timelineStart)
+        let at = place.clip.sourceStart + (time - place.timelineStart) * rate, reach = 1.2
+        guard at - reach > 0, abs(rate - 1) < 0.01,
+              let samples = await SpeakerAudioSeparationService.shared.samples(of: place.clip.sourceURL, from: at - reach, to: at + reach) else { return 0 }
+        let size = Int(16_000 * HighlightReel.levelStep)
+        let levels = stride(from: 0, to: samples.count - size + 1, by: size).map { first -> Double in
+            let power = samples[first..<(first + size)].reduce(0.0) { $0 + Double($1) * Double($1) } / Double(size)
+            return 10 * log10(max(1, power) / (32_768 * 32_768))
+        }
+        return HighlightReel.snap(levels, isEnd: isEnd)
+    }
+
+    /// 짧은 영상이므로 더빙할 말을 편집 모델로 한 번 더 옮깁니다. 못 하면 번역 엔진의 번역을 그대로 씁니다.
+    private func refine(_ track: EditableSubtitleTrack, language: String) async throws -> EditableSubtitleTrack {
+        let dubbed = Set(editor.dubClips.compactMap { $0.dub?.cueID })
+        guard track.cues.count <= 400, !track.cues.contains(where: { dubbed.contains($0.id) }),
+              let source = editor.project.subtitleTracks.first(where: { $0.id != track.id && EditorDubbing.language(of: $0) != language.prefix(2) && !$0.cues.isEmpty }) else { return track }
+        let labels = EditorDubbing.labels(in: source.cues), own = EditorDubbing.labels(in: track.cues)
+        func body(_ cue: EditableSubtitleCue, _ labels: Set<String>) -> String { SpeakerLines.removing(labels, from: cue.text).replacingOccurrences(of: "\n", with: " ") }
+        // 같은 때에 나오는 원문과 짝지은 줄만 봅니다.
+        let pairs = track.cues.indices.compactMap { index in
+            source.cues.first { abs($0.startTime - track.cues[index].startTime) < 0.05 }.map { (index, body($0, labels)) }
+        }.filter { !$0.1.isEmpty }
+        guard !pairs.isEmpty else { return track }
+        let lines = pairs.map(\.1)
+        var texts = pairs.map { body(track.cues[$0.0], own) }, changed = Set<Int>(), failures = 0
+        for start in stride(from: 0, to: lines.count, by: DubScript.batch) where failures < 2 {
+            try step("더빙할 말을 다듬는 중 \(start * 100 / lines.count)%")
+            let range = start..<min(start + DubScript.batch, lines.count)
+            let (system, user) = DubScript.prompt(lines, range, language: name(language))
+            do {
+                let reply = try await EditAgentService.complete(instructions: system, prompt: user, maximumTokens: 1400, schema: DubScript.schema(range.count), editor: editor, app: app)
+                let found = DubScript.read(reply, range, of: lines, isKorean: language.hasPrefix("ko"))
+                if found.isEmpty { failures += 1 }
+                for (index, text) in found { texts[index] = text; changed.insert(index) }
+            } catch is CancellationError { throw CancellationError() } catch { failures += 1 }
+        }
+        try step()
+        guard !changed.isEmpty, var next = Optional(editor.project), let place = next.subtitleTracks.firstIndex(where: { $0.id == track.id }) else { return track }
+        for index in changed {
+            let cue = pairs[index].0, old = track.cues[cue].text, plain = SpeakerLines.removing(own, from: old)
+            // 앞에 적힌 `[화자 1]` 표시는 남깁니다.
+            next.subtitleTracks[place].cues[cue].text = (old.hasSuffix(plain) ? String(old.dropLast(plain.count)) : "") + texts[index]
+        }
+        guard editor.commitProject(next, rebuildComposition: false) else { return track }
+        return editor.project.subtitleTracks.first { $0.id == track.id } ?? track
     }
 
     /// 대목을 여남은 개씩 모델에게 보여 고르고, 고른 것끼리 한 번 더 견준 뒤 앞뒤를 다듬습니다.
@@ -501,8 +563,8 @@ private final class WebVideoRun {
     // MARK: 파일로 만들기
 
     /// 정한 길이로 나눠 한 편씩 더빙하고 바로 파일로 만듭니다. 오래 걸려도 앞 편부터 볼 수 있고, 다시 하면 끝난 편은 건너뜁니다.
-    private func deliver(_ track: EditableSubtitleTrack, language: String, partLength: Double?) async throws {
-        let duration = editor.project.totalDuration, title = DubbingParts.fileName(editor.primarySourceURL?.deletingPathExtension().lastPathComponent ?? editor.project.title)
+    private func deliver(_ track: EditableSubtitleTrack, language: String, partLength: Double?, original: URL?) async throws {
+        let duration = editor.project.totalDuration, title = DubbingParts.fileName(editor.primarySourceURL?.deletingPathExtension().lastPathComponent ?? editor.project.title, limit: 190)
         let parts = partLength.map { DubbingParts.ranges(duration: duration, length: $0, cues: track.cues) } ?? [0..<duration]
         var folder = YouTubeDownloadManager.shared.outputDirectory
         if parts.count > 1 { folder.append(path: "\(title) - \(name(language)) 더빙", directoryHint: .isDirectory) }
@@ -525,6 +587,9 @@ private final class WebVideoRun {
             steps.append(.init(summary: "\(part)\(file.lastPathComponent) · 더빙 \(result.made)줄", succeeded: true))
             if result.made < result.wanted { steps.append(missing(result.wanted - result.made, result.problem)) }
             if index == 0, parts.count > 1 { chat.say("첫 편을 만들었습니다. 나머지 \(parts.count - 1)편도 이어서 만듭니다.\n\(file.path)") }
+        }
+        if let original {
+            return chat.say("하이라이트 두 편을 만들었습니다.\n원본 소리: \(original.path)\n\(name(language)) 더빙: \(files[0].path)", steps: steps)
         }
         chat.say("\(name(language)) 더빙 영상 \(files.count)편을 만들었습니다." + (silent > 0 ? " 말이 없는 \(silent)편은 원본 소리 그대로입니다." : "") + "\n저장한 곳: \(parts.count > 1 ? folder.path : files[0].path)", steps: steps)
     }

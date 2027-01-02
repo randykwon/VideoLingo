@@ -86,10 +86,12 @@ public enum DubbingParts {
     }
 
     /// 파일 이름에 쓸 수 없는 글자를 빼고 너무 길지 않게 줄입니다.
-    public static func fileName(_ title: String) -> String {
-        let plain = title.replacing(/\s*\[[A-Za-z0-9_\-]{11}\]$/, with: "").map { "/:\\?*\"<>|\n\r\t".contains($0) ? " " : $0 }
+    public static func fileName(_ title: String, limit: Int = 150) -> String {
+        // 디스크에 따라 한글이 낱자로 풀려 있어, 그대로 세면 이름이 절반도 남지 않습니다.
+        let plain = title.precomposedStringWithCanonicalMapping.replacing(/\s*\[[A-Za-z0-9_\-]{11}\]$/, with: "").map { "/:\\?*\"<>|\n\r\t".contains($0) ? " " : $0 }
         var name = String(plain).split(separator: " ").joined(separator: " ").trimmingCharacters(in: CharacterSet(charactersIn: " ."))
-        while name.utf8.count > 150 { name.removeLast() }
+        while name.utf8.count > limit { name.removeLast() }
+        name = name.trimmingCharacters(in: CharacterSet(charactersIn: " ."))
         return name.isEmpty ? "영상" : name
     }
 }

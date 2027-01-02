@@ -209,6 +209,12 @@ actor SpeakerAudioSeparationService {
         return ranges
     }
 
+    /// 영상의 한 구간을 16kHz 모노로 읽습니다.
+    func samples(of url: URL, from start: TimeInterval, to end: TimeInterval) async -> [Int16]? {
+        let found = await decodeClipPCM16Mono(url: url, start: start, end: end, sampleRate: 16_000)
+        return found.isEmpty ? nil : found
+    }
+
     // MARK: - 24kHz 모노 PCM 디코딩 (AVAssetReader 우선 + FFmpeg 폴백)
 
     private func decodeClipPCM16Mono(url: URL, start: TimeInterval, end: TimeInterval, sampleRate: Int) async -> [Int16] {

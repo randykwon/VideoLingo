@@ -71,6 +71,36 @@ import Testing
         #expect(range.lowerBound >= lines[2].end && range.upperBound < lines[6].start && range.contains(lines[5].end))
     }
 
+    @Test func cutsWhereTheTalkPauses() {
+        // 가운데(1.2초)보다 0.5초 앞에서 0.2초 쉬고, 뒤에는 쉬지 않습니다.
+        var levels = [Double](repeating: -14, count: 48)
+        for index in 14..<18 { levels[index] = -46 }
+        #expect(abs(HighlightReel.snap(levels, isEnd: true) + 0.4) < 0.06 && abs(HighlightReel.snap(levels, isEnd: false) + 0.4) < 0.06)
+        #expect(HighlightReel.snap([Double](repeating: -14, count: 48), isEnd: true) == 0)
+    }
+
+    @Test func showsOnlyGroundedReasons() {
+        let lines = [HighlightReel.Line(start: 0, end: 5, text: "공무원 징계 규칙에 보면 초과 근무 수당 50만 원이 넘으면 파면합니다.")], piece = HighlightReel.Piece(lines: 0..<1)
+        #expect(HighlightReel.isGrounded("초과 근무 수당 50만 원 파면 규정", in: piece, of: lines))
+        #expect(!HighlightReel.isGrounded("대법관 월급 8억 원이 문제", in: piece, of: lines))
+        #expect(!HighlightReel.isGrounded("초과 근무 수당 80만 원 파면", in: piece, of: lines))
+    }
+
+    @Test func namesFilesByComposedLetters() {
+        let title = "김어준의 겸손은힘들다 뉴스공장 2027년 1월 1일 금요일 하이라이트 5분"
+        #expect(DubbingParts.fileName(title.decomposedStringWithCanonicalMapping + " [7FWz3GD7dV4]") == title)
+        #expect(!DubbingParts.fileName(String(repeating: "가나다라 ", count: 40)).hasSuffix(" "))
+    }
+
+    @Test func readsDubbingLines() {
+        let lines = ["그 결과가 전두환.", "네.", "근데 지금 8억이야."]
+        let found = DubScript.read(#"{"lines":[{"n":1,"text":"The result was Chun Doo-hwan."},{"n":2,"text":"네, yes"},{"n":3,"text":"But now it's 800 million won."},{"n":9,"text":"no"}]}"#, 0..<3, of: lines, isKorean: false)
+        #expect(found == [0: "The result was Chun Doo-hwan.", 2: "But now it's 800 million won."])
+        #expect(DubScript.read("죄송합니다", 0..<3, of: lines, isKorean: false).isEmpty)
+        #expect(DubScript.prompt(lines, 1..<2, language: "영어").user.contains("1. 네."))
+        #expect(DubScript.repeated(["What does that mean to us?", "Never.", "What does that mean to us?", "Never."], of: ["가", "나", "다", "라"]) == [2])
+    }
+
     @Test func programOfTheChannel() {
         let list = #"{"entries":[{"id":"aaaaaaaaaaa","title":"[홍사훈쑈] 금요일"},{"id":"bbbbbbbbbbb","title":"김어준의 겸손은힘들다 뉴스공장 1월 1일"}]}"#
         let found = WebVideoFinder.videos(Data(list.utf8))
