@@ -352,7 +352,7 @@ struct PlayerMediaLibraryView: View {
                             LibraryQueueReader(url: item.videoURL) { job in
                                 libraryRow(item, isPlayingThis: item.id == currentMediaID, bgJob: job)
                             }
-                                // .draggable은 줄의 두 번 클릭을 막으므로 목록이 직접 끄는 방식을 씁니다. nil이면 끌리지 않습니다.
+                                // 편집 화면에서만 타임라인으로 끌 수 있습니다. nil이면 끌리지 않습니다.
                                 .itemProvider { editor == nil ? nil : NSItemProvider(object: item.videoURL as NSURL) }
                                 .tag(item.id)
                                 .listRowInsets(EdgeInsets(top: isCompact ? 0 : 4, leading: 4, bottom: isCompact ? 0 : 4, trailing: 4))

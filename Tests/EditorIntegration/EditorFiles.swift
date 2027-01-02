@@ -100,7 +100,8 @@ private final class CheckWindow: NSWindow {
       }
       NSApp.postEvent(event(.leftMouseUp), atStart: false)
       window.sendEvent(event(.leftMouseDown))
-      try await Task.sleep(for: .milliseconds(500))
+      // 두 번 클릭으로 인정되는 간격(0.5초) 안에 다음 클릭이 오게 합니다.
+      try await Task.sleep(for: .milliseconds(200))
     }
     func command(_ characters: String, _ code: UInt16) -> Bool {
       window.performKeyEquivalent(with: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
@@ -119,13 +120,17 @@ private final class CheckWindow: NSWindow {
     check(list()?.selectedRow == 0, "클릭한 줄이 선택됨")
     check(editor.fileListHasFocus, "목록에 포커스")
     if let table = list() {
-      let item = table.dataSource?.tableView?(table, pasteboardWriterForRow: 4)
+      let outline = table as? NSOutlineView
+      let item = outline.flatMap { view in
+        view.item(atRow: 4).flatMap { view.dataSource?.outlineView?(view, pasteboardWriterForItem: $0) }
+      } ?? table.dataSource?.tableView?(table, pasteboardWriterForRow: 4)
       let board = NSPasteboard(name: .init("vr-files-" + UUID().uuidString))
       if let item { board.writeObjects([item]) }
       let dragged = (board.readObjects(forClasses: [NSURL.self]) as? [URL])?.first
       check(dragged?.lastPathComponent == files[4].lastPathComponent, "줄을 끌면 그 파일의 주소가 실림")
       board.releaseGlobally()
     }
+    try await Task.sleep(for: .seconds(1)) // 앞의 클릭과 이어진 클릭으로 세지 않게 합니다.
     try await click(row: 1); try await click(row: 1, count: 2)
     try await wait("두 번 클릭: 영상 2를 V1에 추가") { names() == ["영상 2"] }
     try await press(125); try await press(36)
@@ -135,6 +140,7 @@ private final class CheckWindow: NSWindow {
     check(model.mediaURL == nil, "재생 중인 영상을 바꾸지 않음")
     editor.undo()
     try await wait("⌘Z로 되돌림") { names() == ["영상 2"] }
+    try await Task.sleep(for: .seconds(2)) // 되돌린 뒤 미리보기를 다시 만들면 재생 위치가 처음으로 갑니다.
     editor.seek(to: editor.duration / 2)
     try await wait("재생 위치를 가운데로") { editor.currentTime > 0.5 }
     editor.insertFileAtPlayheadV1(files[3])
