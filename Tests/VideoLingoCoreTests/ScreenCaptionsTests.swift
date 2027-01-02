@@ -58,4 +58,28 @@ import Testing
         #expect(cues.map(\.endTime) == [12])
         #expect(ScreenCaptions.times(for: clip, step: 2) == [5, 7, 9, 11])
     }
+
+    @Test func 떨어진_글자는_덩어리마다_자리와_문구를_줍니다() {
+        let blocks = ScreenCaptions.blocks([line("本日は", y: 0.40), line("休業します", y: 0.47), line("EXIT", x: 0.8, y: 0.1, width: 0.1)])
+        #expect(blocks.map(\.text) == ["EXIT", "本日は休業します"])
+        #expect(abs(blocks[1].bounds.minY - 0.40) < 0.001 && abs(blocks[1].bounds.maxY - 0.53) < 0.001)
+        #expect(ScreenCaptions.joined(["1/2 가격", "두\n줄"]) == "1／2 가격 / 두 줄")
+    }
+
+    @Test func 캡처한_글자가_보이는_동안만_구간으로_잡습니다() {
+        let shown = frames([nil, "OPEN DAILY", "OPEN DAILY", nil, "OPEN DAILY", nil, nil, "OPEN DAILY"])
+        let range = ScreenCaptions.visibleRange(of: [line("OPEN DAILY")], around: 1.25, frames: shown, step: 0.5, within: 0...4)
+        #expect(range == 0.5...2.5)
+        // 둘레에서 하나도 읽지 못해도 캡처한 순간부터 1초는 보여 줍니다.
+        #expect(ScreenCaptions.visibleRange(of: [line("없는 글자")], around: 1, frames: shown, step: 0.5, within: 0...4) == 1...2)
+        #expect(ScreenCaptions.visibleRange(of: [line("없는 글자")], around: 4, frames: [], step: 0.5, within: 0...4) == 4...4)
+    }
+
+    @Test func 타임라인_위치의_원본_시각을_찾습니다() {
+        var clip = VideoClipSegment(sourcePath: "/a.mp4", sourceDuration: 20, sourceStart: 4, sourceEnd: 12)
+        clip.playbackRate = 2
+        #expect(abs(ScreenCaptions.sourceTime(at: 1, in: clip) - 6) < 0.001)
+        clip.isReversed = true
+        #expect(abs(ScreenCaptions.sourceTime(at: 1, in: clip) - 10) < 0.001)
+    }
 }

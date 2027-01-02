@@ -151,6 +151,67 @@ private final class CheckWindow: NSWindow {
     try await Task.sleep(for: .seconds(1))
     check(!job.running && captions("KO 화면 글자 번역").count == 2, "중지하면 바뀌지 않음")
 
+    // 지금 화면 캡처
+    func grab(_ time: Double) async throws {
+      e.currentTime = time
+      job.captureScreen(e)
+      try await until(30) { !job.capturing && job.capture?.reading != true }
+    }
+    try await grab(2)
+    check(job.capture?.items.map(\.text) == ["本日休業"] && job.capture?.items.first?.included == true, "캡처한 화면의 글자를 읽음")
+    let box = job.capture!.items[0].block.bounds
+    let before = e.project
+    job.capture!.items[0].text = "본일휴업"
+    job.addCapture(as: .original, to: e, appModel: model)
+    try await until(60) { !job.running }
+    let added = captions("화면 글자 자막")
+    print("  ", job.status, job.error ?? "", added.map { "\($0.startTime)-\($0.endTime) \($0.text)" })
+    check(added.map(\.text) == ["본일휴업"] && near(added.first, 1, 5), "고친 글자가 보이는 동안의 원문 자막으로 들어감")
+    check(captions("KO 화면 글자 번역").count == 2 && e.project.subtitleTracks[0] == speech, "다른 자막은 그대로")
+    e.undo()
+    check(e.project.subtitleTracks == before.subtitleTracks, "한 번에 되돌림")
+
+    job.readCapture(in: box.insetBy(dx: -0.05, dy: -0.05))
+    try await until(30) { job.capture?.reading == false }
+    let again = job.capture?.items.first?.block.bounds ?? .zero
+    check(job.capture?.items.map(\.text) == ["本日休業"] && abs(again.midX - box.midX) < 0.03 && abs(again.midY - box.midY) < 0.03, "드래그한 영역만 읽어도 자리가 맞음")
+    e.mutateProject { $0.subtitleTracks.removeAll { ScreenCaptionModel.owns($0) } }
+    job.addCapture(as: .translation, to: e, appModel: model)
+    try await until(60) { !job.running }
+    check(captions("KO 화면 글자 번역").map(\.text) == ["KO:本日休業"] && near(captions("KO 화면 글자 번역").first, 1, 5), "캡처한 글자를 번역 자막으로 넣음")
+    job.readCapture(in: CGRect(x: 0, y: 0, width: 0.3, height: 0.2))
+    try await until(30) { job.capture?.reading == false }
+    check(job.capture?.items.isEmpty == true, "글자가 없는 영역은 빈 결과")
+
+    job.scope = .allClips
+    job.start(e, appModel: model, as: .original)
+    try await until(60) { !job.running }
+    check(captions("화면 글자 자막").map(\.text) == ["本日休業", "出口はこちら"], "전체 클립을 번역 없이 원문 자막으로")
+    try await grab(2)
+    e.mutateProject { $0.clips[0].sourceStart = 8 }
+    job.addCapture(as: .original, to: e, appModel: model)
+    try await until(60) { !job.running }
+    check(job.error == "캡처한 화면이 타임라인에 없습니다. 다시 캡처하세요." && captions("화면 글자 자막").count == 2, "잘려 나간 화면이면 알리고 넣지 않음")
+    e.undo()
+    try await grab(2)
+    check(job.error == nil, "새로 캡처하면 예전 오류를 지움")
+
+    // SAMPLE=.build/samples/1 이면 실제 영상(H.264와 원본 코덱)에서도 캡처되는지 봅니다.
+    if let sample = env["SAMPLE"] {
+      let kept = e.project
+      for type in ["mp4", "mkv"] {
+        let url = URL(filePath: sample + "." + type).standardizedFileURL
+        e.project = VideoEditProject(clips: [VideoClipSegment(sourcePath: url.path, sourceDuration: 60, sourceStart: 0, sourceEnd: 60)])
+        for time in [5.0, 30, 55] {
+          let began = ContinuousClock.now
+          try await grab(time)
+          print("   \(type) \(Int(time))초: \(job.capture?.image.width ?? 0)×\(job.capture?.image.height ?? 0), 글자 \(job.capture?.items.count ?? 0)곳, \(ContinuousClock.now - began)")
+          check(job.captureError == nil && abs((job.capture?.sourceTime ?? 0) - time) < 0.01, "실제 영상 캡처 \(type)")
+        }
+      }
+      e.project = kept
+    }
+
     if let shots = env["SHOTS"] {
       func shot(_ name: String, _ root: some View, _ size: NSSize) async throws {
         let frame = NSRect(origin: NSPoint(x: -6000, y: -6000), size: size)
@@ -170,6 +231,10 @@ private final class CheckWindow: NSWindow {
       }
       job.sourceLanguage = "auto"
       try await shot("글자-설정", ScreenCaptionSheet().background(Color(nsColor: .windowBackgroundColor)), NSSize(width: 480, height: 460))
+      try await grab(2)
+      for width in [261, 332] {
+        try await shot("글자-패널-\(width)", ScrollView { ScreenTextPane(editor: e).padding(12) }.background(Color(nsColor: .controlBackgroundColor)), NSSize(width: width + 24, height: 680))
+      }
       model.playerMode = .editing
       try await shot("글자-편집", VideoEditorWorkspaceView(), NSSize(width: 1440, height: 900))
     }

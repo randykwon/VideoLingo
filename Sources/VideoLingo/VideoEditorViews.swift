@@ -661,6 +661,7 @@ struct VideoEditorWorkspaceView: View {
         case clip = "클립"
         case effects = "효과·BGM·더빙"
         case style = "스타일"
+        case screenText = "화면 글자"
         case export = "내보내기"
         var id: Self { self }
 
@@ -670,6 +671,7 @@ struct VideoEditorWorkspaceView: View {
             case .clip: return "film"
             case .effects: return "wand.and.stars"
             case .style: return "textformat"
+            case .screenText: return "text.viewfinder"
             case .export: return "square.and.arrow.up"
             }
         }
@@ -1645,7 +1647,7 @@ struct EditorSubtitleToggle: View {
     }
 }
 
-// MARK: - 오른쪽 인스펙터 (자막 · 클립 · 효과·BGM·더빙 · 스타일 · 내보내기)
+// MARK: - 오른쪽 인스펙터 (자막 · 클립 · 효과·BGM·더빙 · 스타일 · 화면 글자 · 내보내기)
 
 private struct EditorInspectorPane: View {
     let editor: VideoEditorModel
@@ -1706,6 +1708,8 @@ private struct EditorInspectorPane: View {
                         effectsAndBGMInspector
                     case .style:
                         styleInspector
+                    case .screenText:
+                        ScreenTextPane(editor: editor)
                     case .export:
                         exportInspector
                     }

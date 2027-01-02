@@ -22,24 +22,7 @@ struct ScreenCaptionSheet: View {
                     ForEach(ScreenCaptionModel.Scope.allCases) { Text(LocalizedStringKey($0.rawValue)).tag($0) }
                 }
                 .pickerStyle(.segmented)
-                Picker("화면 글자 언어", selection: $job.sourceLanguage) {
-                    Text("자동 감지").tag("auto")
-                    Text("일본어").tag("ja")
-                    Text("중국어").tag("zh")
-                    Text("영어").tag("en")
-                    Text("한국어").tag("ko")
-                }
-                Picker("번역 언어", selection: $job.targetLanguage) {
-                    Text("한국어").tag("ko")
-                    Text("영어").tag("en")
-                    Text("일본어").tag("ja")
-                    Text("중국어").tag("zh")
-                }
-                Picker("자막 위치", selection: $job.placesOnTop) {
-                    Text("위쪽").tag(true)
-                    Text("아래쪽").tag(false)
-                }
-                .pickerStyle(.segmented)
+                ScreenTextPickers(job: job)
                 Toggle(isOn: $job.skipsLogos) {
                     Text("계속 떠 있는 로고·워터마크 제외")
                     Text("영상의 대부분에서 같은 자리에 보이는 글자는 번역하지 않습니다.")
