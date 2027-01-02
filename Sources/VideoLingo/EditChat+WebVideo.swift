@@ -139,14 +139,7 @@ private final class WebVideoRun {
         var last: Error = Problem(errorDescription: "영상을 내려받지 못했습니다.")
         for (index, pick) in picks.enumerated() {
             do {
-                let file = try await YouTubeDownloadManager.shared.fetch(pick.url) { item in
-                    guard self.chat.requestID == self.id else { return }
-                    self.chat.statusText = switch item.status {
-                    case .merging: "내려받은 영상을 합치는 중…"
-                    case .downloading: "내려받는 중 \(Int(item.progress * 100))%" + (item.etaText.isEmpty ? "" : " · \(item.etaText) 남음")
-                    default: "내려받기 준비 중…"
-                    }
-                }
+                let file = try await download(pick.url)
                 picked = pick.url
                 try step("영상의 말을 확인하는 중…")
                 // 영상의 언어를 알면 앱에 정해 둔 언어가 달라도 바르게 받아씁니다.
@@ -157,9 +150,40 @@ private final class WebVideoRun {
                 try step()
                 let title = file.deletingPathExtension().lastPathComponent
                 return (file, language.map { String($0.prefix(2)).lowercased() }, index == 0 ? (note.isEmpty ? "내려받은 영상: \(title)" : note) : "내려받은 영상: \(pick.title)")
-            } catch is CancellationError { throw CancellationError() } catch { last = error }
+            } catch is CancellationError { throw CancellationError() } catch {
+                last = error
+                guard index + 1 < picks.count else { break }
+                // 가장 인기 있는 영상처럼 하나를 콕 집은 요청은, 잠깐 막힌 것이면 다른 영상으로 바꾸지 않습니다.
+                if request.order != .relevance, !StreamingMediaURL.isLasting(error.localizedDescription) {
+                    throw Problem(errorDescription: "‘\(pick.title)’을(를) 내려받지 못했습니다. \(error.localizedDescription) 같은 요청을 다시 보내면 받던 곳부터 이어서 합니다.")
+                }
+                chat.say("‘\(pick.title)’을(를) 내려받지 못해 다음 후보 ‘\(picks[index + 1].title)’(으)로 합니다.\n까닭: \(error.localizedDescription)")
+            }
         }
         throw Problem(errorDescription: "영상을 내려받지 못했습니다. \(last.localizedDescription)")
+    }
+
+    /// 유튜브가 도중에 끊거나 잠깐 거부하면 주소를 새로 받아 이어서 내려받습니다.
+    private func download(_ url: URL) async throws -> URL {
+        var tries = 0
+        while true {
+            tries += 1
+            do {
+                return try await YouTubeDownloadManager.shared.fetch(url) { item in
+                    guard self.chat.requestID == self.id else { return }
+                    let again = tries > 1 ? " (다시 시도 \(tries - 1))" : ""
+                    self.chat.statusText = switch item.status {
+                    case .merging: "내려받은 영상을 합치는 중…"
+                    case .downloading: "내려받는 중 \(Int(item.progress * 100))%" + (item.etaText.isEmpty ? "" : " · \(item.etaText) 남음") + again
+                    default: "내려받기 준비 중…" + again
+                    }
+                }
+            } catch is CancellationError { throw CancellationError() } catch {
+                guard tries < 4, !StreamingMediaURL.isLasting(error.localizedDescription) else { throw error }
+                try step("내려받기가 끊겨 잠시 뒤 이어서 받습니다…")
+                try await Task.sleep(for: .seconds(tries * 3))
+            }
+        }
     }
 
     /// 내려받은 영상으로 편집 화면을 바꾸고, 하던 이야기를 그 영상의 채팅으로 옮겨 옵니다.

@@ -35,6 +35,7 @@ public struct SpeakerCard: Codable, Sendable, Hashable {
     /// 목소리 높이로 본 성별입니다. 남녀가 겹치는 높이나 섞인 목소리는 가르지 않습니다.
     public static func gender(_ tone: VoiceTone?) -> Gender? {
         guard let tone, !tone.isMixed, tone.pitch > 0 else { return nil }
+        if let tract = tone.tract { return tract < VoiceMatch.tractBorder - 25 ? .male : tract > VoiceMatch.tractBorder + 25 ? .female : nil }
         return tone.pitch <= 150 ? .male : tone.pitch >= 180 ? .female : nil
     }
 

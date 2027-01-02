@@ -61,6 +61,11 @@ import Testing
         #expect(VoiceMatch.tone([88, 118, 192, 195, 200, 231, 235, 238, 242, 258])?.isMixed == true)
         #expect(VoiceMatch.tone([110, 112, 115, 120, 300])?.isMixed == false, "한 줄은 외침이나 배경음일 수 있습니다")
         #expect(VoiceMatch.tone([]) == nil && VoiceMatch.tone([.nan]) == nil)
+        #expect(VoiceMatch.tone([202, 210, 219], tracts: [1020, 1030, 1060])?.isLow == true, "들떠서 높아진 남자 목소리")
+        #expect(VoiceMatch.tone([150, 155, 160], tracts: [1190, 1200, 1210])?.isLow == false, "낮게 말하는 여자 목소리")
+        #expect(VoiceMatch.tone([202, 210, 219], tracts: [1020])?.isLow == false, "한 줄로는 정하지 않습니다")
+        #expect(SpeakerCard.gender(VoiceMatch.tone([202, 210, 219], tracts: [1020, 1030, 1060])) == .male)
+        #expect(SpeakerCard.gender(VoiceTone(pitch: 200, tract: 1140)) == nil)
     }
 
     @Test func findsClosestVoice() {
@@ -85,5 +90,27 @@ import Testing
         // 한 화면에 함께 나온 두 얼굴은 닮아도 다른 사람입니다.
         #expect(VoiceMatch.faces([seen("1", 0, a), seen("1", 0, a)], threshold: 0.3)["1"]?.count == 2)
         #expect(VoiceMatch.faces([], threshold: 0.3).isEmpty)
+    }
+
+    /// 같은 높이로 말해도 울림 간격으로 남녀가 갈립니다.
+    @Test func tractIgnoresPitch() throws {
+        func voice(_ hz: Double, scale: Double) -> [Float] {
+            let rate = 16_000.0
+            var out = [Double](repeating: 0, count: 24_000), phase = 0.0
+            for index in out.indices { phase += hz / rate; if phase >= 1 { phase -= 1; out[index] = 1 } }
+            for (formant, width) in [(500.0, 80.0), (1500, 100), (2500, 140), (3500, 180), (4500, 220)] {
+                let radius = exp(-.pi * width / rate), turn = 2 * cos(2 * .pi * formant * scale / rate) * radius
+                var one = 0.0, two = 0.0
+                for index in out.indices { let next = out[index] + turn * one - radius * radius * two; two = one; one = next; out[index] = next }
+            }
+            let top = out.map(abs).max() ?? 1
+            return out.map { Float($0 / top * 0.5) }
+        }
+        for hz in [120.0, 200] {
+            let man = try #require(VoiceMatch.tract(voice(hz, scale: 1.02), sampleRate: 16_000))
+            let woman = try #require(VoiceMatch.tract(voice(hz, scale: 1.2), sampleRate: 16_000))
+            #expect(man < 1100 && woman > 1160, "\(hz)Hz: \(man), \(woman)")
+        }
+        #expect(VoiceMatch.tract([], sampleRate: 16_000) == nil && VoiceMatch.tract([Float](repeating: 0, count: 32_000), sampleRate: 16_000) == nil)
     }
 }

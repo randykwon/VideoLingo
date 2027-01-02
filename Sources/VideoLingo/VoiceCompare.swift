@@ -127,16 +127,20 @@ final class VoiceCompare {
         let speakers = cast.speakers.filter { names.contains($0.name) }, total = max(1, speakers.reduce(0) { $0 + $1.samples.count })
         var done = 0, result: [String: VoiceTone] = [:]
         for speaker in speakers {
-            var heard: [Double] = []
+            var heard: [Double] = [], tracts: [Double] = []
             for sample in speaker.samples {
                 guard !Task.isCancelled else { return [:] }
                 let file = folder.appending(path: "\(done).m4a")
-                if await extract(sample, to: file), let pitch = VoiceMatch.pitch(read(file), sampleRate: 16_000) { heard.append(pitch) }
+                if await extract(sample, to: file) {
+                    let sound = read(file)
+                    if let pitch = VoiceMatch.pitch(sound, sampleRate: 16_000) { heard.append(pitch) }
+                    if let tract = VoiceMatch.tract(sound, sampleRate: 16_000) { tracts.append(tract) }
+                }
                 try? FileManager.default.removeItem(at: file)
                 done += 1
                 await progress(Double(done) / Double(total))
             }
-            result[speaker.name] = VoiceMatch.tone(heard)
+            result[speaker.name] = VoiceMatch.tone(heard, tracts: tracts)
         }
         return result
     }

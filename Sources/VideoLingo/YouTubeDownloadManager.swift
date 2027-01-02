@@ -173,6 +173,11 @@ final class YouTubeDownloadManager {
         var changed = false
         var addedCount = 0
 
+        // 합치지 못하고 남은 조각을 받은 영상으로 적어 둔 적이 있으면 지웁니다. 파일은 이어받을 때 쓰므로 둡니다.
+        let listed = items.count
+        items.removeAll { $0.status == .completed && $0.outputFileURL.map(YouTubeDownloadHistoryStore.isFragment) == true }
+        if items.count != listed { changed = true }
+
         if scanOutputFolder {
             let discovered = YouTubeDownloadHistoryStore.discoverUntrackedFiles(
                 in: outputDirectory,

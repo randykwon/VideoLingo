@@ -83,7 +83,12 @@ import VideoLingoCore
     elif url.startswith("ytsearch"): print(json.dumps({"entries": []}))
     else:
         if url.endswith("ccccccccccc") and os.path.exists(\#(String(reflecting: folder.appending(path: "blocked").path))): print("ERROR: Private video"); sys.exit(1)
-        folder = os.path.dirname(a[a.index("-o") + 1]); to = os.path.join(folder, "포켓형은 핑계고 [" + url[-11:] + "].mp4")
+        folder = os.path.dirname(a[a.index("-o") + 1])
+        piece = os.path.join(folder, "포켓형은 핑계고 [" + url[-11:] + "].f616.mp4")
+        # 화면만 받고 소리에서 거부당합니다. 다시 부르면 이어받아 합칩니다.
+        if url.endswith("fffffffffff") and not os.path.exists(piece): shutil.copy(\#(String(reflecting: movie)), piece); print("ERROR: unable to download video data: HTTP Error 403: Forbidden"); sys.exit(1)
+        if os.path.exists(piece): os.remove(piece)
+        to = os.path.join(folder, "포켓형은 핑계고 [" + url[-11:] + "].mp4")
         shutil.copy(\#(String(reflecting: movie)), to)
         print("\#(YouTubeProgressParser.titlePrefix)포켓형은 핑계고"); print("\#(YouTubeProgressParser.filePrefix)" + to)
     """#.write(to: tool, atomically: true, encoding: .utf8)
@@ -150,6 +155,7 @@ import VideoLingoCore
     for item in downloads.items { if let file = item.outputFileURL { try? fm.removeItem(at: file) } }
     fm.createFile(atPath: folder.appending(path: "blocked").path, contents: nil)
     try await ask(sentence)
+    check(chat.messages.contains { $0.text.contains("다음 후보") && $0.text.contains("까닭") }, "다른 영상으로 바꾼 까닭을 알림")
     check(e.primarySourceURL?.lastPathComponent.contains("ddddddddddd") == true && !e.dubClips.isEmpty, "다음 후보로 끝까지: \(e.primarySourceURL?.lastPathComponent ?? "-")")
 
     // 4. 지금 연 영상 더빙과 중지
@@ -173,6 +179,7 @@ import VideoLingoCore
     chat.attach(e)
     try await ask(parts, seconds: 240)
     check(e.primarySourceURL?.lastPathComponent.contains("fffffffffff") == true, "어림한 날짜에 속지 않고 기간 안에서 조회수가 가장 높은 영상: \(e.primarySourceURL?.lastPathComponent ?? "-")")
+    check(calls().filter { $0.hasSuffix("watch?v=fffffffffff") }.count >= 2 && !downloads.items.contains { $0.outputFilePath?.contains(".f616") == true }, "소리를 거부당하면 같은 영상을 다시 받고, 남은 조각을 영상으로 여기지 않음")
     check(chat.messages.contains { $0.text.contains("853,618") }, "고른 까닭(날짜와 조회수)을 알림")
     func movies() -> [URL] { (fm.enumerator(at: out, includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? []).filter { $0.lastPathComponent.contains("영어 더빙") && $0.pathExtension == "mp4" }.sorted { $0.path < $1.path } }
     check(!movies().isEmpty && chat.messages.last?.text.contains("저장한 곳") == true, "다운로드 폴더에 파일을 만듦: \(chat.messages.last?.text ?? "")")

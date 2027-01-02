@@ -46,7 +46,12 @@ public enum DubbingParts {
                 cue.endTime = end - shift
                 return cue
             }
-            if let language, EditorDubbing.language(of: track) != language.prefix(2) { track.isVisible = false }
+            if let language {
+                // 완성한 영상에는 작업할 때 쓰는 `[화자 1]` 같은 표시를 남기지 않습니다.
+                let labels = EditorDubbing.labels(in: track.cues)
+                for index in track.cues.indices { track.cues[index].text = SpeakerLines.removing(labels, from: track.cues[index].text) }
+                if EditorDubbing.language(of: track) != language.prefix(2) { track.isVisible = false }
+            }
             return track
         }
         next.audioTracks = project.audioTracks.compactMap { track in

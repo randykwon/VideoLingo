@@ -143,4 +143,25 @@ struct WebVideoRequestTests {
         #expect(!SpeakerLabelRewriter.isGrounded("화자 1", basis: "explicit", in: lines))
         #expect(SpeakerLabelRewriter.isGrounded("진행자", basis: "inferred", in: lines))
     }
+
+    @Test func brokenDownloads() {
+        for name in ["영상 [BiokwVG4ZZc].f616.mp4", "영상 [BiokwVG4ZZc].f140-drc.m4a", "영상.temp.mp4"] {
+            #expect(YouTubeDownloadHistoryStore.isFragment(URL(filePath: "/tmp/" + name)))
+        }
+        for name in ["영상 [BiokwVG4ZZc].mp4", "f616.mp4", "1.5배속.mp4"] {
+            #expect(!YouTubeDownloadHistoryStore.isFragment(URL(filePath: "/tmp/" + name)))
+        }
+        #expect(!StreamingMediaURL.isLasting(StreamingMediaURL.failureMessage("ERROR: unable to download video data: HTTP Error 403: Forbidden")))
+        #expect(StreamingMediaURL.isLasting(StreamingMediaURL.failureMessage("ERROR: Private video")))
+        #expect(StreamingMediaURL.isLasting(StreamingMediaURL.failureMessage("ERROR: Video unavailable")))
+    }
+
+    @Test func finishedPartsHaveNoSpeakerMarks() {
+        var project = VideoEditProject(title: "시험")
+        project.subtitleTracks = [EditableSubtitleTrack(name: "EN 번역 자막", language: "en", cues: [
+            .init(startTime: 0, endTime: 2, text: "[화자 1] Hello", speaker: "[화자 1]"), .init(startTime: 2, endTime: 4, text: "[최욱] Hi [laughs]", speaker: "[최욱]")])]
+        let cues = DubbingParts.excerpt(0..<5, of: project, language: "en").subtitleTracks[0].cues
+        #expect(cues.map(\.text) == ["Hello", "Hi [laughs]"])
+        #expect(DubbingParts.excerpt(0..<5, of: project).subtitleTracks[0].cues[0].text == "[화자 1] Hello")
+    }
 }
