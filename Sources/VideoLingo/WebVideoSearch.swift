@@ -136,6 +136,28 @@ enum WebVideoSearch {
         return []
     }
 
+    /// 영상이나 재생목록·채널의 주소, 또는 찾을 말로 영상을 찾습니다.
+    static func browse(_ text: String, count: Int = 12) async throws -> [WebVideoCandidate] {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ids = text.matches(of: /(?:v=|youtu\.be\/|shorts\/|live\/)([A-Za-z0-9_\-]{11})/).map { String($0.1) }
+        if !ids.isEmpty { return try await details(ids) }
+        if let url = URL(string: text), let host = url.host()?.lowercased(), ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
+            guard host == "youtube.com" || host.hasSuffix(".youtube.com") else { throw Problem(errorDescription: "유튜브 주소만 쓸 수 있습니다.") }
+            return WebVideoFinder.videos(try await list(text, count)).filter(\.isPlayable)
+        }
+        return WebVideoFinder.videos(try await list("ytsearch\(count):\(text)", count)).filter { $0.isPlayable && ($0.duration ?? 0) > 20 }
+    }
+
+    /// 사람을 살펴볼 720p 파일을 받습니다. 얼굴을 알아보기에 충분하고, 살펴본 뒤에는 지울 파일입니다.
+    static func fetchForPeople(_ id: String, into folder: URL) async throws -> URL {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        _ = try await run(["--no-playlist", "-f", "bv*[height<=720][vcodec^=avc1]+ba[ext=m4a]/b[height<=720][ext=mp4]/bv*[height<=720]+ba", "--merge-output-format", "mp4", "--retries", "5",
+                           "-o", folder.appending(path: "%(id)s.%(ext)s").path, "--", "https://www.youtube.com/watch?v=\(id)"], toleratesFailure: true, seconds: 3600)
+        let file = folder.appending(path: "\(id).mp4")
+        guard FileManager.default.fileExists(atPath: file.path) else { throw Problem(errorDescription: "영상을 내려받지 못했습니다.") }
+        return file
+    }
+
     static func details(_ ids: [String]) async throws -> [WebVideoCandidate] {
         guard !ids.isEmpty else { return [] }
         // 한 편을 못 읽어도 나머지는 씁니다.
@@ -152,7 +174,7 @@ enum WebVideoSearch {
     }
 
     /// 제목을 한국어로 받습니다. 그냥 물으면 자동 번역된 영어 제목이 와서 사람 이름을 찾지 못합니다.
-    private static func run(_ arguments: [String], toleratesFailure: Bool = false) async throws -> Data {
+    private static func run(_ arguments: [String], toleratesFailure: Bool = false, seconds: Double = 120) async throws -> Data {
         let manager = YouTubeDownloadManager.shared
         manager.refreshTools()
         guard let tool = manager.ytdlpPath else {
@@ -168,7 +190,7 @@ enum WebVideoSearch {
         process.standardError = err
         try Task.checkCancellation()
         try process.run()
-        let limit = Task { try await Task.sleep(for: .seconds(120)); process.terminate() }
+        let limit = Task { try await Task.sleep(for: .seconds(seconds)); process.terminate() }
         defer { limit.cancel() }
         let (data, problem) = await withTaskCancellationHandler {
             async let output = Task.detached { out.fileHandleForReading.readDataToEndOfFile() }.value

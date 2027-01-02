@@ -329,6 +329,12 @@ public enum PersonLookup {
         }
     }
 
+    /// 한글 이름 모양인지만 봅니다. 누구인지는 모릅니다.
+    static func looksLikeName(_ text: String) -> Bool {
+        (2...4).contains(text.count) && text.unicodeScalars.allSatisfy { (0xAC00...0xD7A3).contains($0.value) }
+            && surnames.contains(text.first!) && !notNames.contains(text) && !"는을에의요다죠까네".contains(text.last!)
+    }
+
     // MARK: 검색 결과 읽기
 
     /// 검색어를 다듬습니다. 빈 말과 자동 이름("인물 3")은 찾지 않습니다.

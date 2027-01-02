@@ -27,6 +27,25 @@ enum PersonLookupService {
         return matches
     }
 
+    /// 프로그램의 위키백과 문서입니다. 제목이 그 이름이고 방송이나 웹 예능을 다룬 문서만 씁니다.
+    static func program(_ name: String) async -> (title: String, url: String, text: String)? {
+        struct Response: Decodable {
+            struct Query: Decodable { struct Page: Decodable { let title: String, extract: String?, index: Int? }; let pages: [Page]? }
+            let query: Query?
+        }
+        guard let data = try? await get("ko.wikipedia.org", ["action": "query", "generator": "search", "gsrlimit": "3", "gsrsearch": name, "prop": "extracts", "explaintext": "1", "exlimit": "1"]),
+              let found = try? JSONDecoder().decode(Response.self, from: data).query?.pages else { return nil }
+        func key(_ text: String) -> String { text.replacing(/\s*\([^)]*\)/, with: "").lowercased().filter { $0.isLetter || $0.isNumber } }
+        guard let page = found.sorted(by: { ($0.index ?? 9) < ($1.index ?? 9) }).first(where: { key($0.title) == key(name) }) else { return nil }
+        var text = page.extract ?? ""
+        if text.isEmpty, let data = try? await get("ko.wikipedia.org", ["action": "query", "titles": page.title, "prop": "extracts", "explaintext": "1"]) {
+            text = (try? JSONDecoder().decode(Response.self, from: data).query?.pages?.first?.extract) ?? ""
+        }
+        guard text.prefix(600).contains(/프로그램|예능|방송|웹\s?예능|유튜브|토크쇼|라디오/) else { return nil }
+        let path = page.title.replacingOccurrences(of: " ", with: "_").addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? page.title
+        return (page.title, "https://ko.wikipedia.org/wiki/\(path)", text)
+    }
+
     static func imageURL(_ file: String?) -> URL? {
         guard let file, !file.isEmpty else { return nil }
         return URL(string: "https://commons.wikimedia.org/wiki/Special:FilePath")?.appending(path: file).appending(queryItems: [.init(name: "width", value: "120")])

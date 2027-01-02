@@ -83,6 +83,7 @@ final class FaceBankManager {
         let ids = { (b: FaceBank) in Set(b.people.flatMap(\.faces).map(\.id)) }
         let dropped = ids(bank).subtracting(ids(new))
         bank = new
+        if self === Self.shared { PeopleWikiManager.shared.bankChanged() }
         for id in dropped { images.removeObject(forKey: id as NSUUID) }
         let folder = folder, file = file, before = writing
         writing = Task { [weak self] in
@@ -214,34 +215,42 @@ final class FaceBankManager {
         /// 성문 모델마다의 성문입니다.
         var prints: [String: [Float]] = [:]
         var videos: [String] = []
+        /// 뱅크의 누구인지 이미 정했으면 이름이나 얼굴로 다시 찾지 않습니다.
+        var person: UUID?
+        var profile: PersonProfile?
     }
 
     /// 이름을 확인한 사람들의 얼굴과 목소리를 등록합니다. 얼굴이 없으면 이름으로 찾아 목소리만 더합니다.
     /// 등록한 사람 수를 돌려줍니다.
     @discardableResult
-    func register(_ entries: [Registration]) async -> Int {
+    func register(_ entries: [Registration]) async -> Int { Set(await enroll(entries).compactMap(\.self)).count }
+
+    /// `register`와 같고, 누구에게 저장했는지 순서대로 돌려줍니다. 저장하지 않은 사람은 nil입니다.
+    func enroll(_ entries: [Registration]) async -> [UUID?] {
         let backend = await prepare()
-        guard !isLocked else { return 0 }
-        var new = bank, photos: [UUID: Data] = [:], saved = Set<UUID>()
-        for entry in entries {
+        guard !isLocked else { return entries.map { _ in nil } }
+        var new = bank, photos: [UUID: Data] = [:], saved = [UUID?](repeating: nil, count: entries.count)
+        for (number, entry) in entries.enumerated() {
             let name = FaceBank.cleanName(entry.name)
             let refs = entry.references.filter { $0.backend == backend && $0.sample.thumbnailJPEGData != nil }
             guard !name.isEmpty, !refs.isEmpty || entry.tone?.isMixed == false || entry.dubbing != nil || !entry.prints.isEmpty else { continue }
             let id: UUID
-            if refs.isEmpty {
+            if let person = entry.person, new[person] != nil { id = person }
+            else if refs.isEmpty {
                 // 같은 이름이 둘 이상이면 누구의 목소리인지 알 수 없습니다.
                 if let known = new.person(named: name) { id = known.id }
                 else if new.people.contains(where: { $0.name == name }) { continue }
                 else { id = UUID() }
             } else if case .existing(let found) = new.destination(for: refs.map(\.sample.embedding), backend: backend, name: name, asked: true) { id = found }
             else { id = UUID() }
-            photos.merge(Self.add(refs, to: id, name: name, videos: entry.videos, in: &new)) { $1 }
+            photos.merge(Self.add(refs, to: id, name: name, profile: entry.profile, videos: entry.videos, in: &new)) { $1 }
             new.setVoice(tone: entry.tone, dubbing: entry.dubbing, prints: entry.prints, for: id)
-            saved.insert(id)
+            saved[number] = id
         }
         commit(new, photos: photos)
-        if !saved.isEmpty { status = "\(saved.count)명의 얼굴과 목소리를 등록했습니다." }
-        return saved.count
+        let count = Set(saved.compactMap(\.self)).count
+        if count > 0 { status = "\(count)명의 얼굴과 목소리를 등록했습니다." }
+        return saved
     }
 
     /// 이 얼굴들이 뱅크의 누구인지 찾습니다. 닮은 사람이 둘 이상이면 고르지 않습니다.
@@ -325,11 +334,26 @@ final class FaceBankManager {
     // MARK: - 관리
 
     func rename(_ id: UUID, to name: String) { edit { $0.rename(id, to: name) } }
-    @discardableResult func merge(_ ids: Set<UUID>) -> UUID? { edit { $0.merge(ids) } }
+    func setProfile(_ profile: PersonProfile?, for id: UUID) {
+        edit { bank in
+            guard let i = bank.people.firstIndex(where: { $0.id == id }), bank.people[i].profile != profile else { return }
+            bank.people[i].profile = profile
+            bank.people[i].updatedAt = .now
+        }
+    }
+    @discardableResult func merge(_ ids: Set<UUID>) -> UUID? {
+        let kept = edit { $0.merge(ids) }
+        if let kept, self === Self.shared { Task { await PeopleWikiManager.shared.merge(ids, into: kept) } }
+        return kept
+    }
     func removeFace(_ face: UUID, from id: UUID) { edit { $0.removeFace(face, from: id) } }
     func setVoice(_ voice: SpeechVoice, for id: UUID) { edit { $0.setVoice(dubbing: voice, for: id) } }
     func removeVoice(of id: UUID) { edit { $0.removeVoice(of: id) } }
-    func remove(_ ids: Set<UUID>) { edit { $0.people.removeAll { ids.contains($0.id) } } }
+    func remove(_ ids: Set<UUID>) {
+        edit { $0.people.removeAll { ids.contains($0.id) } }
+        guard !isLocked, self === Self.shared else { return }
+        Task { await PeopleWikiManager.shared.remove(ids) }
+    }
 
     @discardableResult private func edit<T>(_ change: (inout FaceBank) -> T) -> T {
         var new = bank
