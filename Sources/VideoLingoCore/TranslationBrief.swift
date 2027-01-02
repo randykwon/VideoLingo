@@ -38,6 +38,22 @@ public struct SpeakerCard: Codable, Sendable, Hashable {
         return tone.pitch <= 150 ? .male : tone.pitch >= 180 ? .female : nil
     }
 
+    /// 이름을 부르는 말로 본 성별입니다. `석삼이 형`, `지수 누나`처럼 부른 말이 두 번은 있고 거의 한쪽이어야 합니다.
+    public static func gender(called name: String, in text: String) -> Gender? {
+        let male = "(?:형(?!수|제|편|식|태|성|사)|오빠)", female = "(?:누나|누님|언니)"
+        if name.range(of: "[가-힣]{1,4}\\s*(?:형|형님|오빠)$", options: .regularExpression) != nil { return .male }
+        if name.range(of: "[가-힣]{1,4}\\s*\(female)$", options: .regularExpression) != nil { return .female }
+        // 성까지 적힌 이름은 이름만으로도 부릅니다.
+        guard (2...3).contains(name.count), name.allSatisfy({ ("가"..."힣").contains($0) }) else { return nil }
+        let given = name.count == 3 ? String(name.dropFirst()) : name
+        func count(_ title: String) -> Int {
+            (try? NSRegularExpression(pattern: "\(given)이?\\s?\(title)"))?.numberOfMatches(in: text, range: NSRange(text.startIndex..., in: text)) ?? 0
+        }
+        let men = count(male), women = count(female)
+        guard max(men, women) >= 2, min(men, women) * 4 <= max(men, women) else { return nil }
+        return men > women ? .male : .female
+    }
+
     /// 말끝으로 본 말투입니다. 맞장구처럼 짧은 줄은 말투를 알려 주지 않아 세지 않고, 섞어 쓰면 비워 둡니다.
     /// 말끝에 높임이 드러나는 일본어와 한국어만 봅니다.
     public static func level(of lines: [String], language: String?) -> Level? {
@@ -192,12 +208,22 @@ public struct TranslationScript: Sendable {
 
     private static let marker = #"^\s*⟨[^⟩\n]*⟩\s*"#
     private static func number(of row: String) -> (Int, String)? {
+        // 작은 모델은 `[지수] 3| [지수] 안녕`처럼 번호 앞에 화자를 한 번 더 적기도 합니다.
+        if let match = row.range(of: #"^\s*\[[^\[\]\n]{1,40}\]\s*\d{1,3}\s*[|｜]\s*"#, options: .regularExpression) {
+            let label = row[match].prefix { $0 != "]" } + "]", rest = String(row[match.upperBound...])
+            guard let value = Int(row[match].dropFirst(label.count).filter(\.isNumber)) else { return nil }
+            return (value, SpeakerLines.leadingLabel(rest) == nil ? "\(label.trimmingCharacters(in: .whitespaces)) \(rest)" : rest)
+        }
         guard let match = row.range(of: #"^\s*\d{1,3}\s*([|｜]|[.):](?!\d))\s*"#, options: .regularExpression),
               let value = Int(row[match].filter(\.isNumber)) else { return nil }
         return (value, String(row[match.upperBound...]))
     }
+    /// 음절 표시와, 줄 번호로 쓰지 못한 번호 찌꺼기(`1/S|`)를 뗍니다. `|`는 대사에 쓰지 않는 글자입니다.
     private static func plain(_ row: String) -> String {
-        row.replacingOccurrences(of: marker, with: "", options: .regularExpression).trimmingCharacters(in: .whitespaces)
+        var text = row.replacingOccurrences(of: marker, with: "", options: .regularExpression)
+        text = text.replacingOccurrences(of: #"^\s*(\[[^\[\]\n]{1,40}\]\s*)?\d{1,3}(/\w{1,3})?\s*[|｜]\s*(?=\[)"#, with: "", options: .regularExpression)
+        text = text.replacingOccurrences(of: #"^(\s*(?:\[[^\[\]\n]{1,40}\]\s*)?)\d{1,3}(/\w{1,3})?\s*[|｜]\s*"#, with: "$1", options: .regularExpression)
+        return text.trimmingCharacters(in: .whitespaces)
     }
 
     /// 답에서 찾은 줄(0부터). 번호를 잃었어도 줄 수가 같으면 차례대로 봅니다. 어느 줄인지 알 수 없으면 비어 있습니다.
@@ -241,6 +267,44 @@ public struct TranslationScript: Sendable {
         lines.indices.map { index in
             found[index] ?? (SpeakerLines.leadingLabel(lines[index]).map { "[\($0)] …" } ?? "…")
         }.joined(separator: "\n")
+    }
+
+    // MARK: 번역되지 않은 줄
+
+    /// 옮길 말에는 쓰지 않는데 남아 있는 원문 글자 수입니다. 정해 둔 용어와 화자 표시는 세지 않습니다.
+    public static func leftover(_ text: String, target: String, glossary: [GlossaryEntry] = []) -> Int {
+        var body = body(text)
+        for entry in glossary where !entry.target.isEmpty { body = body.replacingOccurrences(of: entry.target, with: "") }
+        let target = target.lowercased().prefix(2)
+        return body.unicodeScalars.count {
+            switch $0.value {
+            case 0xAC00...0xD7A3, 0x3131...0x318E: target != "ko"
+            case 0x3041...0x30FA: target != "ja"
+            case 0x4E00...0x9FFF: !["ja", "zh", "ko"].contains(target)
+            default: false
+            }
+        }
+    }
+
+    /// 원문 글자가 남은 줄들. 1분 묶음 전체로 보면 반이 남아도 지나칠 수 있어 줄마다 봅니다.
+    public func untranslated(_ texts: [Int: String], target: String, glossary: [GlossaryEntry] = []) -> [Int] {
+        texts.filter { lines.indices.contains($0.key) && Self.leftover($0.value, target: target, glossary: glossary) > 0 }.keys.sorted()
+    }
+
+    /// 여러 줄을 함께 물으면 작은 모델이 원문을 베낄 때가 있어, 남은 줄은 앞뒤 없이 한 줄만 묻습니다.
+    public static func lineInstructions(from source: String, to target: String) -> String {
+        "Translate the \(source) line into \(target). Output only the \(target) translation on one line. "
+            + "Write names and titles in \(target) letters. Never leave any \(source) letters."
+    }
+
+    public func linePrompt(_ index: Int) -> String { Self.body(lines[index]) }
+
+    /// 한 줄 답이 전보다 나으면 바꿔 넣을 줄입니다.
+    public func retranslated(_ old: String, with answer: String, line index: Int, target: String, glossary: [GlossaryEntry] = []) -> String? {
+        let new = Self.split(answer).map { Self.body(Self.plain($0)) }.joined(separator: " ").trimmingCharacters(in: CharacterSet(charactersIn: " \"“”"))
+        guard new.contains(where: \.isLetter), !Self.isRunaway(new), new.count <= 60 + Self.body(lines[index]).count * 6,
+              Self.leftover(new, target: target, glossary: glossary) < Self.leftover(old, target: target, glossary: glossary) else { return nil }
+        return (SpeakerLines.leadingLabel(lines[index]).map { "[\($0)] " } ?? "") + new
     }
 
     // MARK: 넘친 줄

@@ -2762,7 +2762,8 @@ final class AppModel {
             voiceMatching = nil
             guard !Task.isCancelled, self.currentJobID == currentJobID else { return }
             // 인물 뱅크에 등록한 사람은 영상이 달라도 같은 목소리로 읽습니다.
-            dubbingVoices = EditorDubbing.voices(for: speakers, chosen: FaceBankManager.shared.bank.dubbingVoices(for: speakers), tones: tones, among: SpeechVoice.choices)
+            dubbingVoices = EditorDubbing.voices(for: speakers, chosen: FaceBankManager.shared.bank.dubbingVoices(for: speakers), tones: tones,
+                genders: EditorDubbing.genders(of: speakers, in: transcript.map(\.text).joined(separator: "\n")), among: SpeechVoice.choices)
             mixedSpeakers = speakers.filter { tones[$0]?.isMixed == true }
             // 예전에 나눈 화자에는 잰 목소리가 없으므로, 들은 김에 적어 번역에도 씁니다.
             if canEditSpeakers, let folder = try? AppPaths().workspace(for: currentJobID), var timeline = SpeakerTimeline.load(from: folder) {

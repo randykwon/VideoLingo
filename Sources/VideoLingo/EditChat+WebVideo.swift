@@ -218,15 +218,18 @@ private final class WebVideoRun {
 
         func watch() async throws {
             // 시작을 맡긴 직후에는 아직 전 상태가 보입니다.
-            var quiet = 0
+            var quiet = 0, isRefining = false
             while true {
                 guard app.mediaURL?.standardizedFileURL == media else { throw Problem(errorDescription: "다른 영상을 열어 번역을 기다리지 않습니다.") }
                 if app.isWorking {
                     quiet = 0
                     if let now = app.snapshot {
                         let stt = Int(now.sttProgress * 100), translated = Int(now.translationProgress * 100)
-                        let detail = now.status == .refining ? "자막 다듬는 중…" : "받아쓰기 \(stt)% · 번역 \(translated)%"
-                        try step(now.message.isEmpty || now.status == .refining ? detail : "\(detail) · \(now.message)")
+                        // 다듬기(완료 후 자동 품질 개선)는 구간마다 받아쓰기·번역 상태를 오갑니다. 처음부터 다시 하는 것으로 보이지 않게 적습니다.
+                        if now.status == .refining { isRefining = true }
+                        let part = now.totalChunks > 0 ? " \(min(now.currentChunk + 1, now.totalChunks))/\(now.totalChunks)" : ""
+                        let detail = isRefining ? "번역을 마치고 자막 다듬는 중\(part)…" : "받아쓰기 \(stt)% · 번역 \(translated)%"
+                        try step(now.message.isEmpty || isRefining ? detail : "\(detail) · \(now.message)")
                     }
                 } else {
                     quiet += 1
