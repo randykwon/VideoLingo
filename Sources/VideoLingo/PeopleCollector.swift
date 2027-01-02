@@ -246,9 +246,10 @@ final class PeopleCollector {
         let mine = center(person)
         let same = found.indices.filter { index in
             let other = found[index]
-            guard other.sources.allSatisfy({ !person.sources.contains($0) }) else { return false }
             if let a = person.known, let b = other.known { return a == b }
             if let a = person.match?.id, let b = other.match?.id { return a == b }
+            // 한 영상에서 따로 묶인 두 얼굴은 이름까지 같아야 한 사람입니다.
+            guard other.sources.allSatisfy({ !person.sources.contains($0) }) else { return false }
             guard let mine, let theirs = center(other) else { return false }
             return PersonStoryEngine.cosineDistance(mine, theirs) <= FaceBank.threshold(backend)
         }
@@ -256,7 +257,7 @@ final class PeopleCollector {
         var old = found[same[0]]
         old.faces = Self.best(old.faces + person.faces, 16)
         old.takes += person.takes
-        old.sources += person.sources
+        old.sources += person.sources.filter { !old.sources.contains($0) }
         old.lines += person.lines
         old.print = old.print.isEmpty ? person.print : person.print.isEmpty || (FaceBank.alike(old.print, person.print) ?? 0) < 0.5 ? old.print : FaceBank.center([old.print, person.print]) ?? old.print
         old.tone = old.tone ?? person.tone
@@ -316,9 +317,15 @@ final class PeopleCollector {
         person.suggestions = PeopleHarvest.names(hints: hints, title: video.title, text: video.text, known: names)
         // 이름만으로 정하지 않고, 공개 사진과 얼굴이 맞을 때만 이름을 채웁니다.
         let tried = Array(PeopleWiki.list(person.suggestions + names).prefix(20))
-        guard let (match, photos) = await PersonInfoFinder.verify(Self.best(person.faces, 7), names: tried, cache: lookup) else {
+        let verdict = await PersonInfoFinder.verify(Self.best(person.faces, 7), names: tried, cache: lookup)
+        guard let match = verdict.match else {
             // 공개 인물 가운데 같은 이름이 있는 후보만 단추로 보여 줍니다. 제목의 일반 낱말이 여기서 걸러집니다.
-            person.suggestions = Array(tried.filter { name in lookup.names[name]?.isEmpty == false || hints.contains { $0.name == name && $0.isLikely } }.prefix(6))
+            let near = verdict.near.filter { $0.distance <= 0.7 }.map(\.name)
+            person.suggestions = Array(PeopleWiki.list(near + tried).filter { name in lookup.names[name]?.isEmpty == false || hints.contains { $0.name == name && $0.isLikely } }.prefix(6))
+            // 사진이 한두 장뿐이면 정하지 않고 닮은 순서만 알려 줍니다.
+            if let first = verdict.near.first, first.distance <= 0.64, verdict.near.count == 1 || verdict.near[1].distance - first.distance >= 0.07 {
+                person.evidence = "공개 사진과 가장 비슷한 출연자는 ‘\(first.name)’ · 확인 필요"
+            }
             return
         }
         let plain = match.name.replacing(/\s*\([^)]*\)/, with: "")
@@ -326,7 +333,7 @@ final class PeopleCollector {
         person.suggestions = []
         person.name = plain
         person.isOn = true
-        person.evidence = "출연자 이름과 공개 사진 \(photos)장의 얼굴이 맞음"
+        person.evidence = "출연자 이름과 공개 사진 \(max(1, verdict.photos))장의 얼굴이 맞음"
         if let same = wiki.wiki.person(called: plain, in: bank.bank), bank.bank[same.id]?.faces.isEmpty == true { person.known = same.id }
     }
 

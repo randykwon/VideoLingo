@@ -166,24 +166,34 @@ struct PersonSuggestion: Equatable {
                       evidence: evidence, canAutoFill: verified), offline)
     }
 
-    /// 이름마다 위키데이터의 같은 이름 사람을 찾아 공개 사진과 얼굴을 견줍니다. 뚜렷하게 닮은 한 사람이 있을 때만 돌려줍니다.
+    struct Verdict {
+        /// 뚜렷하게 닮은 한 사람입니다. 애매하면 nil입니다.
+        var match: PersonLookup.Match?
+        var photos = 0
+        /// 닮은 순서로 적은 이름입니다. 사진이 모자라 정하지 못한 사람을 사용자가 고를 때 씁니다.
+        var near: [(name: String, distance: Float)] = []
+    }
+
+    /// 이름마다 위키데이터의 같은 이름 사람을 찾아 공개 사진과 얼굴을 견줍니다.
     /// 밖으로 나가는 것은 이름뿐이고, 견주는 일은 이 Mac에서 합니다.
-    static func verify(_ refs: [PersonRecognitionService.Reference], names: [String], cache: LookupCache) async -> (match: PersonLookup.Match, photos: Int)? {
-        guard let backend = refs.first?.backend, backend.hasPrefix("CoreML") else { return nil }
-        var candidates: [String: PersonLookup.Match] = [:], scores: [String: PersonLookup.PortraitScore] = [:]
+    static func verify(_ refs: [PersonRecognitionService.Reference], names: [String], cache: LookupCache) async -> Verdict {
+        guard let backend = refs.first?.backend, backend.hasPrefix("CoreML") else { return Verdict() }
+        var near: [String: Float] = [:], candidates: [String: PersonLookup.Match] = [:], scores: [String: PersonLookup.PortraitScore] = [:]
         for name in names {
-            guard !Task.isCancelled else { return nil }
+            guard !Task.isCancelled else { return Verdict() }
             if cache.names[name] == nil { cache.names[name] = (try? await PersonLookupService.search(name)).map { PersonAutoLookup.exact($0, name: name) } }
             for match in (cache.names[name] ?? []).prefix(3) where candidates[match.id] == nil {
-                guard !Task.isCancelled else { return nil }
+                guard !Task.isCancelled else { return Verdict() }
                 candidates[match.id] = match
                 let photos = await cache.photos(match, backend: backend)
                 let rows = photos.map { photo in refs.map { PersonStoryEngine.cosineDistance(photo.vector, $0.sample.embedding) } }
                 scores[match.id] = PersonLookup.portraitScore(rows: rows, linked: photos.prefix(while: { $0.linked }).count, dedicated: true)
+                if let distance = scores[match.id]?.distance { near[name] = min(near[name] ?? 9, distance) }
             }
         }
-        guard let id = PersonLookup.winner(scores, dedicated: true), let match = candidates[id], let score = scores[id] else { return nil }
-        return (match, score.votes)
+        var verdict = Verdict(near: near.sorted { ($0.value, $0.key) < ($1.value, $1.key) }.map { ($0.key, $0.value) })
+        if let id = PersonLookup.winner(scores, dedicated: true) { verdict.match = candidates[id]; verdict.photos = scores[id]?.votes ?? 0 }
+        return verdict
     }
 
     /// Keep public vectors only for the current batch. Never upload video frames.
