@@ -101,7 +101,8 @@ private final class WebVideoRun {
         guard request.dubbing != nil else {
             return chat.say("\(name(language)) 번역 자막 \(track.cues.count)개를 넣었습니다.", steps: [.init(summary: "번역 자막 \(track.cues.count)개", succeeded: true)])
         }
-        try await dub(track.id, language: name(language))
+        guard request.exports else { return try await dub(track.id, language: name(language)) }
+        try await deliver(track, language: language, partLength: request.partLength)
     }
 
     // MARK: 찾기와 내려받기
@@ -123,11 +124,15 @@ private final class WebVideoRun {
             try step()
             guard let best = found.matches.first else {
                 chat.webOffers = Dictionary(found.others.map { (String($0.title.prefix(70)), $0.url) }) { first, _ in first }
-                let wanted = [request.channel.map { "‘\($0)’ 채널" }, request.people.isEmpty ? nil : request.people.joined(separator: "·") + " 출연"].compactMap(\.self).joined(separator: ", ")
+                let wanted = [request.channel.map { "‘\($0)’ 채널" }, request.people.isEmpty ? nil : request.people.joined(separator: "·") + " 출연", request.topic, request.days.map { "최근 \($0)일" }].compactMap(\.self).joined(separator: ", ")
                 throw Problem(errorDescription: "조건(\(wanted.isEmpty ? request.topic ?? "" : wanted))에 맞는 영상을 찾지 못했습니다." + (chat.webOffers.isEmpty ? " 다른 말로 다시 요청해 주세요." : " 비슷한 영상 가운데 고르실 수 있습니다."))
             }
             picks = found.matches.prefix(3).map { ($0.url, $0.title, $0.language) }
             note = "찾은 영상: \(best.title) · \(best.channel)" + (best.duration.map { " · \(Int($0 / 60))분" } ?? "")
+            if request.days != nil || request.order == .popular {
+                let date = best.date.map { "\($0.prefix(4)).\($0.dropFirst(4).prefix(2)).\($0.suffix(2)) 올림" }
+                note += [date, best.views.map { "조회수 \($0.formatted())회" }].compactMap(\.self).map { " · " + $0 }.joined()
+            }
             if found.matches.count > 1 { note += "\n맞는 영상이 \(found.matches.count)편이라 첫 번째를 골랐습니다. 다른 후보: " + found.matches.dropFirst().prefix(3).map(\.title).joined(separator: " / ") }
             chat.say(note)
         }
@@ -288,29 +293,42 @@ private final class WebVideoRun {
     // MARK: 더빙
 
     private func dub(_ trackID: UUID, language: String) async throws {
+        let (made, wanted, problem) = try await makeDubbing(trackID, range: nil, part: "")
+        guard made > 0 else { throw Problem(errorDescription: "더빙을 만들지 못했습니다. \(problem ?? "")") }
+        var steps = [EditAgentExecutionStep(summary: "\(language) 더빙 \(made)줄", succeeded: true)]
+        if made < wanted { steps.append(missing(wanted - made, problem)) }
+        chat.say("\(language) 더빙을 마쳤습니다. \(made)줄을 화자별 오디오 트랙에 넣었고, 더빙이 나오는 동안 원본 소리는 작아집니다.\n재생해서 들어 보시고, 파일로 만들려면 ‘내보내기’를 누르세요.", steps: steps)
+    }
+
+    private func missing(_ count: Int, _ problem: String?) -> EditAgentExecutionStep {
+        .init(summary: "더빙하지 못한 \(count)줄", succeeded: false, detail: problem ?? "앞줄이 길어 들어갈 자리가 없거나 읽을 말이 없습니다.")
+    }
+
+    /// 구간의 줄을 더빙하고 만든 줄 수와 만들어야 할 줄 수를 돌려줍니다.
+    private func makeDubbing(_ trackID: UUID, range: Range<Double>?, part: String) async throws -> (made: Int, wanted: Int, problem: String?) {
         let project = editor.project.id
         func count() -> Int {
-            let cues = Set(editor.project.subtitleTracks.first { $0.id == trackID }?.cues.map(\.id) ?? [])
+            let cues = Set(EditorDubbing.lines(editor.project.subtitleTracks.first { $0.id == trackID }?.cues ?? [], range: range, voices: [:]).map(\.cueID))
             return editor.dubClips.count { $0.dub?.cueID.map(cues.contains) == true }
         }
         editor.setDubbingReading(.translation)
         editor.setDubbingTrack(trackID)
         editor.errorMessage = nil
-        let wanted = EditorDubbing.lines(editor.project.subtitleTracks.first { $0.id == trackID }?.cues ?? [], range: nil, voices: [:]).count
+        let wanted = EditorDubbing.lines(editor.project.subtitleTracks.first { $0.id == trackID }?.cues ?? [], range: range, voices: [:]).count
         var made = count(), problem: String?
         do {
             for attempt in 0..<3 where made < wanted {
                 if attempt > 0 {
                     // 줄마다 만든 음성은 남아 있어 빠진 줄만 다시 만듭니다.
-                    try step("더빙하지 못한 줄을 다시 하는 중(\(attempt)/2)…")
+                    try step("\(part)더빙하지 못한 줄을 다시 하는 중(\(attempt)/2)…")
                     try await Task.sleep(for: .seconds(problem == nil ? 1 : 10 * attempt))
                     if problem != nil { await RemoteWorkerPool.shared.refreshAll() }
                 }
-                editor.makeDubbing(range: nil)
+                editor.makeDubbing(range: range)
                 while editor.voiceMatching != nil || editor.dubbingItem != nil {
                     guard editor.project.id == project else { throw CancellationError() }
                     if let progress = editor.voiceMatching { try step("화자에 맞는 목소리 고르는 중 \(Int(progress * 100))%") }
-                    else if let item = editor.dubbingItem { try step("더빙 \(Int(item.progress * 100))% · \(item.message)") }
+                    else if let item = editor.dubbingItem { try step("\(part)더빙 \(Int(item.progress * 100))% · \(item.message)") }
                     try await Task.sleep(for: .milliseconds(500))
                 }
                 try step()
@@ -326,10 +344,54 @@ private final class WebVideoRun {
             if let item = editor.dubbingItem { DubbingCenter.shared.stop(item.id) }
             throw CancellationError()
         }
-        guard made > 0 else { throw Problem(errorDescription: "더빙을 만들지 못했습니다. \(problem ?? "")") }
-        var steps = [EditAgentExecutionStep(summary: "\(language) 더빙 \(made)줄", succeeded: true)]
-        if made < wanted { steps.append(.init(summary: "더빙하지 못한 \(wanted - made)줄", succeeded: false, detail: problem ?? "앞줄이 길어 들어갈 자리가 없거나 읽을 말이 없습니다.")) }
-        chat.say("\(language) 더빙을 마쳤습니다. \(made)줄을 화자별 오디오 트랙에 넣었고, 더빙이 나오는 동안 원본 소리는 작아집니다.\n재생해서 들어 보시고, 파일로 만들려면 ‘내보내기’를 누르세요.", steps: steps)
+        return (made, wanted, problem)
+    }
+
+    // MARK: 파일로 만들기
+
+    /// 정한 길이로 나눠 한 편씩 더빙하고 바로 파일로 만듭니다. 오래 걸려도 앞 편부터 볼 수 있고, 다시 하면 끝난 편은 건너뜁니다.
+    private func deliver(_ track: EditableSubtitleTrack, language: String, partLength: Double?) async throws {
+        let duration = editor.project.totalDuration, title = DubbingParts.fileName(editor.primarySourceURL?.deletingPathExtension().lastPathComponent ?? editor.project.title)
+        let parts = partLength.map { DubbingParts.ranges(duration: duration, length: $0, cues: track.cues) } ?? [0..<duration]
+        var folder = YouTubeDownloadManager.shared.outputDirectory
+        if parts.count > 1 { folder.append(path: "\(title) - \(name(language)) 더빙", directoryHint: .isDirectory) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var files: [URL] = [], steps: [EditAgentExecutionStep] = [], silent = 0
+        for (index, range) in parts.enumerated() {
+            let part = parts.count > 1 ? "\(index + 1)/\(parts.count)편 " : ""
+            let clock = { (time: Double) in String(format: "%02d.%02d", Int(time) / 60, Int(time) % 60) }
+            let file = folder.appending(path: parts.count > 1 ? String(format: "%02d", index + 1) + " (\(clock(range.lowerBound))-\(clock(range.upperBound))) \(name(language)) 더빙.mp4" : "\(title) - \(name(language)) 더빙.mp4")
+            let before = editor.dubClips
+            let lines = EditorDubbing.lines(editor.project.subtitleTracks.first { $0.id == track.id }?.cues ?? [], range: range, voices: [:]).count
+            let result = lines > 0 ? try await makeDubbing(track.id, range: range, part: part) : (made: 0, wanted: 0, problem: nil)
+            if lines > 0, result.made == 0 { throw Problem(errorDescription: "\(part)더빙을 만들지 못했습니다. \(result.problem ?? "")") }
+            if lines == 0 { silent += 1 }
+            // 더빙이 그대로이고 파일도 있으면 다시 만들지 않습니다.
+            if before != editor.dubClips || !FileManager.default.fileExists(atPath: file.path) {
+                try await export(DubbingParts.excerpt(range, of: editor.project, language: language), to: file, part: part)
+            }
+            files.append(file)
+            steps.append(.init(summary: "\(part)\(file.lastPathComponent) · 더빙 \(result.made)줄", succeeded: true))
+            if result.made < result.wanted { steps.append(missing(result.wanted - result.made, result.problem)) }
+            if index == 0, parts.count > 1 { chat.say("첫 편을 만들었습니다. 나머지 \(parts.count - 1)편도 이어서 만듭니다.\n\(file.path)") }
+        }
+        chat.say("\(name(language)) 더빙 영상 \(files.count)편을 만들었습니다." + (silent > 0 ? " 말이 없는 \(silent)편은 원본 소리 그대로입니다." : "") + "\n저장한 곳: \(parts.count > 1 ? folder.path : files[0].path)", steps: steps)
+    }
+
+    private func export(_ project: VideoEditProject, to file: URL, part: String) async throws {
+        while editor.isExporting { try step("\(part)먼저 하던 내보내기가 끝나기를 기다리는 중…"); try await Task.sleep(for: .milliseconds(500)) }
+        editor.startExport(to: file, draft: project)
+        do {
+            while editor.isExporting {
+                try step("\(part)파일로 만드는 중 \(Int(editor.exportProgress * 100))%")
+                try await Task.sleep(for: .milliseconds(300))
+            }
+            try step()
+        } catch is CancellationError {
+            editor.cancelExport()
+            throw CancellationError()
+        }
+        guard editor.lastExportedURL == file else { throw Problem(errorDescription: "\(part)영상을 파일로 만들지 못했습니다. \(editor.errorMessage ?? editor.exportStatusMessage)") }
     }
 }
 

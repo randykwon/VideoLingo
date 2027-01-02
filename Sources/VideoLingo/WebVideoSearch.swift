@@ -15,6 +15,7 @@ enum WebVideoSearch {
     }
 
     static func find(_ request: WebVideoRequest, onStatus: (String) -> Void) async throws -> Found {
+        if request.days != nil || request.order == .popular, let found = try await ranked(request, onStatus: onStatus) { return found }
         var channel: WebChannel?
         var videos: [WebVideoCandidate] = []
         let words = (request.people + [request.topic].compactMap(\.self)).joined(separator: " ")
@@ -47,6 +48,53 @@ enum WebVideoSearch {
         return Found(matches: matches, others: Array(videos.filter { $0.isPlayable && ($0.duration ?? 0) > 61 }.prefix(3)), channel: channel)
     }
 
+    /// 기간이나 조회수로 고릅니다. 목록에서 추린 뒤 앞의 몇 편은 정확한 날짜와 조회수를 확인합니다. 맞는 것이 없으면 nil입니다.
+    private static func ranked(_ request: WebVideoRequest, onStatus: (String) -> Void) async throws -> Found? {
+        var request = request, channel: WebChannel?
+        let name = request.channel ?? request.topic?.split(separator: " ").first.map(String.init)
+        if let name {
+            onStatus("유튜브에서 ‘\(name)’ 채널 찾는 중…")
+            let found = WebVideoFinder.channels(try await list("https://www.youtube.com/results?search_query=\(encoded(name))&sp=EgIQAg%3D%3D", 6))
+            if request.channel != nil { channel = WebVideoFinder.channel(name, in: found) }
+            else if let match = WebVideoFinder.named(name, in: found) {
+                channel = match
+                request.channel = name
+                request.topic = request.topic.map { String($0.dropFirst(name.count)).trimmingCharacters(in: .whitespaces) }.flatMap { $0.isEmpty ? nil : $0 }
+            }
+        }
+        let words = (request.people + [request.topic].compactMap(\.self)).joined(separator: " ")
+        // 조회수와 날짜는 영어 목록에만 숫자로 들어 있습니다.
+        let numbers = ["--extractor-args", "youtube:lang=en", "--extractor-args", "youtubetab:approximate_date"]
+        var target = "ytsearch60:" + ([request.channel].compactMap(\.self) + [words]).filter { !$0.isEmpty }.joined(separator: " ")
+        if let channel {
+            let base = "https://www.youtube.com/channel/\(channel.id)/"
+            target = words.isEmpty ? base + "videos" : base + "search?query=\(encoded(words))"
+            if let topic = request.topic, request.people.isEmpty {
+                onStatus("‘\(channel.name)’ 채널에서 ‘\(topic)’ 모음 찾는 중…")
+                let lists = (try? await list(base + "playlists", 100)) ?? Data()
+                try Task.checkCancellation()
+                if let id = WebVideoFinder.playlist(topic, in: lists) { target = "https://www.youtube.com/playlist?list=\(id)" }
+            }
+        }
+        onStatus(request.order == .popular ? "조회수가 높은 영상을 추리는 중…" : "기간에 맞는 영상을 추리는 중…")
+        // 1년이 넘는 기간이나 전체에서 고를 때는 목록을 더 봅니다.
+        let count = (request.days ?? 9999) > 200 ? 400 : 150
+        let near = WebVideoFinder.shortlist(request, in: WebVideoFinder.videos(try await list(target, count, options: numbers), channel: channel))
+        guard !near.isEmpty else { return nil }
+        onStatus("올린 날짜와 조회수를 확인하는 중…")
+        var checked: [WebVideoCandidate] = [], start = 0
+        // 어림한 날짜 때문에 앞의 몇 편이 모두 기간 밖이면 다음 몇 편을 봅니다.
+        while start < min(near.count, 32) {
+            checked += try await details(near[start..<min(start + 8, near.count)].map(\.id))
+            start += 8
+            var conditions = request
+            if target.contains("playlist?list=") { conditions.topic = nil }
+            let matches = WebVideoFinder.matches(conditions, channel: channel, in: checked)
+            if !matches.isEmpty { return Found(matches: matches, others: [], channel: channel) }
+        }
+        return nil
+    }
+
     static func details(_ ids: [String]) async throws -> [WebVideoCandidate] {
         guard !ids.isEmpty else { return [] }
         // 한 편을 못 읽어도 나머지는 씁니다.
@@ -54,8 +102,8 @@ enum WebVideoSearch {
         return WebVideoFinder.videos(data)
     }
 
-    private static func list(_ target: String, _ count: Int) async throws -> Data {
-        try await run(["--flat-playlist", "--playlist-items", "1:\(count)", "-J", "--", target])
+    private static func list(_ target: String, _ count: Int, options: [String] = []) async throws -> Data {
+        try await run(options + ["--flat-playlist", "--playlist-items", "1:\(count)", "-J", "--", target])
     }
 
     private static func encoded(_ text: String) -> String {
@@ -71,7 +119,7 @@ enum WebVideoSearch {
         }
         let process = Process(), out = Pipe(), err = Pipe()
         process.executableURL = tool
-        process.arguments = ["--no-warnings", "--no-color", "--socket-timeout", "20", "--extractor-args", "youtube:lang=ko"] + arguments
+        process.arguments = ["--no-warnings", "--no-color", "--socket-timeout", "20"] + (arguments.contains("youtube:lang=en") ? [] : ["--extractor-args", "youtube:lang=ko"]) + arguments
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin" + (env["PATH"].map { ":\($0)" } ?? "")
         process.environment = env
