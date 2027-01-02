@@ -92,7 +92,7 @@ import VideoLingoCore
     let app = AppModel(autoloadLastVideo: false)
     // 앱은 영상을 열 때 편집기를 새로 만듭니다.
     var e: VideoEditorModel { app.editor }
-    var chat: EditChat { app.editor.editChat }
+    var chat: VAutoLang.EditChat { app.editor.editChat }
     app.sttServer = .remote; app.translationServer = .remote; app.dubbingServer = .remote
     app.speakerDiarization = false; app.qualityMode = .fast; app.continuousImprovement = false
     // 앱에 정해 둔 언어가 달라도 영상의 말과 요청한 언어를 따릅니다.
