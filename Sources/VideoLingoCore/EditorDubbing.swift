@@ -148,8 +148,9 @@ public enum EditorDubbing {
             guard let tone = tones[speaker] ?? called.map({ VoiceTone(pitch: $0 == .male ? 120 : 210) }) else { continue }
             let isWoman = called.map { $0 == .female } ?? !tone.isLow
             let fitting = available.filter { $0.isWoman == isWoman }
-            let unused = fitting.filter { !result.values.contains($0) }
-            result[speaker] = (unused.isEmpty ? fitting : unused).min { abs(log2($0.pitch / tone.pitch)) < abs(log2($1.pitch / tone.pitch)) }
+            // 목소리가 모자라면 적게 쓴 목소리부터 나눠 써, 여럿이 한 목소리로 들리지 않게 합니다.
+            let used = Dictionary(result.values.map { ($0, 1) }, uniquingKeysWith: +), least = fitting.map { used[$0] ?? 0 }.min()
+            result[speaker] = fitting.filter { (used[$0] ?? 0) == least }.min { abs(log2($0.pitch / tone.pitch)) < abs(log2($1.pitch / tone.pitch)) }
         }
         var free = available.filter { !result.values.contains($0) }
         for speaker in speakers where result[speaker] == nil {

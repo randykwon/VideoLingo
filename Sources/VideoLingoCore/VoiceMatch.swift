@@ -143,8 +143,11 @@ public enum VoiceMatch {
         let low = heard.count { $0 < 145 }, high = heard.count { $0 > 190 }
         let mixed = min(low, high) >= 2 && Double(min(low, high)) >= Double(heard.count) * 0.15
         let spaces = tracts.filter { $0.isFinite && $0 > 0 }.sorted()
+        // 들뜬 남자는 높이만으로는 남녀가 섞인 것처럼 보입니다. 울림까지 양쪽일 때만 섞였다고 봅니다.
+        let small = spaces.count { $0 < tractBorder - 20 }, large = spaces.count { $0 > tractBorder + 20 }
+        let isMixed = mixed && (spaces.count < 3 || (min(small, large) >= 2 && Double(min(small, large)) >= Double(spaces.count) * 0.15))
         // 한두 줄로는 흔들립니다.
-        return VoiceTone(pitch: heard[heard.count / 2], isMixed: mixed, tract: spaces.count >= 3 ? spaces[spaces.count / 2] : nil)
+        return VoiceTone(pitch: heard[heard.count / 2], isMixed: isMixed, tract: spaces.count >= 3 ? spaces[spaces.count / 2] : nil)
     }
 
     /// 높이가 가장 가까운 목소리입니다. 귀는 비율로 들으므로 비율로 견줍니다.

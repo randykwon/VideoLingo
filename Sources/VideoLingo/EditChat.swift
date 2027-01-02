@@ -232,6 +232,8 @@ import VideoLingoCore
     @ObservationIgnored private var pendingGoal: (request: String, recalled: String?)?
     var photoFaces: [PersonRecognitionService.Reference] = []
     private var photoScanRun: Int?
+    /// 더빙을 마친 뒤 이름을 물어볼 화자입니다.
+    var unknownSpeakers: [UnknownSpeaker] = []
 
     @ObservationIgnored var agentTask: Task<Void, Never>?
     /// 내려받은 영상으로 편집 화면을 바꾸는 중입니다. 이때는 대화를 비워도 하던 일을 멈추지 않습니다.
@@ -246,6 +248,7 @@ import VideoLingoCore
         openRooms.removeAll()
         pendingLesson = nil
         photoFaces = []
+        unknownSpeakers = []
         photoScanRun = nil
         upkeep?.cancel()
         upkeep = nil
@@ -1075,6 +1078,10 @@ import VideoLingoCore
         voice.error = nil
         speaker.stop()
         say(text, user: true, voiceInput: spoken)
+        if let told = SpeakerBank.naming(text), let speaker = unknownSpeakers.first(where: { $0.id == told.speaker }) {
+            Task { await name(speaker, as: told.name, in: e) }
+            return
+        }
         if photoCommand.lowercased().wholeMatch(of: /(?:영상|동영상)?(?:분석용|분석)?(?:비전llm|llm|vlm|비전모델)(?:으로|로)?(?:영상|동영상)?(?:을|를)?(?:전체)?분석(?:해줘|해주세요|시작)?/) != nil {
             inspectVideo(editor: e, full: true, app: app, vision: true)
             return
@@ -1935,6 +1942,7 @@ private struct ChatPhotoSearch: View {
         .buttonStyle(.borderless).controlSize(.small)
         .help("사진을 선택하거나 이곳에 놓으세요. 이 Mac에서만 얼굴을 비교합니다.")
         .disabled(disabled)
+        UnknownSpeakerCards(chat: chat, editor: editor)
         if !chat.photoFaces.isEmpty {
             HStack {
                 ScrollView(.horizontal) {

@@ -101,8 +101,38 @@ private final class WebVideoRun {
         guard request.dubbing != nil else {
             return chat.say("\(name(language)) 번역 자막 \(track.cues.count)개를 넣었습니다.", steps: [.init(summary: "번역 자막 \(track.cues.count)개", succeeded: true)])
         }
-        guard request.exports else { return try await dub(track.id, language: name(language)) }
-        try await deliver(track, language: language, partLength: request.partLength)
+        let unknown = try await recognizeSpeakers(for: track)
+        if request.exports { try await deliver(track, language: language, partLength: request.partLength) } else { try await dub(track.id, language: name(language)) }
+        // 더빙하는 동안 이름을 바꾸면 목소리가 어긋나므로 다 끝난 뒤에 묻습니다.
+        guard !unknown.isEmpty, chat.requestID == id else { return }
+        chat.unknownSpeakers = unknown
+        chat.say("얼굴 뱅크에 없는 사람이 \(unknown.count)명 있습니다. 아래 얼굴을 보고 이름을 적거나 ‘\(unknown[0].id)은 홍길동이야’처럼 알려 주시면, 저장해 두고 다음 영상부터 같은 목소리로 더빙합니다.")
+    }
+
+    /// 얼굴 뱅크에 등록한 사람이 말하는 화자를 그 사람의 이름으로 바꿉니다. 이름이 붙으면 등록해 둔 목소리로 더빙합니다.
+    /// 알아보지 못해도 더빙은 그대로 이어 갑니다.
+    private func recognizeSpeakers(for track: EditableSubtitleTrack) async throws -> [UnknownSpeaker] {
+        let speakers = EditorDubbing.speakers(in: track.cues).map(\.name)
+        let lines = EditorDubbing.lines(track.cues, range: nil, voices: [:]).map(\.cueID), dubbed = Set(editor.dubClips.compactMap { $0.dub?.cueID })
+        guard speakers.contains(where: SpeakerLines.isGeneric), !lines.allSatisfy(dubbed.contains) else { return [] }
+        editor.setDubbingReading(.translation)
+        editor.setDubbingTrack(track.id)
+        guard let match = editor.speakerMatch() else { return [] }
+        try step("얼굴 뱅크에서 출연자를 찾는 중…")
+        let found = await SpeakerBankMatch.run(match.cast) { done in
+            guard self.chat.requestID == self.id else { return }
+            self.chat.statusText = "얼굴 뱅크에서 출연자를 찾는 중 \(Int(done * 100))%"
+        }
+        try step()
+        guard !found.names.isEmpty else { return found.unknown }
+        let next = EditorSpeakers(editor.project, preferring: track).applying(names: found.names, to: editor.project)
+        guard next == editor.project || editor.commitProject(next, rebuildComposition: false) else { return found.unknown }
+        let bank = FaceBankManager.shared.bank
+        let told = found.names.sorted { $0.key < $1.key }.map { speaker, name in
+            "\(speaker) → \(name)" + (bank.person(named: name)?.voice?.dubbing.map { " (\($0.title))" } ?? "")
+        }
+        chat.say("얼굴 뱅크에서 \(Set(found.names.values).count)명을 알아봤습니다. 등록해 둔 목소리로 더빙합니다.", steps: told.map { .init(summary: $0, succeeded: true) })
+        return found.unknown
     }
 
     // MARK: 찾기와 내려받기
