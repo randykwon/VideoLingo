@@ -221,8 +221,8 @@ public struct TranslationScript: Sendable {
     /// 음절 표시와, 줄 번호로 쓰지 못한 번호 찌꺼기(`1/S|`)를 뗍니다. `|`는 대사에 쓰지 않는 글자입니다.
     private static func plain(_ row: String) -> String {
         var text = row.replacingOccurrences(of: marker, with: "", options: .regularExpression)
-        text = text.replacingOccurrences(of: #"^\s*(\[[^\[\]\n]{1,40}\]\s*)?\d{1,3}(/\w{1,3})?\s*[|｜]\s*(?=\[)"#, with: "", options: .regularExpression)
-        text = text.replacingOccurrences(of: #"^(\s*(?:\[[^\[\]\n]{1,40}\]\s*)?)\d{1,3}(/\w{1,3})?\s*[|｜]\s*"#, with: "$1", options: .regularExpression)
+        text = text.replacingOccurrences(of: #"^\s*(\[[^\[\]\n]{1,40}\]\s*)?\d{1,3}(/\w{1,3})?[|｜]\s*(?=\[)"#, with: "", options: .regularExpression)
+        text = text.replacingOccurrences(of: #"^(\s*(?:\[[^\[\]\n]{1,40}\]\s*)?)\d{1,3}(/\w{1,3})?[|｜]\s*"#, with: "$1", options: .regularExpression)
         return text.trimmingCharacters(in: .whitespaces)
     }
 
