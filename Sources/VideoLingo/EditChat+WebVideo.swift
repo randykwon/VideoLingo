@@ -42,6 +42,8 @@ private final class WebVideoRun {
     private let text: String
     private let app: AppModel
     private var editor: VideoEditorModel
+    /// 내려받은 영상입니다. 이어서 할 때 다시 찾지 않고 이 영상으로 합니다.
+    private var picked: URL?
     private var chat: EditChat { editor.editChat }
 
     init(asked: String, editor: VideoEditorModel, app: AppModel) {
@@ -63,6 +65,7 @@ private final class WebVideoRun {
         } catch {
             if chat.requestID == id {
                 chat.askedRequest = text
+                if let picked { chat.webOffers = ["이어서 하기": picked] }
                 chat.say(error.localizedDescription + "\n끝난 단계는 저장되어 있어 다시 하면 이어서 합니다.", options: chat.webOffers.isEmpty ? ["이어서 하기"] : chat.webOffers.keys.sorted())
             }
         }
@@ -139,6 +142,7 @@ private final class WebVideoRun {
                     default: "내려받기 준비 중…"
                     }
                 }
+                picked = pick.url
                 try step("영상의 말을 확인하는 중…")
                 // 영상의 언어를 알면 앱에 정해 둔 언어가 달라도 바르게 받아씁니다.
                 var language = pick.language
