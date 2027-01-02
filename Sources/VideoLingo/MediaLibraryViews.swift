@@ -351,8 +351,9 @@ struct PlayerMediaLibraryView: View {
                         ForEach(items) { item in
                             LibraryQueueReader(url: item.videoURL) { job in
                                 libraryRow(item, isPlayingThis: item.id == currentMediaID, bgJob: job)
-                                    .modifier(TimelineFileDrag(url: editor == nil ? nil : item.videoURL))
                             }
+                                // .draggable은 줄의 두 번 클릭을 막으므로 목록이 직접 끄는 방식을 씁니다. nil이면 끌리지 않습니다.
+                                .itemProvider { editor == nil ? nil : NSItemProvider(object: item.videoURL as NSURL) }
                                 .tag(item.id)
                                 .listRowInsets(EdgeInsets(top: isCompact ? 0 : 4, leading: 4, bottom: isCompact ? 0 : 4, trailing: 4))
                                 .listRowSeparator(.hidden)
@@ -1607,15 +1608,6 @@ private struct LibraryMultiViewTile: View {
     }
 }
 
-
-/// 편집 화면의 파일 줄만 타임라인으로 끌 수 있게 합니다.
-private struct TimelineFileDrag: ViewModifier {
-    let url: URL?
-
-    func body(content: Content) -> some View {
-        if let url { content.draggable(url) } else { content }
-    }
-}
 
 struct EditorFolderImportButton: View {
     let editor: VideoEditorModel

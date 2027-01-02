@@ -118,6 +118,14 @@ private final class CheckWindow: NSWindow {
     check(editor.project.clips.isEmpty && model.mediaURL == nil, "한 번 클릭은 고르기만 함")
     check(list()?.selectedRow == 0, "클릭한 줄이 선택됨")
     check(editor.fileListHasFocus, "목록에 포커스")
+    if let table = list() {
+      let item = table.dataSource?.tableView?(table, pasteboardWriterForRow: 4)
+      let board = NSPasteboard(name: .init("vr-files-" + UUID().uuidString))
+      if let item { board.writeObjects([item]) }
+      let dragged = (board.readObjects(forClasses: [NSURL.self]) as? [URL])?.first
+      check(dragged?.lastPathComponent == files[4].lastPathComponent, "줄을 끌면 그 파일의 주소가 실림")
+      board.releaseGlobally()
+    }
     try await click(row: 1); try await click(row: 1, count: 2)
     try await wait("두 번 클릭: 영상 2를 V1에 추가") { names() == ["영상 2"] }
     try await press(125); try await press(36)
