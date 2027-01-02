@@ -501,7 +501,7 @@ final class VideoEditorModel {
     let screenCaptions = ScreenCaptionModel()
     @ObservationIgnored private var projectWithSubtitles: UUID?
     /// 새 프로젝트의 영상 길이를 재는 중입니다. 자막은 길이를 안 뒤에 찾습니다.
-    @ObservationIgnored private var isMeasuring = false
+    @ObservationIgnored private(set) var isMeasuring = false
     var isScanningPeople = false
     var isReclusteringPeople = false
     /// 저장된 인물 스캔 기록을 백그라운드에서 읽는 중인지.

@@ -1973,6 +1973,31 @@ final class AppModel {
         return String(format: "%.1f×", rate)
     }
 
+    // MARK: 채팅에서 이어 하는 더빙
+
+    var isWorking: Bool { isProcessing }
+    var hasTranslation: Bool { !transcript.isEmpty && !translations.isEmpty }
+    /// 받아쓰기가 끝났고 번역하지 않은 줄이 없습니다.
+    var hasFullTranslation: Bool { hasTranslation && snapshot?.status == .completed && untranslatedSegmentCount == 0 }
+
+    /// 막 연 영상의 저장된 결과를 다 읽을 때까지 기다립니다.
+    func finishLoadingVideo() async { await videoLoadTask?.value }
+
+    /// 워커가 하지 못하는 일을 이 영상만 이 Mac에서 하게 합니다. 설정은 바꾸지 않습니다. 옮긴 일의 이름을 돌려주고, 이 Mac도 할 수 없으면 nil입니다.
+    func moveWorkToThisMac() -> String? {
+        let purpose: RemoteWorkerPool.Purpose = (snapshot?.sttProgress ?? 0) < 1 ? .stt : .translation
+        guard let mediaURL, place(purpose) == .remote else { return nil }
+        guard (purpose == .stt ? localSTTReadinessWarning : localTranslationReadinessWarning) == nil else { return nil }
+        worksHere = (mediaURL, (worksHere?.url == mediaURL ? worksHere?.purposes ?? [] : []).union([purpose]))
+        return purpose == .stt ? "받아쓰기" : "번역"
+    }
+
+    @ObservationIgnored private var worksHere: (url: URL, purposes: Set<RemoteWorkerPool.Purpose>)?
+    private func place(_ purpose: RemoteWorkerPool.Purpose) -> WorkServer {
+        if let worksHere, worksHere.url == mediaURL, worksHere.purposes.contains(purpose) { return .thisMac }
+        return purpose == .stt ? sttServer : translationServer
+    }
+
     /// `namesSpeakers`이면 저장된 글에서 화자의 이름과 역할을 다시 찾습니다.
     /// `until`을 주면 그 시각까지만 받아쓰고 번역합니다.
     func startOrResume(namesSpeakers: Bool = false, until: TimeInterval? = nil) {
@@ -2014,7 +2039,7 @@ final class AppModel {
         await WorkServer.prepare()
         // 받아쓰기가 이미 끝났으면 번역할 워커만 있으면 됩니다.
         let needsSTT = transcript.isEmpty || (snapshot?.sttProgress ?? 0) < 1
-        for (chosen, purpose) in [(sttServer, RemoteWorkerPool.Purpose.stt), (translationServer, .translation)] where chosen == .remote {
+        for purpose in [RemoteWorkerPool.Purpose.stt, .translation] where place(purpose) == .remote {
             if purpose == .stt, !needsSTT { continue }
             if let problem = WorkServer.missing(purpose) { throw VideoLingoError.workerUnavailable(problem) }
         }
@@ -2022,13 +2047,13 @@ final class AppModel {
 
     private func prepareManagedRuntimesIfNeeded() async throws {
         let manager = ManagedRuntimeManager.shared
-        if sttEngine == .managedWhisper, sttServer == .thisMac {
+        if sttEngine == .managedWhisper, place(.stt) == .thisMac {
             if let id = currentJobID {
                 snapshot = JobSnapshot(id: id, status: .queued, message: "자체 whisper.cpp 서버 준비 중…")
             }
             try await manager.ensureReady(.stt)
         }
-        if translationEngine == .managedLlama, translationServer == .thisMac {
+        if translationEngine == .managedLlama, place(.translation) == .thisMac {
             if let id = currentJobID {
                 snapshot = JobSnapshot(id: id, status: .queued, message: "자체 llama.cpp 서버 준비 중…")
             }
@@ -3900,8 +3925,8 @@ final class AppModel {
             speakerTask: speakerTask,
             speechWorkers: options.synthesizeSpeech ? DubbingServer.workers() : [],
             dubbingFolderURL: DubbingFolder.destination(for: mediaURL),
-            sttWorkers: sttServer == .remote ? RemoteWorkerPool.shared.aiWorkers(for: .stt) : nil,
-            translationWorkers: translationServer == .remote ? RemoteWorkerPool.shared.aiWorkers(for: .translation) : nil
+            sttWorkers: place(.stt) == .remote ? RemoteWorkerPool.shared.aiWorkers(for: .stt) : nil,
+            translationWorkers: place(.translation) == .remote ? RemoteWorkerPool.shared.aiWorkers(for: .translation) : nil
         )
     }
 

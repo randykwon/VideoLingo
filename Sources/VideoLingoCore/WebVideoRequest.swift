@@ -72,6 +72,14 @@ public struct WebVideoRequest: Sendable, Equatable {
         return request
     }
 
+    /// "더빙하고 자막은 크게 해줘"처럼 더빙 뒤에 이어 부탁한 말입니다.
+    public static func followUp(_ text: String) -> String? {
+        guard let match = text.firstMatch(of: /(?:더빙|번역)(?:을|도)?\s*(?:까지\s*)?(?:하고\s*나서|한\s*다음에?|한\s*(?:뒤|후)에?|하고|해서|해주고)[,\s]+(.+)$/) else { return nil }
+        let rest = String(match.1).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard rest.count >= 5, !has(rest, "더빙|번역"), !has(squeezed(rest), "^(?:나한테|나에게)?(?:보여|들려|알려|저장해|올려|열어|틀어)") else { return nil }
+        return rest
+    }
+
     static func url(in text: String) -> URL? {
         guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return nil }
         let found = detector.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap(\.url)

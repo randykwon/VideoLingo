@@ -1,0 +1,299 @@
+import SwiftUI
+import VideoLingoCore
+
+/// 채팅 한마디로 영상 찾기 → 내려받기 → 열기 → 받아쓰기·번역 → 더빙까지 이어서 합니다.
+/// 단계마다 결과가 저장되므로, 멈추거나 실패한 뒤 같은 말을 다시 하면 끝난 단계는 건너뜁니다.
+extension EditChat {
+    private struct Problem: LocalizedError { let errorDescription: String? }
+
+    /// 이 기능이 맡을 말이면 시작하고 참을 돌려줍니다.
+    func startWebVideo(_ text: String, editor: VideoEditorModel, app: AppModel) -> Bool {
+        let asked = text.components(separatedBy: " → ").first ?? text
+        guard var request = WebVideoRequest.detect(asked) else { return false }
+        if let pick = webOffers.first(where: { text.hasSuffix(" → " + $0.key) }) { request.url = pick.value }
+        if request.dubbing == "" { request.dubbing = app.selectedLanguage }
+        if let code = request.dubbing, !VideoEditorModel.dubbingLanguages.contains(String(code.prefix(2))) {
+            say("그 언어로는 더빙할 수 없습니다. 한국어, 영어, 일본어, 중국어, 독일어, 프랑스어, 러시아어, 포르투갈어, 스페인어, 이탈리아어로 할 수 있습니다.")
+            return true
+        }
+        guard !request.fetches || app.canMutateStorage, editor.dubbingItem == nil, editor.voiceMatching == nil else {
+            say("지금 열린 영상의 번역이나 더빙이 진행 중입니다. 끝나거나 중지한 뒤 다시 요청해 주세요.")
+            return true
+        }
+        guard request.fetches || !editor.project.clips.isEmpty else {
+            say("더빙할 영상이 열려 있지 않습니다. 영상을 열거나 ‘유튜브 ○○ 채널 영상 받아서 영어로 더빙해줘’처럼 말씀해 주세요.")
+            return true
+        }
+        let id = UUID()
+        requestID = id
+        busy = true
+        webOffers = [:]
+        statusText = "요청을 살펴보는 중…"
+        agentTask?.cancel()
+        agentTask = Task { [weak self, weak editor, weak app] in
+            guard let self, let editor, let app else { return }
+            // 오래 걸리는 일이라 끝날 때까지 Mac이 잠들지 않게 합니다.
+            let awake = ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled, .suddenTerminationDisabled], reason: "채팅에서 맡긴 영상 더빙")
+            defer { ProcessInfo.processInfo.endActivity(awake) }
+            var rest: String?
+            do {
+                try await self.runWebVideo(request, text: asked, id: id, editor: editor, app: app)
+                rest = WebVideoRequest.followUp(asked)
+            } catch is CancellationError {
+                // 중지 버튼은 스스로 알리고, 영상이 바뀐 것은 아래에서 알립니다.
+            } catch {
+                if self.requestID == id {
+                    self.askedRequest = asked
+                    self.say(error.localizedDescription + "\n끝난 단계는 저장되어 있어 다시 하면 이어서 합니다.", options: self.webOffers.isEmpty ? ["이어서 하기"] : self.webOffers.keys.sorted())
+                }
+            }
+            guard self.requestID == id else { return }
+            self.busy = false
+            self.statusText = ""
+            if let rest {
+                self.draft = rest
+                self.submit(editor, app: app)
+            }
+        }
+        return true
+    }
+
+    private func step(_ id: UUID, _ status: String) throws {
+        try Task.checkCancellation()
+        guard requestID == id else { throw CancellationError() }
+        if statusText != status { statusText = status }
+    }
+
+    private func runWebVideo(_ start: WebVideoRequest, text: String, id: UUID, editor: VideoEditorModel, app: AppModel) async throws {
+        var request = start, spoken: String?
+        if request.fetches {
+            let got = try await fetchWebVideo(&request, text: text, id: id, editor: editor, app: app)
+            spoken = got.language
+            try step(id, "내려받은 영상을 여는 중…")
+            try await moveChat(to: got.file, text: text, note: got.note, id: id, editor: editor, app: app)
+        }
+        guard let language = request.language else {
+            return say("영상을 내려받아 편집 화면에 열었습니다.")
+        }
+        try await translate(into: language, spoken: spoken, isNew: request.fetches, id: id, editor: editor, app: app)
+        let track = try await captions(language, id: id, editor: editor, app: app)
+        guard request.dubbing != nil else {
+            return say("\(app.sourceLanguageName(language)) 번역 자막 \(track.cues.count)개를 넣었습니다.", steps: [.init(summary: "번역 자막 \(track.cues.count)개", succeeded: true)])
+        }
+        try await dub(track.id, id: id, editor: editor, language: app.sourceLanguageName(language))
+    }
+
+    // MARK: 찾기와 내려받기
+
+    private func fetchWebVideo(_ request: inout WebVideoRequest, text: String, id: UUID, editor: VideoEditorModel, app: AppModel) async throws -> (file: URL, language: String?, note: String) {
+        var picks: [(url: URL, title: String, language: String?)] = [], note = ""
+        if let url = request.url {
+            picks = [(url, url.absoluteString, nil)]
+        } else {
+            do {
+                let raw = try await EditAgentService.complete(instructions: WebVideoRequest.instructions, prompt: text, maximumTokens: 200, schema: WebVideoRequest.schema, editor: editor, app: app)
+                request = request.merging(raw, from: text)
+            } catch is CancellationError { throw CancellationError() } catch {
+                // 모델을 못 써도 규칙으로 읽은 낱말이 있으면 찾을 수 있습니다.
+            }
+            try step(id, "유튜브에서 찾는 중…")
+            guard request.canSearch else { throw Problem(errorDescription: "어떤 영상을 찾을지 알 수 없습니다. 채널 이름이나 나오는 사람, 제목을 함께 말씀해 주세요.") }
+            let found = try await WebVideoSearch.find(request) { self.statusText = $0 }
+            try step(id, statusText)
+            guard let best = found.matches.first else {
+                webOffers = Dictionary(found.others.map { (String($0.title.prefix(70)), $0.url) }) { first, _ in first }
+                let wanted = [request.channel.map { "‘\($0)’ 채널" }, request.people.isEmpty ? nil : request.people.joined(separator: "·") + " 출연"].compactMap(\.self).joined(separator: ", ")
+                throw Problem(errorDescription: "조건(\(wanted.isEmpty ? request.topic ?? "" : wanted))에 맞는 영상을 찾지 못했습니다." + (webOffers.isEmpty ? " 다른 말로 다시 요청해 주세요." : " 비슷한 영상 가운데 고르실 수 있습니다."))
+            }
+            picks = found.matches.prefix(3).map { ($0.url, $0.title, $0.language) }
+            note = "찾은 영상: \(best.title) · \(best.channel)" + (best.duration.map { " · \(Int($0 / 60))분" } ?? "")
+            if found.matches.count > 1 { note += "\n맞는 영상이 \(found.matches.count)편이라 첫 번째를 골랐습니다. 다른 후보: " + found.matches.dropFirst().prefix(3).map(\.title).joined(separator: " / ") }
+            say(note)
+        }
+        var last: Error = Problem(errorDescription: "영상을 내려받지 못했습니다.")
+        for (index, pick) in picks.enumerated() {
+            do {
+                let file = try await YouTubeDownloadManager.shared.fetch(pick.url) { item in
+                    guard self.requestID == id else { return }
+                    self.statusText = switch item.status {
+                    case .merging: "내려받은 영상을 합치는 중…"
+                    case .downloading: "내려받는 중 \(Int(item.progress * 100))%" + (item.etaText.isEmpty ? "" : " · \(item.etaText) 남음")
+                    default: "내려받기 준비 중…"
+                    }
+                }
+                try step(id, "영상의 말을 확인하는 중…")
+                // 영상의 언어를 알면 앱에 정해 둔 언어가 달라도 바르게 받아씁니다.
+                var language = pick.language
+                if language == nil, let video = YouTubeURLValidator.extractVideoID(pick.url.absoluteString) {
+                    language = try? await WebVideoSearch.details([video]).first?.language
+                }
+                try step(id, statusText)
+                let title = file.deletingPathExtension().lastPathComponent
+                return (file, language.map { String($0.prefix(2)).lowercased() }, index == 0 ? (note.isEmpty ? "내려받은 영상: \(title)" : note) : "내려받은 영상: \(pick.title)")
+            } catch is CancellationError { throw CancellationError() } catch { last = error }
+        }
+        throw Problem(errorDescription: "영상을 내려받지 못했습니다. \(last.localizedDescription)")
+    }
+
+    /// 내려받은 영상으로 편집 화면을 바꾸고, 하던 이야기를 그 영상의 채팅으로 옮겨 옵니다.
+    private func moveChat(to file: URL, text: String, note: String, id: UUID, editor: VideoEditorModel, app: AppModel) async throws {
+        let secret = isPrivate, before = editor.project.id
+        keepsWebTask = true
+        defer { keepsWebTask = false }
+        app.openDownloadedVideo(file, switchToEditing: true)
+        editor.syncFromAppModel(app)
+        let path = file.diskFreeFileURL.standardizedFileURL
+        guard app.mediaURL?.standardizedFileURL == path, editor.primarySourceURL?.standardizedFileURL == path else {
+            throw Problem(errorDescription: "내려받은 영상을 편집 화면에 열지 못했습니다: \(file.lastPathComponent)")
+        }
+        if editor.project.id != before {
+            isPrivate = secret
+            attach(editor)
+            say(text, user: true)
+            say(note + "\n이 영상으로 편집 화면을 바꿨습니다. 전에 하던 편집은 저장되어 있습니다.")
+        }
+        await app.finishLoadingVideo()
+        for _ in 0..<300 where editor.isMeasuring { try step(id, "영상 길이를 확인하는 중…"); try await Task.sleep(for: .milliseconds(100)) }
+        try step(id, "받아쓰기 준비 중…")
+    }
+
+    // MARK: 받아쓰기와 번역
+
+    private func translate(into language: String, spoken: String?, isNew: Bool, id: UUID, editor: VideoEditorModel, app: AppModel) async throws {
+        guard let media = editor.primarySourceURL?.standardizedFileURL, app.mediaURL?.standardizedFileURL == media else {
+            throw Problem(errorDescription: "플레이어에 열린 영상이 이 편집의 영상이 아니어서 번역하지 않았습니다.")
+        }
+        // 이 프로젝트에 그 언어의 자막이 이미 있으면 다시 번역하지 않습니다.
+        if editor.translatedTrack(language) != nil { return }
+        await app.finishLoadingVideo()
+        if let spoken, app.sourceLanguages.contains(where: { $0 == spoken }), app.transcript.isEmpty { app.sourceLanguage = spoken }
+        guard app.sourceLanguage.isEmpty || app.sourceLanguage.prefix(2) != language.prefix(2) else {
+            throw Problem(errorDescription: "이 영상의 말이 이미 \(app.sourceLanguageName(language))라서 번역할 것이 없습니다.")
+        }
+        if isNew, app.transcript.isEmpty { app.targetLanguages = [language] } else if !app.targetLanguages.contains(language) { app.targetLanguages.append(language) }
+        app.selectedLanguage = language
+        app.refreshResults()
+        if app.hasFullTranslation { return }
+
+        func watch() async throws {
+            // 시작을 맡긴 직후에는 아직 전 상태가 보입니다.
+            var quiet = 0
+            while true {
+                guard app.mediaURL?.standardizedFileURL == media else { throw Problem(errorDescription: "다른 영상을 열어 번역을 기다리지 않습니다.") }
+                if app.isWorking {
+                    quiet = 0
+                    if let now = app.snapshot {
+                        let stt = Int(now.sttProgress * 100), translated = Int(now.translationProgress * 100)
+                        let detail = now.status == .refining ? "자막 다듬는 중…" : "받아쓰기 \(stt)% · 번역 \(translated)%"
+                        try step(id, now.message.isEmpty || now.status == .refining ? detail : "\(detail) · \(now.message)")
+                    }
+                } else {
+                    quiet += 1
+                    if quiet >= 8 || app.errorMessage != nil { return }
+                }
+                try await Task.sleep(for: .milliseconds(500))
+                try step(id, statusText)
+            }
+        }
+        do {
+            var attempt = 0
+            while true {
+                app.startOrResume()
+                try await watch()
+                app.refreshResults()
+                if app.snapshot?.status == .completed, app.hasTranslation { break }
+                attempt += 1
+                let why = app.snapshot?.status == .failed ? app.snapshot?.error ?? app.errorMessage : app.errorMessage ?? app.snapshot?.error
+                if app.snapshot?.status == .cancelled, app.errorMessage == nil { throw Problem(errorDescription: "받아쓰기·번역이 중지되었습니다.") }
+                if attempt < 3 {
+                    // 워커가 다시 켜지거나 새 키로 다시 등록되는 일이 있어, 연결을 새로 확인하고 저장된 곳부터 이어 합니다.
+                    try step(id, "번역이 멈춰 연결을 확인하고 이어서 합니다(\(attempt)/2)…")
+                    try await Task.sleep(for: .seconds(10 * attempt))
+                    await RemoteWorkerPool.shared.refreshAll()
+                } else if let moved = app.moveWorkToThisMac() {
+                    say("분산 워커가 \(moved)을(를) 계속하지 못해, 이 영상만 이 Mac에서 이어서 합니다.\n까닭: \(why ?? "응답 없음")")
+                } else {
+                    throw Problem(errorDescription: "받아쓰기·번역을 끝내지 못했습니다. \(why ?? "AI 서비스가 답하지 않습니다.")")
+                }
+            }
+        } catch is CancellationError {
+            if app.mediaURL?.standardizedFileURL == media, app.isWorking { app.cancel() }
+            throw CancellationError()
+        }
+    }
+
+    /// 번역을 편집 자막으로 가져옵니다.
+    private func captions(_ language: String, id: UUID, editor: VideoEditorModel, app: AppModel) async throws -> EditableSubtitleTrack {
+        try step(id, "번역 자막을 타임라인에 넣는 중…")
+        for _ in 0..<50 where editor.translatedTrack(language) == nil {
+            if app.alignedSentences.contains(where: { $0.translatedText?.isEmpty == false }) {
+                editor.importSubtitlesFromAppModel(app)
+                editor.dropEmptySubtitleTracks()
+            }
+            if editor.translatedTrack(language) == nil { try await Task.sleep(for: .milliseconds(200)) }
+            try step(id, statusText)
+        }
+        guard let track = editor.translatedTrack(language) else { throw Problem(errorDescription: "번역 자막을 편집 화면으로 가져오지 못했습니다.") }
+        return track
+    }
+
+    // MARK: 더빙
+
+    private func dub(_ trackID: UUID, id: UUID, editor: VideoEditorModel, language: String) async throws {
+        let project = editor.project.id
+        func count() -> Int {
+            let cues = Set(editor.project.subtitleTracks.first { $0.id == trackID }?.cues.map(\.id) ?? [])
+            return editor.dubClips.count { $0.dub?.cueID.map(cues.contains) == true }
+        }
+        editor.setDubbingReading(.translation)
+        editor.setDubbingTrack(trackID)
+        editor.errorMessage = nil
+        let wanted = EditorDubbing.lines(editor.project.subtitleTracks.first { $0.id == trackID }?.cues ?? [], range: nil, voices: [:]).count
+        var made = count(), problem: String?
+        do {
+            for attempt in 0..<3 where made < wanted {
+                if attempt > 0 {
+                    // 줄마다 만든 음성은 남아 있어 빠진 줄만 다시 만듭니다.
+                    try step(id, "더빙하지 못한 줄을 다시 하는 중(\(attempt)/2)…")
+                    try await Task.sleep(for: .seconds(problem == nil ? 1 : 10 * attempt))
+                    if problem != nil { await RemoteWorkerPool.shared.refreshAll() }
+                }
+                editor.makeDubbing(range: nil)
+                while editor.voiceMatching != nil || editor.dubbingItem != nil {
+                    guard editor.project.id == project else { throw CancellationError() }
+                    if let progress = editor.voiceMatching { try step(id, "화자에 맞는 목소리 고르는 중 \(Int(progress * 100))%") }
+                    else if let item = editor.dubbingItem { try step(id, "더빙 \(Int(item.progress * 100))% · \(item.message)") }
+                    try await Task.sleep(for: .milliseconds(500))
+                }
+                try step(id, statusText)
+                let item = DubbingCenter.shared.item(project)
+                problem = item?.phase == .failed ? item?.message : editor.errorMessage
+                let now = count()
+                // 자리가 없어 빠진 줄은 다시 해도 같으므로 나아지지 않으면 그만합니다.
+                if problem == nil, attempt > 0, now == made { break }
+                made = now
+            }
+        } catch is CancellationError {
+            editor.stopMatchingVoices()
+            if let item = editor.dubbingItem { DubbingCenter.shared.stop(item.id) }
+            throw CancellationError()
+        }
+        guard made > 0 else { throw Problem(errorDescription: "더빙을 만들지 못했습니다. \(problem ?? "")") }
+        var steps = [EditAgentExecutionStep(summary: "\(language) 더빙 \(made)줄", succeeded: true)]
+        if made < wanted { steps.append(.init(summary: "더빙하지 못한 \(wanted - made)줄", succeeded: false, detail: problem ?? "앞줄이 길어 들어갈 자리가 없거나 읽을 말이 없습니다.")) }
+        say("\(language) 더빙을 마쳤습니다. \(made)줄을 화자별 오디오 트랙에 넣었고, 더빙이 나오는 동안 원본 소리는 작아집니다.\n재생해서 들어 보시고, 파일로 만들려면 ‘내보내기’를 누르세요.", steps: steps)
+    }
+}
+
+extension VideoEditorModel {
+    /// 그 언어로 번역한, 비어 있지 않은 자막입니다.
+    func translatedTrack(_ language: String) -> EditableSubtitleTrack? {
+        EditorDubbing.tracks(.translation, in: project).first { EditorDubbing.language(of: $0) == language.prefix(2) }
+    }
+
+    /// 새 프로젝트를 만들 때 넣어 둔 빈 자막 트랙을 치웁니다.
+    func dropEmptySubtitleTracks() {
+        guard project.subtitleTracks.contains(where: \.cues.isEmpty), project.subtitleTracks.contains(where: { !$0.cues.isEmpty }) else { return }
+        mutateProject { $0.subtitleTracks.removeAll(where: \.cues.isEmpty) }
+    }
+}
