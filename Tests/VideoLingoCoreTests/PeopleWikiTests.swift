@@ -99,7 +99,9 @@ struct PeopleWikiTests {
         #expect(Set(["유재석", "하하", "이서진", "주우재", "김광규"].filter { $0 != "하하" }).isSubset(of: Set(rules.map(\.name))) && rules.first { $0.name == "유재석" }?.role == "진행")
         let reply = #"{"people":[{"name":"유재석","role":"진행"},{"name":"없는사람","role":""},{"name":"유재석","role":""},{"name":"하하","role":"사장"}]}"#
         #expect(PeopleCast.read(reply, in: text, origin: "x") == [.init(name: "유재석", role: "진행", origin: "x"), .init(name: "하하", origin: "x")], "글에 없는 이름과 역할은 버림")
-        #expect(PeopleCast.castSections("소개 글\n== 줄거리 ==\n내용\n== 출연진 ==\n=== 고정 ===\n유재석\n== 각주 ==\n끝") == "출연진\n고정\n유재석")
+let source = "| 출연자 = [[유재석]], [[김종국 (가수)|김종국]]\n== 줄거리 ==\n* [[토요일]]\n== 역대 출연자 ==\n=== 이전 출연자 ===\n|-\n| [[정준하]] || [[문화방송]]\n=== 결방 ===\n== 방송 시간 ==\n| [[MBC TV]]"
+        #expect(PeopleCast.wikiCast(source, origin: "w").map { $0.name + "/" + $0.role } == ["유재석/출연자", "김종국/출연자", "정준하/이전 출연자"])
+        #expect(Set(PeopleCast.listed(in: "", title: "쩐의 전쟁 주우재한테 당했던 유재석ㅋㅋ 윤경호가", origin: "").map(\.name)).isSuperset(of: ["주우재", "윤경호"]))
         let names = PeopleCast.programs(title: "[놀면 뭐하니?] 유재석 레전드 모음 | MBC 20260101 방송", channel: "놀면 뭐하니?")
         #expect(names.first == "놀면 뭐하니" && PeopleCast.programs(title: "웃음 | 핑계고 EP.12", channel: "뜬뜬").contains("핑계고"))
     }

@@ -185,7 +185,9 @@ final class PeopleCollector {
             try show(head + "인물을 확인하는 중 \(number + 1)/\(people.count)", Double(number) / Double(people.count))
             let refs = Self.best(one.faces.map { references[$0] }, 12)
             let takes = one.clips.sorted().map { line in Take(source: source, file: file, start: max(0, lines[line].start - 0.15), end: min(duration, lines[line].end + 0.25), text: lines[line].text) }
-            let sounds = VoiceCast(speakers: [.init(name: "", lines: one.lines.count, samples: takes.map { .init(source: file, start: $0.start, end: $0.end, text: "") })], language: "ko")
+            // 몇 마디만 재면 외침이나 배경음에 흔들립니다. 클립으로 고른 대목에 같은 사람의 다른 대목을 더합니다.
+            let measured = takes.isEmpty ? [] : Set(one.clips + PersonStoryEngine.stratifiedSample(one.lines, limit: 12)).sorted()
+            let sounds = VoiceCast(speakers: [.init(name: "", lines: one.lines.count, samples: measured.map { .init(source: file, start: lines[$0].start, end: lines[$0].end, text: "") })], language: "ko")
             let tone = await VoiceCompare.tones(of: sounds, among: [""], progress: { _ in })[""]
             var person = Person(faces: refs, takes: takes, sources: [source], lines: one.lines.count, print: one.print, tone: tone)
             person.roles = members
@@ -286,8 +288,11 @@ final class PeopleCollector {
         var members = await read(video.title, String(video.text.prefix(3000)), "영상 설명")
         for name in PeopleCast.programs(title: video.title, channel: video.channel) {
             guard !Task.isCancelled, let page = await PersonLookupService.program(name) else { continue }
-            members += await read(page.title, PeopleCast.castSections(page.text), "위키백과 ‘\(page.title)’ \(page.url)")
-            break
+            let cast = PeopleCast.wikiCast(page.text, origin: "위키백과 ‘\(page.title)’ \(page.url)")
+            // 설명에는 이름만 있고 역할은 문서에 있는 일이 많습니다.
+            for i in members.indices where members[i].role.isEmpty { if let same = cast.first(where: { $0.name == members[i].name }) { members[i] = same } }
+            members += cast
+            if !cast.isEmpty { break }
         }
         var seen = Set<String>()
         return members.filter { seen.insert($0.name).inserted }
@@ -311,9 +316,14 @@ final class PeopleCollector {
         person.suggestions = PeopleHarvest.names(hints: hints, title: video.title, text: video.text, known: names)
         // 이름만으로 정하지 않고, 공개 사진과 얼굴이 맞을 때만 이름을 채웁니다.
         let tried = Array(PeopleWiki.list(person.suggestions + names).prefix(20))
-        guard let (match, photos) = await PersonInfoFinder.verify(Self.best(person.faces, 7), names: tried, cache: lookup) else { return }
+        guard let (match, photos) = await PersonInfoFinder.verify(Self.best(person.faces, 7), names: tried, cache: lookup) else {
+            // 공개 인물 가운데 같은 이름이 있는 후보만 단추로 보여 줍니다. 제목의 일반 낱말이 여기서 걸러집니다.
+            person.suggestions = Array(tried.filter { name in lookup.names[name]?.isEmpty == false || hints.contains { $0.name == name && $0.isLikely } }.prefix(6))
+            return
+        }
         let plain = match.name.replacing(/\s*\([^)]*\)/, with: "")
         person.match = match
+        person.suggestions = []
         person.name = plain
         person.isOn = true
         person.evidence = "출연자 이름과 공개 사진 \(photos)장의 얼굴이 맞음"

@@ -46,23 +46,34 @@ public enum PeopleCast {
                 for name in match.2.split(whereSeparator: { ",、/·&X×".contains($0) }) { add(String(name.split(separator: "(").first ?? ""), String(match.1)) }
             }
         }
-        for part in title.split(whereSeparator: { ",[]()|X×&·#/ ".contains($0) }) { add(String(part)) }
+        // 제목은 글이라 세 글자 이름만 보고, "주우재한테"처럼 붙은 말끝은 떼고 봅니다.
+        for part in title.split(whereSeparator: { ",[]()|ㅣ｜Xx×&·#/’‘'\"“” ".contains($0) }) {
+            if let word = part.wholeMatch(of: /([가-힣]{3})(?:이가|이랑|한테|에게|까지|처럼|보다|이|가|은|는|을|를|의|와|과|도|랑|만|씨|[ㄱ-ㅎㅏ-ㅣ]+)?/) { add(String(word.1)) }
+        }
         return found
     }
 
-    /// 위키백과 문서에서 출연자를 적은 단락만 뽑습니다. 그런 단락이 없으면 첫 단락입니다.
-    public static func castSections(_ article: String) -> String {
-        var out: [String] = [], keeping = false, depth = 0
-        for line in article.split(separator: "\n", omittingEmptySubsequences: true) {
-            if let heading = line.wholeMatch(of: /\s*(=+)\s*(.+?)\s*=+\s*/) {
-                let level = heading.1.count
-                if keeping, level > depth { out.append(String(heading.2)); continue }
-                keeping = heading.2.contains(/출연|진행자|고정|멤버|게스트|MC|패널/)
-                depth = level
-                if keeping { out.append(String(heading.2)) }
-            } else if keeping { out.append(String(line)) }
+    /// 위키백과 프로그램 문서의 원문에서 출연자를 읽습니다. 정보 상자와 출연자 단락의 표·목록에서 줄마다 처음 나오는 링크가 이름입니다.
+    public static func wikiCast(_ source: String, origin: String) -> [Member] {
+        var found: [Member] = [], keeping = false, depth = 0, role = ""
+        func add(_ link: Regex<(Substring, Substring, Substring?)>.Match, _ role: String) {
+            let name = String(link.2 ?? link.1).replacing(/\s*\([^)]*\)/, with: "").trimmingCharacters(in: .whitespaces)
+            guard (2...20).contains(name.count), !name.contains(":"), !name.contains(where: \.isNumber), !found.contains(where: { $0.name == name }) else { return }
+            found.append(.init(name: name, role: role, origin: origin))
         }
-        return String((out.count > 1 ? out.joined(separator: "\n") : article.split(separator: "\n").prefix(3).joined(separator: "\n")).prefix(3000))
+        let pattern = /\[\[([^\[\]|]+)(?:\|([^\[\]]+))?\]\]/
+        for line in source.split(separator: "\n") {
+            if let box = line.firstMatch(of: /^\s*\|\s*(출연자?|진행자?|사회자?|MC|고정|패널)\s*=(.+)/) {
+                for link in box.2.matches(of: pattern) { add(link, String(box.1)) }
+            } else if let heading = line.wholeMatch(of: /(=+)\s*(.+?)\s*=+\s*/) {
+                let level = heading.1.count
+                if keeping, level > depth { role = String(heading.2); continue }
+                keeping = heading.2.contains(/^(?:역대 |현재 |고정 |이전 )?(?:출연진?|출연자|진행자?|사회자|멤버|게스트|MC|패널)$/)
+                depth = level
+                role = String(heading.2)
+            } else if keeping, line.contains(/^\s*[|*]/), let link = line.firstMatch(of: pattern) { add(link, role) }
+        }
+        return Array(found.prefix(40))
     }
 
     /// 영상 제목에서 프로그램 이름일 만한 말입니다. 채널 이름과 "[...]", "|"로 나눈 앞뒤를 봅니다.
