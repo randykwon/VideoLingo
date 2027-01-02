@@ -145,7 +145,7 @@ private struct PersonPageView: View {
         .onAppear(perform: read)
         .onChange(of: focus) { old, _ in if old != nil { save() } }
         .onChange(of: page) { if focus == nil, !isWriting { read() } }
-        .onDisappear { save(); player.pause() }
+        .onDisappear { save(); if isWriting { saveBody() }; player.pause() }
         .confirmationDialog("이 클립을 삭제할까요?", isPresented: Binding(get: { deletingClip != nil }, set: { if !$0 { deletingClip = nil } }), presenting: deletingClip) { clip in
             Button("삭제", role: .destructive) { stop(); wiki.removeClip(clip.id, from: person.id) }
         } message: { _ in Text("저장한 짧은 영상과 목소리를 함께 지웁니다. 되돌릴 수 없습니다.") }
@@ -220,7 +220,7 @@ private struct PersonPageView: View {
                     Text("마크다운으로 적습니다. [[이름]]은 그 인물의 문서로 이어집니다.").font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button("취소") { text = page.body; isWriting = false }.keyboardShortcut(.cancelAction)
-                    Button("저장") { isWriting = false; save() }.keyboardShortcut("s").buttonStyle(.borderedProminent)
+                    Button("저장") { saveBody() }.keyboardShortcut("s").buttonStyle(.borderedProminent)
                 }
             } else {
                 if page.body.isEmpty { Text("아직 적은 내용이 없습니다.").foregroundStyle(.secondary) } else {
@@ -373,7 +373,11 @@ private struct PersonPageView: View {
             page.affiliation = affiliation.trimmingCharacters(in: .whitespacesAndNewlines)
             page.tags = items(tags)
         }
-        if !isWriting { wiki.edit(person.id, "본문 고침") { $0.body = text } }
+    }
+
+    private func saveBody() {
+        isWriting = false
+        wiki.edit(person.id, "본문 고침") { $0.body = text.trimmingCharacters(in: .whitespacesAndNewlines) }
     }
 
     private func look() {

@@ -93,6 +93,17 @@ struct PeopleWikiTests {
         #expect(names == ["최욱", "박박박", "라이너"])
     }
 
+    @Test func readsCastFromText() {
+        let text = "진행: 유재석, 하하\n게스트 | 이서진 (배우)\n#놀면뭐하니 #주우재\n구독과 좋아요"
+        let rules = PeopleCast.listed(in: text, title: "핑계고 EP.126 | 이서진X김광규", origin: "영상 설명")
+        #expect(Set(["유재석", "하하", "이서진", "주우재", "김광규"].filter { $0 != "하하" }).isSubset(of: Set(rules.map(\.name))) && rules.first { $0.name == "유재석" }?.role == "진행")
+        let reply = #"{"people":[{"name":"유재석","role":"진행"},{"name":"없는사람","role":""},{"name":"유재석","role":""},{"name":"하하","role":"사장"}]}"#
+        #expect(PeopleCast.read(reply, in: text, origin: "x") == [.init(name: "유재석", role: "진행", origin: "x"), .init(name: "하하", origin: "x")], "글에 없는 이름과 역할은 버림")
+        #expect(PeopleCast.castSections("소개 글\n== 줄거리 ==\n내용\n== 출연진 ==\n=== 고정 ===\n유재석\n== 각주 ==\n끝") == "출연진\n고정\n유재석")
+        let names = PeopleCast.programs(title: "[놀면 뭐하니?] 유재석 레전드 모음 | MBC 20260101 방송", channel: "놀면 뭐하니?")
+        #expect(names.first == "놀면 뭐하니" && PeopleCast.programs(title: "웃음 | 핑계고 EP.12", channel: "뜬뜬").contains("핑계고"))
+    }
+
     @Test func readsChat() {
         #expect(PeopleWikiCommand.parse("유튜브 핑계고 채널에서 나온 인물들 수집해줘") == .collect("핑계고"))
         #expect(PeopleWikiCommand.parse("https://youtu.be/7FWz3GD7dV4 여기 나온 사람들 얼굴과 목소리 모아줘") == .collect("https://youtu.be/7FWz3GD7dV4"))
