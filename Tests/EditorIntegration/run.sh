@@ -22,7 +22,7 @@ ffmpeg -v error -i "$scratch/PreviewPlayback.mp4" -c copy "$scratch/MPVPlayback.
 ffmpeg -v error -f lavfi -i color=black:s=64x36:r=5:d=2 "$scratch/blank-clip.mp4"
 ffmpeg -v error -f lavfi -i color=black:s=320x180 -frames:v 1 "$scratch/blank.png"
 # CHECKS="ChatTools EditProjects" 처럼 일부만 골라 여러 개를 동시에 돌릴 수 있습니다.
-for check in ${CHECKS:-PhotoChat FaceFinder FaceBank PersonScanLoad PreviewPlayback MPVPlayback LibraryChanges LibraryBrowsing EditorFiles DeleteWhilePlaying UnplayableVideos SlowDisk MultiViewFit FullScreenList SoloPreview RulerScroll ModeSwitch VideoLaneDrag EditHistoryRestart EditProjects SceneCheck RandomCut PersonIndexChat ChatHistory ChatTools AgentReview ModelFolder WorkerSelect AnalysisWorker ReleaseVersions InstallCenter TranslationWorker WorkerManage BatchLocalServer BatchQueue BatchRestore BatchIdle BatchStop PartialWork Retranslate RemoteWork ChatWebDub WorkPlace WebDownload EditShare EnginePreference SpeakerEdit SpeakerCards SpeakerPeople Dubbing EditorDub VoiceCompare ScreenCaption PictureDirection SafeOutputs KeyframeExport}; do
+for check in ${CHECKS:-PhotoChat FaceFinder FaceBank PeopleWiki PersonScanLoad PreviewPlayback MPVPlayback LibraryChanges LibraryBrowsing EditorFiles DeleteWhilePlaying UnplayableVideos SlowDisk MultiViewFit FullScreenList SoloPreview RulerScroll ModeSwitch VideoLaneDrag EditHistoryRestart EditProjects SceneCheck RandomCut PersonIndexChat ChatHistory ChatTools AgentReview ModelFolder WorkerSelect AnalysisWorker ReleaseVersions InstallCenter TranslationWorker WorkerManage BatchLocalServer BatchQueue BatchRestore BatchIdle BatchStop PartialWork Retranslate RemoteWork ChatWebDub WorkPlace WebDownload EditShare EnginePreference SpeakerEdit SpeakerCards SpeakerPeople Dubbing EditorDub VoiceCompare ScreenCaption PictureDirection SafeOutputs KeyframeExport}; do
     fixture="$scratch/example.mp4"
     if [[ -f "$scratch/$check.mp4" ]]; then fixture="$scratch/$check.mp4"; fi
     if [[ "$check" == MPVPlayback ]]; then fixture="$scratch/MPVPlayback.mkv"; fi
@@ -213,6 +213,12 @@ for check in ${CHECKS:-PhotoChat FaceFinder FaceBank PersonScanLoad PreviewPlayb
         # 진짜 얼굴 뱅크를 건드리지 않도록 임시 홈에서 돌립니다. SFACE와 PHOTOS가 없으면 건너뜁니다.
         mkdir -p "$scratch/bank-home"
         CFFIXED_USER_HOME="$scratch/bank-home" "$scratch/$check"
+        continue
+    fi
+    if [[ "$check" == PeopleWiki ]]; then
+        mkdir -p "$scratch/wiki-home"
+        ffmpeg -v error -f lavfi -i testsrc2=duration=12:size=640x360:rate=24 -f lavfi -i sine=frequency=300:duration=12 -c:v libx264 -preset ultrafast -c:a aac "$scratch/PeopleWikiClip.mp4"
+        CFFIXED_USER_HOME="$scratch/wiki-home" "$scratch/$check" "$scratch/PeopleWikiClip.mp4"
         continue
     fi
     if [[ "$check" == PersonScanLoad ]]; then

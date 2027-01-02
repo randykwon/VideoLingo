@@ -37,6 +37,8 @@ final class PeopleCollector {
         var match: PersonLookup.Match?
         /// 이름을 어떻게 알았는지 보여 주는 글입니다.
         var evidence = ""
+        /// 공개 사진과 가장 비슷하지만 정하지는 못한 이름입니다.
+        var near: (name: String, distance: Float)?
         var roles: [PeopleCast.Member] = []
         var isOn = false
     }
@@ -181,6 +183,7 @@ final class PeopleCollector {
         try show(head + "출연자 이름을 찾는 중…")
         let members = await cast(of: video)
         try Task.checkCancellation()
+        var scanned: [Person] = []
         for (number, one) in people.enumerated() {
             try show(head + "인물을 확인하는 중 \(number + 1)/\(people.count)", Double(number) / Double(people.count))
             let refs = Self.best(one.faces.map { references[$0] }, 12)
@@ -192,8 +195,15 @@ final class PeopleCollector {
             var person = Person(faces: refs, takes: takes, sources: [source], lines: one.lines.count, print: one.print, tone: tone)
             person.roles = members
             await identify(&person, members: members, others: people.enumerated().filter { $0.offset != number }.map(\.element), own: one, lines: lines, file: file, video: video)
-            add(person, backend: backend)
+            scanned.append(person)
         }
+        for i in scanned.indices {
+            guard let near = scanned[i].near else { continue }
+            // 같은 영상의 더 닮은 사람이나 이미 알아본 사람의 이름이면 권하지 않습니다.
+            let taken = scanned.indices.contains { $0 != i && (scanned[$0].name == near.name || scanned[$0].near.map { $0.name == near.name && $0.distance < near.distance } == true) }
+            if taken { scanned[i].suggestions.removeAll { $0 == near.name } } else { scanned[i].evidence = "공개 사진과 가장 비슷한 출연자는 ‘\(near.name)’ · 확인 필요" }
+        }
+        for person in scanned { add(person, backend: backend) }
     }
 
     private nonisolated static func size(of folder: URL, _ id: String) -> Int {
@@ -324,7 +334,7 @@ final class PeopleCollector {
             person.suggestions = Array(PeopleWiki.list(near + tried).filter { name in lookup.names[name]?.isEmpty == false || hints.contains { $0.name == name && $0.isLikely } }.prefix(6))
             // 사진이 한두 장뿐이면 정하지 않고 닮은 순서만 알려 줍니다.
             if let first = verdict.near.first, first.distance <= 0.64, verdict.near.count == 1 || verdict.near[1].distance - first.distance >= 0.07 {
-                person.evidence = "공개 사진과 가장 비슷한 출연자는 ‘\(first.name)’ · 확인 필요"
+                person.near = first
             }
             return
         }
