@@ -37,8 +37,7 @@ import VideoLingoCore
               text = "오늘은 날씨가 좋아서 다 같이 산책을 하러 나갔습니다."
               return self.reply({"text": text, "language": "ko", "segments": [{"start": 2, "end": 8, "text": text, "avg_logprob": -0.1, "no_speech_prob": 0.01}]})
           if kind == "tts": return self.reply(wav, kind="audio/wav")
-          print("LLM", kind, asked.get("model"), repr(asked["messages"][0]["content"])[:80], file=sys.stderr, flush=True)
-          if "대목" in asked["messages"][0]["content"] and kind == "plan": return self.reply({"choices": [{"message": {"role": "assistant", "content": json.dumps({"picks": [{"n": 2, "why": "두 번째 이야기"}, {"n": 4, "why": "네 번째 이야기"}]})}, "finish_reason": "stop"}]})
+          if "reel_picks" in json.dumps(asked.get("response_format")): return self.reply({"choices": [{"message": {"role": "assistant", "content": json.dumps({"picks": [{"n": 2, "why": "두 번째 이야기"}, {"n": 4, "why": "네 번째 이야기"}]})}, "finish_reason": "stop"}]})
           content = json.dumps({"channel": "핑계고", "people": ["이서진"], "topic": "", "order": "relevance"}) if kind == "plan" else "The weather was lovely today, so we all went out for a walk."
           self.reply({"choices": [{"message": {"role": "assistant", "content": content}, "finish_reason": "stop"}]})
   s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
