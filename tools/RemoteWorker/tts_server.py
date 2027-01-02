@@ -10,9 +10,10 @@
 한 번에 한 줄씩 만들고, 한동안 쓰지 않으면 꺼서 메모리를 비웁니다. 설치는 tts.sh가 합니다.
 
     python tts_server.py --check [엔진]     시험 합성(지금 켜진 서버는 건드리지 않음)
-    python tts_server.py --voices     아직 없는 목소리를 VoxCPM2로 만듦(다 있으면 바로 끝남)
+    python tts_server.py --voices     만든 목소리의 크기를 맞추고, 아직 없는 목소리를 VoxCPM2로 만듦
     tts/env/bin/python tts_server.py engine [엔진]     서버가 띄우는 엔진
 """
+import array
 import atexit
 import hashlib
 import io
@@ -51,9 +52,20 @@ MADE = {
     "manDeep": ("A Korean man in his fifties, very deep thick resonant husky voice", 85),
     "manElder": ("An elderly Korean man in his seventies, aged gravelly slow warm voice", 125),
 }
+# 위의 설명으로 바라는 높이가 나오지 않을 때 이어서 써 보는 설명입니다. 바꿔도 이미 만든 목소리는 그대로입니다.
+OTHER_WORDS = {
+    "manClear": ("A middle-aged Korean man, low-pitched calm firm voice, clear articulate professional narrator",
+                 "An adult male news anchor in his forties with a deep steady baritone voice, clear diction"),
+    "manDeep": ("A middle-aged man with a very low-pitched bass voice, slow, calm and resonant",
+                "An adult male in his fifties, extremely deep bass baritone voice, low pitch, heavy chesty tone"),
+}
 MADE_FOLDER = ROOT / "voices"
 # 높이가 이만큼(반음의 1/100) 안이면 바로 고르고, 씨앗을 다 써도 FAR를 넘으면 그 목소리는 만들지 않습니다.
 NEAR_CENTS, FAR_CENTS, VOICE_SEEDS = 100, 300, 10
+# FAR를 조금 넘은 목소리는 이만큼까지 높이를 옮겨 FAR 안에 넣습니다. 더 옮기면 말이 눈에 띄게 느려지거나 빨라집니다.
+SHIFT_CENTS = 300
+# 견본마다 말소리 크기가 달라 더빙의 크기도 달라지지 않도록 이 크기(말하는 동안의 RMS)에 맞춥니다.
+VOICE_LEVEL, PEAK = 0.08, 0.95
 VOICE_TEXT = "안녕하세요. 오늘은 날씨가 참 좋네요. 창문을 열어 두고 따뜻한 차를 마시면서 천천히 책을 읽고 있었어요."
 LANGUAGES = {"ko": "korean", "en": "english", "ja": "japanese", "zh": "chinese", "de": "german", "fr": "french",
              "ru": "russian", "pt": "portuguese", "es": "spanish", "it": "italian"}
@@ -114,6 +126,49 @@ def pitch_of(audio, rate):
     return statistics.median(found) if len(found) >= 8 else None
 
 
+def speech_level(audio, rate):
+    """말하는 동안의 크기(RMS)입니다. 말 사이의 빈 곳은 빼고 잽니다."""
+    window = int(rate * 0.04)
+    powers = [sum(map(mul, part, part)) / window for part in (audio[i:i + window] for i in range(0, len(audio) - window + 1, window))]
+    spoken = [power for power in powers if power > max(powers) * 0.01]
+    return math.sqrt(sum(spoken) / len(spoken)) if spoken else 0
+
+
+def leveled(audio, rate):
+    """말소리 크기를 VOICE_LEVEL에 맞춥니다. 소리가 찌그러질 만큼 키우지는 않습니다."""
+    level, peak = speech_level(audio, rate), max(map(abs, audio), default=0)
+    if level == 0:
+        return audio
+    gain = min(VOICE_LEVEL / level, PEAK / peak)
+    return audio if abs(20 * math.log10(gain)) < 0.5 else [value * gain for value in audio]
+
+
+def shifted(audio, cents):
+    """높이를 옮깁니다. 낮추면 그만큼 느려지고 울림도 굵어집니다."""
+    step = 2 ** (cents / 1200)
+    places = (i * step for i in range(int((len(audio) - 1) / step)))
+    return [audio[int(at)] + (audio[int(at) + 1] - audio[int(at)]) * (at - int(at)) for at in places]
+
+
+def write_voice(file, audio, rate):
+    part = file.with_suffix(".part")
+    with wave.open(str(part), "wb") as out:
+        out.setnchannels(1)
+        out.setsampwidth(2)
+        out.setframerate(rate)
+        out.writeframes(array.array("h", (int(max(-1, min(1, value)) * 32767) for value in audio)).tobytes())
+    part.rename(file)
+
+
+def level_voices():
+    """크기를 맞추지 않던 때 만든 목소리의 크기를 맞춥니다. 이미 맞으면 그대로 둡니다."""
+    for file in filter(None, map(voice_file, MADE)):
+        with wave.open(str(file)) as sound:
+            rate, audio = sound.getframerate(), [value / 32767 for value in array.array("h", sound.readframes(sound.getnframes()))]
+        if (new := leveled(audio, rate)) is not audio:
+            write_voice(file, new, rate)
+
+
 def make_voices():
     """아직 없는 목소리를 만듭니다. 못 만든 목소리가 있으면 그 이름들을 돌려줍니다."""
     import mlx.core as mx
@@ -127,39 +182,35 @@ def make_voices():
             continue
         print(f"==> 더빙 목소리 만드는 중 {number}/{len(MADE)}", flush=True)
         best = None
-        for seed in range(7, 7 + VOICE_SEEDS):
+        for words, seed in ((words, seed) for words in (words, *OTHER_WORDS.get(voice, ())) for seed in range(7, 7 + VOICE_SEEDS)):
             mx.random.seed(seed)
             limit = longest_seconds(VOICE_TEXT)
             parts = [part.audio.reshape(-1).astype(mx.float32) for part in model.generate(
                 text=VOICE_TEXT, instruct=words, max_tokens=int(limit * ENGINES[VOX][3]))]
-            audio = np.array(mx.concatenate(parts)) if parts else np.zeros(0, np.float32)
+            audio = np.array(mx.concatenate(parts)).tolist() if parts else []
             mx.clear_cache()
             seconds = len(audio) / model.sample_rate
             # 글을 빠뜨리거나 끝맺지 못한 것은 버립니다.
             if not 5 < seconds < limit - 0.2 or seconds > 18:
                 continue
-            pitch = pitch_of(audio.tolist(), model.sample_rate)
+            pitch = pitch_of(audio, model.sample_rate)
             if pitch is None:
                 continue
-            far = abs(1200 * math.log2(pitch / wanted))
-            if best is None or far < best[0]:
-                best = (far, audio)
-            if far <= NEAR_CENTS:
+            cents = 1200 * math.log2(wanted / pitch)
+            if best is None or abs(cents) < abs(best[0]):
+                best = (cents, audio, pitch)
+            if abs(cents) <= NEAR_CENTS:
                 break
-        if best is None or best[0] > FAR_CENTS:
-            failed.append(voice)
+        if best is None or abs(best[0]) > FAR_CENTS + SHIFT_CENTS:
+            failed.append(f"{voice}(가장 가까운 높이 {best[2]:.0f}Hz)" if best else voice)
             continue
+        cents, audio, _ = best
+        if abs(cents) > FAR_CENTS:
+            audio = shifted(audio, math.copysign(abs(cents) - FAR_CENTS, cents))
         file = MADE_FOLDER / f"{voice}-{design_id(voice)}.wav"
-        part = file.with_suffix(".part")
-        audio = best[1] * min(1, 0.95 / max(1e-6, float(np.abs(best[1]).max())))
-        with wave.open(str(part), "wb") as out:
-            out.setnchannels(1)
-            out.setsampwidth(2)
-            out.setframerate(model.sample_rate)
-            out.writeframes((audio * 32767).astype("<i2").tobytes())
         for old in MADE_FOLDER.glob(f"{voice}-*.wav"):
             old.unlink()
-        part.rename(file)
+        write_voice(file, leveled(audio, model.sample_rate), model.sample_rate)
     return failed
 
 
@@ -393,6 +444,7 @@ if __name__ == "__main__":
     if task == "engine":
         engine(name)
     elif task == "--voices":
+        level_voices()
         if any(voice_file(voice) is None for voice in MADE):
             os.environ["HF_HUB_OFFLINE"] = "1"
             if failed := make_voices():
