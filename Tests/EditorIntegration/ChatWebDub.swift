@@ -37,6 +37,8 @@ import VideoLingoCore
               text = "오늘은 날씨가 좋아서 다 같이 산책을 하러 나갔습니다."
               return self.reply({"text": text, "language": "ko", "segments": [{"start": 2, "end": 8, "text": text, "avg_logprob": -0.1, "no_speech_prob": 0.01}]})
           if kind == "tts": return self.reply(wav, kind="audio/wav")
+          said = asked["messages"][-1]["content"] if kind == "plan" else ""
+          if "대목" in asked["messages"][0]["content"] and kind == "plan": return self.reply({"choices": [{"message": {"role": "assistant", "content": json.dumps({"picks": [{"n": 2, "why": "두 번째 이야기"}, {"n": 4, "why": "네 번째 이야기"}]})}, "finish_reason": "stop"}]})
           content = json.dumps({"channel": "핑계고", "people": ["이서진"], "topic": "", "order": "relevance"}) if kind == "plan" else "The weather was lovely today, so we all went out for a walk."
           self.reply({"choices": [{"message": {"role": "assistant", "content": content}, "finish_reason": "stop"}]})
   s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
@@ -71,7 +73,16 @@ import VideoLingoCore
     import datetime, time
     def day(n): return (datetime.date.today() - datetime.timedelta(days=n)).strftime("%Y%m%d")
     def v(i, t, d=600, **k): return dict(id=i, title=t, duration=d, **k)
-    if "search_query=" in url and "%EB%A7%A4%EB%B6%88%EC%87%BC" in url: print(json.dumps({"entries": [{"id": "UCshow", "title": "[팟빵] 최욱의 매불쇼"}, {"id": "UCfan2", "title": "매불쇼 좋았다"}]}))
+    if "--write-auto-subs" in a:
+        # 낱말마다 시각이 있는 자동 자막입니다. 다섯 줄마다 말하는 사람이 바뀝니다.
+        ev = [dict(tStartMs=n * 4000, dDurationMs=3900, segs=[dict(utf8=(">> " if n % 5 == 0 else "") + str(n) + "번째로 중요한"), dict(utf8=" 이야기를 들려 드리겠습니다.", tOffsetMs=900)]) for n in range(72)]
+        open(a[a.index("-o") + 1].replace("%(id)s", url[-11:]) + ".ko.json3", "w").write(json.dumps({"events": ev}))
+    elif "search_query=" in url and "%EB%89%B4%EC%8A%A4" in url: print(json.dumps({"entries": [{"id": "UCnews", "title": "김어준의 겸손은힘들다 뉴스공장", "channel_is_verified": True}]}))
+    elif "UCnews/videos" in url: print(json.dumps({"entries": [v("hhhhhhhhhhh", "텐밀희 필통")]}))
+    elif "UCnews/streams" in url: print(json.dumps({"entries": [v("iiiiiiiiiii", "[홍사훈쑈] 오늘"), v("jjjjjjjjjjj", "김어준의 겸손은힘들다 뉴스공장 오늘", live_status="is_live"), v("kkkkkkkkkkk", "김어준의 겸손은힘들다 뉴스공장 어제"), v("lllllllllll", "김어준의 겸손은힘들다 뉴스공장 그제")]}))
+    elif "-j" in a and "-o" not in a and url.endswith("lllllllllll"):
+        for i, d, k in (("jjjjjjjjjjj", 0, "is_live"), ("lllllllllll", 2, "was_live"), ("kkkkkkkkkkk", 1, "was_live")): print(json.dumps(v(i, "김어준의 겸손은힘들다 뉴스공장 " + i[0], upload_date=day(d), live_status=k, channel_id="UCnews", language="ko")))
+    elif "search_query=" in url and "%EB%A7%A4%EB%B6%88%EC%87%BC" in url: print(json.dumps({"entries": [{"id": "UCshow", "title": "[팟빵] 최욱의 매불쇼"}, {"id": "UCfan2", "title": "매불쇼 좋았다"}]}))
     elif url.endswith("/playlists"): print(json.dumps({"entries": [{"id": "PLother", "title": "수요난장판"}, {"id": "PLcinema", "title": "시네마 지옥"}]}))
     elif url.endswith("list=PLcinema"): print(json.dumps({"entries": [v("eeeeeeeeeee", "Old hit", timestamp=time.time() - 85 * 86400, view_count=942000), v("fffffffffff", "Recent hit", timestamp=time.time() - 20 * 86400, view_count=853000), v("ggggggggggg", "New", timestamp=time.time() - 2 * 86400, view_count=509000)]}))
     elif "-j" in a and "-o" not in a and len([x for x in a if "watch?v=" in x]) > 1:
@@ -197,6 +208,19 @@ import VideoLingoCore
     total = 0
     for movie in pieces { total += try await AVURLAsset(url: movie).load(.duration).seconds }
     check(abs(total - e.project.totalDuration) < 1.5, "편들의 길이 합이 영상과 같음: \(total)초")
+    // 7. 최신 방송의 하이라이트와 영어 더빙 하이라이트
+    chat.attach(e)
+    let sttBefore = try await get("/seen")["stt"] ?? 0
+    try await ask("최근 겸손은 힘들다 뉴스공장 유튜브에서 최근 영상의 하일라이트를 1분짜리로 만들고  영어 더빙 하일라이트도 만들어", seconds: 240)
+    check(calls().contains { $0.hasSuffix("watch?v=kkkkkkkkkkk") } && !downloads.items.contains { $0.videoID == "jjjjjjjjjjj" || $0.videoID == "iiiiiiiiiii" }, "지금 방송 중인 것과 다른 방송을 빼고 가장 최근 편을 받음")
+    let reels = (try fm.contentsOfDirectory(at: out, includingPropertiesForKeys: nil)).filter { $0.lastPathComponent.contains("하이라이트 1분") && $0.pathExtension == "mp4" }.sorted { $0.path.count < $1.path.count }
+    check(reels.count == 2 && reels[1].lastPathComponent.contains("영어 더빙"), "원본 소리와 영어 더빙 하이라이트 두 파일: \(reels.map(\.lastPathComponent)) \(chat.messages.last?.text ?? "")")
+    var lengths: [Double] = []
+    for reel in reels { lengths.append(try await AVURLAsset(url: reel).load(.duration).seconds) }
+    check(lengths.allSatisfy { (50...66).contains($0) } && abs(lengths[0] - lengths[1]) < 0.5, "두 파일의 길이가 1분쯤: \(lengths)")
+    check(chat.messages.contains { $0.text.contains("원본에서 고른 대목") && $0.text.contains("두 번째 이야기") }, "원본의 어느 대목인지 알림")
+    check(e.primarySourceURL == reels[0] || e.primarySourceURL?.lastPathComponent == reels[0].lastPathComponent, "하이라이트를 편집 화면에 엶")
+    check(try await (get("/seen")["stt"] ?? 0) - sttBefore <= 2, "긴 영상이 아니라 하이라이트만 받아씀")
     e.teardown()
     finish(0)
   }
