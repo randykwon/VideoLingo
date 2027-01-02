@@ -100,6 +100,7 @@ struct WebVideoRequestTests {
         let list = [line("aaaaaaaaaaa", "20261002", 942_000), line("bbbbbbbbbbb", "20261219", 853_000), line("ccccccccccc", "20270101", 509_000), line("ddddddddddd", "20250101", 9_000_000)].joined(separator: "\n")
         let near = WebVideoFinder.shortlist(r, in: WebVideoFinder.videos(Data(list.utf8)), now: now)
         #expect(near.map(\.id) == ["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc"])
+        #expect(WebVideoFinder.videos(Data(#"{"id":"aaaaaaaaaaa","title":"편","timestamp":1797638400}"#.utf8)).first?.date?.hasPrefix("202612") == true)
         #expect(r.since(now) == "20261002")
         #expect(WebVideoFinder.playlist("시네마 지옥", in: Data(#"{"entries":[{"id":"PLa","title":"수요난장판"},{"id":"PLb","title":"📽️시네마 지옥🎬"}]}"#.utf8)) == "PLb")
         let channels = [WebChannel(id: "UCa", name: "[팟빵] 최욱의 매불쇼", isVerified: false), WebChannel(id: "UCb", name: "매불쇼 좋았다", isVerified: false)]

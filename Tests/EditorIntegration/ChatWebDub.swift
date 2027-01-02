@@ -68,12 +68,12 @@ import VideoLingoCore
     import json, os, shutil, sys
     a = sys.argv[1:]; url = a[-1]
     open(\#(String(reflecting: log.path)), "a").write(url + "\n")
-    import datetime
+    import datetime, time
     def day(n): return (datetime.date.today() - datetime.timedelta(days=n)).strftime("%Y%m%d")
     def v(i, t, d=600, **k): return dict(id=i, title=t, duration=d, **k)
     if "search_query=" in url and "%EB%A7%A4%EB%B6%88%EC%87%BC" in url: print(json.dumps({"entries": [{"id": "UCshow", "title": "[팟빵] 최욱의 매불쇼"}, {"id": "UCfan2", "title": "매불쇼 좋았다"}]}))
     elif url.endswith("/playlists"): print(json.dumps({"entries": [{"id": "PLother", "title": "수요난장판"}, {"id": "PLcinema", "title": "시네마 지옥"}]}))
-    elif url.endswith("list=PLcinema"): print(json.dumps({"entries": [v("eeeeeeeeeee", "Old hit", upload_date=day(85), view_count=942000), v("fffffffffff", "Recent hit", upload_date=day(20), view_count=853000), v("ggggggggggg", "New", upload_date=day(2), view_count=509000)]}))
+    elif url.endswith("list=PLcinema"): print(json.dumps({"entries": [v("eeeeeeeeeee", "Old hit", timestamp=time.time() - 85 * 86400, view_count=942000), v("fffffffffff", "Recent hit", timestamp=time.time() - 20 * 86400, view_count=853000), v("ggggggggggg", "New", timestamp=time.time() - 2 * 86400, view_count=509000)]}))
     elif "-j" in a and "-o" not in a and len([x for x in a if "watch?v=" in x]) > 1:
         # 정확한 날짜로는 첫 영상이 기간 밖입니다.
         for i, d, n in (("eeeeeeeeeee", 115, 942000), ("fffffffffff", 15, 853618), ("ggggggggggg", 2, 509000)): print(json.dumps(v(i, "시네마 " + i[0], upload_date=day(d), view_count=n, channel_id="UCshow", channel="[팟빵] 최욱의 매불쇼", language="ko")))

@@ -236,7 +236,14 @@ public enum WebVideoFinder {
     private struct List: Decodable { let entries: [Entry?]? }
     private struct Entry: Decodable {
         let id: String?, title: String?, channel: String?, uploader: String?, channel_id: String?, description: String?
-        let duration: Double?, view_count: Int?, channel_is_verified: Bool?, live_status: String?, availability: String?, upload_date: String?, language: String?
+        let duration: Double?, view_count: Int?, channel_is_verified: Bool?, live_status: String?, availability: String?, upload_date: String?, language: String?, timestamp: Double?
+        /// 목록에는 날짜 대신 어림한 시각만 있습니다.
+        var date: String? {
+            upload_date ?? timestamp.map {
+                let day = Calendar.current.dateComponents([.year, .month, .day], from: Date(timeIntervalSince1970: $0))
+                return String(format: "%04d%02d%02d", day.year ?? 0, day.month ?? 0, day.day ?? 0)
+            }
+        }
     }
 
     private static func entries(_ data: Data) -> [Entry] {
@@ -251,7 +258,7 @@ public enum WebVideoFinder {
             let open = entry.availability.map { ["public", "unlisted"].contains($0) } ?? true
             let live = entry.live_status.map { ["is_live", "is_upcoming", "post_live"].contains($0) } ?? false
             return WebVideoCandidate(id: id, title: title, channel: entry.channel ?? entry.uploader ?? channel?.name ?? "", channelID: entry.channel_id ?? channel?.id ?? "",
-                                     duration: entry.duration, views: entry.view_count, text: entry.description ?? "", date: entry.upload_date, language: entry.language,
+                                     duration: entry.duration, views: entry.view_count, text: entry.description ?? "", date: entry.date, language: entry.language,
                                      isVerified: entry.channel_is_verified ?? false, isPlayable: open && !live)
         }
     }
