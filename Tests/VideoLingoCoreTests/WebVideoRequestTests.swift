@@ -56,7 +56,7 @@ struct WebVideoRequestTests {
         #expect(channel.id == "UCa")
         var request = WebVideoRequest()
         request.channel = "핑계고"; request.people = ["이서진"]
-        let list = #"{"entries":[{"id":"aaaaaaaaaaa","title":"다과 시간은 핑계고 #차승원","duration":3157,"channel_id":"UCa"},{"id":"bbbbbbbbbbb","title":"포켓형은 핑계고 #이서진","duration":4105,"channel_id":"UCa"},{"id":"ccccccccccc","title":"이서진 핑계고 모음","duration":900,"channel_id":"UCz"},{"id":"ddddddddddd","title":"이서진 예고","duration":30,"channel_id":"UCa"},{"id":"eeeeeeeeeee","title":"이서진 회원 전용","duration":900,"channel_id":"UCa","availability":"subscriber_only"},{"id":"fffffffffff","title":"새해 인사는 핑계고","description":"#이서진","duration":3118,"channel_id":"UCa"}]}"#
+        let list = ##"{"entries":[{"id":"aaaaaaaaaaa","title":"다과 시간은 핑계고 #차승원","duration":3157,"channel_id":"UCa"},{"id":"bbbbbbbbbbb","title":"포켓형은 핑계고 #이서진","duration":4105,"channel_id":"UCa"},{"id":"ccccccccccc","title":"이서진 핑계고 모음","duration":900,"channel_id":"UCz"},{"id":"ddddddddddd","title":"이서진 예고","duration":30,"channel_id":"UCa"},{"id":"eeeeeeeeeee","title":"이서진 회원 전용","duration":900,"channel_id":"UCa","availability":"subscriber_only"},{"id":"fffffffffff","title":"새해 인사는 핑계고","description":"#이서진","duration":3118,"channel_id":"UCa"}]}"##
         let found = WebVideoFinder.matches(request, channel: channel, in: WebVideoFinder.videos(Data(list.utf8)))
         #expect(found.map(\.id) == ["bbbbbbbbbbb", "fffffffffff"])
     }
