@@ -293,7 +293,7 @@ private struct PersonPageView: View {
                     Text("사람 고르기").tag(UUID?.none)
                     ForEach(bank.bank.sorted().filter { $0.isNamed && $0.id != person.id }) { Text($0.name).tag(UUID?.some($0.id)) }
                 }
-                .labelsHidden().frame(maxWidth: 180)
+                .labelsHidden().fixedSize()
                 TextField("관계", text: $kind, prompt: Text("예: 동료")).labelsHidden().textFieldStyle(.roundedBorder).frame(maxWidth: 160).onSubmit(relate)
                 Button("관계 추가", action: relate).disabled(relation == nil)
             }
@@ -323,7 +323,7 @@ private struct PersonPageView: View {
             section("출처") {
                 ForEach(page.sources.compactMap { wiki.wiki.sources[$0] }) { source in
                     HStack(spacing: 8) {
-                        if let url = URL(string: source.url) { Link(source.title, destination: url).lineLimit(1) } else { Text(source.title).lineLimit(1) }
+                        if let url = URL(string: source.url) { Link(destination: url) { Text(source.title).lineLimit(1) } } else { Text(source.title).lineLimit(1) }
                         Text([source.channel, source.day].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
@@ -499,7 +499,7 @@ private struct PeopleCollectView: View {
     private var footer: some View {
         HStack(spacing: 8) {
             if let problem = collector.problem { Label(problem, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.orange).lineLimit(2) }
-            else { Text("얼굴과 목소리는 이 Mac에만 저장합니다. 이름을 찾을 때는 이름만 위키백과에 보냅니다.").font(.caption).foregroundStyle(.secondary) }
+            else { Text("얼굴과 목소리는 이 Mac에만 저장합니다. 이름을 찾을 때는 사람과 프로그램의 이름만 위키백과에 보냅니다.").font(.caption).foregroundStyle(.secondary) }
             Spacer()
             if collector.isBusy { Button("중지", action: collector.cancel).keyboardShortcut(.cancelAction) }
             else if collector.phase == .choosing {
