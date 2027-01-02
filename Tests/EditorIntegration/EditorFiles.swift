@@ -165,16 +165,12 @@ private final class CheckWindow: NSWindow {
     // 실제 사이드바의 파일 탭
     show(EditorSidebarView(), NSSize(width: 300, height: 760))
     try await Task.sleep(for: .milliseconds(800))
-    for x in stride(from: 24, through: 60, by: 12) where list()?.numberOfRows != 6 {
-      for y in stride(from: 740, through: 660, by: -8) where list()?.numberOfRows != 6 {
-        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-          window.sendEvent(NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)
-        }
-        try await Task.sleep(for: .milliseconds(150))
-      }
+    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+      window.sendEvent(NSEvent.mouseEvent(with: type, location: NSPoint(x: 36, y: 760 - 68), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+        windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)
     }
     try await wait("사이드바의 파일 탭을 누르면 목록이 나옴") { list()?.numberOfRows == 6 }
+    check(model.playerMode == .editing, "편집 모드 그대로")
     try await Task.sleep(for: .milliseconds(500))
     snapshot("sidebar")
     editor.teardown()
