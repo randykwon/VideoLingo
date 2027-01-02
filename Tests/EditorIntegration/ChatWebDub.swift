@@ -182,6 +182,14 @@ import VideoLingoCore
     let made = try movies().map { try fm.attributesOfItem(atPath: $0.path)[.modificationDate] as? Date }
     try await ask(parts, seconds: 240)
     check(try movies().map { try fm.attributesOfItem(atPath: $0.path)[.modificationDate] as? Date } == made, "다시 해도 끝난 파일을 다시 만들지 않음")
+    // 6. 지금 연 영상을 여러 편으로 나누기
+    let whole = movies().count
+    try await ask("이 영상 1분씩 쪼개서 영어로 더빙해서 다운로드 폴더에 저장해줘", seconds: 240)
+    let pieces = Array(movies().filter { $0.deletingLastPathComponent().lastPathComponent != "out" })
+    check(pieces.count >= 4 && movies().count == whole + pieces.count, "\(pieces.count)편으로 나눔: \(pieces.map(\.lastPathComponent))")
+    total = 0
+    for movie in pieces { total += try await AVURLAsset(url: movie).load(.duration).seconds }
+    check(abs(total - e.project.totalDuration) < 1.5, "편들의 길이 합이 영상과 같음: \(total)초")
     e.teardown()
     finish(0)
   }
