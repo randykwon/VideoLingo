@@ -163,6 +163,12 @@ import VideoLingoCore
     share.selection.setMode(.localOnly, registered: pool.workers.map(\.id))
     let plain = try await AIEditPlannerService.resolveLLM(preference: preference, appModel: app)
     check(plain.displayLabel == "qwen3-8b-test (거실)" && plain.contextSize == 8192, "Qwen 4가 아니어도 번역 워커의 모델로 편집함")
+    check(ExternalLLMClient(configuration: plain.configuration, timeout: 90).timeout == 300, "번역과 겹쳐 답이 늦어도 기다림")
+    for request in ["30초부터 40초까지 잘라내고 자막을 노란색으로 바꿔 줘", "9:16 숏폼으로 바꾸고 움직이는 인물 추적해 줘", "예능 템플릿 적용하고 모든 클립에 줌인 전환 넣어 줘"] {
+      let system = EditAgentCatalog.systemPrompt(allowReads: false, wiki: EditFeatureWiki.search(request), compact: true)
+      let fitted = try? await plain.fittedPrompt(system: system, user: request + "\n" + String(repeating: "자료 ", count: 300))
+      check(fitted != nil, "편집 지시문이 워커의 입력 한도에 들어감 (\(system.utf8.count)바이트): \(request)")
+    }
     let plainLines = try await judged(plain)
     check(whole(plainLines) && plainLines.allSatisfy { $0.text.hasPrefix("away") }, "형식을 강제하지 못하는 워커에는 지시문에 적어 보냄")
     share.selection.setMode(.all, registered: [])
